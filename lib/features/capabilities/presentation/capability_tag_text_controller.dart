@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import 'capability_inline_label.dart';
+import 'composer_quick_action.dart';
 
 class CapabilityTextTag {
   CapabilityTextTag({
@@ -454,40 +455,40 @@ class CapabilityInlineTag extends StatelessWidget {
         inTextSpan: inTextSpan,
       );
     }
+    final quickAction = switch ((data['type'], data['id'])) {
+      ('action', 'create-skill') => ComposerQuickAction.createSkill,
+      ('action', 'create-image') => ComposerQuickAction.createImage,
+      _ => null,
+    };
     final builtIn = switch ((data['type'], data['id'])) {
-      ('action', 'create-skill') => (
-        '创建技能',
-        '技能',
-        CapabilityInlineLabel.skillIconAsset,
-      ),
       ('action', 'revise-skill') => (
         '修改技能',
         '技能',
         CapabilityInlineLabel.skillIconAsset,
       ),
-      ('action', 'create-image') => (
-        '创建图像',
-        '图像工具',
-        'assets/icons/capabilities/image.svg',
-      ),
       ('draft', _) => ('技能草稿', '技能草稿', CapabilityInlineLabel.skillIconAsset),
       _ => null,
     };
-    if (builtIn != null) {
-      final (fallback, role, iconAsset) = builtIn;
+    final presentation = quickAction == null
+        ? builtIn
+        : (quickAction.label, quickAction.role, quickAction.iconAsset);
+    if (presentation != null) {
+      final (fallback, role, iconAsset) = presentation;
       return CapabilityInlineLabel(
         name: data['name']?.toString() ?? fallback,
         role: role,
         style: inheritedStyle,
-        color: CapabilityInlineLabel.skillInk,
+        color: quickAction?.ink ?? CapabilityInlineLabel.skillInk,
         inTextSpan: inTextSpan,
         onTap: onTap,
         iconBuilder: (_) => SvgPicture.asset(
           iconAsset,
-          colorFilter: const ColorFilter.mode(
-            CapabilityInlineLabel.skillInk,
-            BlendMode.srcIn,
-          ),
+          colorFilter: quickAction == null
+              ? const ColorFilter.mode(
+                  CapabilityInlineLabel.skillInk,
+                  BlendMode.srcIn,
+                )
+              : null,
         ),
       );
     }

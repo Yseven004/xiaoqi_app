@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>小栖 · 能力菜单预览</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 15px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+      --canvas: #fafafa;
+      --surface: #fff;
+      --ink: #202124;
+      --muted: #62666d;
+      --line: #e6e7e9;
+      --soft: #f4f5f7;
+      --accent: #215ca4;
+      --dock-width: min(640px, calc(100% - 24px));
+      --dock-bottom: max(12px, env(safe-area-inset-bottom));
+      --panel-height-limit: min(520px, max(180px, 60dvh));
+      color: var(--ink);
+      background: var(--canvas);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .icon { width: 19px; height: 19px; flex: 0 0 auto; object-fit: contain; }
+    .app {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      padding-bottom: 150px;
+    }
+    .top {
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+      min-height: 56px; padding-top: env(safe-area-inset-top); font-weight: 650;
+    }
+    .top .icon, .caret { width: 12px; height: 12px; opacity: .65; }
+    .welcome { text-align: center; align-self: center; padding: 20px 12px; }
+    .welcome h1 { margin: 0 0 5px; font-size: 25px; font-weight: 550; }
+    .welcome p { margin: 0; color: var(--muted); }
+    .dock {
+      position: fixed; inset: auto 0 var(--dock-bottom);
+      width: var(--dock-width); margin: 0 auto;
+    }
+    .dock[data-open] {
+      display: flex; flex-direction: column; gap: 8px;
+      max-height: calc(100dvh - env(safe-area-inset-top) - var(--dock-bottom) - 10px);
+    }
+    .triggers { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
+    .trigger {
+      min-height: 48px; display: inline-flex; align-items: center; gap: 6px;
+      padding: 0 10px; border: 1px solid #ededee; border-radius: 15px;
+      background: var(--surface); font-size: 13px;
+      box-shadow: 0 2px 5px #20212407;
+    }
+    button.trigger:hover { background: var(--soft); }
+    .trigger .icon { width: 16px; height: 16px; }
+    .trigger .caret { width: 10px; height: 10px; }
+    .composer {
+      display: flex; flex: 0 0 auto; flex-direction: column; background: var(--surface);
+      border: 1px solid #ededee; border-radius: 22px;
+      box-shadow: 0 2px 8px #2021240a; overflow: hidden;
+    }
+    .dock[data-open] .triggers { display: none; }
+    .composer-body { flex: 0 0 auto; padding: 10px 13px 10px; }
+    .composer textarea {
+      width: 100%; border: 0; background: transparent; resize: none;
+      display: block; min-height: 43px; padding: 3px 2px;
+    }
+    .composer textarea::placeholder { color: var(--muted); }
+    .composer textarea:focus-visible { outline-offset: -2px; border-radius: 7px; }
+    .composer-tools { height: 27px; display: flex; align-items: center; gap: 14px; }
+    .spacer { flex: 1; }
+    .selection {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 2px 3px;
+      min-height: 25px; color: var(--accent); font-size: 14px;
+    }
+    .selection-item { display: inline-flex; align-items: center; gap: 5px; }
+    .selection-item .icon { width: 16px; height: 16px; }
+    .panel {
+      display: flex; flex: 0 1 auto; flex-direction: column;
+      min-height: 0; max-height: var(--panel-height-limit); overflow: hidden;
+      border: 1px solid var(--line); border-radius: 22px;
+      background: var(--surface); box-shadow: 0 4px 18px #20212416;
+    }
+    [hidden] { display: none !important; }
+    .dock[data-open] .panel { animation: appear 180ms cubic-bezier(.2, .7, .3, 1) both; }
+    @keyframes appear { from { clip-path: inset(100% 0 0); } }
+    .sheet-header {
+      display: flex; flex: 0 0 auto; align-items: center; gap: 10px;
+      padding: 0 5px 0 16px; min-height: 50px;
+    }
+    .sheet-header h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    .icon-button {
+      flex: 0 0 48px; width: 48px; min-height: 48px; border: 0;
+      display: grid; place-items: center; background: transparent; border-radius: 12px;
+    }
+    .icon-button:hover, .icon-button:active { background: var(--soft); }
+    .icon-button:focus-visible { outline-offset: -4px; }
+    .icon-button .icon { width: 14px; height: 14px; }
+    .items {
+      min-height: 0; flex: 0 1 auto; overflow-y: auto; overscroll-behavior-y: contain;
+      padding: 0 8px 5px;
+      scrollbar-width: thin; scrollbar-color: #c5c7ca transparent;
+    }
+    .empty-state {
+      margin: 0; padding: 15px 8px 18px; color: var(--muted); font-size: 14px;
+    }
+    .group + .empty-state { border-top: 1px solid var(--line); }
+    .group { padding: 4px 0; }
+    .group + .group { border-top: 1px solid var(--line); }
+    .group h3 {
+      margin: 7px 8px 2px; color: var(--muted); font-size: 12px; font-weight: 550;
+    }
+    .item {
+      display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+      min-height: 48px; padding: 7px 8px; border: 0; border-radius: 10px;
+      background: transparent;
+    }
+    .item:hover, .item:active, .item:focus-visible { background: var(--soft); }
+    .item:focus-visible { outline-offset: -2px; }
+    .item[aria-disabled="true"] { cursor: default; }
+    .item[aria-disabled="true"] .name { color: var(--muted); }
+    .item-copy { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .name { flex: 0 0 auto; max-width: 58%; font-weight: 550; overflow-wrap: anywhere; }
+    .action-label {
+      display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+      color: var(--label-ink);
+      font-size: 14px; font-weight: 650;
+    }
+    .items .action-label { gap: 10px; }
+    .action-label .icon { width: 19px; height: 19px; }
+    .action-label[data-tone="plum"] { --label-ink: #57338a; }
+    .action-label[data-tone="blue"] { --label-ink: #19498d; }
+    .action-label[data-tone="green"] { --label-ink: #145735; }
+    .detail {
+      min-width: 0; color: var(--muted); font-size: 13px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .market-action {
+      display: flex; width: 100%; min-height: 50px; flex: 0 0 auto;
+      align-items: center; gap: 10px; padding: 6px 16px;
+      border: solid var(--line); border-width: 1px 0 0;
+      background: transparent; text-align: left; font-weight: 550;
+    }
+    .market-action:hover, .market-action:active { background: var(--soft); }
+    .market-action:focus-visible { outline-offset: -4px; }
+    .market-action .arrow { width: 12px; height: 12px; transform: rotate(-90deg); opacity: .65; }
+    .market {
+      width: var(--dock-width); margin: 0 auto; padding: 10px 0 24px;
+    }
+    .market-header { display: flex; align-items: center; gap: 8px; }
+    .market-header .icon { transform: rotate(90deg); }
+    .market h1 { margin: 0; font-size: 22px; font-weight: 650; }
+    .market p { color: var(--muted); }
+    .market ul { padding: 0; margin: 20px 0 0; list-style: none; }
+    .market li { padding: 14px 8px; border-top: 1px solid var(--line); }
+    .market li span { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 390px) {
+      .item-copy { display: block; }
+      .name:not(.action-label), .detail { display: block; max-width: 100%; }
+      .action-label + .detail { margin: 2px 0 0 29px; }
+    }
+    @media (max-height: 360px) {
+      .composer-body { padding-block: 5px; }
+      .composer textarea { height: 40px; min-height: 40px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .dock[data-open] .panel { animation: none; } }
+  </style>
+</head>
+<body>
+  <div class="app" id="home">
+    <header class="top">
+      阅读空间 <img src="../../../assets/icons/extension_market/detail/caret-down.svg" alt="" class="icon">
+    </header>
+    <main class="welcome">
+      <h1>你好</h1>
+      <p>今天想一起做点什么？</p>
+    </main>
+    <div class="dock">
+      <div class="triggers">
+        <span class="trigger"><img class="icon" alt="" src="../../../assets/images/reading_task_book.svg">阅读任务</span>
+        <button class="trigger" type="button" data-menu="skills" aria-expanded="false" aria-controls="panel">
+          <img class="icon" alt="" src="../../../assets/icons/capabilities/skill_plugin_capsule.svg">技能 / 插件
+          <img class="icon caret" alt="" src="../../../assets/icons/extension_market/detail/caret-down.svg">
+        </button>
+        <button class="trigger" type="button" data-menu="mcp" aria-expanded="false" aria-controls="panel">
+          <img class="icon" alt="" src="../../../assets/icons/capabilities/mcp_connector.svg">MCP 连接器
+          <img class="icon caret" alt="" src="../../../assets/icons/extension_market/detail/caret-down.svg">
+        </button>
+      </div>
+      <section class="panel" id="panel" aria-labelledby="sheet-title" hidden>
+        <header class="sheet-header">
+          <img class="icon" alt="" id="sheet-icon">
+          <h2 id="sheet-title"></h2>
+          <span class="spacer"></span>
+          <button type="button" class="icon-button" id="close" aria-label="关闭菜单">
+            <img class="icon" alt="" src="../../../assets/icons/note_format/close.svg">
+          </button>
+        </header>
+        <div class="items"></div>
+        <button type="button" class="market-action" id="add">
+          <img class="icon" alt="" src="../../../assets/icons/extension_market/detail/plus.svg">
+          <span id="add-label"></span>
+          <span class="spacer"></span>
+          <img class="icon arrow" alt="" src="../../../assets/icons/extension_market/detail/caret-down.svg">
+        </button>
+      </section>
+      <div class="composer">
+        <div class="composer-body">
+          <div class="selection" id="selection" hidden aria-live="polite"></div>
+          <textarea rows="2" aria-label="聊天草稿" placeholder="发消息或按住说话"></textarea>
+          <div class="composer-tools" aria-hidden="true">
+            <img class="icon" alt="" src="../../../assets/images/home_composer_add.svg">
+            <span class="spacer"></span>
+            <img class="icon" alt="" src="../../../assets/images/reading_companion_model_brain.svg">
+            <img class="icon" alt="" src="../../../assets/images/home_composer_microphone.svg">
+            <img class="icon" alt="" src="../../../assets/images/home_send_idle.svg">
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <main class="market" id="market" hidden>
+    <header class="market-header">
+      <button type="button" class="icon-button" id="market-back" aria-label="返回聊天">
+        <img class="icon" alt="" src="../../../assets/icons/extension_market/detail/caret-down.svg">
+      </button>
+      <h1>扩展市场</h1>
+    </header>
+    <h2>插件</h2>
+    <ul>
+      <li>文档助手<span>提取资料要点与结构</span></li>
+      <li>资料库<span>查找个人资料与笔记</span></li>
+      <li>书目查询<span>查询作者、出版信息和书目条目</span></li>
+    </ul>
+  </main>
+  <script>
+    const icons = '../../../assets/icons/capabilities/';
+    const puzzle = 'skill_plugin_capsule';
+    const connection = 'mcp_connector';
+    const plugin = 'capability_plugin_document';
+    const quickActions = {'create-skill': 'plum', 'create-image': 'blue', drawing: 'green'};
+    const previewState = new URLSearchParams(location.search).get('state');
+    const extraRows = {
+      '技能': [
+        [puzzle, '阅读提问', '围绕已读内容提出讨论题'],
+        [puzzle, '观点比较', '梳理两段文字的观点和分歧'],
+        [puzzle, '术语串联', '把相关术语放回章节上下文'],
+        [puzzle, '复习卡片', '把重点整理成问答卡片'],
+        [puzzle, '学习计划', '按可用时间生成阅读安排'],
+      ],
+      '插件': [
+        [plugin, '引文整理', '收集引用并排列来源'],
+        [plugin, '笔记排版', '按标题和小节整理阅读笔记'],
+        [plugin, '文本比较', '标出两份文本的差异'],
+        [plugin, '大纲导出', '将章节结构整理成大纲'],
+      ],
+      '已连接': [
+        [connection, '摘录收藏', '查找保存的书摘和引文'],
+        [connection, '课程资料', '按课程搜索学习材料'],
+        [connection, '学术索引', '浏览论文和期刊元数据'],
+        [connection, '云端书架', '查看书架和阅读清单'],
+        [connection, '词条资料', '查询词条与出处'],
+        [connection, '共享文档', '检索共享文件夹中的资料'],
+        [connection, '研究档案', '检索已有的研究记录'],
+        [connection, '参考书单', '查看收藏的专题书单'],
+      ],
+    };
+    const menus = {
+      skills: {
+        title: '技能 / 插件', add: '添加技能 / 插件', icon: puzzle,
+        empty: '还没有安装技能或插件',
+        groups: [
+          ['快捷功能', [
+            ['create-skill', '创建技能', '根据描述生成技能'],
+            ['create-image', '创建图像', '用图像呈现想法'],
+            ['drawing', '绘图', '打开画板'],
+          ]],
+          ['技能', [
+            [puzzle, '章节梳理', '整理章节脉络、概念和关键段落'],
+            [puzzle, '概念拆解', '结合上下文解释难懂的概念'],
+          ]],
+          ['插件', [
+            [plugin, '文档助手', '提取资料要点与结构'],
+            [plugin, '阅读摘录', '整理本轮对话中的阅读摘录'],
+          ]],
+        ],
+      },
+      mcp: {
+        title: 'MCP 连接器', add: '添加连接器', icon: connection,
+        empty: '还没有安装 MCP 连接器',
+        groups: [
+          ['已连接', [
+            [connection, '资料库', '查找个人资料与笔记'],
+            [connection, '书目查询', '查询作者、出版信息和书目条目'],
+          ]],
+          ['需要处理', [
+            [connection, '云端笔记', '待授权', true],
+          ]],
+        ],
+      },
+    };
+    const home = document.querySelector('#home');
+    const market = document.querySelector('#market');
+    const dock = document.querySelector('.dock');
+    const panel = document.querySelector('#panel');
+    const items = document.querySelector('.items');
+    const selection = document.querySelector('#selection');
+    const draft = document.querySelector('textarea');
+    const close = document.querySelector('#close');
+    let opener;
+    let active;
+
+    function makeIcon(name) {
+      const image = new Image();
+      image.className = 'icon';
+      image.alt = '';
+      const directory = Object.hasOwn(quickActions, name) ? './quick-actions/' : icons;
+      image.src = directory + name + '.svg';
+      return image;
+    }
+
+    function makeActionLabel(icon, name) {
+      const label = document.createElement('span');
+      label.className = 'name action-label';
+      label.dataset.tone = quickActions[icon];
+      label.append(makeIcon(icon), document.createTextNode(name));
+      return label;
+    }
+
+    function renderItems() {
+      items.replaceChildren();
+      for (const [heading, examples] of active.groups) {
+        if (previewState === 'empty' && heading !== '快捷功能') continue;
+        const rows = previewState === 'full' && extraRows[heading]
+          ? [...examples, ...extraRows[heading]]
+          : examples;
+        const group = document.createElement('section');
+        group.className = 'group';
+        const title = document.createElement('h3');
+        title.textContent = heading;
+        group.append(title);
+        for (const [icon, name, detail, disabled] of rows) {
+          const button = document.createElement('button');
+          button.className = 'item';
+          button.type = 'button';
+          button.disabled = Boolean(disabled);
+          if (disabled) button.setAttribute('aria-disabled', 'true');
+          const copy = document.createElement('span');
+          copy.className = 'item-copy';
+          const isQuickAction = Object.hasOwn(quickActions, icon);
+          const label = isQuickAction ? makeActionLabel(icon, name) : document.createElement('span');
+          if (!isQuickAction) {
+            label.className = 'name';
+            label.textContent = name;
+            button.append(makeIcon(icon));
+          }
+          const description = document.createElement('span');
+          description.className = 'detail';
+          description.textContent = detail;
+          copy.append(label, description);
+          button.append(copy);
+          button.addEventListener('click', () => {
+            selection.hidden = false;
+            if (isQuickAction) {
+              selection.append(makeActionLabel(icon, name));
+            } else {
+              const selected = document.createElement('span');
+              selected.className = 'selection-item';
+              selected.append(makeIcon(icon), document.createTextNode(name));
+              selection.append(selected);
+            }
+            closeMenu(true);
+          });
+          group.append(button);
+        }
+        items.append(group);
+      }
+      if (previewState === 'empty') {
+        const message = document.createElement('p');
+        message.className = 'empty-state';
+        message.textContent = active.empty;
+        items.append(message);
+      }
+    }
+
+    function openMenu(key) {
+      active = menus[key];
+      opener = document.querySelector('[data-menu="' + key + '"]');
+      draft.blur();
+      opener.setAttribute('aria-expanded', 'true');
+      document.querySelector('#sheet-title').textContent = active.title;
+      document.querySelector('#sheet-icon').src = icons + active.icon + '.svg';
+      document.querySelector('#add-label').textContent = active.add;
+      renderItems();
+      panel.hidden = false;
+      dock.dataset.open = key;
+      items.scrollTop = 0;
+      close.focus({preventScroll: true});
+    }
+
+    function closeMenu(restoreFocus = false) {
+      if (panel.hidden) return;
+      draft.blur();
+      panel.hidden = true;
+      delete dock.dataset.open;
+      opener.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) opener.focus({preventScroll: true});
+    }
+
+    function showLocation() {
+      const state = location.hash.slice(1);
+      if (state === 'market') {
+        closeMenu();
+        home.hidden = true;
+        market.hidden = false;
+        document.querySelector('#market-back').focus({preventScroll: true});
+      } else {
+        const cameFromMarket = !market.hidden;
+        market.hidden = true;
+        home.hidden = false;
+        if (Object.hasOwn(menus, state)) openMenu(state);
+        else if (cameFromMarket) opener?.focus({preventScroll: true});
+      }
+    }
+
+    document.querySelectorAll('[data-menu]').forEach(button =>
+      button.addEventListener('click', () => openMenu(button.dataset.menu)));
+    close.addEventListener('click', () => closeMenu(true));
+    document.querySelector('#add').addEventListener('click', () => {
+      history.pushState({fromComposer: true}, '', '#market');
+      showLocation();
+    });
+    document.querySelector('#market-back').addEventListener('click', () => {
+      if (history.state?.fromComposer) history.back();
+      else {
+        history.replaceState(null, '', location.pathname);
+        showLocation();
+      }
+    });
+    document.addEventListener('pointerdown', event => {
+      if (!dock.contains(event.target)) closeMenu();
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && !panel.hidden) closeMenu(true);
+    });
+    window.addEventListener('popstate', showLocation);
+    showLocation();
+  </script>
+</body>
+</html>

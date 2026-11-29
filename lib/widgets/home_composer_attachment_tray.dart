@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../features/capabilities/presentation/capability_inline_label.dart';
+import '../features/capabilities/presentation/composer_quick_action.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
 
@@ -212,6 +214,21 @@ class _AttachmentCard extends StatelessWidget {
           ),
         ),
       ),
+      if (item.source == 'drawing' && item.originalImagePath == null)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: ExcludeSemantics(
+            child: CapabilityInlineLabel(
+              name: ComposerQuickAction.drawing.label,
+              role: ComposerQuickAction.drawing.role,
+              style: const TextStyle(fontSize: 12),
+              color: ComposerQuickAction.drawing.ink,
+              iconBuilder: (_) =>
+                  SvgPicture.asset(ComposerQuickAction.drawing.iconAsset),
+              inTextSpan: false,
+            ),
+          ),
+        ),
       if (state?.error case final error?)
         Tooltip(
           message: error,

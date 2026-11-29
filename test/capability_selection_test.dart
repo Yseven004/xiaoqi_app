@@ -248,14 +248,14 @@ void main() {
     },
   );
 
-  testWidgets('creation actions use the shared text-sized inline label', (
+  testWidgets('creation actions use colored text-sized inline labels', (
     tester,
   ) async {
     final controller = CapabilityTagTextController()..text = '处理材料';
     addTearDown(controller.dispose);
-    for (final (id, name) in [
-      ('create-skill', '创建技能'),
-      ('create-image', '创建图像'),
+    for (final (id, name, color) in [
+      ('create-skill', '创建技能', const Color(0xFF57338A)),
+      ('create-image', '创建图像', const Color(0xFF19498D)),
     ]) {
       controller.clearCapabilities();
       controller.insertCapability({'type': 'action', 'id': id, 'name': name});
@@ -287,10 +287,7 @@ void main() {
               ),
             )
             .map((label) => (label.style.fontSize, label.color)),
-        [
-          (19, CapabilityInlineLabel.skillInk),
-          (16, CapabilityInlineLabel.skillInk),
-        ],
+        [(19, color), (16, color)],
       );
       expect(controller.messageMetadata()?['id'], id);
     }

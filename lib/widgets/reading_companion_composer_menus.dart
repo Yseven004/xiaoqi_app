@@ -231,7 +231,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
               _statusRow(
                 '还没有安装 MCP 连接器',
                 '去安装连接器',
-                () => _activate(widget.onInstallMcp),
+                () => _activate(widget.onInstallPlugins),
               )
             else
               _statusRow(

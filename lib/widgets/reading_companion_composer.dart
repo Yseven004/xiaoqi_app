@@ -36,7 +36,6 @@ class ReadingCompanionComposer extends StatefulWidget {
     required this.onCapabilitySelected,
     required this.onInstallSkills,
     required this.onInstallPlugins,
-    required this.onInstallMcp,
     required this.onManageMcp,
     required this.signedIn,
     this.requestLogin,
@@ -74,7 +73,6 @@ class ReadingCompanionComposer extends StatefulWidget {
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
   final VoidCallback onInstallSkills;
   final VoidCallback onInstallPlugins;
-  final VoidCallback onInstallMcp;
   final VoidCallback onManageMcp;
   final bool signedIn;
   final Future<bool> Function()? requestLogin;

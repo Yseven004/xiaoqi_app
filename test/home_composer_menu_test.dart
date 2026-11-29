@@ -6,7 +6,7 @@ import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_action_panel.dart';
 
 void main() {
-  testWidgets('both menus stay centered at a shared width on a 320 dp screen', (
+  testWidgets('capability menus sit above the composer and keep add visible', (
     tester,
   ) async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -14,6 +14,12 @@ void main() {
     tester.view.physicalSize = const Size(320, 720);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+
+    const composerKey = ValueKey('test-composer');
+    final editorGroup = Object();
+    var marketOpens = 0;
+    var editorTaps = 0;
+    var toolTaps = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -23,8 +29,9 @@ void main() {
               width: 280,
               child: SkillsPluginsComposerControls(
                 isReadingSpace: true,
-                isSignedIn: true,
+                isSignedIn: false,
                 onOpenMenu: () {},
+                onOpenMarket: () => marketOpens++,
                 onCapabilitySelected: (_) {},
                 onDrawingSelected: () {},
                 onSaveReviewDraft: (_) async {},
@@ -32,6 +39,26 @@ void main() {
                 onDismissReviewDraft: () {},
                 onDeleteReviewDraft: (_) async {},
                 leadingControl: const SizedBox(width: 120),
+                editorTapRegionGroup: editorGroup,
+                composer: SizedBox(
+                  key: composerKey,
+                  height: 72,
+                  child: Row(
+                    children: [
+                      TapRegion(
+                        groupId: editorGroup,
+                        child: TextButton(
+                          onPressed: () => editorTaps++,
+                          child: const Text('编辑草稿'),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => toolTaps++,
+                        child: const Text('输入框操作'),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -42,35 +69,80 @@ void main() {
     Finder trigger(String label) => find.byWidgetPredicate(
       (widget) => widget is ComposerActionCapsule && widget.label == label,
     );
-    Rect menuContaining(String text) => tester.getRect(
-      find.ancestor(
-        of: find.text(text),
-        matching: find.byType(SingleChildScrollView),
-      ),
-    );
+    final panel = find.byKey(const ValueKey('home-composer-capability-panel'));
+    final composer = find.byKey(composerKey);
+    final close = find.byTooltip('关闭菜单');
+
+    void expectPanelAboveComposer() {
+      final bounds = tester.getRect(panel);
+      final composerBounds = tester.getRect(composer);
+      expect(bounds.left, closeTo(composerBounds.left, .1));
+      expect(bounds.width, closeTo(composerBounds.width, .1));
+      expect(bounds.bottom, closeTo(composerBounds.top - 8, .1));
+    }
 
     final skills = trigger('技能 / 插件');
     final mcp = trigger('MCP 连接器');
+    await tester.ensureVisible(skills);
     await tester.tap(skills);
-    await tester.pump();
-    expect(find.text('正在读取已安装的能力…'), findsNothing);
     await tester.pumpAndSettle();
-    final skillsMenu = menuContaining('创建技能');
-    expect(skillsMenu.center.dx, closeTo(tester.getCenter(skills).dx, .1));
-    expect(find.text('管理我的能力'), findsNothing);
+    expectPanelAboveComposer();
+    expect(skills.hitTestable(), findsNothing);
+    expect(mcp.hitTestable(), findsNothing);
+    expect(find.text('还没有安装技能或插件'), findsOneWidget);
 
+    await tester.tap(find.text('编辑草稿'));
+    await tester.pumpAndSettle();
+    expect(editorTaps, 1);
+    expect(panel, findsOneWidget);
+    await tester.tap(find.text('输入框操作'));
+    await tester.pumpAndSettle();
+    expect(toolTaps, 1);
+    expect(panel, findsNothing);
+
+    await tester.ensureVisible(skills);
+    await tester.tap(skills);
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(320, 350);
+    await tester.pumpAndSettle();
+    final addCapabilities = find.text('添加技能 / 插件');
+    final initialAddBounds = tester.getRect(addCapabilities);
+    final initialCloseBounds = tester.getRect(close);
+    final scroll = find.descendant(
+      of: panel,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scroll).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    await tester.drag(scroll, const Offset(0, -110));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    expect(tester.getRect(addCapabilities), initialAddBounds);
+    expect(tester.getRect(close), initialCloseBounds);
+    expectPanelAboveComposer();
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+
+    tester.view.physicalSize = const Size(320, 720);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(mcp);
     await tester.tap(mcp);
     await tester.pumpAndSettle();
-    final mcpMenu = menuContaining('本轮使用 MCP');
-    expect(mcpMenu.center.dx, closeTo(tester.getCenter(mcp).dx, .1));
-    expect(mcpMenu.width, closeTo(skillsMenu.width, .1));
-    expect(mcpMenu.right, lessThanOrEqualTo(304));
-    expect(find.text('创建技能'), findsNothing);
-    expect(find.text('管理连接器'), findsNothing);
-    await tester.tap(skills);
-    await tester.pump();
-    expect(find.text('正在读取已安装的能力…'), findsNothing);
+    expectPanelAboveComposer();
+    expect(find.text('登录后可使用 MCP 连接器'), findsOneWidget);
+    await tester.tap(find.text('添加连接器'));
     await tester.pumpAndSettle();
+    expect(marketOpens, 1);
+    expect(panel, findsNothing);
+
+    await tester.ensureVisible(skills);
+    await tester.tap(skills);
+    await tester.pumpAndSettle();
+    await tester.tap(addCapabilities);
+    await tester.pumpAndSettle();
+    expect(marketOpens, 2);
+    expect(panel, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

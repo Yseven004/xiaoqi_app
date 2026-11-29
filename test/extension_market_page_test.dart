@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
@@ -5,7 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xiaoqi_app/config/release.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_skill_editor.dart';
 import 'package:xiaoqi_app/widgets/xiaoqi_switch_tile.dart';
@@ -89,6 +94,52 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
     },
   );
+
+  testWidgets('MCP listings remain available when publications fail', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': 'reader@example.com',
+    });
+    final publications = Completer<http.Response>();
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path.endsWith('/skill-market')) return publications.future;
+      final body = switch (path.split('/').last) {
+        'health' => {
+          'release_id': releaseId,
+          'api_contract_version': apiContractVersion,
+        },
+        'catalog' => {
+          'items': [
+            {'id': 'reading', 'name': '书目查询', 'status': 'ready'},
+          ],
+        },
+        _ => {'items': []},
+      };
+      return http.Response(jsonEncode(body), 200);
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExtensionMarketPage(cloud: CapabilityCloudSync.forTesting(client)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final connector = find.text('书目查询');
+    expect(connector, findsOneWidget);
+
+    publications.complete(http.Response('{"error":"unavailable"}', 503));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('公开作品暂未更新'), findsOneWidget);
+    expect(connector, findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), '书目');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(connector, findsOneWidget);
+  });
 
   testWidgets('companion is a searchable built-in setting under My plugins', (
     tester,

@@ -9773,18 +9773,12 @@ $text''';
     }
   }
 
-  Future<void> _openCompanionMarket(
-    ExtensionKind kind, {
-    bool mcpCatalogOnly = false,
-  }) async {
+  Future<void> _openCompanionMarket(ExtensionKind kind) async {
     _dismissComposerFocus();
     final conversationId = _companionConversationId;
     final request = await Navigator.of(context).push<ExtensionChatRequest>(
       MaterialPageRoute(
-        builder: (_) => ExtensionMarketPage(
-          initialKind: kind,
-          mcpCatalogOnly: mcpCatalogOnly,
-        ),
+        builder: (_) => ExtensionMarketPage(initialKind: kind),
       ),
     );
     if (!mounted ||
@@ -9928,10 +9922,6 @@ $text''';
               onInstallSkills: () => _openCompanionMarket(ExtensionKind.skill),
               onInstallPlugins: () =>
                   _openCompanionMarket(ExtensionKind.plugin),
-              onInstallMcp: () => _openCompanionMarket(
-                ExtensionKind.plugin,
-                mcpCatalogOnly: true,
-              ),
               onManageMcp: () => _openCompanionMarket(ExtensionKind.mcp),
               attachments: _attachments
                   .where((item) => !item.isAnnotationExplanation)
@@ -10025,6 +10015,41 @@ $text''';
       return;
     }
     _showCompanionTask(task, target, switchingToSourceId: source.id);
+  }
+
+  Future<void> _openComposerMarket() async {
+    _dismissComposerFocus();
+    final conversationId = _conversation?.id;
+    final editingId = _editingQuestion?.id;
+    bool sameDraft() =>
+        mounted &&
+        _space == _HomeSpace.reading &&
+        !_readingCompanionOpen &&
+        _conversation?.id == conversationId &&
+        _editingQuestion?.id == editingId;
+    if (!_emailSignedIn && !await _openEmailLogin()) return;
+    if (!sameDraft()) return;
+
+    final session = CapabilityCloudSync.instance.emailSessionRevision;
+    final marketSession = session.value;
+    final request = await Navigator.of(context).push<ExtensionChatRequest>(
+      MaterialPageRoute(builder: (_) => const ExtensionMarketPage()),
+    );
+    if (request == null || !sameDraft() || session.value != marketSession)
+      return;
+
+    _activeSkillWorkflow = null;
+    if (_composerController.text.isEmpty && request.prompt.isNotEmpty) {
+      _composerController.setMessage(request.prompt, request.selection);
+    } else {
+      final selection = _composerController.selection;
+      if (selection.isValid && !selection.isCollapsed) {
+        _composerController.selection = TextSelection.collapsed(
+          offset: selection.extentOffset,
+        );
+      }
+      _composerController.insertCapability(request.selection);
+    }
   }
 
   Future<void> _openExtensionMarket({
@@ -11077,6 +11102,10 @@ $text''';
                                                   ),
                                               onRequestLogin: _openEmailLogin,
                                               isSignedIn: _emailSignedIn,
+                                              onOpenMarket: () =>
+                                                  unawaited(
+                                                    _openComposerMarket(),
+                                                  ),
                                               controller: _composerController,
                                               focusNode: _composerFocusNode,
                                               modelSelection: _selectedModel,
@@ -11932,6 +11961,7 @@ class _HomeComposer extends StatefulWidget {
     this.onPreviewImage,
     this.onRequestLogin,
     required this.isSignedIn,
+    required this.onOpenMarket,
     required this.controller,
     required this.focusNode,
     required this.modelSelection,
@@ -11989,6 +12019,7 @@ class _HomeComposer extends StatefulWidget {
   final VoidCallback? onRemoveAnnotations;
   final ValueChanged<HomeChatAttachment>? onPreviewImage;
   final bool isSignedIn;
+  final VoidCallback onOpenMarket;
   final TextEditingController controller;
   final FocusNode focusNode;
   final HomeChatModelSelection modelSelection;
@@ -12049,6 +12080,7 @@ class _HomeComposer extends StatefulWidget {
 
 class _HomeComposerState extends State<_HomeComposer> {
   final Object _composerTapRegionGroup = Object();
+  final Object _capabilityEditorTapRegionGroup = Object();
   final _draftScrollController = ScrollController();
   final _composerAddButtonKey = GlobalKey();
   final _composerModelButtonKey = GlobalKey();
@@ -12350,50 +12382,59 @@ class _HomeComposerState extends State<_HomeComposer> {
                                               interactive: true,
                                               child: AnimatedBuilder(
                                                 animation: widget.focusNode,
-                                                builder: (context, _) => TextField(
+                                                builder: (context, _) => TapRegion(
                                                   groupId:
-                                                      _composerTapRegionGroup,
-                                                  onTapOutside: (_) => widget
-                                                      .focusNode
-                                                      .unfocus(),
-                                                  controller: widget.controller,
-                                                  focusNode: widget.focusNode,
-                                                  scrollController:
-                                                      _draftScrollController,
-                                                  minLines: widget.expanded
-                                                      ? null
-                                                      : 1,
-                                                  maxLines: widget.expanded
-                                                      ? null
-                                                      : 5,
-                                                  expands: widget.expanded,
-                                                  keyboardType:
-                                                      TextInputType.multiline,
-                                                  textAlignVertical:
-                                                      TextAlignVertical.top,
-                                                  textInputAction:
-                                                      TextInputAction.newline,
-                                                  style: const TextStyle(
-                                                    color: Color(0xFF303134),
-                                                    fontSize: 16,
-                                                    height: 1.25,
-                                                    fontWeight: FontWeight.w400,
-                                                  ),
-                                                  decoration: InputDecoration(
-                                                    isCollapsed: true,
-                                                    border: InputBorder.none,
-                                                    hintText:
-                                                        widget
-                                                            .focusNode
-                                                            .hasFocus
-                                                        ? '随心输入...'
-                                                        : '发消息或按住说话',
-                                                    hintStyle: const TextStyle(
-                                                      color: Color(0xFF777777),
+                                                      _capabilityEditorTapRegionGroup,
+                                                  child: TextField(
+                                                    groupId:
+                                                        _composerTapRegionGroup,
+                                                    onTapOutside: (_) => widget
+                                                        .focusNode
+                                                        .unfocus(),
+                                                    controller:
+                                                        widget.controller,
+                                                    focusNode: widget.focusNode,
+                                                    scrollController:
+                                                        _draftScrollController,
+                                                    minLines: widget.expanded
+                                                        ? null
+                                                        : 1,
+                                                    maxLines: widget.expanded
+                                                        ? null
+                                                        : 5,
+                                                    expands: widget.expanded,
+                                                    keyboardType:
+                                                        TextInputType.multiline,
+                                                    textAlignVertical:
+                                                        TextAlignVertical.top,
+                                                    textInputAction:
+                                                        TextInputAction.newline,
+                                                    style: const TextStyle(
+                                                      color: Color(0xFF303134),
                                                       fontSize: 16,
-                                                      height: 1.1,
+                                                      height: 1.25,
                                                       fontWeight:
                                                           FontWeight.w400,
+                                                    ),
+                                                    decoration: InputDecoration(
+                                                      isCollapsed: true,
+                                                      border: InputBorder.none,
+                                                      hintText:
+                                                          widget
+                                                              .focusNode
+                                                              .hasFocus
+                                                          ? '随心输入...'
+                                                          : '发消息或按住说话',
+                                                      hintStyle:
+                                                          const TextStyle(
+                                                            color: Color(
+                                                              0xFF777777,
+                                                            ),
+                                                            fontSize: 16,
+                                                            height: 1.1,
+                                                            fontWeight:
+                                                                FontWeight.w400,
+                                                          ),
                                                     ),
                                                   ),
                                                 ),
@@ -12581,7 +12622,6 @@ class _HomeComposerState extends State<_HomeComposer> {
       ),
     );
     final children = <Widget>[
-      if (widget.expanded) Expanded(child: composerCard) else composerCard,
       if (!widget.expanded)
         TweenAnimationBuilder<double>(
           tween: Tween<double>(end: panelOpen || panelPending ? 1 : 0),
@@ -12637,6 +12677,10 @@ class _HomeComposerState extends State<_HomeComposer> {
             isReadingSpace: widget.showReadingTasks,
             onRequestLogin: widget.onRequestLogin,
             isSignedIn: widget.isSignedIn,
+            composer: composerCard,
+            editorTapRegionGroup: _capabilityEditorTapRegionGroup,
+            onOpenMarket: widget.onOpenMarket,
+            dismissMenu: panelOpen || panelPending || widget.voiceRecording,
             onOpenMenu: () {
               widget.focusNode.unfocus();
               if (panelOpen || panelPending) widget.onToggleAttachmentPanel();
@@ -12668,7 +12712,9 @@ class _HomeComposerState extends State<_HomeComposer> {
                     iconAsset: 'assets/images/reading_task_book.svg',
                     expanded: false,
                   ),
-          ),
+          )
+        else
+          Expanded(child: composerCard),
         ...children,
       ],
     );

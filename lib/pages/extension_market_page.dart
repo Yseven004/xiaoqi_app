@@ -436,12 +436,10 @@ class _MarketEntry {
 class ExtensionMarketPage extends StatefulWidget {
   const ExtensionMarketPage({
     this.initialKind = ExtensionKind.plugin,
-    this.mcpCatalogOnly = false,
     this.cloud,
     super.key,
   });
   final ExtensionKind initialKind;
-  final bool mcpCatalogOnly;
   final CapabilityCloudSync? cloud;
   @override
   State<ExtensionMarketPage> createState() => _ExtensionMarketPageState();
@@ -488,10 +486,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   @override
   void initState() {
     super.initState();
-    _kind = !widget.mcpCatalogOnly && widget.initialKind == ExtensionKind.skill
+    _kind = widget.initialKind == ExtensionKind.skill
         ? ExtensionKind.skill
         : ExtensionKind.plugin;
-    if (!widget.mcpCatalogOnly && widget.initialKind == ExtensionKind.mcp) {
+    if (widget.initialKind == ExtensionKind.mcp) {
       _listTitle = '连接管理';
     }
     _search.addListener(_searchChanged);
@@ -513,7 +511,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         if (_mcpRequest == 0) unawaited(_reloadMcp());
         unawaited(_reloadCatalog());
       }
-      if (!widget.mcpCatalogOnly) unawaited(_reloadSkills());
+      unawaited(_reloadSkills());
     });
   }
 
@@ -686,25 +684,16 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             .map((p) => _MarketEntry.fromPublication(p, _records))
             .toList()
       : [
-          if (!widget.mcpCatalogOnly)
-            ..._publishedSkills
-                .where((p) => p['kind'] == 'plugin')
-                .map((p) => _MarketEntry.fromPublication(p, _records)),
-          ..._catalog
-              .where(
-                (entry) =>
-                    !widget.mcpCatalogOnly ||
-                    entry.status != McpInstallationState.unsupported,
-              )
-              .map(
-                (entry) => _MarketEntry.fromMcp(
-                  entry,
-                  _connections
-                      .where((c) => c.catalogId == entry.id)
-                      .firstOrNull,
-                  publicListing: true,
-                ),
-              ),
+          ..._publishedSkills
+              .where((p) => p['kind'] == 'plugin')
+              .map((p) => _MarketEntry.fromPublication(p, _records)),
+          ..._catalog.map(
+            (entry) => _MarketEntry.fromMcp(
+              entry,
+              _connections.where((c) => c.catalogId == entry.id).firstOrNull,
+              publicListing: true,
+            ),
+          ),
         ];
 
   Future<void> _reloadSkills() async {
@@ -1650,39 +1639,26 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Widget _publicContent() {
-    if (!widget.mcpCatalogOnly && _loadingSkills) return marketSkeleton();
-    if (!widget.mcpCatalogOnly &&
-        _skillsError != null &&
-        _publishedSkills.isEmpty) {
-      return marketError(_skillsError!, _reloadSkills);
-    }
-    if (_kind == ExtensionKind.plugin && _loadingCatalog) {
+    final entries = _matching(_publicEntries);
+    final showCatalog = _kind == ExtensionKind.plugin;
+    final catalogError = showCatalog ? _catalogError : null;
+    if (entries.isEmpty && (_loadingSkills || showCatalog && _loadingCatalog)) {
       return marketSkeleton();
     }
-    if (_kind == ExtensionKind.plugin &&
-        _catalogError != null &&
-        _catalog.isEmpty &&
-        _publishedSkills.isEmpty) {
-      return marketError(_catalogError!, _reloadCatalog);
-    }
-    final entries = _matching(_publicEntries);
-    if (_searchQuery.isNotEmpty) {
-      return entries.isEmpty ? _noMatch() : _list(entries);
-    }
-    if (entries.isNotEmpty)
+    if (entries.isNotEmpty || _skillsError != null || catalogError != null) {
       return Column(
         children: [
-          if (!widget.mcpCatalogOnly && _skillsError != null)
-            marketError(_skillsError!, _reloadSkills),
-          if (_kind == ExtensionKind.plugin && _catalogError != null)
-            marketError(_catalogError!, _reloadCatalog),
-          _list(entries),
+          if (_skillsError case final error?) marketError(error, _reloadSkills),
+          if (catalogError != null) marketError(catalogError, _reloadCatalog),
+          if (entries.isNotEmpty) _list(entries),
         ],
       );
+    }
+    if (_searchQuery.isNotEmpty) return _noMatch();
     return marketEmptyState(
       leading: _emptyTile(),
-      title: widget.mcpCatalogOnly ? '暂无可安装的 MCP 连接器' : '市场里还没有$_label',
-      message: widget.mcpCatalogOnly ? '可安装的连接器发布后会出现在这里。' : '有新的公开作品时会出现在这里。',
+      title: '市场里还没有$_label',
+      message: '有新的公开作品时会出现在这里。',
     );
   }
 
@@ -2107,17 +2083,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       },
       child: MarketFrame(
         children: [
-          if (widget.mcpCatalogOnly) ...[
-            Align(
-              alignment: Alignment.centerLeft,
-              child: IconButton(
-                tooltip: '返回',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.arrow_back),
-              ),
-            ),
-            marketHeading('MCP 连接器'),
-          ] else if (_listTitle == '连接管理')
+          if (_listTitle == '连接管理')
             Stack(
               alignment: Alignment.center,
               children: [
@@ -2146,14 +2112,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 ),
               ),
             )
-          else if (!widget.mcpCatalogOnly)
+          else
             marketHeading(_label, subtitle: _tabSubtitle),
-          if (_listTitle == null && !widget.mcpCatalogOnly) ...[
+          if (_listTitle == null) ...[
             _scopeTabs(),
             const SizedBox(height: 18),
           ],
           _searchField(),
-          if (_listTitle == null && _tab == 0 && !widget.mcpCatalogOnly) ...[
+          if (_listTitle == null && _tab == 0) ...[
             const SizedBox(height: 12),
             _categoryStrip(),
           ],
