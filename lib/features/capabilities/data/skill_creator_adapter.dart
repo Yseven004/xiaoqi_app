@@ -17,33 +17,19 @@ class SkillCreatorAdapter {
       (value) => value['id'] == 'create-skill',
     );
     final entry = skill['entry'].toString();
-    if (entry != 'skills/create-skill/SKILL.md')
+    if (entry != 'skills/create-skill/SKILL.md') {
       throw StateError('内置技能创建插件入口无效');
+    }
     final creationGuide = await rootBundle.loadString('$root$entry');
     final source = await rootBundle.loadString(
       'third_party/anthropic-skill-creator/SKILL.md',
     );
-    final writingGuide = _section(
-      source,
-      '#### Progressive Disclosure',
-      '#### Principle of Lack of Surprise',
-    );
-
-    return '''$creationGuide
-### 上游写作指导（仅用于创建阶段）
-${writingGuide.isEmpty ? '技能应有明确用途、触发条件和可复用步骤。' : writingGuide}
-'''
-        .trim();
-  }
-
-  static String _section(
-    String source,
-    String startHeading,
-    String endHeading,
-  ) {
-    final start = source.indexOf(startHeading);
-    if (start < 0) return '';
-    final end = source.indexOf(endHeading, start + startHeading.length);
-    return source.substring(start, end < 0 ? source.length : end).trim();
+    // Keep the pinned writing guide intact. Its next section starts an
+    // evaluation workflow that runs only at the user's request in Xiaoqi.
+    final start = source.indexOf('### Skill Writing Guide');
+    final end = source.indexOf('### Test Cases');
+    if (start < 0 || end <= start) return creationGuide.trim();
+    final writingGuide = source.substring(start, end).trim();
+    return '${creationGuide.trim()}\n\n## 编写技能正文时参考\n\n$writingGuide';
   }
 }

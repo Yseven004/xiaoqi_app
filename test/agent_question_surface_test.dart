@@ -1,0 +1,238 @@
+import 'package:a2ui_core/a2ui_core.dart' as a2ui;
+import 'package:a2ui_flutter/a2ui_flutter.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xiaoqi_app/config/agent_surface_theme.dart';
+import 'package:xiaoqi_app/pages/home_page.dart'
+    show agentQuestionCatalogForTesting;
+
+void main() {
+  testWidgets('only the final question submits the original answers', (
+    tester,
+  ) async {
+    final actions = await _showQuestions(tester);
+    expect(find.text('提交并继续'), findsNothing);
+    expect(find.text('下一题'), findsOneWidget);
+    await tester.tap(find.text('下一题'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提交并继续'));
+    await tester.pumpAndSettle();
+    expect(find.text('请回答这道必答题'), findsOneWidget);
+    expect(find.text('用哪种形式？'), findsOneWidget);
+    expect(
+      actions.map((event) => event.name),
+      isNot(contains('question_submit')),
+    );
+
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('要补充什么？'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '保留日期');
+    await tester.tap(find.text('上一题'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下一题'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '保留日期',
+    );
+    await tester.tap(find.text('提交并继续'));
+    await tester.pumpAndSettle();
+    final submitted = actions
+        .where((event) => event.name == 'question_submit')
+        .single;
+    expect(submitted.surfaceId, 'questions');
+    expect(submitted.context['answers'], {
+      'format': {
+        'selected_options': ['列表'],
+        'custom_text': '',
+      },
+      'details': {'selected_options': [], 'custom_text': '保留日期'},
+    });
+  });
+
+  testWidgets(
+    'a paused question keeps its draft and sends continue without submitting',
+    (tester) async {
+      final actions = await _showQuestions(tester, paused: true);
+      final input = tester.widget<TextField>(find.byType(TextField));
+      expect(input.enabled, isFalse);
+      expect(input.focusNode!.hasFocus, isFalse);
+      expect(input.controller!.text, '保留日期');
+      expect(find.text('提交并继续'), findsNothing);
+      await tester.tap(find.text('继续任务'));
+      await tester.pumpAndSettle();
+      final continued = actions.single;
+      expect(continued.name, 'question_continue_task');
+      expect(continued.surfaceId, 'questions');
+      expect(continued.context['current_index'], 1);
+      expect(continued.context['draft'], {
+        'format': {
+          'selected_options': ['列表'],
+          'custom_text': '',
+        },
+        'details': {'selected_options': [], 'custom_text': '保留日期'},
+      });
+    },
+  );
+
+  testWidgets('question controls keep their order and use separate actions', (
+    tester,
+  ) async {
+    final actions = await _showQuestions(tester);
+    final cancel = find.text('取消任务');
+    final pause = find.text('暂停');
+    expect(tester.getCenter(cancel).dy, lessThan(tester.getCenter(pause).dy));
+    expect(
+      tester.getCenter(cancel).dx,
+      greaterThan(tester.getCenter(pause).dx),
+    );
+    final cancelButton = tester.widget<TextButton>(
+      find.ancestor(of: cancel, matching: find.byType(TextButton)),
+    );
+    expect(
+      cancelButton.style!.foregroundColor!.resolve({}),
+      const Color(0xFFB42318),
+    );
+    await tester.tap(pause);
+    await tester.pumpAndSettle();
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(actions.map((event) => event.name), [
+      'question_pause',
+      'question_cancel',
+    ]);
+  });
+
+  testWidgets('closing a visible keyboard blurs without losing the answer', (
+    tester,
+  ) async {
+    await _showQuestions(tester);
+    final input = find.byType(TextField);
+    final focus = tester.widget<TextField>(input).focusNode!;
+    expect(focus.hasFocus, isFalse);
+    await tester.enterText(input, '保留日期');
+    expect(focus.hasFocus, isTrue);
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isFalse);
+    expect(tester.widget<TextField>(input).controller!.text, '保留日期');
+  });
+
+  testWidgets('choosing an option advances while keeping the input focused', (
+    tester,
+  ) async {
+    final actions = await _showQuestions(tester);
+    final input = find.byType(TextField);
+    await tester.enterText(input, '也保留日期');
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('要补充什么？'), findsOneWidget);
+    final textField = tester.widget<TextField>(input);
+    expect(textField.focusNode!.hasFocus, isTrue);
+    expect(textField.controller!.text, isEmpty);
+    expect(actions.last.context['draft'], {
+      'format': {
+        'selected_options': ['列表'],
+        'custom_text': '也保留日期',
+      },
+      'details': {'selected_options': [], 'custom_text': ''},
+    });
+  });
+}
+
+Future<List<a2ui.A2uiRendererAction>> _showQuestions(
+  WidgetTester tester, {
+  bool paused = false,
+}) async {
+  final catalog = agentQuestionCatalogForTesting;
+  final processor = a2ui.MessageProcessor<ComponentImplementation>(
+    catalogs: [catalog],
+    defaultVersion: a2ui.A2uiProtocolVersion.v0_9,
+  );
+  processor.processMessages([
+    {
+      'version': 'v0.9',
+      'createSurface': {'surfaceId': 'questions', 'catalogId': catalog.id},
+    },
+    {
+      'version': 'v0.9',
+      'updateComponents': {
+        'surfaceId': 'questions',
+        'components': [
+          {
+            'id': 'root',
+            'component': 'XiaoqiQuestionPanel',
+            'questions': [
+              {
+                'id': 'format',
+                'question': '用哪种形式？',
+                'options': ['列表', '表格'],
+                'required': true,
+              },
+              {
+                'id': 'details',
+                'question': '要补充什么？',
+                'options': [],
+                'required': false,
+              },
+            ],
+            'draft': paused
+                ? {
+                    'format': {
+                      'selected_options': ['列表'],
+                      'custom_text': '',
+                    },
+                    'details': {'selected_options': [], 'custom_text': '保留日期'},
+                  }
+                : <String, dynamic>{},
+            'currentIndex': paused ? 1 : 0,
+            'paused': paused,
+          },
+        ],
+      },
+    },
+  ]);
+  final actions = <a2ui.A2uiRendererAction>[];
+  final subscription = processor.model.onAction.subscribe(actions.add);
+  addTearDown(() {
+    subscription.unsubscribe();
+    processor.dispose();
+  });
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.orange),
+      ),
+      home: Builder(
+        builder: (context) => Theme(
+          data: agentSurfaceTheme(context),
+          child: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 300,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 330),
+                  child: A2uiSurface(
+                    surface: processor.model.getSurface('questions')!,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  final colors = Theme.of(tester.element(find.byType(TextField))).colorScheme;
+  expect(colors.primary, colors.onSurface);
+  return actions;
+}

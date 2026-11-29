@@ -56,6 +56,32 @@ class ChatMessagePresentation {
   final Map<String, Object?>? capability;
 }
 
+List<Map<String, Object?>> savedAgentQuestionSubmissions(
+  AiConversationRecord? conversation,
+  AiConversationMessage answer,
+) {
+  final entries = answer.agentClarification?['submissions'];
+  if (entries is List && entries.isNotEmpty) {
+    return entries
+        .whereType<Map>()
+        .map(Map<String, Object?>.from)
+        .toList(growable: false);
+  }
+  // Older versions stored one accepted submission on the parent question.
+  final parentId = answer.parentMessageId;
+  if (conversation == null || parentId == null) return const [];
+  final legacy = conversation.nodeById(parentId)?.agentClarification;
+  if (legacy == null ||
+      legacy['status'] != 'submitted' ||
+      legacy.containsKey('submissions')) {
+    return const [];
+  }
+  final original = conversation.nodes
+      .where((node) => !node.isUser && node.parentMessageId == parentId)
+      .firstOrNull;
+  return original?.id == answer.id ? [legacy] : const [];
+}
+
 /// Read-only projection. Older runtime text and metadata are never rewritten.
 ChatMessagePresentation presentChatMessage(
   AiConversationRecord? record,

@@ -3,6 +3,7 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:a2ui_flutter/v0_9/basic_catalog.dart';
 import 'package:flutter/material.dart';
 
+import '../config/agent_surface_theme.dart';
 import '../models/reading_companion_evidence.dart';
 
 final _catalog = basicCatalog();
@@ -144,7 +145,10 @@ class _ReadingCompanionSourcesState extends State<ReadingCompanionSources> {
 
   @override
   Widget build(BuildContext context) => switch (_surface) {
-    final surface? => A2uiSurface(key: ObjectKey(surface), surface: surface),
+    final surface? => Theme(
+      data: agentSurfaceTheme(context),
+      child: A2uiSurface(key: ObjectKey(surface), surface: surface),
+    ),
     null => const SizedBox.shrink(),
   };
 }

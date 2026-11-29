@@ -13,6 +13,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:json_schema_builder/json_schema_builder.dart' as schema;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/agent_surface_theme.dart';
 import '../config/book_flow_theme.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -1018,6 +1019,7 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   );
 
   Widget _resultBody(BuildContext context, String componentId) {
+    final colors = Theme.of(context).colorScheme;
     final rows = _candidates.where((row) {
       final token = _confirmationToken(row);
       return token == null ||
@@ -1067,17 +1069,17 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
                     label: Text(_versionChipLabel(row)),
                     selected: row['id'] == selection,
                     showCheckmark: false,
-                    selectedColor: BookFlowTheme.ink,
-                    backgroundColor: Colors.white,
+                    selectedColor: colors.onSurface,
+                    backgroundColor: colors.surface,
                     labelStyle: TextStyle(
                       color: row['id'] == selection
-                          ? Colors.white
-                          : BookFlowTheme.ink,
+                          ? colors.surface
+                          : colors.onSurface,
                     ),
                     side: BorderSide(
                       color: row['id'] == selection
-                          ? BookFlowTheme.ink
-                          : const Color(0xFFD6D7D9),
+                          ? colors.onSurface
+                          : colors.outlineVariant,
                     ),
                     shape: const StadiumBorder(),
                     onSelected: (_) => _action(
@@ -1141,6 +1143,7 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   }
 
   Widget _bookCard(BuildContext context, String componentId, Map row) {
+    final colors = Theme.of(context).colorScheme;
     final candidate = row['id'] as String;
     final importing = _importActivity.value == (widget.searchId, candidate);
     final confirmationToken = _confirmationToken(row);
@@ -1156,7 +1159,8 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(12),
-        color: const Color(0xFFF0F0F0),
+        color: colors.surfaceContainerLow,
+        border: Border.all(color: colors.outlineVariant),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
@@ -1167,25 +1171,22 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 16,
-                    color: BookFlowTheme.ink,
+                    color: colors.onSurface,
                   ),
                 ),
                 if (details.isNotEmpty)
                   Text(
                     details,
-                    style: const TextStyle(color: BookFlowTheme.inkSecondary),
+                    style: TextStyle(color: colors.onSurfaceVariant),
                   ),
                 if (source != null &&
                     source.scheme == 'https' &&
                     source.host.isNotEmpty)
                   TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: BookFlowTheme.ink,
-                      padding: EdgeInsets.zero,
-                    ),
+                    style: TextButton.styleFrom(padding: EdgeInsets.zero),
                     onPressed: () => _openBookSource(context, source),
                     child: Text('来源　${row['sourceName']} ↗'),
                   ),
@@ -1197,12 +1198,16 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
                         : row['preparationRequired'] == true
                         ? '点击后生成电子书并校验'
                         : '已找到文件入口，下载后校验完整性',
-                    style: BookFlowTheme.body,
+                    style: BookFlowTheme.body.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                 if (confirmationToken != null) ...[
                   Text(
                     row['confirmationReason'] as String,
-                    style: BookFlowTheme.body,
+                    style: BookFlowTheme.body.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   SizedBox(
@@ -1214,7 +1219,6 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
                       children: [
                         TextButton(
                           style: TextButton.styleFrom(
-                            foregroundColor: BookFlowTheme.ink,
                             minimumSize: const Size(64, 48),
                           ),
                           onPressed:
@@ -1245,7 +1249,9 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
                 ] else if (row['downloadable'] != true)
                   Text(
                     row['availability']?.toString() ?? '暂无可导入文件',
-                    style: BookFlowTheme.body,
+                    style: BookFlowTheme.body.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
               ],
             ),
@@ -1274,10 +1280,6 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
     String? confirmationToken,
   }) => FilledButton(
     style: FilledButton.styleFrom(
-      backgroundColor: BookFlowTheme.ink,
-      foregroundColor: Colors.white,
-      disabledBackgroundColor: const Color(0xFFE5E5E5),
-      disabledForegroundColor: BookFlowTheme.inkSecondary,
       padding: const EdgeInsets.symmetric(horizontal: 13),
       minimumSize: const Size(64, 48),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
@@ -1305,8 +1307,10 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   );
 
   @override
-  Widget build(BuildContext context) =>
-      ui.A2uiSurface(surface: _processor.model.getSurface(_surfaceId)!);
+  Widget build(BuildContext context) => Theme(
+    data: agentSurfaceTheme(context),
+    child: ui.A2uiSurface(surface: _processor.model.getSurface(_surfaceId)!),
+  );
 
   @override
   void dispose() {

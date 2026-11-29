@@ -43,6 +43,7 @@ class ReadingCompanionComposer extends StatefulWidget {
     this.hintText = '问问这本书…',
     this.generating = false,
     this.sendingEnabled = true,
+    this.covered = false,
     this.attachments = const [],
     this.attachmentPreparationStates,
     this.onRemoveAttachment,
@@ -80,6 +81,7 @@ class ReadingCompanionComposer extends StatefulWidget {
   final String hintText;
   final bool generating;
   final bool sendingEnabled;
+  final bool covered;
   final List<HomeChatAttachment> attachments;
   final ValueListenable<Map<String, AttachmentPreparationState>>?
   attachmentPreparationStates;
@@ -301,7 +303,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
 
   @override
   Widget build(BuildContext context) {
-    final menu = _menu;
+    final menu = widget.covered ? null : _menu;
     return PopScope<Object?>(
       canPop: menu == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -314,7 +316,16 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
             id: _ComposerSlot.conversation,
             child: widget.content ?? const SizedBox.shrink(),
           ),
-          LayoutId(id: _ComposerSlot.composer, child: _composer()),
+          LayoutId(
+            id: _ComposerSlot.composer,
+            child: Visibility(
+              visible: !widget.covered,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: _composer(),
+            ),
+          ),
           if (menu != null)
             LayoutId(
               id: _ComposerSlot.menu,

@@ -3,6 +3,33 @@ import 'package:genkit/client.dart' as genkit;
 
 const a2uiMimeType = 'application/a2ui+json';
 
+Map<String, Object?>? answeredAgentQuestionFromSnapshot(
+  List<genkit.Message> messages,
+  String ref,
+) {
+  final request = messages.lastIndexWhere(
+    (message) =>
+        message.role == genkit.Role.model &&
+        message.content.any((part) {
+          final tool = part.toolRequest;
+          return tool?.name == 'ask_user' && tool?.ref == ref;
+        }),
+  );
+  if (request < 0) return null;
+  for (final message in messages.skip(request + 1)) {
+    if (message.role != genkit.Role.tool) continue;
+    for (final part in message.content) {
+      final tool = part.toolResponse;
+      final output = tool?.output;
+      if (tool?.name == 'ask_user' && tool?.ref == ref && output is Map) {
+        final answers = output['answers'];
+        if (answers is Map) return Map<String, Object?>.from(answers);
+      }
+    }
+  }
+  return null;
+}
+
 /// Reads A2UI messages emitted by genkit_a2ui 0.5.0.
 /// Older persisted messages using `envelopes` remain readable.
 Iterable<Map<String, dynamic>> a2uiMessagesFrom(
@@ -16,6 +43,91 @@ Iterable<Map<String, dynamic>> a2uiMessagesFrom(
     for (final message in messages.whereType<Map>()) {
       yield Map<String, dynamic>.from(message);
     }
+  }
+}
+
+bool a2uiEnvelopeHasInteractiveComponent(Map<String, dynamic> envelope) {
+  final update = envelope['updateComponents'];
+  if (update is! Map || update['components'] is! List) return false;
+  return (update['components'] as List).whereType<Map>().any(
+    (component) => const {
+      'Button',
+      'TextField',
+      'CheckBox',
+    }.contains(component['component']),
+  );
+}
+
+/// Projects a pending legacy card from the last turn in its Genkit snapshot.
+/// Actions from older turns are already answered and must never be offered again.
+({Map<String, dynamic> turn, List<Map<String, dynamic>> envelopes})?
+pendingA2uiFromSnapshot(List<genkit.Message> messages, String taskId) {
+  final lastUser = messages.lastIndexWhere(
+    (message) => message.role == genkit.Role.user,
+  );
+  if (lastUser < 0) return null;
+  final turn = messages[lastUser].metadata?['xiaoqi_agent_turn'];
+  if (turn is! Map || turn['task_id'] != taskId) return null;
+  final modelParts = messages
+      .skip(lastUser + 1)
+      .where((message) => message.role == genkit.Role.model)
+      .expand((message) => message.content)
+      .toList(growable: false);
+  if (modelParts.any(
+    (part) => part.isToolRequest && part.metadata?['interrupt'] != null,
+  )) {
+    return null;
+  }
+  final currentEnvelopes = a2uiMessagesFrom(modelParts).toList(growable: false);
+  final activeSurfaces = currentEnvelopes
+      .where(a2uiEnvelopeHasInteractiveComponent)
+      .map(_surfaceId)
+      .nonNulls
+      .toSet();
+  if (activeSurfaces.isEmpty) return null;
+
+  // An update may reuse a surface created during an earlier step of this task.
+  // Genkit retains the action data after the API removes older turn metadata.
+  var firstUser = lastUser;
+  for (var index = lastUser - 1; index >= 0; index--) {
+    if (messages[index].role != genkit.Role.user) continue;
+    final followsCard = messages[firstUser].content.any(
+      (part) => part.isData && part.metadata?['mimeType'] == a2uiMimeType,
+    );
+    if (!followsCard) break;
+    firstUser = index;
+  }
+  final priorMessages = firstUser == lastUser
+      ? const <genkit.Message>[]
+      : messages.sublist(firstUser + 1, lastUser);
+  final priorParts = priorMessages
+      .where((message) => message.role == genkit.Role.model)
+      .expand((message) => message.content)
+      .toList(growable: false);
+  return (
+    turn: Map<String, dynamic>.from(turn),
+    envelopes: [
+      ...a2uiMessagesFrom(
+        priorParts,
+      ).where((message) => activeSurfaces.contains(_surfaceId(message))),
+      ...currentEnvelopes.where(
+        (message) => activeSurfaces.contains(_surfaceId(message)),
+      ),
+    ],
+  );
+}
+
+String? _surfaceId(Map<String, dynamic> envelope) {
+  try {
+    return switch (a2ui.AgentToRendererMessage.fromJson(envelope)) {
+      a2ui.CreateSurfaceMessage(:final surfaceId) ||
+      a2ui.UpdateComponentsMessage(:final surfaceId) ||
+      a2ui.UpdateDataModelMessage(:final surfaceId) ||
+      a2ui.DeleteSurfaceMessage(:final surfaceId) => surfaceId,
+      _ => null,
+    };
+  } on a2ui.A2uiValidationError {
+    return null;
   }
 }
 

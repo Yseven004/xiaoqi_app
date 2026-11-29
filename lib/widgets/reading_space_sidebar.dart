@@ -9,7 +9,11 @@ import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
+import '../services/conversation_sidebar_status.dart';
 import 'app_toast.dart';
+
+export '../services/conversation_sidebar_status.dart'
+    show SidebarConversationStatus;
 
 enum _ConversationAction {
   rename,
@@ -54,6 +58,10 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.onConversationDeleted,
     this.bookLibraryService,
     this.historyService,
+    this.activeConversationId,
+    this.statusForConversation,
+    this.statusChanges,
+    this.onStatusRecordsChanged,
     this.companionMode = false,
     this.initiallyExpandedHistoryBookId,
   });
@@ -71,6 +79,11 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final ValueChanged<AiConversationRecord>? onConversationDeleted;
   final BookLibraryService? bookLibraryService;
   final AiConversationHistoryService? historyService;
+  final String? activeConversationId;
+  final SidebarConversationStatus? Function(AiConversationRecord)?
+  statusForConversation;
+  final Listenable? statusChanges;
+  final void Function(Iterable<AiConversationRecord>)? onStatusRecordsChanged;
   final bool companionMode;
   final int? initiallyExpandedHistoryBookId;
 
@@ -168,6 +181,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         _independentConversations = independent;
         _loading = false;
       });
+      widget.onStatusRecordsChanged?.call(records);
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -1295,11 +1309,16 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }) {
     final selecting = _isSelectingConversationGroup(bookId);
     final selected = _selectedConversationIds.contains(record.id);
+    final active = !_selectionMode && record.id == widget.activeConversationId;
     final excerpt = _singleLineExcerpt(record);
     return Builder(
       builder: (anchorContext) => Semantics(
         button: true,
-        selected: selecting ? selected : null,
+        selected: selecting
+            ? selected
+            : active
+            ? true
+            : null,
         hint: selecting ? '点击切换选择状态' : '长按打开会话管理菜单',
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
@@ -1320,8 +1339,21 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             constraints: const BoxConstraints(minHeight: 48),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: selecting && selected ? _selected : Colors.transparent,
+                color: selecting && selected
+                    ? _selected
+                    : active
+                    ? const Color(0xFFF7F8F9)
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
+                boxShadow: active
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x14000000),
+                          blurRadius: 5,
+                          offset: Offset(0, 1),
+                        ),
+                      ]
+                    : null,
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
@@ -1351,20 +1383,27 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            record.displayTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _ink,
-                              fontFamily: 'NotoSansCJKSC',
-                              fontSize: selecting
-                                  ? 14
-                                  : compact
-                                  ? 13
-                                  : 15,
-                              height: 1.35,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  record.displayTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _ink,
+                                    fontFamily: 'NotoSansCJKSC',
+                                    fontSize: selecting
+                                        ? 14
+                                        : compact
+                                        ? 13
+                                        : 15,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                              _buildConversationStatus(record),
+                            ],
                           ),
                           if (excerpt != null) ...[
                             const SizedBox(height: 2),
@@ -1390,6 +1429,65 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildConversationStatus(AiConversationRecord record) {
+    final statusFor = widget.statusForConversation;
+    if (statusFor == null) return const SizedBox.shrink();
+
+    Widget buildLabel() {
+      final status = statusFor(record);
+      if (status == null) return const SizedBox.shrink();
+      final (label, color) = switch (status) {
+        SidebarConversationStatus.running => ('进行中', const Color(0xFF245FA6)),
+        SidebarConversationStatus.waitingForAnswer => (
+          '待回答',
+          const Color(0xFF755700),
+        ),
+        SidebarConversationStatus.waitingForConfirmation => (
+          '待确认',
+          const Color(0xFF60656C),
+        ),
+        SidebarConversationStatus.paused => ('已暂停', const Color(0xFFB03A36)),
+        SidebarConversationStatus.completed => ('已完成', const Color(0xFF247344)),
+      };
+      final text = Text(
+        label,
+        maxLines: 1,
+        style: TextStyle(
+          color: color,
+          fontFamily: 'NotoSansCJKSC',
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          height: 1.4,
+        ),
+      );
+      return Padding(
+        padding: const EdgeInsets.only(left: 8),
+        child: status == SidebarConversationStatus.waitingForAnswer
+            ? DecoratedBox(
+                decoration: const ShapeDecoration(
+                  color: Color(0x66FFE28A),
+                  shape: StadiumBorder(),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  child: text,
+                ),
+              )
+            : text,
+      );
+    }
+
+    final changes = widget.statusChanges;
+    if (changes == null) return buildLabel();
+    return ListenableBuilder(
+      listenable: changes,
+      builder: (_, _) => buildLabel(),
     );
   }
 

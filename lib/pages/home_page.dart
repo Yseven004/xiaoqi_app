@@ -10,7 +10,8 @@ import 'package:flutter/foundation.dart'
         ValueListenable,
         defaultTargetPlatform,
         kIsWeb,
-        listEquals;
+        listEquals,
+        visibleForTesting;
 import 'package:flutter/gestures.dart'
     show LongPressGestureRecognizer, PointerDownEvent;
 import 'package:flutter/material.dart';
@@ -35,6 +36,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/agent_surface_theme.dart';
 import '../config/book_flow_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
@@ -63,6 +65,9 @@ import '../services/ai_service.dart';
 import '../services/a2ui_genkit_bridge.dart';
 import '../services/learning_notes_service.dart';
 import '../widgets/learning_notes_status_bar.dart';
+import '../widgets/agent_question_summary.dart';
+import '../services/conversation_sidebar_status.dart'
+    show ConversationSidebarStatusStore;
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_drawing_draft_store.dart';
 import '../models/chat_annotation.dart';
@@ -193,6 +198,9 @@ class _AgentClarification {
     this.currentIndex = 0,
     this.questionPanel = false,
     this.paused = false,
+    this.interruptRef,
+    this.submitting = false,
+    this.waitingForOperation = false,
   });
 
   final a2ui_core.MessageProcessor<a2ui_flutter.ComponentImplementation>
@@ -209,6 +217,9 @@ class _AgentClarification {
   final int currentIndex;
   final bool questionPanel;
   final bool paused;
+  final String? interruptRef;
+  final bool submitting;
+  final bool waitingForOperation;
 
   _AgentClarification copyWith({
     String? status,
@@ -216,6 +227,7 @@ class _AgentClarification {
     Map<String, Object?>? draft,
     int? currentIndex,
     bool? paused,
+    bool? submitting,
   }) => _AgentClarification(
     processor: processor,
     surfaceIds: surfaceIds,
@@ -230,10 +242,36 @@ class _AgentClarification {
     currentIndex: currentIndex ?? this.currentIndex,
     questionPanel: questionPanel,
     paused: paused ?? this.paused,
+    interruptRef: interruptRef,
+    submitting: submitting ?? this.submitting,
+    waitingForOperation: waitingForOperation,
   );
 }
 
 const _agentClarificationCatalogId = 'com.xiaoqi.chat.clarification.v1';
+
+List<Map<String, Object?>> _submittedQuestions(Map<String, Object?>? state) =>
+    (state?['submissions'] as List? ?? const [])
+        .whereType<Map>()
+        .map(Map<String, Object?>.from)
+        .toList(growable: false);
+
+Map<String, Object?>? _savedQuestionPresentation(
+  AiConversationMessage? question,
+  String? taskId,
+) {
+  final state = question?.agentClarification;
+  if (taskId == null || state?['task_id'] != taskId) return null;
+  final submissions = _submittedQuestions(state);
+  return submissions.isEmpty ? null : {'submissions': submissions};
+}
+
+String _joinQuestionReply(String prefix, String text) {
+  final next = text.trim();
+  if (next.isEmpty || prefix.endsWith(next)) return prefix;
+  if (prefix.isEmpty || next.startsWith(prefix)) return next;
+  return '$prefix\n\n$next';
+}
 
 final _agentClarificationBaseCatalog = a2ui_v09.basicCatalog();
 
@@ -274,18 +312,6 @@ final _agentClarificationCatalog = a2ui_flutter.CatalogImplementation(
   instructions: _agentClarificationBaseCatalog.instructions,
   definitions: _agentClarificationBaseCatalog.definitions,
 );
-
-bool _a2uiEnvelopeHasInteractiveComponent(Map<String, dynamic> envelope) {
-  final update = envelope['updateComponents'];
-  if (update is! Map || update['components'] is! List) return false;
-  return (update['components'] as List).whereType<Map>().any(
-    (component) => const {
-      'Button',
-      'TextField',
-      'CheckBox',
-    }.contains(component['component']?.toString()),
-  );
-}
 
 String _agentTaskFailureMessage(
   Object error, {
@@ -572,6 +598,9 @@ ThemeData _buildHomeAssistantMarkdownTheme(ThemeData parentTheme) {
 }
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  static const _chatHorizontalInset = 20.0;
+  static const _chatBottomInset = 12.0;
+  final _sidebarStatus = ConversationSidebarStatusStore.instance;
   final _composerController = CapabilityTagTextController();
   final _composerKey = GlobalKey<_HomeComposerState>();
   final _composerFocusNode = FocusNode();
@@ -911,6 +940,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           // paused state; keep polling so the next beat reaches the running task.
           continue;
         }
+        if (status != null) {
+          unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
+        }
         if (!const {'queued', 'running', 'pausing'}.contains(status)) {
           _releaseCapabilityTaskLease(taskId);
         }
@@ -922,12 +954,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      _flushAgentQuestionDraft();
+    }
     if (state != AppLifecycleState.resumed && _voicePanelVisible) {
       unawaited(_cancelVoiceInput());
     }
     if (state == AppLifecycleState.resumed) {
       unawaited(_retryCapabilitySyncOnResume());
       unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
+      if (mounted) setState(() {});
     }
   }
 
@@ -3866,7 +3903,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final taskId = _activeRemoteAgentTaskId;
     final conversationId = _activeRemoteAgentConversationId;
     final text = _composerController.messageText.trim();
-    if (taskId == null || text.isEmpty) return;
+    if (taskId == null ||
+        conversationId == null ||
+        conversationId != _conversation?.id ||
+        text.isEmpty) {
+      return;
+    }
     if (_lastAgentSteeringTaskId != taskId) {
       _lastAgentSteeringTaskId = taskId;
       _nextAgentSteeringSequence = 0;
@@ -3890,14 +3932,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             content: text,
           );
       if (!taskStillRunning) {
-        if (conversationId == null) {
-          throw StateError('无法确定补充指令所属的会话');
-        }
         _lateAgentContinuations.add((
           conversationId: conversationId,
           text: text,
         ));
-        if (_composerController.messageText.trim() == text) {
+        if (_conversation?.id == conversationId &&
+            _composerController.messageText.trim() == text) {
           _composerController.clear();
         }
         _pendingAgentSteeringText = null;
@@ -3909,7 +3949,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         unawaited(_dispatchLateAgentContinuations());
         return;
       }
-      if (_composerController.messageText.trim() == text) {
+      if (_conversation?.id == conversationId &&
+          _composerController.messageText.trim() == text) {
         _composerController.clear();
       }
       _pendingAgentSteeringText = null;
@@ -4578,6 +4619,9 @@ $materialIndex
       if (recovery['status'] == 'running' || recovery['status'] == 'pausing') {
         throw const AiException('云端仍在确认暂停，请稍后继续');
       }
+      if (recovery['status'] == 'cancelled') {
+        throw const AiException('这个任务已取消');
+      }
       if (recovery['agent_snapshot_id'] == null) {
         throw const AiException('原任务没有可用恢复快照，请重新发送消息');
       }
@@ -4756,6 +4800,16 @@ $materialIndex
     final userMessage = _messageForAgent(
       latestLegacyMessage,
       metadata: {'xiaoqi_agent_turn': turnMetadata},
+      turnGuidance: [
+        '需要用户补充会影响结果的信息时，调用 ask_user。App 会把题目显示为 A2UI 追问卡。只问当前缺少的内容，用简短的日常语言，每题只问一件事。用 A2UI 展示任务结果时沿用原有结果样式。',
+        if ((startSessionId != null || startSnapshotId != null) &&
+            question.capabilityMetadata?['type'] == 'action' &&
+            const {
+              'create-skill',
+              'revise-skill',
+            }.contains(question.capabilityMetadata?['id']))
+          await _capabilityPromptFor(question),
+      ].join('\n\n'),
       readingContext: [
         if (readingContext.isNotEmpty) readingContext,
         if (readingMaterialGuide.isNotEmpty) readingMaterialGuide,
@@ -4789,11 +4843,19 @@ $materialIndex
         );
     Completer<({genkit.Message message, Map<String, dynamic> action})?>?
     clarificationAction;
-    var clarificationCancellation = Completer<void>();
     ({genkit.Message message, Map<String, dynamic> action})? pendingA2uiAction;
     var hasInteractiveA2ui = false;
     var keepSurface = false;
     Map<String, Object?>? pendingQuestionSubmission;
+    var questionPreamble = question.agentClarification?['task_id'] == taskId
+        ? (question.agentClarification?['presentation_prefix'] as String? ?? '')
+        : '';
+    final previousAnswer = conversation?.nodeById(
+      _pendingContinuationMessageId ?? '',
+    );
+    final previousText = previousAnswer?.isIncomplete == true
+        ? visibleChatAssistantText(previousAnswer!.text).trimRight()
+        : '';
 
     Future<void> markQuestionSubmissionAccepted() async {
       final submission = pendingQuestionSubmission;
@@ -4811,6 +4873,8 @@ $materialIndex
           draft: Map<String, Object?>.from(submission['draft'] as Map),
           currentIndex: submission['current_index'] as int,
           status: 'submitted',
+          interruptRef: submission['interrupt_ref'] as String?,
+          presentationPrefix: submission['presentation_prefix'] as String,
         );
       } on Object {
         // Keep the durable `submitting` draft rather than failing an accepted
@@ -4848,34 +4912,127 @@ $materialIndex
         pendingA2uiAction = submission;
       }
     });
-    var turn = resumeTaskId == null
-        ? chat.sendStream(message: userMessage)
-        : continueAbortedTurn
-        ? chat.sendStream(
-            message: genkit.Message(
-              role: genkit.Role.user,
-              content: const [],
-              metadata: {
-                // The server inherits the original turn from the snapshot
-                // for book tasks, including its exact bound material IDs.
-                if (!resumesBookTask) ...?userMessage.metadata,
-                'xiaoqi_agent_resume': const <String, dynamic>{},
-              },
-            ),
-          )
-        : chat.sendStream();
+    Future<genkit_client.AgentTurn<Map<String, dynamic>>?> submitSurfaceAction(
+      Map<String, dynamic> originalTurn,
+    ) async {
+      final surfaceIds = surfaceProcessor.model.allSurfaces
+          .map((surface) => surface.id)
+          .toList(growable: false);
+      final actionCompleter =
+          Completer<({genkit.Message message, Map<String, dynamic> action})?>();
+      clarificationAction = actionCompleter;
+      _abortActiveAgentTurn = () {
+        if (!actionCompleter.isCompleted) actionCompleter.complete(null);
+      };
+      _agentClarification.value = _AgentClarification(
+        processor: surfaceProcessor,
+        surfaceIds: surfaceIds,
+        conversationId: conversationId,
+        messageId: question.id,
+        generation: generation,
+        status: '请在卡片中完成操作',
+        taskId: taskId,
+        waitingForOperation: true,
+      );
+      final result = pendingA2uiAction ?? await actionCompleter.future;
+      clarificationAction = null;
+      pendingA2uiAction = null;
+      if (result == null || !isCurrent()) return null;
+      _agentClarification.value = _AgentClarification(
+        processor: surfaceProcessor,
+        surfaceIds: const [],
+        conversationId: conversationId,
+        messageId: question.id,
+        generation: generation,
+        status: '已收到，正在继续',
+      );
+      return chat.sendStream(
+        message: genkit.Message(
+          role: result.message.role,
+          content: result.message.content,
+          metadata: {
+            'xiaoqi_agent_turn': {
+              ...originalTurn,
+              'a2ui_action': result.action,
+            },
+          },
+        ),
+      );
+    }
+
     final backgroundProcessDetails = <Map<String, Object?>>[];
     var backgroundSources = <AiChatWebSource>[];
     var bookSearchId = recovery?['book_search_reference'] as String?;
     final backgroundStartedAt = DateTime.now();
     try {
+      genkit_client.AgentTurn<Map<String, dynamic>>? restoredTurn;
+      var surfaceTurnMetadata = turnMetadata;
+      final recoveryStatus = recovery?['status'] as String?;
+      if (const {'succeeded', 'partially_completed'}.contains(recoveryStatus) ||
+          (recoveryStatus == 'waiting_for_user' &&
+              question.agentClarification?['task_id'] != taskId)) {
+        final snapshot = await agent.getSnapshot(
+          snapshotId: recovery!['agent_snapshot_id'] as String,
+        );
+        if (!isCurrent()) return null;
+        final pendingCard = pendingA2uiFromSnapshot(
+          snapshot?.messages ?? const [],
+          taskId,
+        );
+        if (pendingCard != null) {
+          surfaceProcessor.processMessages(pendingCard.envelopes);
+          if (surfaceProcessor.model.allSurfaces.isNotEmpty) {
+            surfaceTurnMetadata = pendingCard.turn;
+            restoredTurn = await submitSurfaceAction(surfaceTurnMetadata);
+            if (restoredTurn == null) return null;
+          }
+        }
+      }
+      var turn =
+          restoredTurn ??
+          (resumeTaskId == null
+              ? chat.sendStream(message: userMessage)
+              : continueAbortedTurn
+              ? chat.sendStream(
+                  message: genkit.Message(
+                    role: genkit.Role.user,
+                    content: const [],
+                    metadata: {
+                      // Book tasks recover their exact material binding from the snapshot.
+                      if (!resumesBookTask) ...?userMessage.metadata,
+                      'xiaoqi_agent_resume': const <String, dynamic>{},
+                    },
+                  ),
+                )
+              : chat.sendStream());
       late genkit_client.AgentResponse<Map<String, dynamic>> response;
+      var replayStatus =
+          restoredTurn == null && resumeTaskId != null && !continueAbortedTurn
+          ? recoveryStatus
+          : null;
+      String? turnTaskStatus;
       while (true) {
+        // Response artifacts can include state from earlier turns in this
+        // session. Use a fresh stream event or the status of this replay.
+        turnTaskStatus = replayStatus;
+        replayStatus = null;
         if (_isCurrentRequest(generation, conversationId)) {
           _abortActiveAgentTurn = turn.abort;
         }
         try {
           await for (final chunk in turn.stream) {
+            final artifactMetadata = chunk.artifact?.metadata;
+            final status = artifactMetadata?['task_status'];
+            if (artifactMetadata?['task_id'] == taskId && status is String) {
+              turnTaskStatus = status;
+              unawaited(
+                _sidebarStatus.noteTaskStatus(
+                  taskId,
+                  status,
+                  interruptType: artifactMetadata?['interrupt_type'] as String?,
+                ),
+              );
+            }
             final reference = chunk.custom?['book_search_reference'];
             if (reference is String && reference != bookSearchId) {
               bookSearchId = reference;
@@ -4921,7 +5078,6 @@ $materialIndex
                 chunk.raw.modelChunk?.content.isNotEmpty == true) {
               await markQuestionSubmissionAccepted();
             }
-            final artifactMetadata = chunk.artifact?.metadata;
             if (artifactMetadata?['task_id'] == taskId) {
               _prefetchArtifactImages(
                 _taskArtifacts(artifactMetadata?['artifacts']),
@@ -4938,7 +5094,7 @@ $materialIndex
               }
               hasInteractiveA2ui =
                   hasInteractiveA2ui ||
-                  _a2uiEnvelopeHasInteractiveComponent(message);
+                  a2uiEnvelopeHasInteractiveComponent(message);
               final surfaceIds = surfaceProcessor.model.allSurfaces
                   .map((surface) => surface.id)
                   .toList(growable: false);
@@ -4976,12 +5132,22 @@ $materialIndex
             }
           }
           response = await turn.response;
+          if (pendingQuestionSubmission != null &&
+              const {
+                genkit_client.AgentFinishReason.aborted,
+                genkit_client.AgentFinishReason.blocked,
+              }.contains(response.finishReason)) {
+            throw const AiException('回答未送达，请继续任务后重试提交');
+          }
           await markQuestionSubmissionAccepted();
           final reference = response.state?['book_search_reference'];
           if (reference is String) bookSearchId = reference;
           final responseSources = response.state?['web_sources'];
           if (!_isCurrentRequest(generation, conversationId)) {
-            final backgroundText = response.text.trimRight();
+            final backgroundText = mergeChatAssistantContinuation(
+              previousText,
+              _joinQuestionReply(questionPreamble, response.text),
+            ).trimRight();
             final backgroundTask = await CapabilityCloudSync.instance
                 .getTask(taskId)
                 .catchError((Object _) => <String, dynamic>{});
@@ -4999,59 +5165,85 @@ $materialIndex
                   'partially_completed',
                 }.contains(backgroundTask['status'])) {
               final stored = await _historyService.get(conversationId);
-              if (stored != null) {
-                final answerAlreadySaved = stored.nodes.any(
-                  (node) =>
-                      !node.isUser &&
-                      node.parentMessageId == question.id &&
-                      !node.isIncomplete &&
-                      node.bookSearchId == bookSearchId &&
-                      node.text.trim() == backgroundText,
-                );
+              final storedQuestion = stored?.nodeById(question.id);
+              if (stored != null && storedQuestion?.agentTaskId == taskId) {
+                final snapshotId = response.snapshotId ?? chat.snapshotId;
+                final alreadySaved = stored.nodes
+                    .where(
+                      (node) =>
+                          !node.isUser &&
+                          node.parentMessageId == question.id &&
+                          !node.isIncomplete &&
+                          snapshotId != null &&
+                          node.agentSnapshotId == snapshotId,
+                    )
+                    .firstOrNull;
+                final incomplete = stored.nodeById(previousAnswer?.id ?? '');
+                final continuing =
+                    incomplete?.isIncomplete == true &&
+                    incomplete?.parentMessageId == question.id;
                 final finalBackgroundSources = responseSources is List
                     ? responseSources
                           .map(AiChatWebSource.fromJson)
                           .where((source) => source.url.startsWith('http'))
                           .toList(growable: false)
                     : backgroundSources;
-                final answer = AiConversationMessage(
-                  text: backgroundText,
-                  isUser: false,
-                  createdAt: DateTime.now(),
-                  parentMessageId: question.id,
-                  agentSessionId: response.sessionId ?? chat.sessionId,
-                  agentSnapshotId: response.snapshotId ?? chat.snapshotId,
-                  agentProcessSummary: '已完成',
-                  agentProcessDetails: settleChatProcessDetails(
-                    backgroundProcessDetails,
-                    status: 'completed',
-                  ),
-                  agentProcessDurationMs: DateTime.now()
-                      .difference(backgroundStartedAt)
-                      .inMilliseconds,
-                  agentProcessStatus: 'completed',
-                  agentWebSources: finalBackgroundSources,
-                  readingEvidence: readingEvidence,
-                  bookSearchId: bookSearchId,
-                );
-                final completed = answerAlreadySaved
+                final answer =
+                    alreadySaved ??
+                    AiConversationMessage(
+                      id: continuing ? incomplete?.id : null,
+                      text: backgroundText,
+                      isUser: false,
+                      createdAt: continuing
+                          ? incomplete!.createdAt
+                          : DateTime.now(),
+                      parentMessageId: question.id,
+                      workId: storedQuestion?.workId,
+                      problemAttemptStageId:
+                          storedQuestion?.problemAttemptStageId,
+                      agentSessionId: response.sessionId ?? chat.sessionId,
+                      agentSnapshotId: snapshotId,
+                      agentProcessSummary: '已完成',
+                      agentProcessDetails: settleChatProcessDetails(
+                        backgroundProcessDetails,
+                        status: 'completed',
+                      ),
+                      agentProcessDurationMs: DateTime.now()
+                          .difference(backgroundStartedAt)
+                          .inMilliseconds,
+                      agentProcessStatus: 'completed',
+                      agentWebSources: finalBackgroundSources,
+                      readingEvidence: readingEvidence,
+                      bookSearchId: bookSearchId,
+                      agentClarification:
+                          _savedQuestionPresentation(storedQuestion, taskId) ??
+                          incomplete?.agentClarification,
+                    );
+                final completed = alreadySaved != null || continuing
                     ? stored
                     : stored.appendAnswerVersion(question.id, answer);
-                await _historyService.saveTransactional(
-                  completed.copyWith(
-                    nodes: [
-                      for (final node in completed.nodes)
-                        if (node.id == question.id)
-                          node.copyWith(
-                            clearAgentTaskId: true,
-                            agentTaskPending: false,
-                          )
-                        else
-                          node,
-                    ],
-                    updatedAt: DateTime.now(),
-                  ),
+                final finalized = completed.copyWith(
+                  nodes: [
+                    for (final node in completed.nodes)
+                      if (node.id == question.id)
+                        node.copyWith(
+                          clearAgentTaskId: true,
+                          agentTaskPending: false,
+                        )
+                      else if (continuing && node.id == answer.id)
+                        answer
+                      else
+                        node,
+                  ],
+                  updatedAt: DateTime.now(),
                 );
+                await _historyService.saveTransactional(finalized);
+                if (const {
+                  'succeeded',
+                  'completed',
+                }.contains(backgroundTask['status'])) {
+                  unawaited(_sidebarStatus.recordCompleted(finalized, answer));
+                }
               }
             }
             _releaseCapabilityTaskLease(taskId);
@@ -5070,80 +5262,22 @@ $materialIndex
         }
         if (response.interrupts.isEmpty && hasInteractiveA2ui) {
           hasInteractiveA2ui = false;
-          final surfaceIds = surfaceProcessor.model.allSurfaces
-              .map((surface) => surface.id)
-              .toList(growable: false);
-          _agentClarification.value = _AgentClarification(
-            processor: surfaceProcessor,
-            surfaceIds: surfaceIds,
-            conversationId: conversationId,
-            messageId: question.id,
-            generation: generation,
-            status: '请在卡片中完成操作',
-          );
-          final actionCompleter =
-              Completer<
-                ({genkit.Message message, Map<String, dynamic> action})?
-              >();
-          clarificationAction = actionCompleter;
-          clarificationCancellation = Completer<void>();
-          _abortActiveAgentTurn = () {
-            if (!clarificationCancellation.isCompleted) {
-              clarificationCancellation.complete();
-            }
-          };
-          final actionResult =
-              pendingA2uiAction ??
-              await Future.any<Object?>([
-                    actionCompleter.future,
-                    clarificationCancellation.future,
-                  ])
-                  as ({genkit.Message message, Map<String, dynamic> action})?;
-          pendingA2uiAction = null;
-          clarificationAction = null;
-          if (actionResult == null ||
-              !_isCurrentRequest(generation, conversationId)) {
-            return null;
-          }
-          final action = actionResult.action;
-          final rawContext = action['context'];
-          final actionContext = rawContext is Map
-              ? rawContext
-              : const <String, dynamic>{};
-          final summary = actionContext.entries
-              .where(
-                (entry) =>
-                    entry.value != null &&
-                    entry.value.toString().trim().isNotEmpty,
-              )
-              .map((entry) => '${entry.key}：${entry.value}')
-              .join('；');
-          _agentClarification.value = _AgentClarification(
-            processor: surfaceProcessor,
-            surfaceIds: const [],
-            conversationId: conversationId,
-            messageId: question.id,
-            generation: generation,
-            status: '已收到，正在继续',
-            answerSummary: summary.isEmpty
-                ? action['name']?.toString() ?? '已提交'
-                : summary,
-          );
-          turn = chat.sendStream(
-            message: genkit.Message(
-              role: actionResult.message.role,
-              content: actionResult.message.content,
-              metadata: {
-                'xiaoqi_agent_turn': {...turnMetadata, 'a2ui_action': action},
-              },
-            ),
-          );
+          final next = await submitSurfaceAction(surfaceTurnMetadata);
+          if (next == null) return null;
+          turn = next;
           continue;
         }
         if (response.interrupts.isEmpty) break;
 
         final interrupt = response.interrupts.first;
-        final input = interrupt.input;
+        final input = response.toolRequests
+            .firstWhere(
+              (part) =>
+                  part.toolRequest.name == interrupt.name &&
+                  part.toolRequest.ref == interrupt.ref &&
+                  part.metadata?['interrupt'] != null,
+            )
+            .metadata?['interrupt'];
         if (input is! Map) {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
         }
@@ -5163,14 +5297,41 @@ $materialIndex
           if (questions.isEmpty) {
             throw const AiException('服务端提问内容无效，请重试当前任务');
           }
-          final saved = question.agentClarification;
-          final savedForTask = saved?['task_id'] == taskId;
-          final draft = savedForTask && saved?['draft'] is Map
+          final saved = _conversation
+              ?.nodeById(question.id)
+              ?.agentClarification;
+          final savedForQuestion =
+              saved?['task_id'] == taskId &&
+              (saved?['interrupt_ref'] == null
+                  ? jsonEncode(saved?['questions']) == jsonEncode(questions)
+                  : saved?['interrupt_ref'] == interrupt.ref) &&
+              const {
+                'paused',
+                'waiting_for_user',
+                'submitting',
+              }.contains(saved?['status']);
+          final draft = savedForQuestion && saved?['draft'] is Map
               ? Map<String, Object?>.from(saved!['draft'] as Map)
               : <String, Object?>{};
-          final currentIndex = savedForTask
+          final currentIndex = savedForQuestion
               ? (saved?['current_index'] as num? ?? 0).toInt()
               : 0;
+          final turnPreamble = visibleChatAssistantText(response.text).trim();
+          questionPreamble = _joinQuestionReply(
+            _joinQuestionReply(previousText, questionPreamble),
+            turnPreamble,
+          );
+          _streamingReplyBuffer
+            ..clear()
+            ..write(questionPreamble == previousText ? '' : questionPreamble);
+          _flushStreamingReply(generation, conversationId);
+          final questionAction = Completer<Map<String, Object?>?>();
+          _agentQuestionActionCompleter = questionAction;
+          _abortActiveAgentTurn = () {
+            if (!questionAction.isCompleted) {
+              questionAction.complete(null);
+            }
+          };
           final surfaceId = _createAgentQuestionSurface(
             processor: surfaceProcessor,
             taskId: taskId,
@@ -5191,6 +5352,7 @@ $materialIndex
             draft: draft,
             currentIndex: currentIndex,
             questionPanel: true,
+            interruptRef: interrupt.ref,
           );
           _lockAgentQuestionLayout();
           await _persistAgentQuestionState(
@@ -5201,15 +5363,10 @@ $materialIndex
             draft: draft,
             currentIndex: currentIndex,
             status: 'waiting_for_user',
+            interruptRef: interrupt.ref,
+            presentationPrefix: questionPreamble,
           );
-          if (!_isCurrentRequest(generation, conversationId)) return null;
-          final questionAction = Completer<Map<String, Object?>?>();
-          _agentQuestionActionCompleter = questionAction;
-          _abortActiveAgentTurn = () {
-            if (!questionAction.isCompleted) {
-              questionAction.complete(null);
-            }
-          };
+          if (!isCurrent()) return null;
           final result = await questionAction.future;
           if (identical(_agentQuestionActionCompleter, questionAction)) {
             _agentQuestionActionCompleter = null;
@@ -5220,29 +5377,58 @@ $materialIndex
           }
           final action = result['action']?.toString();
           if (action == 'pause') {
-            keepSurface = true;
-            await _appendAssistantReply(
-              _streamingReplyBuffer.toString().trimRight(),
-              parentMessageId: question.id,
-              agentTaskId: taskId,
-              isIncomplete: true,
-              agentSessionId: response.sessionId ?? chat.sessionId,
-              agentSnapshotId: response.snapshotId ?? chat.snapshotId,
-              agentProcessSummary: '任务已暂停',
-              agentProcessStatus: 'stopped',
-              agentWebSources: _agentWebSources,
+            final partial = _streamingReplyBuffer.toString().trimRight();
+            final previous = _conversation?.nodeById(
+              _pendingContinuationMessageId ?? '',
             );
+            if (previous != null && previous.isIncomplete) {
+              await _updateIncompleteReply(
+                previous.id,
+                mergeChatAssistantContinuation(previous.text, partial),
+                agentTaskId: taskId,
+                isIncomplete: true,
+                agentSessionId: response.sessionId ?? chat.sessionId,
+                agentSnapshotId: response.snapshotId ?? chat.snapshotId,
+                agentProcessSummary: '任务已暂停',
+                agentProcessStatus: 'stopped',
+                agentWebSources: _agentWebSources,
+              );
+            } else {
+              await _appendAssistantReply(
+                partial,
+                parentMessageId: question.id,
+                agentTaskId: taskId,
+                isIncomplete: true,
+                agentSessionId: response.sessionId ?? chat.sessionId,
+                agentSnapshotId: response.snapshotId ?? chat.snapshotId,
+                agentProcessSummary: '任务已暂停',
+                agentProcessStatus: 'stopped',
+                agentWebSources: _agentWebSources,
+              );
+            }
+            _releaseCapabilityTaskLease(taskId);
+            final pausedQuestion = _conversation?.nodeById(question.id);
+            if (_isCurrentRequest(generation, conversationId) &&
+                pausedQuestion != null) {
+              _showPausedAgentQuestion(conversationId, pausedQuestion);
+            }
             return null;
           }
-          if (action != 'submit') return null;
+          if (action != 'submit') {
+            _releaseCapabilityTaskLease(taskId);
+            return null;
+          }
           final answers = result['answers'] is Map
               ? Map<String, Object?>.from(result['answers'] as Map)
               : <String, Object?>{};
           pendingQuestionSubmission = {
             'questions': questions,
             'draft': answers,
-            'current_index': currentIndex,
+            'current_index': result['current_index'] as int? ?? currentIndex,
+            'interrupt_ref': interrupt.ref,
+            'presentation_prefix': questionPreamble,
           };
+          if (questionPreamble.isNotEmpty) _streamingReplyBuffer.write('\n\n');
           turn = chat.resumeStream(
             respond: [
               interrupt.respond({'answers': answers}),
@@ -5331,7 +5517,9 @@ $materialIndex
         );
       }
       notesService.finishWithoutUpdates(conversationId);
-      final finalText = response.text.trimRight();
+      final finalText = questionPreamble.isEmpty
+          ? response.text.trimRight()
+          : _joinQuestionReply(questionPreamble, response.text);
       if (finalText.isNotEmpty) {
         _streamingReplyBuffer
           ..clear()
@@ -5372,12 +5560,7 @@ $materialIndex
         }
       }
       _prefetchArtifactImages(artifacts);
-      final processStatus =
-          response.artifacts.any(
-            (artifact) =>
-                artifact.metadata?['task_id'] == taskId &&
-                artifact.metadata?['task_status'] == 'waiting_for_user',
-          )
+      final processStatus = turnTaskStatus == 'waiting_for_user'
           ? 'waiting_for_user'
           : 'completed';
       final processSummary = processStatus == 'waiting_for_user'
@@ -5423,6 +5606,7 @@ $materialIndex
             ),
             currentIndex: failedQuestionSubmission['current_index'] as int,
             status: 'paused',
+            interruptRef: failedQuestionSubmission['interrupt_ref'] as String?,
           );
         } on Object {
           // The persisted `submitting` draft is still sufficient to restore it.
@@ -5443,7 +5627,8 @@ $materialIndex
         _abortActiveAgentTurn = null;
       }
       notesService.finishWithoutUpdates(conversationId);
-      if (_activeRemoteAgentTaskId == taskId) {
+      if (_activeRemoteAgentTaskId == taskId &&
+          _isCurrentRequest(generation, conversationId)) {
         _activeRemoteAgentTaskId = null;
         _activeRemoteAgentConversationId = null;
         if (mounted) setState(() {});
@@ -5454,6 +5639,7 @@ $materialIndex
         if (mounted &&
             identical(_agentClarification.value?.processor, surfaceProcessor)) {
           _agentClarification.value = null;
+          _unlockAgentQuestionLayout();
         }
       }
     }
@@ -5463,6 +5649,7 @@ $materialIndex
     Map<String, Object?> message, {
     Map<String, dynamic>? metadata,
     String readingContext = '',
+    String turnGuidance = '',
   }) {
     final role = switch (message['role']?.toString()) {
       'system' => genkit.Role.system,
@@ -5498,6 +5685,9 @@ $materialIndex
     }
     if (readingContext.isNotEmpty) {
       content.add(genkit.TextPart(text: readingContext));
+    }
+    if (turnGuidance.isNotEmpty) {
+      content.add(genkit.TextPart(text: turnGuidance));
     }
     return genkit.Message(role: role, content: content, metadata: metadata);
   }
@@ -5732,7 +5922,7 @@ $materialIndex
       return '''$guide
 
 [小栖技能修改]
-根据用户在当前消息中的建议修改下面的技能内容，保留原有技能意图。输出与创建流程相同的 `SKILL.md` 和代表性试用结果，更新同一份草稿，保留原有图标、介绍和图片；仅在用户确认发布后对外公开。
+根据用户在当前消息中的建议修改下面的技能内容，保留原有技能意图。输出与创建流程相同的 `SKILL.md`，更新同一份草稿，保留原有图标、介绍和图片。用户选择试跑时再试跑。仅在用户确认发布后对外公开。
 
 旧版 SKILL.md：
 ```markdown
@@ -6434,6 +6624,11 @@ $text''';
   }
 
   void _lockAgentQuestionLayout() {
+    if (_unlockKeyboardOverlayLayoutAfterImeHides) {
+      _unlockKeyboardOverlayLayoutAfterImeHides = false;
+      _agentQuestionOwnsLayoutLock = true;
+    }
+    _dismissComposerFocus();
     if (_keyboardOverlayLayoutLocked) return;
     _agentQuestionOwnsLayoutLock = true;
     if (mounted) setState(() => _keyboardOverlayLayoutLocked = true);
@@ -6442,6 +6637,10 @@ $text''';
   void _unlockAgentQuestionLayout() {
     if (!_agentQuestionOwnsLayoutLock) return;
     _agentQuestionOwnsLayoutLock = false;
+    if (_currentKeyboardInset > 0) {
+      _unlockKeyboardOverlayLayoutAfterImeHides = true;
+      return;
+    }
     if (mounted) setState(() => _keyboardOverlayLayoutLocked = false);
   }
 
@@ -6492,6 +6691,8 @@ $text''';
     required Map<String, Object?> draft,
     required int currentIndex,
     required String status,
+    String? interruptRef,
+    String? presentationPrefix,
   }) {
     final previous = _agentQuestionDraftWrite;
     final next = () async {
@@ -6503,12 +6704,39 @@ $text''';
       final record = await _historyService.get(conversationId);
       final question = record?.nodeById(messageId);
       if (record == null || question == null || !question.isUser) return;
+      if (question.agentTaskId != null && question.agentTaskId != taskId) {
+        return;
+      }
+      final saved = question.agentClarification ?? const <String, Object?>{};
+      final sameTask = saved['task_id'] == taskId;
+      final questionRef =
+          interruptRef ?? (sameTask ? saved['interrupt_ref'] : null);
+      final prefix =
+          presentationPrefix ??
+          (sameTask ? saved['presentation_prefix'] as String? : null);
+      final submissions = sameTask ? _submittedQuestions(saved) : const [];
       final clarification = <String, Object?>{
         'task_id': taskId,
         'questions': questions,
         'draft': draft,
         'current_index': currentIndex,
         'status': status,
+        'interrupt_ref': ?questionRef,
+        'presentation_prefix': ?prefix,
+        'submissions': [
+          ...submissions,
+          if (status == 'submitted' &&
+              !submissions.any((item) => item['interrupt_ref'] == questionRef))
+            <String, Object?>{
+              'task_id': taskId,
+              'interrupt_ref': ?questionRef,
+              'questions': questions,
+              'draft': draft,
+              'offset': prefix?.length ?? 0,
+              if (prefix != null && prefix.isNotEmpty)
+                'prefix_tail': prefix.substring(max(0, prefix.length - 48)),
+            },
+        ],
       };
       final updated = record.copyWith(
         nodes: [
@@ -6527,7 +6755,6 @@ $text''';
           _messages
             ..clear()
             ..addAll(updated.messages);
-          _conversationPresentationRevision++;
         });
       }
     }();
@@ -6555,21 +6782,31 @@ $text''';
     _agentQuestionDraftPersistTimer?.cancel();
     _agentQuestionDraftPersistTimer = Timer(
       const Duration(milliseconds: 180),
-      () => unawaited(
-        _persistAgentQuestionState(
-          conversationId: clarification.conversationId,
-          messageId: clarification.messageId,
-          taskId: clarification.taskId ?? '',
-          questions: clarification.questions,
-          draft: draft,
-          currentIndex: index,
-          status: clarification.paused ? 'paused' : 'waiting_for_user',
-        ).catchError((Object _) {
-          if (mounted && _conversation?.id == clarification.conversationId) {
-            _showReplyError('回答草稿暂未保存，请保持卡片打开并重试');
-          }
-        }),
-      ),
+      _flushAgentQuestionDraft,
+    );
+  }
+
+  void _flushAgentQuestionDraft() {
+    if (_agentQuestionDraftPersistTimer == null) return;
+    _agentQuestionDraftPersistTimer?.cancel();
+    _agentQuestionDraftPersistTimer = null;
+    final current = _agentClarification.value;
+    if (current == null || !current.questionPanel || current.submitting) return;
+    unawaited(
+      _persistAgentQuestionState(
+        conversationId: current.conversationId,
+        messageId: current.messageId,
+        taskId: current.taskId ?? '',
+        questions: current.questions,
+        draft: current.draft,
+        currentIndex: current.currentIndex,
+        status: current.paused ? 'paused' : 'waiting_for_user',
+        interruptRef: current.interruptRef,
+      ).catchError((Object _) {
+        if (mounted && _conversation?.id == current.conversationId) {
+          _showReplyError('回答草稿暂未保存，请保持卡片打开并重试');
+        }
+      }),
     );
   }
 
@@ -6582,6 +6819,7 @@ $text''';
     required Completer<Map<String, Object?>?> completer,
   }) async {
     final name = action['name']?.toString();
+    if (_agentQuestionPauseInProgress) return;
     if (name == 'question_draft') {
       _acceptAgentQuestionDraft(action);
       return;
@@ -6589,6 +6827,7 @@ $text''';
     final clarification = _agentClarification.value;
     if (clarification == null ||
         !clarification.questionPanel ||
+        clarification.submitting ||
         !identical(clarification.processor, processor)) {
       return;
     }
@@ -6607,7 +6846,21 @@ $text''';
             .clamp(0, max(0, questions.length - 1))
             .toInt();
     _agentQuestionDraftPersistTimer?.cancel();
+    _agentQuestionDraftPersistTimer = null;
+    if (name == 'question_pause') {
+      _agentClarification.value = clarification.copyWith(
+        draft: draft,
+        currentIndex: index,
+      );
+      await _pauseAgentQuestion();
+      return;
+    }
     if (name == 'question_submit') {
+      _agentClarification.value = clarification.copyWith(
+        submitting: true,
+        draft: draft,
+        currentIndex: index,
+      );
       try {
         await _persistAgentQuestionState(
           conversationId: clarification.conversationId,
@@ -6617,18 +6870,40 @@ $text''';
           draft: draft,
           currentIndex: index,
           status: 'submitting',
+          interruptRef: clarification.interruptRef,
         );
       } on Object {
-        if (mounted) _showReplyError('回答暂未保存，卡片仍保留，请重试提交');
+        if (mounted &&
+            identical(_agentClarification.value?.processor, processor)) {
+          _agentClarification.value = _agentClarification.value?.copyWith(
+            submitting: false,
+          );
+          _showReplyError('回答暂未保存，请重试提交');
+        }
         return;
       }
       if (!mounted || completer.isCompleted) return;
       _agentClarification.value = null;
       _unlockAgentQuestionLayout();
-      completer.complete({'action': 'submit', 'answers': draft});
+      processor.processMessages([
+        for (final surfaceId in clarification.surfaceIds)
+          a2ui_core.DeleteSurfaceMessage(
+            version: a2ui_core.A2uiProtocolVersion.v0_9.jsonValue,
+            surfaceId: surfaceId,
+          ).toJson(),
+      ]);
+      _agentStreamPresentation.value = _agentStreamPresentation.value.copyWith(
+        currentStep: '正在继续',
+      );
+      completer.complete({
+        'action': 'submit',
+        'answers': draft,
+        'current_index': index,
+      });
       return;
     }
     if (name != 'question_cancel') return;
+    _agentQuestionPauseInProgress = true;
     try {
       final status = await CapabilityCloudSync.instance.cancelTask(taskId);
       if (status != 'cancelled') {
@@ -6654,71 +6929,49 @@ $text''';
       completer.complete({'action': 'cancel'});
     } on Object catch (error) {
       if (mounted) _showReplyError('取消任务失败：$error');
+    } finally {
+      _agentQuestionPauseInProgress = false;
     }
   }
 
-  Future<void> _pauseAgentQuestionAndPop() async {
+  Future<void> _pauseAgentQuestion({bool leavePage = false}) async {
     final clarification = _agentClarification.value;
     if (clarification == null ||
         !clarification.questionPanel ||
-        clarification.paused ||
+        clarification.submitting ||
         _agentQuestionPauseInProgress) {
       return;
     }
     _agentQuestionPauseInProgress = true;
     try {
-      _agentQuestionDraftPersistTimer?.cancel();
-      await _persistAgentQuestionState(
-        conversationId: clarification.conversationId,
-        messageId: clarification.messageId,
-        taskId: clarification.taskId ?? '',
-        questions: clarification.questions,
-        draft: clarification.draft,
-        currentIndex: clarification.currentIndex,
-        status: 'paused',
-      );
-      if (!mounted || _conversation?.id != clarification.conversationId) return;
-      _agentClarification.value = clarification.copyWith(
-        status: '任务已暂停',
-        paused: true,
-      );
-      final surfaceId = clarification.surfaceIds.firstOrNull;
-      if (surfaceId != null) {
-        clarification.processor.processMessages([
-          {
-            'version': a2ui_core.A2uiProtocolVersion.v0_9.jsonValue,
-            'updateComponents': {
-              'surfaceId': surfaceId,
-              'components': [
-                {
-                  'id': 'root',
-                  'component': 'XiaoqiQuestionPanel',
-                  'questions': clarification.questions,
-                  'draft': clarification.draft,
-                  'currentIndex': clarification.currentIndex,
-                  'paused': true,
-                },
-              ],
-            },
-          },
-        ]);
+      if (!clarification.paused) {
+        final actionCompleter = _agentQuestionActionCompleter;
+        if (actionCompleter == null || actionCompleter.isCompleted) return;
+        FocusManager.instance.primaryFocus?.unfocus();
+        _agentQuestionDraftPersistTimer?.cancel();
+        _agentQuestionDraftPersistTimer = null;
+        await _persistAgentQuestionState(
+          conversationId: clarification.conversationId,
+          messageId: clarification.messageId,
+          taskId: clarification.taskId!,
+          questions: clarification.questions,
+          draft: clarification.draft,
+          currentIndex: clarification.currentIndex,
+          status: 'paused',
+        );
+        if (!mounted || _conversation?.id != clarification.conversationId) {
+          return;
+        }
+        if (!actionCompleter.isCompleted) {
+          actionCompleter.complete({'action': 'pause'});
+        }
       }
-      final actionCompleter = _agentQuestionActionCompleter;
-      if (actionCompleter != null && !actionCompleter.isCompleted) {
-        actionCompleter.complete({'action': 'pause'});
-      }
+      if (!leavePage || !mounted) return;
       _allowAgentQuestionPop = true;
       setState(() {});
       final popped = await Navigator.of(context).maybePop();
       if (mounted && !popped) {
         setState(() => _allowAgentQuestionPop = false);
-        final record = await _historyService.get(clarification.conversationId);
-        final pausedQuestion =
-            record?.nodeById(clarification.messageId) ??
-            _conversation?.nodeById(clarification.messageId);
-        if (!mounted || pausedQuestion == null) return;
-        _clearAgentClarification();
-        _showPausedAgentQuestion(clarification.conversationId, pausedQuestion);
       }
     } on Object {
       if (mounted) _showReplyError('暂停任务失败，卡片和当前回答仍保留，请重试');
@@ -6773,21 +7026,27 @@ $text''';
       currentIndex: (saved['current_index'] as num? ?? 0).toInt(),
       questionPanel: true,
       paused: true,
+      interruptRef: saved['interrupt_ref'] as String?,
     );
     _lockAgentQuestionLayout();
     _agentQuestionRestoreSubscription?.unsubscribe();
+    var handlingDecision = false;
     _agentQuestionRestoreSubscription = processor.model.onAction.subscribe((
       event,
     ) {
+      if (handlingDecision ||
+          !identical(_agentClarification.value?.processor, processor)) {
+        return;
+      }
       final action = a2uiActionToMessage(event).action;
       final name = action['name']?.toString();
       if (name == 'question_draft') {
         _acceptAgentQuestionDraft(action);
         return;
       }
-      _agentQuestionDraftPersistTimer?.cancel();
       _acceptAgentQuestionDraft(action);
       _agentQuestionDraftPersistTimer?.cancel();
+      _agentQuestionDraftPersistTimer = null;
       final current = _agentClarification.value;
       if (current == null) return;
       final rawContext = action['context'];
@@ -6800,81 +7059,99 @@ $text''';
       final currentIndex =
           (context['current_index'] as num? ?? current.currentIndex).toInt();
       if (name == 'question_continue_task') {
-        unawaited(() async {
-          if (_isGenerating ||
-              _isPreparingToSend ||
-              _isDeletingReply ||
-              _savingMessageEdit ||
-              _isSelectingAnswerVersion ||
-              _isSelectingQuestionVersion) {
-            if (mounted) _showReplyError('当前有其他操作进行，请完成后再继续任务');
-            return;
-          }
-          try {
-            await _persistAgentQuestionState(
-              conversationId: conversationId,
-              messageId: question.id,
-              taskId: taskId,
-              questions: questions,
-              draft: updatedDraft,
-              currentIndex: currentIndex,
-              status: 'waiting_for_user',
-            );
-          } on Object {
-            if (mounted) _showReplyError('回答草稿暂未保存，任务未继续');
-            return;
-          }
-          if (!mounted || _conversation?.id != conversationId) return;
-          _clearAgentClarification();
-          _unlockAgentQuestionLayout();
-          await _continueStoppedReply(parentMessageId: question.id);
-          if (!mounted || _conversation?.id != conversationId) return;
-          final current = _conversation?.nodeById(question.id);
-          if (!_isGenerating &&
-              current?.agentClarification?['status'] == 'waiting_for_user') {
-            await _persistAgentQuestionState(
-              conversationId: conversationId,
-              messageId: question.id,
-              taskId: taskId,
-              questions: questions,
-              draft: updatedDraft,
-              currentIndex: currentIndex,
-              status: 'paused',
-            );
-            final restored = _conversation?.nodeById(question.id);
-            if (restored != null) {
-              _showPausedAgentQuestion(conversationId, restored);
+        handlingDecision = true;
+        unawaited(
+          () async {
+            if (_isGenerating ||
+                _isPreparingToSend ||
+                _isDeletingReply ||
+                _savingMessageEdit ||
+                _isSelectingAnswerVersion ||
+                _isSelectingQuestionVersion) {
+              if (mounted) _showReplyError('当前有其他操作进行，请完成后再继续任务');
+              return;
             }
-          }
-        }());
-      } else if (name == 'question_cancel') {
-        unawaited(() async {
-          try {
-            final status = await CapabilityCloudSync.instance.cancelTask(
-              taskId,
-            );
-            if (status != 'cancelled') {
-              throw StateError('服务端未确认任务已取消');
+            try {
+              await _persistAgentQuestionState(
+                conversationId: conversationId,
+                messageId: question.id,
+                taskId: taskId,
+                questions: questions,
+                draft: updatedDraft,
+                currentIndex: currentIndex,
+                status: 'waiting_for_user',
+              );
+            } on Object {
+              if (mounted) _showReplyError('回答草稿暂未保存，任务未继续');
+              return;
             }
-            await _persistAgentQuestionState(
-              conversationId: conversationId,
-              messageId: question.id,
-              taskId: taskId,
-              questions: questions,
-              draft: updatedDraft,
-              currentIndex: currentIndex,
-              status: 'cancelled',
-            );
-            await _clearCapabilityTaskId(conversationId, question.id, taskId);
-          } catch (_) {
-            if (mounted) _showReplyError('取消任务失败，请稍后重试');
-            return;
-          }
-          if (mounted) {
+            if (!mounted ||
+                _conversation?.id != conversationId ||
+                !identical(_agentClarification.value?.processor, processor)) {
+              return;
+            }
             _clearAgentClarification();
             _unlockAgentQuestionLayout();
-          }
-        }());
+            final currentRecord = _conversation;
+            final previous = currentRecord?.nodeById(
+              currentRecord.selectedChildren[question.id] ?? '',
+            );
+            await _continueStoppedReply(
+              parentMessageId: question.id,
+              messageId: previous?.isIncomplete == true ? previous!.id : null,
+            );
+            if (!mounted || _conversation?.id != conversationId) return;
+            final current = _conversation?.nodeById(question.id);
+            if (!_isGenerating &&
+                current?.agentClarification?['status'] == 'waiting_for_user') {
+              await _persistAgentQuestionState(
+                conversationId: conversationId,
+                messageId: question.id,
+                taskId: taskId,
+                questions: questions,
+                draft: updatedDraft,
+                currentIndex: currentIndex,
+                status: 'paused',
+              );
+              final restored = _conversation?.nodeById(question.id);
+              if (restored != null) {
+                _showPausedAgentQuestion(conversationId, restored);
+              }
+            }
+          }().whenComplete(() => handlingDecision = false),
+        );
+      } else if (name == 'question_cancel') {
+        handlingDecision = true;
+        unawaited(
+          () async {
+            try {
+              final status = await CapabilityCloudSync.instance.cancelTask(
+                taskId,
+              );
+              if (status != 'cancelled') {
+                throw StateError('服务端未确认任务已取消');
+              }
+              await _persistAgentQuestionState(
+                conversationId: conversationId,
+                messageId: question.id,
+                taskId: taskId,
+                questions: questions,
+                draft: updatedDraft,
+                currentIndex: currentIndex,
+                status: 'cancelled',
+              );
+              await _clearCapabilityTaskId(conversationId, question.id, taskId);
+            } catch (_) {
+              if (mounted) _showReplyError('取消任务失败，请稍后重试');
+              return;
+            }
+            if (mounted &&
+                identical(_agentClarification.value?.processor, processor)) {
+              _clearAgentClarification();
+              _unlockAgentQuestionLayout();
+            }
+          }().whenComplete(() => handlingDecision = false),
+        );
       }
     });
   }
@@ -6920,8 +7197,7 @@ $text''';
   }
 
   void _clearAgentClarification() {
-    _agentQuestionDraftPersistTimer?.cancel();
-    _agentQuestionDraftPersistTimer = null;
+    _flushAgentQuestionDraft();
     final actionCompleter = _agentQuestionActionCompleter;
     _agentQuestionActionCompleter = null;
     if (actionCompleter != null && !actionCompleter.isCompleted) {
@@ -6939,8 +7215,10 @@ $text''';
     _unlockAgentQuestionLayout();
   }
 
-  void _clearStreamingReply() {
-    _clearAgentClarification();
+  void _clearStreamingReply({bool keepPausedQuestion = false}) {
+    if (!keepPausedQuestion || _agentClarification.value?.paused != true) {
+      _clearAgentClarification();
+    }
     _streamingReplyPublishTimer?.cancel();
     _streamingReplyPublishTimer = null;
     _streamingReplyBuffer.clear();
@@ -6975,6 +7253,7 @@ $text''';
     );
     if (!found) throw StateError('找不到对应的任务消息');
     await _historyService.saveTransactional(updated);
+    unawaited(_sidebarStatus.trackTask(taskId));
     if (mounted && _conversation?.id == conversationId) {
       setState(() {
         _conversation = updated;
@@ -6990,8 +7269,9 @@ $text''';
   Future<void> _clearCapabilityTaskId(
     String conversationId,
     String messageId,
-    String taskId,
-  ) async {
+    String taskId, {
+    bool cancelled = false,
+  }) async {
     final current = await _historyService.get(conversationId);
     if (current == null) return;
     var changed = false;
@@ -7005,6 +7285,13 @@ $text''';
             return node.copyWith(
               clearAgentTaskId: true,
               agentTaskPending: false,
+              agentClarification: cancelled
+                  ? {
+                      ...?node.agentClarification,
+                      'task_id': taskId,
+                      'status': 'cancelled',
+                    }
+                  : null,
             );
           })
           .toList(growable: false),
@@ -7048,6 +7335,48 @@ $text''';
     return null;
   }
 
+  Future<void> _recoverSubmittedAgentQuestion(
+    AiConversationRecord record,
+    AiConversationMessage question,
+    String taskId,
+    String snapshotId,
+  ) async {
+    final saved = question.agentClarification;
+    final ref = saved?['interrupt_ref'];
+    if (saved?['status'] != 'submitting' ||
+        saved?['task_id'] != taskId ||
+        ref is! String) {
+      return;
+    }
+    try {
+      final snapshot = await CapabilityCloudSync.instance
+          .createRemoteAgent(readingDiscussion: record.usesDedicatedCompanion)
+          .getSnapshot(snapshotId: snapshotId);
+      final answers = answeredAgentQuestionFromSnapshot(
+        snapshot?.messages ?? const [],
+        ref,
+      );
+      if (!mounted || _conversation?.id != record.id || answers == null) {
+        return;
+      }
+      await _persistAgentQuestionState(
+        conversationId: record.id,
+        messageId: question.id,
+        taskId: taskId,
+        questions: (saved?['questions'] as List? ?? const [])
+            .whereType<Map>()
+            .map(Map<String, Object?>.from)
+            .toList(growable: false),
+        draft: answers,
+        currentIndex: (saved?['current_index'] as num? ?? 0).toInt(),
+        status: 'submitted',
+        interruptRef: ref,
+      );
+    } on Object {
+      // Keep the saved draft until the original task can confirm its outcome.
+    }
+  }
+
   Future<void> _resumePendingCapabilityTask(AiConversationRecord record) async {
     final message = _pendingCapabilityTask(record);
     final taskId = message?.agentTaskId;
@@ -7066,8 +7395,38 @@ $text''';
       return;
     }
     if (!mounted || _conversation?.id != record.id) return;
+    if (task['status'] == 'cancelled') {
+      await _clearCapabilityTaskId(
+        record.id,
+        message.id,
+        taskId,
+        cancelled: true,
+      );
+      return;
+    }
+    if (task['agent_snapshot_id'] case final String snapshotId) {
+      await _recoverSubmittedAgentQuestion(record, message, taskId, snapshotId);
+      if (!mounted || _conversation?.id != record.id) return;
+    }
+    final incompleteAnswer = record.messages.reversed
+        .where(
+          (node) =>
+              !node.isUser &&
+              node.parentMessageId == message.id &&
+              node.isIncomplete,
+        )
+        .firstOrNull;
+    if (task['remote_agent_turn'] == true &&
+        (message.agentClarification?['status'] == 'paused' ||
+            (incompleteAnswer?.agentProcessStatus == 'stopped' &&
+                const {
+                  'succeeded',
+                  'partially_completed',
+                }.contains(task['status'])))) {
+      return;
+    }
     if (task['agent_snapshot_id'] != null &&
-        const {'paused', 'cancelled', 'failed'}.contains(task['status'])) {
+        const {'paused', 'failed'}.contains(task['status'])) {
       if (!record.nodes.any(
         (node) =>
             node.parentMessageId == message.id &&
@@ -7086,22 +7445,15 @@ $text''';
           'waiting_for_user',
           'awaiting_network_permission',
         }.contains(task['status'])) {
-      if (task['status'] == 'waiting_for_user' &&
-          message.agentClarification?['status'] == 'paused') {
-        return;
-      }
-      unawaited(_continueStoppedReply(parentMessageId: message.id));
+      unawaited(
+        _continueStoppedReply(
+          parentMessageId: message.id,
+          messageId: incompleteAnswer?.id,
+        ),
+      );
       return;
     }
 
-    final incompleteAnswer = record.messages.reversed
-        .where(
-          (node) =>
-              !node.isUser &&
-              node.parentMessageId == message.id &&
-              node.isIncomplete,
-        )
-        .firstOrNull;
     final generation = ++_requestGeneration;
     _pendingReplyParentId = message.id;
     _pendingContinuationMessageId = incompleteAnswer?.id;
@@ -7129,6 +7481,7 @@ $text''';
             message.capabilityMetadata?['type'] == 'action' &&
             message.capabilityMetadata?['id'] == 'create-image',
         continuationMessageId: incompleteAnswer?.id,
+        remoteAgentTurn: task['remote_agent_turn'] == true,
       ),
     );
   }
@@ -7140,6 +7493,7 @@ $text''';
     required int generation,
     required bool imageGeneration,
     String? continuationMessageId,
+    required bool remoteAgentTurn,
   }) async {
     List<Map<String, Object?>> artifacts = const [];
     List<ReadingCompanionEvidence> readingEvidence = const [];
@@ -7148,6 +7502,7 @@ $text''';
     Map<String, String>? skillFiles;
     var cancelled = false;
     var paused = false;
+    var waitingForInput = false;
     try {
       await for (final event in CapabilityCloudSync.instance.watchTask(
         taskId,
@@ -7218,6 +7573,10 @@ $text''';
             final status = event['status']?.toString();
             cancelled = status == 'cancelled';
             paused = status == 'paused';
+            waitingForInput = remoteAgentTurn && status == 'waiting_for_user';
+            if (status != null) {
+              unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
+            }
             break;
           case 'connection':
             _agentStreamPresentation.value = _agentStreamPresentation.value
@@ -7255,6 +7614,7 @@ $text''';
       }
 
       if (!_isCurrentRequest(generation, conversationId)) return;
+      if (waitingForInput) return;
       if (paused) {
         await _finishStoppedReply(
           _streamingReplyBuffer.toString(),
@@ -7266,10 +7626,23 @@ $text''';
         return;
       }
       if (cancelled) {
-        await _clearCapabilityTaskId(conversationId, messageId, taskId);
+        await _clearCapabilityTaskId(
+          conversationId,
+          messageId,
+          taskId,
+          cancelled: true,
+        );
         return;
       }
-      final result = completedText ?? _streamingReplyBuffer.toString();
+      final state = _conversation?.nodeById(messageId)?.agentClarification;
+      final resultText = completedText ?? _streamingReplyBuffer.toString();
+      final prefix =
+          state?['task_id'] == taskId && _submittedQuestions(state).isNotEmpty
+          ? (state?['presentation_prefix'] as String? ?? '')
+          : '';
+      final result = prefix.isEmpty
+          ? resultText
+          : _joinQuestionReply(prefix, resultText);
       if (readingEvidence.isEmpty &&
           _conversation?.usesDedicatedCompanion == true) {
         final task = await CapabilityCloudSync.instance
@@ -7356,8 +7729,16 @@ $text''';
         _pendingReplyParentId = null;
         _clearStreamingReply();
       }
-      if (paused || cancelled || completedText != null) {
+      if (paused || cancelled || waitingForInput || completedText != null) {
         _releaseCapabilityTaskLease(taskId);
+      }
+      if (waitingForInput && _isCurrentRequest(generation, conversationId)) {
+        unawaited(
+          _continueStoppedReply(
+            parentMessageId: messageId,
+            messageId: continuationMessageId,
+          ),
+        );
       }
     }
   }
@@ -7458,6 +7839,7 @@ $text''';
     final replyTaskId = clearAgentTaskId
         ? null
         : agentTaskId ?? current.nodeById(parentId)?.agentTaskId;
+    final parent = current.nodeById(parentId);
     CapabilityDraft? skillDraft;
     try {
       skillDraft = isIncomplete
@@ -7476,6 +7858,9 @@ $text''';
       _showReplyError('回复已完成，但技能预览未能读取；请重新生成。');
       skillDraft = null;
     }
+    final resolvedStatus = skillDraft != null
+        ? 'completed'
+        : agentProcessStatus;
     final now = DateTime.now();
     var updated = current
         .appendAnswerVersion(
@@ -7493,11 +7878,13 @@ $text''';
             agentTaskId: replyTaskId,
             agentSessionId: agentSessionId,
             agentSnapshotId: agentSnapshotId,
-            agentProcessSummary: hasProcess ? agentProcessSummary : null,
+            agentProcessSummary: skillDraft != null
+                ? '已完成'
+                : (hasProcess ? agentProcessSummary : null),
             agentProcessDetails: processDetails,
             agentProcessDurationMs: hasProcess ? durationMs : null,
-            agentProcessStatus: hasProcess
-                ? agentProcessStatus ??
+            agentProcessStatus: skillDraft != null || hasProcess
+                ? resolvedStatus ??
                       (activeProcess.completed
                           ? 'completed'
                           : isIncomplete
@@ -7517,6 +7904,10 @@ $text''';
                     'kind': skillDraft.kind.name,
                   },
             outputArtifacts: outputArtifacts,
+            agentClarification: _savedQuestionPresentation(
+              parent,
+              agentTaskId ?? parent?.agentTaskId,
+            ),
           ),
         )
         .copyWith(updatedAt: now);
@@ -7564,6 +7955,12 @@ $text''';
             : null);
     _rememberReadingTask(bookId, updated);
     if (!isIncomplete) {
+      final answer = updated.messages.lastOrNull;
+      if (answer != null &&
+          !answer.isUser &&
+          answer.parentMessageId == parentId) {
+        unawaited(_sidebarStatus.recordCompleted(updated, answer));
+      }
       _finishPendingAnnotationBatch(updated.id, parentId);
       _maybeGenerateConversationTitle(updated, parentId, content);
     }
@@ -7620,6 +8017,7 @@ $text''';
         : agentTaskId ??
               current.nodeById(answer.parentMessageId ?? '')?.agentTaskId ??
               answer.agentTaskId;
+    final parent = current.nodeById(answer.parentMessageId ?? '');
     CapabilityDraft? skillDraft;
     if (!isIncomplete) {
       skillDraft = await _skillDraftFromReply(
@@ -7637,6 +8035,9 @@ $text''';
         }
       }
     }
+    final resolvedStatus = skillDraft != null
+        ? 'completed'
+        : agentProcessStatus;
     final now = DateTime.now();
     var updated = current.copyWith(
       nodes: current.nodes
@@ -7648,14 +8049,15 @@ $text''';
                     agentTaskId: replyTaskId,
                     agentSessionId: agentSessionId ?? answer.agentSessionId,
                     agentSnapshotId: agentSnapshotId ?? answer.agentSnapshotId,
-                    agentProcessSummary:
-                        agentProcessSummary ?? answer.agentProcessSummary,
+                    agentProcessSummary: skillDraft != null
+                        ? '已完成'
+                        : (agentProcessSummary ?? answer.agentProcessSummary),
                     agentProcessDetails: processDetails,
                     agentProcessDurationMs: hasActiveProcess
                         ? (answer.agentProcessDurationMs ?? 0) + durationMs
                         : answer.agentProcessDurationMs,
                     agentProcessStatus:
-                        agentProcessStatus ??
+                        resolvedStatus ??
                         (hasActiveProcess
                             ? activeProcess.completed
                                   ? 'completed'
@@ -7669,6 +8071,10 @@ $text''';
                     readingEvidence: readingEvidence ?? answer.readingEvidence,
                     bookSearchId: searchId,
                     outputArtifacts: outputArtifacts ?? answer.outputArtifacts,
+                    agentClarification: _savedQuestionPresentation(
+                      parent,
+                      agentTaskId ?? parent?.agentTaskId ?? answer.agentTaskId,
+                    ),
                     capabilityMetadata: skillDraft == null
                         ? answer.capabilityMetadata
                         : {
@@ -7719,6 +8125,10 @@ $text''';
     final bookId = updated.bookId;
     _rememberReadingTask(bookId, updated);
     if (answer.isIncomplete && !isIncomplete) {
+      final completed = updated.nodeById(answer.id);
+      if (completed != null) {
+        unawaited(_sidebarStatus.recordCompleted(updated, completed));
+      }
       _finishPendingAnnotationBatch(updated.id, answer.parentMessageId);
       if (mounted && _conversation?.id == current.id && skillDraft != null) {
         setState(() {
@@ -7855,6 +8265,10 @@ $text''';
 
   void _stopReply() {
     if (!_isGenerating) return;
+    if (_agentClarification.value?.questionPanel == true) {
+      unawaited(_pauseAgentQuestion());
+      return;
+    }
     final conversationId = _conversation?.id;
     final replyParentId = _pendingReplyParentId;
     final pendingMessage = replyParentId == null
@@ -7869,14 +8283,19 @@ $text''';
         _activeCapabilityTaskId ??
         pendingMessage?.agentTaskId;
     final continuationMessageId = _pendingContinuationMessageId;
+    final waitingForInlineAction =
+        capabilityTaskId != null &&
+        _agentClarification.value?.taskId == capabilityTaskId;
     final stoppedGeneration = ++_requestGeneration;
     _abortActiveAgentTurn?.call();
     _abortActiveAgentTurn = null;
     _activeCapabilityTaskId = null;
+    _activeRemoteAgentTaskId = null;
+    _activeRemoteAgentConversationId = null;
     if (capabilityTaskId != null) {
       _releaseCapabilityTaskLease(capabilityTaskId);
     }
-    if (capabilityTaskId != null) {
+    if (capabilityTaskId != null && !waitingForInlineAction) {
       final taskIsBeingCreated = _pendingCapabilityTaskCreationIds.contains(
         capabilityTaskId,
       );
@@ -7934,6 +8353,7 @@ $text''';
     _isContinuingReply = false;
     _activeCapabilityTaskId = null;
     _activeRemoteAgentTaskId = null;
+    _activeRemoteAgentConversationId = null;
     _clearStreamingReply();
     if (mounted) setState(() => _isGenerating = false);
   }
@@ -9075,7 +9495,7 @@ $text''';
       if (mounted && requestGeneration == _requestGeneration) {
         setState(() {
           _isGenerating = false;
-          _clearStreamingReply();
+          _clearStreamingReply(keepPausedQuestion: true);
           _messages
             ..clear()
             ..addAll(_conversation?.messages ?? const []);
@@ -9127,8 +9547,19 @@ $text''';
     );
     if (questionIndex < 0) return;
     final question = current.nodeById(parentMessageId);
-    if (question == null || !question.isUser) return;
-    if (!await _ensureEmailSessionForChat()) return;
+    if (question == null ||
+        !question.isUser ||
+        question.agentClarification?['status'] == 'cancelled') {
+      return;
+    }
+    final beforeAuthorization = _requestGeneration;
+    if (!await _ensureEmailSessionForChat() ||
+        !mounted ||
+        _conversation?.id != current.id ||
+        _requestGeneration != beforeAuthorization ||
+        _isGenerating) {
+      return;
+    }
     final requestPath = path.take(questionIndex + 1).toList(growable: false);
     final selection = _selectionFor(current);
     final requestGeneration = ++_requestGeneration;
@@ -9285,7 +9716,7 @@ $text''';
           _isGenerating = false;
           _continuingReplyId = null;
           _isContinuingReply = false;
-          _clearStreamingReply();
+          _clearStreamingReply(keepPausedQuestion: true);
           _messages
             ..clear()
             ..addAll(_conversation?.messages ?? const []);
@@ -9777,9 +10208,7 @@ $text''';
     _dismissComposerFocus();
     final conversationId = _companionConversationId;
     final request = await Navigator.of(context).push<ExtensionChatRequest>(
-      MaterialPageRoute(
-        builder: (_) => ExtensionMarketPage(initialKind: kind),
-      ),
+      MaterialPageRoute(builder: (_) => ExtensionMarketPage(initialKind: kind)),
     );
     if (!mounted ||
         !_readingCompanionOpen ||
@@ -9838,6 +10267,11 @@ $text''';
           : null,
       streamingReply: _streamingReply,
       streamingEvidence: _streamingReadingEvidence,
+      liveQuestionSubmissions: chat == null
+          ? const []
+          : _activeQuestionSubmissions,
+      onResultSeen: (record, answer) =>
+          _markSidebarResultSeen(record, answer, fromCompanion: true),
       liveAgentProcess: chat != null && _isGenerating
           ? _liveAgentProcess(
               presentation: _agentStreamPresentation,
@@ -9899,6 +10333,7 @@ $text''';
             )
           : ReadingCompanionComposer(
               content: history,
+              covered: _agentClarification.value?.questionPanel == true,
               hintText: hasPassage ? '继续问这段…' : '问问这本书…',
               controller: _composerController,
               focusNode: _companionFocusNode,
@@ -10343,6 +10778,50 @@ $text''';
     });
   }
 
+  SidebarConversationStatus? _sidebarStatusFor(AiConversationRecord stored) {
+    final record = _conversation?.id == stored.id ? _conversation! : stored;
+    final question = record.messages.where((node) => node.isUser).lastOrNull;
+    final clarification = _agentClarification.value;
+    if (clarification?.conversationId == record.id &&
+        clarification?.messageId == question?.id) {
+      if (clarification!.paused) return SidebarConversationStatus.paused;
+      if (clarification.waitingForOperation) {
+        return SidebarConversationStatus.waitingForConfirmation;
+      }
+      if (clarification.questionPanel) {
+        return clarification.submitting
+            ? SidebarConversationStatus.running
+            : SidebarConversationStatus.waitingForAnswer;
+      }
+    }
+    final status = _sidebarStatus.statusFor(record);
+    if (status != null) return status;
+    if (_conversation?.id == record.id &&
+        _isGenerating &&
+        question?.id == _pendingReplyParentId &&
+        question != null) {
+      return SidebarConversationStatus.running;
+    }
+    return null;
+  }
+
+  void _markSidebarResultSeen(
+    AiConversationRecord record,
+    AiConversationMessage answer, {
+    bool fromCompanion = false,
+  }) {
+    if (_conversation?.id != record.id ||
+        fromCompanion != _readingCompanionOpen ||
+        (fromCompanion && !_companionChatOpen) ||
+        _spaceMenuOpen ||
+        _agentClarification.value?.questionPanel == true ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    unawaited(_sidebarStatus.markSeen(record, answer));
+  }
+
   Future<void> _openReadingSidebar() async {
     if (_readingCompanionOpen &&
         _readingCompanionKey.currentState?.finishInkForBack() == true) {
@@ -10369,6 +10848,17 @@ $text''';
           child: SizedBox(
             width: drawerWidth,
             child: ReadingSpaceSidebar(
+              activeConversationId: _readingCompanionOpen
+                  ? (_companionChatOpen ? _companionConversationId : null)
+                  : _conversation?.id,
+              statusForConversation: _sidebarStatusFor,
+              statusChanges: Listenable.merge([
+                _sidebarStatus,
+                _agentClarification,
+                _agentStreamPresentation,
+              ]),
+              onStatusRecordsChanged: (records) =>
+                  unawaited(_sidebarStatus.refresh(records)),
               companionMode: _readingCompanionOpen,
               initiallyExpandedHistoryBookId: _companionChatOpen
                   ? (_companionTarget?.source.bookId ??
@@ -10431,7 +10921,11 @@ $text''';
     );
     if (!mounted) return;
     final action = actionAfterClose;
-    if (action != null) await action();
+    if (action != null) {
+      await action();
+    } else {
+      setState(() {});
+    }
   }
 
   void _openConversationFromSidebar(
@@ -10733,7 +11227,12 @@ $text''';
   }) async {
     if (!_readingCompanionOpen) {
       if (!record.isReadingCompanion) {
-        _openConversationFromSidebar(record, messageId: messageId);
+        _flushAgentQuestionDraft();
+        await _agentQuestionDraftWrite.catchError((Object _) {});
+        if (!mounted) return;
+        final latest = await _historyService.get(record.id);
+        if (!mounted) return;
+        _openConversationFromSidebar(latest ?? record, messageId: messageId);
       }
       return;
     }
@@ -10813,9 +11312,24 @@ $text''';
     _HomeSpace.reading => '阅读空间',
   };
 
+  List<Map<String, Object?>> get _activeQuestionSubmissions =>
+      _submittedQuestions(
+        _savedQuestionPresentation(
+          _conversation?.nodeById(_pendingReplyParentId ?? ''),
+          _activeRemoteAgentTaskId,
+        ),
+      );
+
+  bool _showsAgentQuestion(_AgentClarification? question) =>
+      question != null &&
+      question.questionPanel &&
+      question.conversationId == _conversation?.id &&
+      (!_readingCompanionOpen || _companionChatOpen);
+
   @override
   Widget build(BuildContext context) {
     final companionMenuWasOpen = _companionMenuOpen;
+    final bottomSafeArea = MediaQuery.viewPaddingOf(context).bottom;
     final keepComposerFixed =
         _keyboardOverlayKeepsComposerFixed || _taskSearchKeepsComposerFixed;
     final keepViewportFixed =
@@ -10850,17 +11364,17 @@ $text''';
                 !_attachmentPanelPending &&
                 !_readingCompanionOpen &&
                 !_spaceMenuOpen &&
-                _agentClarification.value?.questionPanel != true),
+                !_showsAgentQuestion(_agentClarification.value)),
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) {
             if (_allowAgentQuestionPop) _allowAgentQuestionPop = false;
             return;
           }
-          if (_agentClarification.value?.questionPanel == true) {
+          if (_showsAgentQuestion(_agentClarification.value)) {
             if (MediaQuery.viewInsetsOf(context).bottom > 0) {
               FocusManager.instance.primaryFocus?.unfocus();
             } else {
-              unawaited(_pauseAgentQuestionAndPop());
+              unawaited(_pauseAgentQuestion(leavePage: true));
             }
             return;
           }
@@ -10927,8 +11441,8 @@ $text''';
                         duration: const Duration(milliseconds: 220),
                         curve: Curves.easeInOutCubic,
                         top: _composerExpanded ? 0 : 44,
-                        left: _composerExpanded ? 0 : 20,
-                        right: _composerExpanded ? 0 : 20,
+                        left: _composerExpanded ? 0 : _chatHorizontalInset,
+                        right: _composerExpanded ? 0 : _chatHorizontalInset,
                         bottom: 0,
                         child: LayoutBuilder(
                           builder: (context, constraints) {
@@ -10975,6 +11489,8 @@ $text''';
                                                   _isContinuingReply,
                                               continuingReplyId:
                                                   _continuingReplyId,
+                                              liveQuestionSubmissions:
+                                                  _activeQuestionSubmissions,
                                               stoppedEmptyReplyParentId:
                                                   _stoppedEmptyReplyConversationId ==
                                                       _conversation?.id
@@ -11006,6 +11522,8 @@ $text''';
                                                   _onMessagesMetricsChanged,
                                               onReplyBodyOverflowChanged:
                                                   _onReplyBodyOverflowChanged,
+                                              onResultSeen:
+                                                  _markSidebarResultSeen,
                                               onCopy: _copyReply,
                                               onCopySelectedText:
                                                   _copySelectedMessageText,
@@ -11084,143 +11602,176 @@ $text''';
                                           width: double.infinity,
                                           child: Padding(
                                             padding: EdgeInsets.only(
-                                              bottom: expanded ? 0 : 12,
+                                              bottom: expanded
+                                                  ? 0
+                                                  : _chatBottomInset,
                                             ),
-                                            child: _HomeComposer(
-                                              key: _composerKey,
-                                              annotations: _annotations,
-                                              onReviewAnnotations:
-                                                  _reviewAnnotations,
-                                              onRemoveAnnotations: () =>
-                                                  _applyAnnotations(const []),
-                                              onPreviewImage: (item) =>
-                                                  unawaited(
-                                                    _openPendingImage(
-                                                      item,
-                                                      fullScreenPreview: true,
-                                                    ),
-                                                  ),
-                                              onRequestLogin: _openEmailLogin,
-                                              isSignedIn: _emailSignedIn,
-                                              onOpenMarket: () =>
-                                                  unawaited(
-                                                    _openComposerMarket(),
-                                                  ),
-                                              controller: _composerController,
-                                              focusNode: _composerFocusNode,
-                                              modelSelection: _selectedModel,
-                                              modelSelectionEnabled:
-                                                  _canChangeModelSelection,
-                                              onDrawingSelected: () =>
-                                                  unawaited(
-                                                    _openDrawingBoard(),
-                                                  ),
-                                              onCapabilitySelected:
-                                                  (capability) {
-                                                    _activeSkillWorkflow = null;
-                                                    _composerController
-                                                        .insertCapability(
-                                                          capability,
-                                                        );
-                                                    _composerFocusNode
-                                                        .unfocus();
+                                            child: ValueListenableBuilder<_AgentClarification?>(
+                                              valueListenable:
+                                                  _agentClarification,
+                                              builder:
+                                                  (
+                                                    context,
+                                                    clarification,
+                                                    composer,
+                                                  ) {
+                                                    final covered =
+                                                        clarification
+                                                                ?.questionPanel ==
+                                                            true &&
+                                                        clarification
+                                                                ?.conversationId ==
+                                                            _conversation?.id;
+                                                    return Visibility(
+                                                      visible: !covered,
+                                                      maintainSize: true,
+                                                      maintainAnimation: true,
+                                                      maintainState: true,
+                                                      child: composer!,
+                                                    );
                                                   },
-                                              pendingSkillDraftReview:
-                                                  _pendingSkillDraftReview,
-                                              onSaveSkillDraft: _saveSkillDraft,
-                                              onReviseSkillDraft:
-                                                  _requestSkillDraftRevision,
-                                              onDismissSkillDraftReview:
-                                                  _dismissSkillDraftReview,
-                                              onDeleteSkillDraft:
-                                                  _deleteSkillDraft,
-                                              onModelSelectionChanged:
-                                                  _setSelectedModel,
-                                              showReadingTasks:
-                                                  _space == _HomeSpace.reading,
-                                              bookLibrary: _bookLibrary,
-                                              selectedBookId:
-                                                  _selectedReadingTaskBookId,
-                                              selectedBookName:
-                                                  _selectedReadingTaskBookName,
-                                              onSelectReadingBook:
-                                                  _activateReadingBook,
-                                              onOpenReadingBookMaterials:
-                                                  _openReadingTaskBookMaterials,
-                                              onReadingTaskSearchFocusChanged:
-                                                  _onReadingTaskSearchFocusChanged,
-                                              onStartIndependent:
-                                                  _startIndependentConversation,
-                                              onAddReadingBook:
-                                                  _createReadingTaskBook,
-                                              isGenerating: _isGenerating,
-                                              canSteerActiveTask:
-                                                  _activeRemoteAgentTaskId !=
-                                                  null,
-                                              isEditingMessage:
-                                                  _editingQuestion != null,
-                                              isSavingMessageEdit:
-                                                  _savingMessageEdit,
-                                              expanded: expanded,
-                                              onToggleExpanded: () =>
-                                                  _setComposerExpanded(
-                                                    !_composerExpanded,
-                                                  ),
-                                              onSend: _editingQuestion == null
-                                                  ? _sendMessage
-                                                  : _saveMessageEdit,
-                                              onSteer: _sendAgentInterruption,
-                                              onCancelMessageEdit:
-                                                  _cancelMessageEdit,
-                                              onStop: _stopReply,
-                                              voiceRecording:
-                                                  _voicePanelVisible,
-                                              voiceCancelArmed:
-                                                  _voiceCancelArmed,
-                                              voiceStarting: _voiceStarting,
-                                              voiceTranscribing:
-                                                  _voiceTranscribing,
-                                              voiceSoundLevel: _voiceSoundLevel,
-                                              attachments: _attachments
-                                                  .where(
-                                                    (item) => !item
-                                                        .isAnnotationExplanation,
-                                                  )
-                                                  .toList(),
-                                              attachmentPreparationStates:
-                                                  _attachmentPreparer.states,
-                                              onRetryAttachment:
-                                                  _retryAttachment,
-                                              preparingAttachments:
-                                                  _preparingAttachments,
-                                              attachmentPanelOpen:
-                                                  _attachmentPanelOpen,
-                                              attachmentPanelPending:
-                                                  _attachmentPanelPending,
-                                              resizeToAvoidBottomInset:
-                                                  !keepComposerFixed,
-                                              onToggleAttachmentPanel:
-                                                  _toggleAttachmentPanel,
-                                              onAddAttachment: _addAttachments,
-                                              onRecentImageSelected:
-                                                  (path, assetId) =>
-                                                      _addRecentImageToDraft(
-                                                        path,
-                                                        assetId,
-                                                        attachmentDraft,
+                                              child: _HomeComposer(
+                                                key: _composerKey,
+                                                annotations: _annotations,
+                                                onReviewAnnotations:
+                                                    _reviewAnnotations,
+                                                onRemoveAnnotations: () =>
+                                                    _applyAnnotations(const []),
+                                                onPreviewImage: (item) =>
+                                                    unawaited(
+                                                      _openPendingImage(
+                                                        item,
+                                                        fullScreenPreview: true,
                                                       ),
-                                              onRemoveAttachment:
-                                                  _removeAttachment,
-                                              onVoiceLongPressStart:
-                                                  _startVoiceInput,
-                                              onVoiceLongPressMove:
-                                                  _updateVoiceCancelGesture,
-                                              onVoiceLongPressEnd:
-                                                  _finishVoiceInput,
-                                              onVoiceLongPressCancel: () =>
-                                                  unawaited(
-                                                    _cancelVoiceInput(),
-                                                  ),
+                                                    ),
+                                                onRequestLogin: _openEmailLogin,
+                                                isSignedIn: _emailSignedIn,
+                                                onOpenMarket: () => unawaited(
+                                                  _openComposerMarket(),
+                                                ),
+                                                controller: _composerController,
+                                                focusNode: _composerFocusNode,
+                                                modelSelection: _selectedModel,
+                                                modelSelectionEnabled:
+                                                    _canChangeModelSelection,
+                                                onDrawingSelected: () =>
+                                                    unawaited(
+                                                      _openDrawingBoard(),
+                                                    ),
+                                                onCapabilitySelected:
+                                                    (capability) {
+                                                      _activeSkillWorkflow =
+                                                          null;
+                                                      _composerController
+                                                          .insertCapability(
+                                                            capability,
+                                                          );
+                                                      _composerFocusNode
+                                                          .unfocus();
+                                                    },
+                                                pendingSkillDraftReview:
+                                                    _pendingSkillDraftReview,
+                                                onSaveSkillDraft:
+                                                    _saveSkillDraft,
+                                                onReviseSkillDraft:
+                                                    _requestSkillDraftRevision,
+                                                onDismissSkillDraftReview:
+                                                    _dismissSkillDraftReview,
+                                                onDeleteSkillDraft:
+                                                    _deleteSkillDraft,
+                                                onModelSelectionChanged:
+                                                    _setSelectedModel,
+                                                showReadingTasks:
+                                                    _space ==
+                                                    _HomeSpace.reading,
+                                                bookLibrary: _bookLibrary,
+                                                selectedBookId:
+                                                    _selectedReadingTaskBookId,
+                                                selectedBookName:
+                                                    _selectedReadingTaskBookName,
+                                                onSelectReadingBook:
+                                                    _activateReadingBook,
+                                                onOpenReadingBookMaterials:
+                                                    _openReadingTaskBookMaterials,
+                                                onReadingTaskSearchFocusChanged:
+                                                    _onReadingTaskSearchFocusChanged,
+                                                onStartIndependent:
+                                                    _startIndependentConversation,
+                                                onAddReadingBook:
+                                                    _createReadingTaskBook,
+                                                isGenerating: _isGenerating,
+                                                canSteerActiveTask:
+                                                    _activeRemoteAgentTaskId !=
+                                                        null &&
+                                                    _activeRemoteAgentConversationId ==
+                                                        _conversation?.id,
+                                                isEditingMessage:
+                                                    _editingQuestion != null,
+                                                isSavingMessageEdit:
+                                                    _savingMessageEdit,
+                                                expanded: expanded,
+                                                onToggleExpanded: () =>
+                                                    _setComposerExpanded(
+                                                      !_composerExpanded,
+                                                    ),
+                                                onSend: _editingQuestion == null
+                                                    ? _sendMessage
+                                                    : _saveMessageEdit,
+                                                onSteer: _sendAgentInterruption,
+                                                onCancelMessageEdit:
+                                                    _cancelMessageEdit,
+                                                onStop: _stopReply,
+                                                voiceRecording:
+                                                    _voicePanelVisible,
+                                                voiceCancelArmed:
+                                                    _voiceCancelArmed,
+                                                voiceStarting: _voiceStarting,
+                                                voiceTranscribing:
+                                                    _voiceTranscribing,
+                                                voiceSoundLevel:
+                                                    _voiceSoundLevel,
+                                                attachments: _attachments
+                                                    .where(
+                                                      (item) => !item
+                                                          .isAnnotationExplanation,
+                                                    )
+                                                    .toList(),
+                                                attachmentPreparationStates:
+                                                    _attachmentPreparer.states,
+                                                onRetryAttachment:
+                                                    _retryAttachment,
+                                                preparingAttachments:
+                                                    _preparingAttachments,
+                                                attachmentPanelOpen:
+                                                    _attachmentPanelOpen,
+                                                attachmentPanelPending:
+                                                    _attachmentPanelPending,
+                                                resizeToAvoidBottomInset:
+                                                    !keepComposerFixed,
+                                                onToggleAttachmentPanel:
+                                                    _toggleAttachmentPanel,
+                                                onAddAttachment:
+                                                    _addAttachments,
+                                                onRecentImageSelected:
+                                                    (path, assetId) =>
+                                                        _addRecentImageToDraft(
+                                                          path,
+                                                          assetId,
+                                                          attachmentDraft,
+                                                        ),
+                                                onRemoveAttachment:
+                                                    _removeAttachment,
+                                                onVoiceLongPressStart:
+                                                    _startVoiceInput,
+                                                onVoiceLongPressMove:
+                                                    _updateVoiceCancelGesture,
+                                                onVoiceLongPressEnd:
+                                                    _finishVoiceInput,
+                                                onVoiceLongPressCancel: () =>
+                                                    unawaited(
+                                                      _cancelVoiceInput(),
+                                                    ),
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -11242,7 +11793,17 @@ $text''';
                       _ReadingModeTransition(
                         companionOpen: _readingCompanionOpen,
                         home: conversation,
-                        companion: _buildReadingCompanion(),
+                        companion: MediaQuery(
+                          data:
+                              (_agentQuestionOwnsLayoutLock ||
+                                      _unlockKeyboardOverlayLayoutAfterImeHides) &&
+                                  _companionChatOpen
+                              ? MediaQuery.of(
+                                  context,
+                                ).removeViewInsets(removeBottom: true)
+                              : MediaQuery.of(context),
+                          child: _buildReadingCompanion(),
+                        ),
                       ),
                       // Keep the menu above the conversation canvas and composer.
                       if (_spaceMenuOpen) ...[
@@ -11262,7 +11823,7 @@ $text''';
                       ],
                       if (!_composerExpanded && !_readingCompanionOpen)
                         _buildTopBar(showNewConversation: _messages.isNotEmpty),
-                      _buildAgentQuestionOverlay(constraints),
+                      _buildAgentQuestionOverlay(constraints, bottomSafeArea),
                     ],
                   ),
                 );
@@ -11274,81 +11835,93 @@ $text''';
     );
   }
 
-  Widget _buildAgentQuestionOverlay(BoxConstraints constraints) =>
-      ValueListenableBuilder<_AgentClarification?>(
-        valueListenable: _agentClarification,
-        builder: (context, clarification, _) {
-          if (clarification == null ||
-              !clarification.questionPanel ||
-              clarification.conversationId != _conversation?.id ||
-              clarification.surfaceIds.isEmpty) {
-            return const SizedBox.shrink();
-          }
-          final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-          final composerRenderObject = _composerKey.currentContext
-              ?.findRenderObject();
-          final composerHeight =
-              composerRenderObject is RenderBox && composerRenderObject.hasSize
-              ? composerRenderObject.size.height + 34
-              : 190.0;
-          final bottom = keyboardInset > 0
-              ? keyboardInset + 12
-              : composerHeight;
-          final maxCardHeight = max(220.0, constraints.maxHeight - bottom - 16);
-          final cardHeight = min(560.0, maxCardHeight);
-          final surfaceId = clarification.surfaceIds.first;
-          final surface = clarification.processor.model.getSurface(surfaceId);
-          if (surface == null) return const SizedBox.shrink();
-          return Positioned.fill(
-            child: Stack(
-              children: [
-                if (keyboardInset > 0)
-                  Positioned.fill(
-                    child: ModalBarrier(
-                      color: Colors.black.withValues(alpha: .24),
-                      dismissible: true,
-                      onDismiss: () =>
-                          FocusManager.instance.primaryFocus?.unfocus(),
-                      semanticsLabel: '收起键盘',
+  Widget _buildAgentQuestionOverlay(
+    BoxConstraints constraints,
+    double bottomSafeArea,
+  ) => ValueListenableBuilder<_AgentClarification?>(
+    valueListenable: _agentClarification,
+    builder: (context, clarification, _) {
+      if (clarification == null ||
+          !_showsAgentQuestion(clarification) ||
+          clarification.surfaceIds.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+      final companion = _readingCompanionOpen && _companionChatOpen;
+      final anchorBottom = companion
+          ? readingCompanionDiscussionBottomInset
+          : (_composerExpanded ? 0.0 : _chatBottomInset);
+      final bottom = keyboardInset > 0
+          ? max(anchorBottom, keyboardInset - bottomSafeArea + 10)
+          : anchorBottom;
+      final horizontalInset = companion
+          ? readingCompanionDiscussionHorizontalInset
+          : (_composerExpanded ? 0.0 : _chatHorizontalInset);
+      final cardHeight = (constraints.maxHeight - bottom - 8)
+          .clamp(0.0, 560.0)
+          .toDouble();
+      final theme = agentSurfaceTheme(
+        context,
+        brightness: companion
+            ? (_companionDark ? Brightness.dark : Brightness.light)
+            : null,
+      );
+      final surfaceId = clarification.surfaceIds.first;
+      final surface = clarification.processor.model.getSurface(surfaceId);
+      if (surface == null) return const SizedBox.shrink();
+      return Positioned.fill(
+        child: Stack(
+          children: [
+            if (keyboardInset > 0)
+              Positioned.fill(
+                child: ModalBarrier(
+                  color: Colors.black.withValues(alpha: .24),
+                  dismissible: true,
+                  onDismiss: () =>
+                      FocusManager.instance.primaryFocus?.unfocus(),
+                  semanticsLabel: '收起键盘',
+                ),
+              ),
+            Positioned(
+              left: horizontalInset,
+              right: horizontalInset,
+              bottom: bottom,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: cardHeight),
+                child: Theme(
+                  data: theme,
+                  child: Material(
+                    color: theme.colorScheme.surface,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 6,
+                    shadowColor: Colors.black.withValues(alpha: .2),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(color: theme.colorScheme.outlineVariant),
                     ),
-                  ),
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  left: 16,
-                  right: 16,
-                  bottom: bottom,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: Material(
-                        color: Theme.of(context).colorScheme.surface,
-                        elevation: 18,
-                        shadowColor: Colors.black.withValues(alpha: .2),
-                        borderRadius: BorderRadius.circular(20),
-                        clipBehavior: Clip.antiAlias,
-                        child: Padding(
-                          padding: const EdgeInsets.all(18),
-                          child: SizedBox(
-                            height: cardHeight,
-                            child: KeyedSubtree(
-                              key: ValueKey(surfaceId),
-                              child: a2ui_flutter.A2uiSurface(
-                                key: ObjectKey(surface),
-                                surface: surface,
-                              ),
-                            ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: IgnorePointer(
+                        ignoring: clarification.submitting,
+                        child: ExcludeFocus(
+                          excluding: clarification.submitting,
+                          child: a2ui_flutter.A2uiSurface(
+                            key: ObjectKey(surface),
+                            surface: surface,
                           ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
-          );
-        },
+          ],
+        ),
       );
+    },
+  );
 
   static const _topBarIconSize = 25.5;
 
@@ -12020,7 +12593,7 @@ class _HomeComposer extends StatefulWidget {
   final ValueChanged<HomeChatAttachment>? onPreviewImage;
   final bool isSignedIn;
   final VoidCallback onOpenMarket;
-  final TextEditingController controller;
+  final CapabilityTagTextController controller;
   final FocusNode focusNode;
   final HomeChatModelSelection modelSelection;
   final bool modelSelectionEnabled;
@@ -12545,19 +13118,20 @@ class _HomeComposerState extends State<_HomeComposer> {
                                   child:
                                       ValueListenableBuilder<TextEditingValue>(
                                         valueListenable: widget.controller,
-                                        builder: (context, value, _) =>
-                                            widget.showReadingTasks &&
-                                                widget.isGenerating &&
-                                                widget.canSteerActiveTask
-                                            ? _AgentTaskComposerButtons(
-                                                canSend: value.text
-                                                    .trim()
-                                                    .isNotEmpty,
-                                                onSend: widget.onSteer,
-                                                onStop: widget.onStop,
-                                              )
-                                            : _SendButton(
-                                                canSend:
+                                        builder: (context, value, _) {
+                                          final isGenerating =
+                                              widget.showReadingTasks &&
+                                              widget.isGenerating;
+                                          final canSendSupplement =
+                                              isGenerating &&
+                                              widget.canSteerActiveTask &&
+                                              widget.controller.messageText
+                                                  .trim()
+                                                  .isNotEmpty;
+                                          return _SendButton(
+                                            canSend:
+                                                canSendSupplement ||
+                                                (!isGenerating &&
                                                     widget.showReadingTasks &&
                                                     (value.text
                                                             .trim()
@@ -12568,13 +13142,20 @@ class _HomeComposerState extends State<_HomeComposer> {
                                                         widget
                                                             .annotations
                                                             .isNotEmpty) &&
-                                                    !widget.isSavingMessageEdit,
-                                                isGenerating:
-                                                    widget.showReadingTasks &&
-                                                    widget.isGenerating,
-                                                onSend: widget.onSend,
-                                                onStop: widget.onStop,
-                                              ),
+                                                    !widget
+                                                        .isSavingMessageEdit),
+                                            isGenerating:
+                                                isGenerating &&
+                                                !canSendSupplement,
+                                            onSend: canSendSupplement
+                                                ? widget.onSteer
+                                                : widget.onSend,
+                                            onStop: widget.onStop,
+                                            sendLabel: canSendSupplement
+                                                ? '发送补充指令'
+                                                : '发送',
+                                          );
+                                        },
                                       ),
                                 ),
                               ],
@@ -12978,12 +13559,14 @@ class _SendButton extends StatelessWidget {
     required this.isGenerating,
     required this.onSend,
     required this.onStop,
+    this.sendLabel = '发送',
   });
 
   final bool canSend;
   final bool isGenerating;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final String sendLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -12992,7 +13575,7 @@ class _SendButton extends StatelessWidget {
         : canSend
         ? 'assets/images/home_send_active.svg'
         : 'assets/images/home_send_idle.svg';
-    final label = isGenerating ? '停止回复' : '发送';
+    final label = isGenerating ? '停止回复' : sendLabel;
     return Semantics(
       button: true,
       enabled: isGenerating || canSend,
@@ -13024,46 +13607,6 @@ class _SendButton extends StatelessWidget {
       ),
     );
   }
-}
-
-class _AgentTaskComposerButtons extends StatelessWidget {
-  const _AgentTaskComposerButtons({
-    required this.canSend,
-    required this.onSend,
-    required this.onStop,
-  });
-
-  final bool canSend;
-  final VoidCallback onSend;
-  final VoidCallback onStop;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Semantics(
-        button: true,
-        enabled: canSend,
-        label: '发送补充指令',
-        child: IconButton(
-          tooltip: '发送补充指令',
-          onPressed: canSend ? onSend : null,
-          icon: const Icon(Icons.send_rounded, size: 20),
-          visualDensity: VisualDensity.compact,
-        ),
-      ),
-      Semantics(
-        button: true,
-        label: '停止任务',
-        child: IconButton(
-          tooltip: '停止任务',
-          onPressed: onStop,
-          icon: const Icon(Icons.stop_circle_outlined, size: 22),
-          visualDensity: VisualDensity.compact,
-        ),
-      ),
-    ],
-  );
 }
 
 // Shared with stopped/empty states: this is the original stopped-status UI.
@@ -13464,6 +14007,10 @@ class _ThinkingStatusTextState extends State<_ThinkingStatusText>
   }
 }
 
+@visibleForTesting
+a2ui_flutter.CatalogImplementation get agentQuestionCatalogForTesting =>
+    _agentClarificationCatalog;
+
 class _AgentQuestionPanelSurface extends StatefulWidget {
   const _AgentQuestionPanelSurface({
     required this.data,
@@ -13495,6 +14042,7 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
   final Map<String, Set<String>> _selectedOptions = {};
   late String _syncedDraftFingerprint;
   late int _syncedCurrentIndex;
+  bool _keyboardWasVisible = false;
   String? _error;
 
   String _id(Map<String, Object?> question) => question['id']?.toString() ?? '';
@@ -13557,10 +14105,17 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
 
   @override
   void didChangeMetrics() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || MediaQuery.viewInsetsOf(context).bottom > 0) return;
-      if (_focusNode.hasFocus) _focusNode.unfocus();
-    });
+    final view = View.maybeOf(context);
+    if (view == null) return;
+    final visible = view.viewInsets.bottom > 0;
+    if (_keyboardWasVisible && !visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_keyboardWasVisible && view.viewInsets.bottom == 0) {
+          _focusNode.unfocus();
+        }
+      });
+    }
+    _keyboardWasVisible = visible;
   }
 
   @override
@@ -13644,6 +14199,7 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
         _index = firstMissing;
         _error = '请回答这道必答题';
       });
+      _emit('question_draft');
       return;
     }
     _focusNode.unfocus();
@@ -13656,249 +14212,291 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
   @override
   Widget build(BuildContext context) {
     if (_questions.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final colors = Theme.of(context).colorScheme;
     final question = _questions[_index];
+    final id = _id(question);
     final options = (question['options'] as List? ?? const [])
         .map((value) => value.toString())
         .toList(growable: false);
     final multiple = question['selection_mode'] == 'multiple';
-    final required = question['required'] == true;
-    final id = _id(question);
+    final details = [
+      if (_questions.length > 1) '第 ${_index + 1} / ${_questions.length} 题',
+      if (options.isNotEmpty && multiple) '可多选',
+      if (_questions.length > 1 && question['required'] == true) '必答',
+    ].join(' · ');
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: BorderSide(color: colors.outlineVariant),
+    );
 
-    return LayoutBuilder(
-      builder: (context, constraints) => SizedBox(
-        height: constraints.maxHeight.isFinite
-            ? min(560.0, constraints.maxHeight)
-            : 560,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+    return TextFieldTapRegion(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final height = constraints.maxHeight.isFinite
+              ? constraints.maxHeight
+              : 560.0;
+          final headerHeight = min(height, max(48.0, height * .28));
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: height),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Expanded(
-                  child: Text(
-                    '补充信息',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                if (_questions.length > 1)
-                  Text(
-                    '${_index + 1} / ${_questions.length}',
-                    style: TextStyle(color: colors.onSurfaceVariant),
-                  ),
-              ],
-            ),
-            if (_paused) ...[
-              const SizedBox(height: 6),
-              Text(
-                '任务已暂停，继续后可接着回答。',
-                style: TextStyle(color: colors.onSurfaceVariant),
-              ),
-            ],
-            const SizedBox(height: 14),
-            Text(
-              question['question']?.toString() ?? '',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            if (required) ...[
-              const SizedBox(height: 4),
-              Text(
-                '必答',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Expanded(
-              child: ListView(
-                padding: EdgeInsets.zero,
-                children: [
-                  for (final option in options)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Material(
-                        color: (_selectedOptions[id]?.contains(option) ?? false)
-                            ? colors.onSurface.withValues(alpha: .07)
-                            : colors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: _paused ? null : () => _select(option),
-                          child: Container(
-                            constraints: const BoxConstraints(minHeight: 48),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 9,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color:
-                                    (_selectedOptions[id]?.contains(option) ??
-                                        false)
-                                    ? colors.onSurface
-                                    : colors.outlineVariant,
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                SvgPicture.asset(
-                                  _optionIconAsset(
-                                    multiple: multiple,
-                                    selected:
-                                        _selectedOptions[id]?.contains(
-                                          option,
-                                        ) ??
-                                        false,
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: headerHeight),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          key: ValueKey('header:$id'),
+                          primary: false,
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (details.isNotEmpty)
+                                Text(
+                                  details,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.onSurfaceVariant,
                                   ),
-                                  width: 20,
-                                  height: 20,
                                 ),
-                                const SizedBox(width: 10),
-                                Expanded(child: Text(option)),
-                              ],
-                            ),
+                              Semantics(
+                                header: true,
+                                child: Text(
+                                  question['question']?.toString() ?? '',
+                                  style: TextStyle(
+                                    color: colors.onSurface,
+                                    fontSize: 18,
+                                    height: 1.35,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (_paused)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    '任务已暂停，继续后可接着回答。',
+                                    style: TextStyle(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.brightness == Brightness.dark
+                              ? const Color(0xFFFFA19A)
+                              : const Color(0xFFB42318),
+                          minimumSize: const Size(48, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: () {
+                          _focusNode.unfocus();
+                          _emit('question_cancel');
+                        },
+                        child: const Text('取消任务'),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: ValueKey(id),
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final option in options)
+                          _answerOption(colors, id, option, multiple),
+                      ],
                     ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _textControllers[id],
-              focusNode: _focusNode,
-              enabled: !_paused,
-              minLines: 1,
-              maxLines: 3,
-              textInputAction: TextInputAction.newline,
-              decoration: InputDecoration(
-                hintText: options.isEmpty ? '自定义回答' : '自定义补充',
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-              ),
-              onChanged: (_) {
-                setState(() => _error = null);
-                _emit('question_draft');
-              },
-            ),
-            if (_error case final error?) ...[
-              const SizedBox(height: 6),
-              Text(error, style: TextStyle(color: colors.error, fontSize: 12)),
-            ],
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                TextButton(
-                  onPressed: () {
-                    _focusNode.unfocus();
-                    _dispatchAction('question_cancel', {
-                      'draft': _currentDraft(),
-                      'current_index': _index,
-                    });
-                  },
-                  child: const Text('取消任务'),
-                ),
-                const Spacer(),
-                if (_questions.length > 1 && _index > 0)
-                  TextButton(
-                    onPressed: () => _navigate(-1),
-                    child: const Text('上一题'),
                   ),
-                if (_index < _questions.length - 1)
-                  TextButton(
-                    onPressed: () => _navigate(1),
-                    child: const Text('下一题'),
+                ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: min(height * .65, height - headerHeight),
                   ),
-                if (_paused)
-                  FilledButton(
-                    onPressed: () => _dispatchAction('question_continue_task', {
-                      'draft': _currentDraft(),
-                      'current_index': _index,
-                    }),
-                    child: const Text('继续任务'),
-                  )
-                else
-                  FilledButton(onPressed: _submit, child: const Text('提交并继续')),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _textControllers[id],
+                          focusNode: _focusNode,
+                          enabled: !_paused,
+                          minLines: 1,
+                          maxLines: 3,
+                          textInputAction: TextInputAction.newline,
+                          keyboardType: TextInputType.multiline,
+                          decoration: InputDecoration(
+                            hintText: options.isEmpty ? '自定义回答' : '自定义补充',
+                            isDense: true,
+                            filled: true,
+                            fillColor: colors.surface,
+                            enabledBorder: fieldBorder,
+                            disabledBorder: fieldBorder,
+                            focusedBorder: fieldBorder.copyWith(
+                              borderSide: BorderSide(
+                                color: colors.onSurface,
+                                width: 1.5,
+                              ),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 14,
+                            ),
+                          ),
+                          onChanged: (_) {
+                            setState(() => _error = null);
+                            _emit('question_draft');
+                          },
+                        ),
+                        if (_error case final error?)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                error,
+                                style: TextStyle(
+                                  color: colors.onSurface,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            if (!_paused)
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: colors.onSurfaceVariant,
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                onPressed: () {
+                                  _focusNode.unfocus();
+                                  _emit('question_pause');
+                                },
+                                icon: SvgPicture.asset(
+                                  'assets/icons/note_format/pause.svg',
+                                  width: 16,
+                                  height: 16,
+                                  colorFilter: ColorFilter.mode(
+                                    colors.onSurfaceVariant,
+                                    BlendMode.srcIn,
+                                  ),
+                                ),
+                                label: const Text('暂停'),
+                              ),
+                            Expanded(
+                              child: Wrap(
+                                alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (!_paused && _index > 0)
+                                    TextButton(
+                                      onPressed: () => _navigate(-1),
+                                      child: const Text('上一题'),
+                                    ),
+                                  if (_paused)
+                                    FilledButton(
+                                      onPressed: () => _dispatchAction(
+                                        'question_continue_task',
+                                        {
+                                          'draft': _currentDraft(),
+                                          'current_index': _index,
+                                        },
+                                      ),
+                                      child: const Text('继续任务'),
+                                    )
+                                  else if (_index < _questions.length - 1)
+                                    FilledButton(
+                                      onPressed: () => _navigate(1),
+                                      child: const Text('下一题'),
+                                    )
+                                  else
+                                    FilledButton(
+                                      onPressed: _submit,
+                                      child: const Text('提交并继续'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
-}
 
-class _AgentClarificationSummary extends StatefulWidget {
-  const _AgentClarificationSummary({required this.value});
-
-  final Map<String, Object?> value;
-
-  @override
-  State<_AgentClarificationSummary> createState() =>
-      _AgentClarificationSummaryState();
-}
-
-class _AgentClarificationSummaryState
-    extends State<_AgentClarificationSummary> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final questions = (widget.value['questions'] as List? ?? const [])
-        .whereType<Map>()
-        .toList(growable: false);
-    final answers = Map<String, Object?>.from(
-      (widget.value['draft'] as Map?) ?? const {},
+  Widget _answerOption(
+    ColorScheme colors,
+    String id,
+    String option,
+    bool multiple,
+  ) {
+    final selected = _selectedOptions[id]?.contains(option) ?? false;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(10),
+      side: BorderSide(
+        color: selected ? colors.onSurface : colors.outlineVariant,
+      ),
     );
     return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 4),
-      child: Material(
-        color: Theme.of(
-          context,
-        ).colorScheme.surfaceContainerHighest.withValues(alpha: .42),
-        borderRadius: BorderRadius.circular(12),
-        child: Column(
-          children: [
-            ListTile(
-              dense: true,
-              title: Text('已补充 ${questions.length} 个问题'),
-              trailing: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
-              onTap: () => setState(() => _expanded = !_expanded),
+      padding: const EdgeInsets.only(top: 4),
+      child: Semantics(
+        checked: selected,
+        inMutuallyExclusiveGroup: !multiple,
+        enabled: !_paused,
+        child: Material(
+          color: selected ? colors.surfaceContainerLow : colors.surface,
+          shape: shape,
+          child: InkWell(
+            customBorder: shape,
+            onTap: _paused ? null : () => _select(option),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.brightness == Brightness.dark
+                          ? Colors.white
+                          : Colors.transparent,
+                      shape: multiple ? BoxShape.rectangle : BoxShape.circle,
+                      borderRadius: multiple ? BorderRadius.circular(4) : null,
+                    ),
+                    child: SvgPicture.asset(
+                      _optionIconAsset(multiple: multiple, selected: selected),
+                      width: 20,
+                      height: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text(option)),
+                ],
+              ),
             ),
-            if (_expanded)
-              for (final raw in questions)
-                Builder(
-                  builder: (context) {
-                    final question = Map<String, Object?>.from(raw);
-                    final id = question['id']?.toString() ?? '';
-                    final answer = Map<String, Object?>.from(
-                      (answers[id] as Map?) ?? const {},
-                    );
-                    final selected =
-                        (answer['selected_options'] as List? ?? const [])
-                            .map((value) => value.toString())
-                            .join('、');
-                    final custom = answer['custom_text']?.toString() ?? '';
-                    return ListTile(
-                      title: Text(question['question']?.toString() ?? ''),
-                      subtitle: Text(
-                        [
-                          selected,
-                          custom,
-                        ].where((value) => value.isNotEmpty).join('；'),
-                      ),
-                    );
-                  },
-                ),
-          ],
+          ),
         ),
       ),
     );
@@ -13912,52 +14510,56 @@ class _AgentClarificationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHighest.withValues(alpha: .42),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: .5)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            clarification.status,
-            semanticsLabel: clarification.status,
-            style: TextStyle(
-              color: colors.onSurfaceVariant,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+    final theme = agentSurfaceTheme(context);
+    final colors = theme.colorScheme;
+    return Theme(
+      data: theme,
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              clarification.status,
+              semanticsLabel: clarification.status,
+              style: TextStyle(
+                color: colors.onSurfaceVariant,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-          ),
-          for (final surfaceId in clarification.surfaceIds)
-            if (clarification.processor.model.getSurface(surfaceId)
-                case final surface?)
+            for (final surfaceId in clarification.surfaceIds)
+              if (clarification.processor.model.getSurface(surfaceId)
+                  case final surface?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: a2ui_flutter.A2uiSurface(
+                    key: ObjectKey(surface),
+                    surface: surface,
+                  ),
+                ),
+            if (clarification.answerSummary case final summary?)
               Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: a2ui_flutter.A2uiSurface(
-                  key: ObjectKey(surface),
-                  surface: surface,
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '已提交：$summary',
+                  style: TextStyle(
+                    color: colors.onSurfaceVariant,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
                 ),
               ),
-          if (clarification.answerSummary case final summary?)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                '已提交：$summary',
-                style: TextStyle(
-                  color: colors.onSurfaceVariant,
-                  fontSize: 12,
-                  height: 1.4,
-                ),
-              ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -14220,6 +14822,7 @@ class _ConversationMessages extends StatefulWidget {
     required this.isGenerating,
     required this.isContinuingReply,
     required this.continuingReplyId,
+    this.liveQuestionSubmissions = const [],
     required this.stoppedEmptyReplyParentId,
     required this.isPreparingToSend,
     required this.isSelectingVersion,
@@ -14231,6 +14834,7 @@ class _ConversationMessages extends StatefulWidget {
     required this.imageGenerationInProgress,
     required this.onScrollNotification,
     required this.onReplyBodyOverflowChanged,
+    required this.onResultSeen,
     required this.onScrollMetricsChanged,
     required this.onCopy,
     required this.onCopySelectedText,
@@ -14253,6 +14857,8 @@ class _ConversationMessages extends StatefulWidget {
   });
 
   final AiConversationRecord record;
+  final void Function(AiConversationRecord, AiConversationMessage) onResultSeen;
+  final List<Map<String, Object?>> liveQuestionSubmissions;
   final Future<bool> Function(String, String) onSendMcpAppMessage;
   final int presentationRevision;
   final String? targetMessageId;
@@ -14610,6 +15216,53 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     return false;
   }
 
+  Widget _assistantBodyWithQuestions(
+    BuildContext context,
+    String text,
+    List<Map<String, Object?>> submissions, {
+    AiConversationMessage? answer,
+    required bool streaming,
+  }) {
+    final parts = splitAgentReplyAtQuestions(text, submissions);
+    final lastText = parts.lastIndexWhere((part) => part is AgentReplyText);
+    final question = _annotationQuestion(answer);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (index, part) in parts.indexed)
+          Padding(
+            padding: EdgeInsets.only(
+              bottom: index == parts.length - 1
+                  ? 0
+                  : _homeAssistantMarkdownSegmentSpacing,
+            ),
+            child: switch (part) {
+              AgentReplyText(:final text) =>
+                streaming && index == lastText
+                    ? _assistantStreamingText(context, text, question: question)
+                    : _assistantText(
+                        context,
+                        text,
+                        sources: answer?.agentWebSources ?? const [],
+                        question: question,
+                      ),
+              AgentReplyQuestion(:final value) => SelectionContainer.disabled(
+                child: AgentQuestionSummary(
+                  key: ValueKey((
+                    value['task_id'],
+                    value['interrupt_ref'],
+                    index,
+                  )),
+                  value: value,
+                ),
+              ),
+            },
+          ),
+      ],
+    );
+  }
+
   void _scheduleReplyBodyMeasurement() {
     if (_replyBodyMeasurementScheduled) return;
     _replyBodyMeasurementScheduled = true;
@@ -14617,7 +15270,36 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       _replyBodyMeasurementScheduled = false;
       if (!mounted) return;
       _measureReplyBodyOverflow();
+      _markLatestVisibleResult();
     });
+  }
+
+  void _markLatestVisibleResult() {
+    final answer = widget.record.messages.lastOrNull;
+    if (answer == null ||
+        answer.isUser ||
+        answer.isIncomplete ||
+        answer.isDeletedMarker ||
+        widget.isGenerating) {
+      return;
+    }
+    final viewport = _messageViewportKey.currentContext?.findRenderObject();
+    final content = _messageContentKeys[answer.id]?.currentContext
+        ?.findRenderObject();
+    if (viewport is! RenderBox ||
+        !viewport.hasSize ||
+        content is! RenderBox ||
+        !content.hasSize) {
+      return;
+    }
+    final view = viewport.localToGlobal(Offset.zero) & viewport.size;
+    final result = content.localToGlobal(Offset.zero) & content.size;
+    final visible = view.intersect(result);
+    if (visible.width > 0 &&
+        visible.height >= min(24, result.height) &&
+        result.height > 0) {
+      widget.onResultSeen(widget.record, answer);
+    }
   }
 
   void _reportReplyBodyOverflow(bool overflows) {
@@ -15227,7 +15909,10 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                                     );
                                                 final hasProcess =
                                                     process.hasProcess;
+                                                final answers = widget
+                                                    .liveQuestionSubmissions;
                                                 if (reply.isNotEmpty ||
+                                                    answers.isNotEmpty ||
                                                     imageInProgress ||
                                                     hasProcess ||
                                                     process.bookSearchId !=
@@ -15246,12 +15931,21 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                                           onToggle: widget
                                                               .onToggleAgentProcess,
                                                         ),
-                                                      if (reply.isNotEmpty)
+                                                      if (reply.isNotEmpty ||
+                                                          answers.isNotEmpty)
                                                         _measureLatestReplyBody(
-                                                          _assistantStreamingText(
-                                                            context,
-                                                            reply,
-                                                          ),
+                                                          answers.isEmpty
+                                                              ? _assistantStreamingText(
+                                                                  context,
+                                                                  reply,
+                                                                )
+                                                              : _assistantBodyWithQuestions(
+                                                                  context,
+                                                                  reply,
+                                                                  answers,
+                                                                  streaming:
+                                                                      true,
+                                                                ),
                                                         ),
                                                       if (process.bookSearchId
                                                           case final id?)
@@ -15319,25 +16013,57 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                 widget.continuingReplyId == row.message.id;
                             final isStopped =
                                 row.message.isIncomplete && !isContinuing;
+                            final questionCancelled =
+                                widget.record
+                                    .nodeById(row.message.parentMessageId ?? '')
+                                    ?.agentClarification?['status'] ==
+                                'cancelled';
                             final isLatestAssistant =
                                 !showSeparateStream &&
                                 _isLatestAssistantRow(row);
+                            final savedAnswers = savedAgentQuestionSubmissions(
+                              widget.record,
+                              row.message,
+                            );
+                            final liveAnswers = isContinuing
+                                ? widget.liveQuestionSubmissions
+                                : const <Map<String, Object?>>[];
                             final replyBody = isContinuing
                                 ? ValueListenableBuilder<String>(
                                     valueListenable: widget.streamingReply,
                                     builder: (context, addition, _) {
                                       _scheduleReplyBodyMeasurement();
+                                      final text =
+                                          mergeChatAssistantContinuation(
+                                            row.message.text,
+                                            addition,
+                                          );
+                                      if (savedAnswers.isNotEmpty ||
+                                          liveAnswers.isNotEmpty) {
+                                        return _assistantBodyWithQuestions(
+                                          context,
+                                          visibleChatAssistantText(text),
+                                          [...savedAnswers, ...liveAnswers],
+                                          answer: row.message,
+                                          streaming: true,
+                                        );
+                                      }
                                       return _assistantStreamingText(
                                         context,
-                                        mergeChatAssistantContinuation(
-                                          row.message.text,
-                                          addition,
-                                        ),
+                                        text,
                                         question: _annotationQuestion(
                                           row.message,
                                         ),
                                       );
                                     },
+                                  )
+                                : savedAnswers.isNotEmpty
+                                ? _assistantBodyWithQuestions(
+                                    context,
+                                    row.text!,
+                                    savedAnswers,
+                                    answer: row.message,
+                                    streaming: false,
                                   )
                                 : Column(
                                     crossAxisAlignment:
@@ -15461,7 +16187,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                           .outputArtifacts
                                           .isNotEmpty)
                                         _assistantArtifactCards(row.message),
-                                      if (isStopped)
+                                      if (isStopped && !questionCancelled)
                                         _continueReplyButton(
                                           () => unawaited(
                                             widget.onContinueIncompleteReply(
@@ -15595,10 +16321,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                   ),
                 ),
               ],
-              if (message.agentClarification?['status'] == 'submitted')
-                _AgentClarificationSummary(
-                  value: Map<String, Object?>.from(message.agentClarification!),
-                ),
               _questionVersionBar(message),
             ],
           ),

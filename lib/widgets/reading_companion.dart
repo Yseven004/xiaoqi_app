@@ -9,7 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderEditable;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderEditable;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:flutter_painter/flutter_painter.dart' show FreeStyleDrawable;
@@ -22,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/agent_surface_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
 import '../features/ai_study_annotation/domain/chat_message_presentation.dart';
@@ -45,6 +47,7 @@ import '../services/reader_pagination_preferences.dart';
 import '../services/reading_task_context.dart';
 import '../services/reading_companion_translation.dart';
 import '../services/source_document_loader.dart';
+import 'agent_question_summary.dart';
 import 'app_toast.dart';
 import 'annotation_sheet.dart';
 import 'chat_annotation_navigation.dart';
@@ -62,17 +65,8 @@ import 'reading_companion_explanation.dart';
 import 'reading_companion_sources.dart';
 import 'xiaoqi_document_block_view.dart';
 
-ColorScheme _companionMonochromeScheme(bool dark) => ColorScheme.fromSeed(
-  seedColor: const Color(0xFF3D3D3D),
-  brightness: dark ? Brightness.dark : Brightness.light,
-  dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
-).copyWith(
-  surface: dark ? const Color(0xFF191B1E) : Colors.white,
-  surfaceContainerLow: dark ? const Color(0xFF232527) : const Color(0xFFF7F7F8),
-  onSurface: dark ? const Color(0xFFF2F2F2) : const Color(0xFF24272C),
-  onSurfaceVariant: dark ? const Color(0xFFBFBFBF) : const Color(0xFF555B62),
-  outlineVariant: dark ? const Color(0xFF494949) : const Color(0xFFE0E0E0),
-);
+const readingCompanionDiscussionHorizontalInset = 16.0;
+const readingCompanionDiscussionBottomInset = 10.0;
 
 ButtonStyle _companionFlatActionStyle(Color foreground) => ButtonStyle(
   foregroundColor: WidgetStatePropertyAll(foreground),
@@ -326,6 +320,8 @@ class ReadingCompanion extends StatefulWidget {
     this.onReadingTargetChanged,
     this.streamingEvidence,
     this.liveAgentProcess,
+    this.liveQuestionSubmissions = const [],
+    this.onResultSeen,
     this.continuingReplyId,
     this.savedAgentProcessBuilder,
   });
@@ -365,6 +361,9 @@ class ReadingCompanion extends StatefulWidget {
   final ValueChanged<ReadingCompanionExplanation>? onContinueExplanation;
   final ValueListenable<List<ReadingCompanionEvidence>>? streamingEvidence;
   final Widget? liveAgentProcess;
+  final List<Map<String, Object?>> liveQuestionSubmissions;
+  final void Function(AiConversationRecord, AiConversationMessage)?
+  onResultSeen;
   final String? continuingReplyId;
   final Widget? Function(AiConversationMessage)? savedAgentProcessBuilder;
   final void Function(BookSourceRecord source, ReaderAnchor? anchor)?
@@ -382,6 +381,8 @@ class ReadingCompanionState extends State<ReadingCompanion>
   int _annotationLoad = 0;
   final _surface = GlobalKey();
   final _chatScroll = ScrollController();
+  final _latestResultKey = GlobalKey();
+  bool _resultCheckScheduled = false;
   late Future<_CompanionBook> _book;
   _ReaderSelection? _selection;
   bool _chatOpen = false;
@@ -420,6 +421,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
   @override
   void initState() {
     super.initState();
+    _chatScroll.addListener(_scheduleVisibleResultCheck);
     WidgetsBinding.instance.addObserver(this);
     _book = _loadBook();
     CapabilityCloudSync.instance.emailSessionRevision.addListener(
@@ -484,6 +486,42 @@ class ReadingCompanionState extends State<ReadingCompanion>
   @override
   void didChangeMetrics() {
     _dismissExplanation();
+  }
+
+  void _scheduleVisibleResultCheck() {
+    if (_resultCheckScheduled || !_chatOpen || widget.onResultSeen == null) {
+      return;
+    }
+    _resultCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _resultCheckScheduled = false;
+      if (!mounted || !_chatOpen || widget.liveAgentProcess != null) return;
+      final answer = widget.messages.lastOrNull;
+      final record = widget.conversation;
+      if (record == null ||
+          answer == null ||
+          answer.isUser ||
+          answer.isIncomplete ||
+          answer.isDeletedMarker) {
+        return;
+      }
+      final body = _latestResultKey.currentContext?.findRenderObject();
+      if (body is! RenderBox ||
+          !body.attached ||
+          !body.hasSize ||
+          body.size.isEmpty) {
+        return;
+      }
+      final RenderObject? viewport = RenderAbstractViewport.maybeOf(body);
+      if (viewport is! RenderBox || !viewport.hasSize) return;
+      final bounds =
+          body.localToGlobal(Offset.zero, ancestor: viewport) & body.size;
+      final visible = bounds.intersect(Offset.zero & viewport.size);
+      if (visible.width > 0 &&
+          visible.height >= math.min(24, body.size.height)) {
+        widget.onResultSeen?.call(record, answer);
+      }
+    });
   }
 
   void _onAnnotationSessionChanged() {
@@ -617,10 +655,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     });
   }
 
-  void _openChat(
-    _ReaderSelection selection, {
-    String? explanation,
-  }) {
+  void _openChat(_ReaderSelection selection, {String? explanation}) {
     _cancelReadingEvidence();
     final previous = _selection;
     if (explanation != null && widget.onContinueExplanation != null) {
@@ -1535,7 +1570,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
       media.viewInsets.bottom - media.viewPadding.bottom,
     );
     final base = Theme.of(context);
-    final scheme = _companionMonochromeScheme(_dark);
+    final scheme = monochromeSurfaceScheme(_dark);
     final theme = base.copyWith(
       brightness: scheme.brightness,
       colorScheme: scheme,
@@ -1563,6 +1598,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     String quote,
     double keyboardOverlap,
   ) {
+    _scheduleVisibleResultCheck();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final actionStyle = _companionFlatActionStyle(scheme.onSurface);
@@ -1577,7 +1613,12 @@ class ReadingCompanionState extends State<ReadingCompanion>
         child: SafeArea(
           bottom: false,
           child: Padding(
-            padding: EdgeInsets.fromLTRB(16, 0, 16, keyboardOverlap + 10),
+            padding: EdgeInsets.fromLTRB(
+              readingCompanionDiscussionHorizontalInset,
+              0,
+              readingCompanionDiscussionHorizontalInset,
+              keyboardOverlap + readingCompanionDiscussionBottomInset,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1685,6 +1726,8 @@ class ReadingCompanionState extends State<ReadingCompanion>
                       seed: _discussionSeed,
                       streamingEvidence: widget.streamingEvidence,
                       liveAgentProcess: widget.liveAgentProcess,
+                      liveQuestionSubmissions: widget.liveQuestionSubmissions,
+                      latestResultKey: _latestResultKey,
                       continuingReplyId: widget.continuingReplyId,
                       savedAgentProcessBuilder: widget.savedAgentProcessBuilder,
                       onOpenEvidence: _openReadingEvidence,
@@ -1712,7 +1755,10 @@ class ReadingCompanionState extends State<ReadingCompanion>
           backgroundColor: scheme.surface,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 24,
+            vertical: 20,
+          ),
           constraints: const BoxConstraints(maxWidth: 420),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
@@ -8562,7 +8608,7 @@ class _CompanionSelectionToolbarState
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final scheme = _companionMonochromeScheme(dark);
+    final scheme = monochromeSurfaceScheme(dark);
     final style = _companionFlatActionStyle(scheme.onSurface);
     return TextSelectionToolbar(
       anchorAbove: widget.above,
@@ -8630,6 +8676,8 @@ class _CompanionHistory extends StatelessWidget {
     this.seed,
     required this.streamingEvidence,
     required this.liveAgentProcess,
+    required this.liveQuestionSubmissions,
+    required this.latestResultKey,
     required this.continuingReplyId,
     required this.savedAgentProcessBuilder,
     required this.onOpenEvidence,
@@ -8643,6 +8691,8 @@ class _CompanionHistory extends StatelessWidget {
   final String? seed;
   final ValueListenable<List<ReadingCompanionEvidence>>? streamingEvidence;
   final Widget? liveAgentProcess;
+  final List<Map<String, Object?>> liveQuestionSubmissions;
+  final GlobalKey latestResultKey;
   final String? continuingReplyId;
   final Widget? Function(AiConversationMessage)? savedAgentProcessBuilder;
   final ValueChanged<ReadingCompanionEvidence> onOpenEvidence;
@@ -8660,7 +8710,9 @@ class _CompanionHistory extends StatelessWidget {
           turns.any((turn) => !turn.isUser && turn.id == continuingReplyId);
       final showLiveTurn =
           !hasContinuingReply &&
-          (liveAgentProcess != null || streamed.isNotEmpty);
+          (liveAgentProcess != null ||
+              streamed.isNotEmpty ||
+              liveQuestionSubmissions.isNotEmpty);
       return ChatMessageScrollView(
         controller: controller,
         slivers: [
@@ -8674,7 +8726,7 @@ class _CompanionHistory extends StatelessWidget {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (liveAgentProcess case final process?) process,
+                      ?liveAgentProcess,
                       _streamingAnswer(context, streamed),
                     ],
                   );
@@ -8763,34 +8815,44 @@ class _CompanionHistory extends StatelessWidget {
     final process = continuation == null
         ? savedAgentProcessBuilder?.call(message)
         : liveAgentProcess;
+    final saved = savedAgentQuestionSubmissions(conversation, message);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (process != null) process,
-        if (continuation == null)
-          _answerWithEvidence(
-            context,
-            visibleChatAssistantText(text),
-            message.readingEvidence,
-          )
-        else
-          _streamingAnswer(
-            context,
-            visibleChatAssistantText(
-              mergeChatAssistantContinuation(message.text, continuation),
-            ),
-            savedEvidence: message.readingEvidence,
-          ),
-        for (final artifact in message.outputArtifacts)
-          if (artifact['media_type']?.toString().startsWith('image/') == true &&
-              (artifact['task_id']?.toString() ?? '').isNotEmpty &&
-              (artifact['id']?.toString() ?? '').isNotEmpty)
-            _CompanionImageArtifact(
-              key: ValueKey((artifact['task_id'], artifact['id'])),
-              taskId: artifact['task_id'].toString(),
-              artifactId: artifact['id'].toString(),
-              name: artifact['name']?.toString() ?? '创建的图像',
-            ),
+        ?process,
+        Column(
+          key: message.id == messages.lastOrNull?.id ? latestResultKey : null,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (continuation == null)
+              _answerWithEvidence(
+                context,
+                visibleChatAssistantText(text),
+                message.readingEvidence,
+                saved,
+              )
+            else
+              _streamingAnswer(
+                context,
+                visibleChatAssistantText(
+                  mergeChatAssistantContinuation(message.text, continuation),
+                ),
+                savedEvidence: message.readingEvidence,
+                savedSubmissions: saved,
+              ),
+            for (final artifact in message.outputArtifacts)
+              if (artifact['media_type']?.toString().startsWith('image/') ==
+                      true &&
+                  (artifact['task_id']?.toString() ?? '').isNotEmpty &&
+                  (artifact['id']?.toString() ?? '').isNotEmpty)
+                _CompanionImageArtifact(
+                  key: ValueKey((artifact['task_id'], artifact['id'])),
+                  taskId: artifact['task_id'].toString(),
+                  artifactId: artifact['id'].toString(),
+                  name: artifact['name']?.toString() ?? '创建的图像',
+                ),
+          ],
+        ),
       ],
     );
   }
@@ -8799,9 +8861,13 @@ class _CompanionHistory extends StatelessWidget {
     BuildContext context,
     String text, {
     List<ReadingCompanionEvidence> savedEvidence = const [],
+    List<Map<String, Object?>> savedSubmissions = const [],
   }) {
     final live = streamingEvidence;
-    if (live == null) return _answerWithEvidence(context, text, savedEvidence);
+    final submissions = [...savedSubmissions, ...liveQuestionSubmissions];
+    if (live == null) {
+      return _answerWithEvidence(context, text, savedEvidence, submissions);
+    }
     return ValueListenableBuilder(
       valueListenable: live,
       builder: (context, evidence, _) => _answerWithEvidence(
@@ -8810,6 +8876,7 @@ class _CompanionHistory extends StatelessWidget {
         ReadingCompanionEvidence.merge(
           [...savedEvidence, ...evidence].where((entry) => entry.showsAsA2ui),
         ),
+        submissions,
       ),
     );
   }
@@ -8818,18 +8885,28 @@ class _CompanionHistory extends StatelessWidget {
     BuildContext context,
     String text,
     List<ReadingCompanionEvidence> evidence,
+    List<Map<String, Object?>> submissions,
   ) {
-    if (!evidence.any((entry) => entry.showsAsA2ui)) {
+    final hasEvidence = evidence.any((entry) => entry.showsAsA2ui);
+    if (submissions.isEmpty && !hasEvidence) {
       return _answer(context, text);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _answer(context, text),
-        ReadingCompanionSources(
-          evidence: evidence,
-          onOpen: onOpenEvidence,
-        ),
+        for (final (index, part) in splitAgentReplyAtQuestions(
+          text,
+          submissions,
+        ).indexed)
+          switch (part) {
+            AgentReplyText(:final text) => _answer(context, text),
+            AgentReplyQuestion(:final value) => AgentQuestionSummary(
+              key: ValueKey((value['task_id'], value['interrupt_ref'], index)),
+              value: value,
+            ),
+          },
+        if (hasEvidence)
+          ReadingCompanionSources(evidence: evidence, onOpen: onOpenEvidence),
       ],
     );
   }
