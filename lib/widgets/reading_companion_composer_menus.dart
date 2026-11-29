@@ -85,7 +85,9 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
       _activate(() => widget.onAddAttachment(action));
 
   Widget _skillsMenu() {
-    final visible = _capabilities.where((r) => r.enabled && r.showInMenu);
+    final visible = _capabilities.where(
+      (r) => r.enabled && r.syncState == CapabilitySyncState.synced,
+    );
     final skills = visible.where((r) => r.kind == CapabilityKind.skill);
     final plugins = visible.where((r) => r.kind == CapabilityKind.plugin);
     final bothEmpty = visible.isEmpty;

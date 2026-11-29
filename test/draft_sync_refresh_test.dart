@@ -45,6 +45,68 @@ void main() {
   });
 
   test(
+    'manual capability retry uploads only the selected owned record',
+    () async {
+      final sibling = await store.commitDraft(draft('older'));
+      final selected = await store.commitDraft(draft('selected'));
+      final otherAccount = await store.commitDraft(
+        draft('other').copyWith(cloudOwnerEmail: 'other@example.com'),
+      );
+      final writes = <String>[];
+      final cloud = CapabilityCloudSync.forTesting(
+        MockClient((request) async {
+          if (request.url.path == '/health') return health();
+          expect(request.method, 'POST');
+          expect(request.url.path, endsWith('/capabilities/sync'));
+          final body = jsonDecode(request.body) as Map;
+          final record = Map<String, dynamic>.from(body['record'] as Map);
+          writes.add(record['id'] as String);
+          expect(record['id'], selected.id);
+          return response({
+            'record': {...record, 'cloud_revision': 1},
+          });
+        }),
+      );
+
+      await expectLater(
+        cloud.syncCapabilityRecord(otherAccount.id),
+        throwsStateError,
+      );
+      await cloud.syncCapabilityRecord(selected.id);
+      expect(writes, [selected.id]);
+      expect(
+        (await store.find(selected.id))?.syncState,
+        CapabilitySyncState.synced,
+      );
+      expect(
+        (await store.find(sibling.id))?.syncState,
+        CapabilitySyncState.pending,
+      );
+    },
+  );
+
+  test(
+    'a capability upload response preserves more recent local edits',
+    () async {
+      final sent = await store.commitDraft(
+        draft('edited', content: 'Old text'),
+      );
+      final latest = await store.commitDraft(
+        draft('edited', content: 'New text'),
+      );
+      await store.applyCapabilitySyncResult(
+        sent,
+        synced: sent.copyWith(cloudRevision: 1),
+      );
+      final current = await store.find(sent.id);
+      expect(current?.currentVersionId, latest.currentVersionId);
+      expect(current?.currentVersion?.content, 'New text');
+      expect(current?.syncState, CapabilitySyncState.pending);
+      expect(current?.cloudRevision, 1);
+    },
+  );
+
+  test(
     'queued uploads use the latest saved content and never downgrade revisions',
     () async {
       final entered = Completer<void>();

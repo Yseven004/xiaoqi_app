@@ -113,6 +113,9 @@ enum _CompanionMenu { root, files, imageSource, skills, mcp, reasoning }
 
 class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   final _menuTapGroup = Object();
+  final _cloud = CapabilityCloudSync.instance;
+  final _capabilityStore = CapabilityStore.instance;
+  late final StreamSubscription<void> _capabilityChanges;
   _CompanionMenu? _menu;
   List<CapabilityRecord> _capabilities = const [];
   List<McpConnectionRecord> _connections = const [];
@@ -121,6 +124,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   bool _capabilityLoadFailed = false;
   bool _mcpLoadFailed = false;
   bool _loggingIn = false;
+  int _capabilityRequest = 0;
   int _connectionRequest = 0;
   double _keyboardInset = 0;
 
@@ -128,6 +132,39 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
     CapabilityTagTextController controller => controller.messageText,
     final controller => controller.text,
   };
+
+  @override
+  void initState() {
+    super.initState();
+    _cloud.emailSessionRevision.addListener(_onCapabilitySessionChanged);
+    _capabilityChanges = _capabilityStore.recordsChanges.listen((_) {
+      if (!mounted) return;
+      if (_menu == _CompanionMenu.skills) {
+        unawaited(_loadCapabilities(showLoading: false));
+      } else {
+        _clearCapabilities();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _cloud.emailSessionRevision.removeListener(_onCapabilitySessionChanged);
+    unawaited(_capabilityChanges.cancel());
+    super.dispose();
+  }
+
+  void _clearCapabilities() {
+    _capabilityRequest++;
+    _capabilities = const [];
+    _loadingCapabilities = false;
+    _capabilityLoadFailed = false;
+  }
+
+  void _onCapabilitySessionChanged() {
+    setState(_clearCapabilities);
+    if (_menu == _CompanionMenu.skills) unawaited(_loadCapabilities());
+  }
 
   @override
   void didChangeDependencies() {
@@ -157,6 +194,10 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
       });
     }
     if (oldWidget.signedIn != widget.signedIn) {
+      _clearCapabilities();
+      if (widget.signedIn && _menu == _CompanionMenu.skills) {
+        unawaited(_loadCapabilities());
+      }
       _connectionRequest++;
       _connections = const [];
       _loadingConnections = false;
@@ -188,20 +229,37 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
     callback();
   }
 
-  Future<void> _loadCapabilities() async {
-    if (_loadingCapabilities) return;
-    setState(() {
-      _loadingCapabilities = true;
-      _capabilityLoadFailed = false;
-    });
+  Future<void> _loadCapabilities({bool showLoading = true}) async {
+    if (!widget.signedIn) return;
+    final request = ++_capabilityRequest;
+    final session = _cloud.emailSessionRevision.value;
+    bool isCurrent() =>
+        mounted &&
+        request == _capabilityRequest &&
+        session == _cloud.emailSessionRevision.value &&
+        widget.signedIn;
+    if (showLoading) {
+      setState(() {
+        _loadingCapabilities = true;
+        _capabilityLoadFailed = false;
+      });
+    }
     try {
-      final records = await CapabilityStore.instance.list();
-      if (!mounted) return;
-      setState(() => _capabilities = records);
+      final owner = await _cloud.capabilityOwnerEmail;
+      final records = owner == null
+          ? const <CapabilityRecord>[]
+          : await _capabilityStore.listForOwner(owner);
+      if (!isCurrent()) return;
+      setState(() {
+        _capabilities = records;
+        _capabilityLoadFailed = false;
+      });
     } catch (_) {
-      if (mounted) setState(() => _capabilityLoadFailed = true);
+      if (isCurrent()) setState(() => _capabilityLoadFailed = true);
     } finally {
-      if (mounted) setState(() => _loadingCapabilities = false);
+      if (isCurrent() && _loadingCapabilities) {
+        setState(() => _loadingCapabilities = false);
+      }
     }
   }
 

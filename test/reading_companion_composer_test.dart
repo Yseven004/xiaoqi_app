@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/home_chat_model_preferences.dart';
@@ -9,6 +13,81 @@ import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_composer.dart';
 
 void main() {
+  testWidgets('open companion menu refreshes only the signed-in account', (
+    tester,
+  ) async {
+    const owner = 'reader@example.com';
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': owner,
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    addTearDown(() => SharedPreferences.setMockInitialValues({}));
+    final store = CapabilityStore.instance;
+    Future<CapabilityRecord> save(String id, String title, String email) =>
+        store.commitDraft(
+          CapabilityDraft(
+            id: id,
+            name: id,
+            description: 'Read',
+            content: 'Instructions',
+            updatedAt: DateTime(2026),
+            cloudOwnerEmail: email,
+            presentation: {'title': title},
+          ),
+        );
+    final ready = await save('ready', '我的已同步技能', owner);
+    final pending = await save('pending', '我的新技能', owner);
+    final other = await save('other', '其他账号技能', 'other@example.com');
+    await store.applyRemote(ready.copyWith(cloudRevision: 1));
+    await store.applyRemote(other.copyWith(cloudRevision: 1));
+
+    final controller = TextEditingController();
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReadingCompanionComposer(
+            controller: controller,
+            focusNode: focus,
+            reasoningSelection: HomeChatModelSelection.initial,
+            onReasoningChanged: (_) {},
+            onSend: () {},
+            onStop: () {},
+            onAddAttachment: (_) {},
+            onDrawingSelected: () {},
+            onCapabilitySelected: (_) {},
+            onInstallSkills: () {},
+            onInstallPlugins: () {},
+            onInstallMcp: () {},
+            onManageMcp: () {},
+            signedIn: true,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byTooltip('添加内容'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('技能 / 插件'));
+    await tester.pumpAndSettle();
+    expect(find.text('我的已同步技能'), findsOneWidget);
+    expect(find.text('我的新技能'), findsNothing);
+    expect(find.text('其他账号技能'), findsNothing);
+
+    await store.applyCapabilitySyncResult(
+      pending,
+      synced: pending.copyWith(cloudRevision: 1),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('我的新技能'), findsOneWidget);
+    expect(find.text('其他账号技能'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('an explicitly selected capability can be sent without text', (
     tester,
   ) async {

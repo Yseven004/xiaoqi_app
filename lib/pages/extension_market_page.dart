@@ -886,6 +886,44 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
+  Future<void> _retryCapabilitySync(CapabilityRecord record) async {
+    if (_busyIds.contains(record.id)) return;
+    final session = _cloud.emailSessionRevision.value;
+    setState(() => _busyIds.add(record.id));
+    try {
+      final owner = await _cloud.capabilityOwnerEmail;
+      if (!mounted || session != _cloud.emailSessionRevision.value) return;
+      if (owner == null || owner != record.localOwnerEmail) {
+        AppToast.show(context, '请登录此扩展所属的账号后重试');
+        return;
+      }
+      try {
+        await _cloud.syncCapabilityRecord(record.id);
+      } catch (_) {
+        // A background upload may have already updated this record.
+      }
+      final current = await CapabilityStore.instance.find(record.id);
+      if (!mounted || session != _cloud.emailSessionRevision.value) return;
+      await _reload(localOnly: true);
+      if (!mounted || session != _cloud.emailSessionRevision.value) return;
+      final status = switch (current?.syncState) {
+        CapabilitySyncState.synced
+            when current?.isDeleted == false && current?.enabled == true =>
+          '同步完成，可在对话中使用',
+        CapabilitySyncState.synced when current?.isDeleted == false => '同步完成',
+        CapabilitySyncState.conflict => '此扩展有同步冲突，本机版本已保留',
+        _ => '同步未完成，本机版本已保留，请联网后重试',
+      };
+      AppToast.show(context, status);
+    } catch (_) {
+      if (mounted && session == _cloud.emailSessionRevision.value) {
+        AppToast.show(context, '暂时无法同步，本机版本已保留，请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(record.id));
+    }
+  }
+
   Future<void> _installEntry(_MarketEntry entry) async {
     if (entry.publication != null) {
       try {
@@ -1362,6 +1400,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             ),
           ),
         ),
+        if (entry.record case final record?
+            when entry.personal &&
+                !record.isServerInstallation &&
+                record.localOwnerEmail != null &&
+                (record.syncState == CapabilitySyncState.pending ||
+                    record.syncState == CapabilitySyncState.failed))
+          TextButton(
+            onPressed: _busyIds.contains(record.id)
+                ? null
+                : () => unawaited(_retryCapabilitySync(record)),
+            child: Text(_busyIds.contains(record.id) ? '同步中…' : '重试同步'),
+          ),
         if (!entry.installed)
           marketIconButton(
             'plus-light',

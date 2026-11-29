@@ -251,6 +251,7 @@ class CapabilityCloudSync {
   genkit_client.AgentApi<Map<String, dynamic>>? _remoteAgent;
   Future<void>? _syncing;
   Future<void>? _capabilitySyncing;
+  final _capabilityRecordSyncs = <(int, String), Future<void>>{};
   final Map<String, Future<void>> _draftUploads = {};
   final Map<String, Object> _marketValues = {};
   final Map<String, DateTime> _marketReadAt = {};
@@ -1043,40 +1044,86 @@ class CapabilityCloudSync {
           record.syncState == CapabilitySyncState.conflict) {
         continue;
       }
-      final response = await _client
-          .post(
-            Uri.parse('$_baseUrl/capabilities/sync'),
-            headers: _headers(token),
-            body: jsonEncode({
-              'record': record.toJson(),
-              'expected_revision': record.cloudRevision,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
-      _checkCapabilitySession(revision);
-      final decoded = _decode(response);
-      if (response.statusCode == 409) {
-        await store.markConflict(record.id);
-        continue;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw StateError(_errorMessage(decoded, '技能同步失败'));
-      }
-      final remote = decoded['record'];
-      if (remote is Map) {
-        await store.applyRemote(CapabilityRecord.fromJson(remote));
-      } else {
-        await store.markSynced(
-          record.id,
-          (decoded['cloud_revision'] as num?)?.toInt() ??
-              record.cloudRevision + 1,
-        );
-      }
+      await _syncPendingCapability(record.id, token, revision, owner);
     }
 
     _checkCapabilitySession(revision);
     invalidateMarketCache('capabilities');
     await refreshCapabilityRecords();
+  }
+
+  Future<void> syncCapabilityRecord(String id) async {
+    final revision = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
+    final record = await CapabilityStore.instance.find(id);
+    _checkCapabilitySession(revision);
+    if (owner == null ||
+        record == null ||
+        record.localOwnerEmail != owner ||
+        record.isDeleted ||
+        record.isServerInstallation) {
+      throw StateError('没有可重试同步的扩展');
+    }
+    final token = await _requireToken();
+    await _syncPendingCapability(id, token, revision, owner, manual: true);
+  }
+
+  Future<void> _syncPendingCapability(
+    String id,
+    String token,
+    int revision,
+    String? owner, {
+    bool manual = false,
+  }) {
+    _checkCapabilitySession(revision);
+    final key = (revision, id);
+    return _capabilityRecordSyncs.putIfAbsent(key, () async {
+      try {
+        final store = CapabilityStore.instance;
+        final record = await store.find(id);
+        _checkCapabilitySession(revision);
+        if (record == null ||
+            (record.localOwnerEmail != null &&
+                record.localOwnerEmail != owner) ||
+            (manual && (record.localOwnerEmail != owner || record.isDeleted)) ||
+            record.isServerInstallation ||
+            record.syncState == CapabilitySyncState.synced ||
+            record.syncState == CapabilitySyncState.conflict) {
+          return;
+        }
+        final response = await _client
+            .post(
+              Uri.parse('$_baseUrl/capabilities/sync'),
+              headers: _headers(token),
+              body: jsonEncode({
+                'record': record.toJson(),
+                'expected_revision': record.cloudRevision,
+              }),
+            )
+            .timeout(const Duration(seconds: 25));
+        _checkCapabilitySession(revision);
+        if (response.statusCode == 409) {
+          await store.applyCapabilitySyncResult(record);
+          return;
+        }
+        final decoded = _checked(response);
+        final remote = decoded['record'];
+        final synced = remote is Map
+            ? _preserveLocalVersionFiles(
+                CapabilityRecord.fromJson(remote),
+                record,
+              )
+            : record.copyWith(
+                cloudRevision:
+                    (decoded['cloud_revision'] as num?)?.toInt() ??
+                    record.cloudRevision + 1,
+              );
+        await store.applyCapabilitySyncResult(record, synced: synced);
+        invalidateMarketCache('capabilities');
+      } finally {
+        _capabilityRecordSyncs.remove(key);
+      }
+    });
   }
 
   Future<void> refreshCapabilityRecords() async {

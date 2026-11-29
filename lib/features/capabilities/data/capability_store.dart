@@ -439,21 +439,38 @@ class CapabilityStore {
         await prefs.setString(_draftDeletionQueueKey, jsonEncode(queue));
       });
 
-  Future<void> markSynced(String id, int cloudRevision) async {
-    await _update(
-      id,
-      (record) => record.copyWith(
+  /// Applies the response for the uploaded version. A null response represents
+  /// a conflict. Keep edits made while the upload was running.
+  Future<void> applyCapabilitySyncResult(
+    CapabilityRecord submitted, {
+    CapabilityRecord? synced,
+  }) {
+    if (synced != null &&
+        (synced.id != submitted.id ||
+            synced.cloudRevision <= submitted.cloudRevision)) {
+      throw StateError('扩展同步结果与本机记录不一致');
+    }
+    return _update(submitted.id, (current) {
+      if (current.cloudRevision != submitted.cloudRevision ||
+          (submitted.localOwnerEmail != null &&
+              current.localOwnerEmail != submitted.localOwnerEmail)) {
+        return current;
+      }
+      final edited =
+          current.updatedAt != submitted.updatedAt ||
+          current.currentVersionId != submitted.currentVersionId ||
+          current.deletedAt != submitted.deletedAt;
+      if (synced == null) {
+        return edited
+            ? current
+            : current.copyWith(syncState: CapabilitySyncState.conflict);
+      }
+      if (edited) return current.copyWith(cloudRevision: synced.cloudRevision);
+      return synced.copyWith(
         syncState: CapabilitySyncState.synced,
-        cloudRevision: cloudRevision,
-      ),
-    );
-  }
-
-  Future<void> markConflict(String id) async {
-    await _update(
-      id,
-      (record) => record.copyWith(syncState: CapabilitySyncState.conflict),
-    );
+        localOwnerEmail: current.localOwnerEmail,
+      );
+    });
   }
 
   Future<void> applyRemote(CapabilityRecord record) => _writeStore(() async {
@@ -618,7 +635,10 @@ class CapabilityStore {
     final records = (await list(includeDeleted: true)).toList();
     final index = records.indexWhere((record) => record.id == id);
     if (index < 0) return;
-    records[index] = transform(records[index]);
+    final previous = records[index];
+    final changed = transform(previous);
+    if (identical(changed, previous)) return;
+    records[index] = changed;
     await _saveRecords(records);
   });
 

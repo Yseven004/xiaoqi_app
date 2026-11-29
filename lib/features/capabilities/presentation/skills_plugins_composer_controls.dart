@@ -195,23 +195,7 @@ class _SkillsPluginsComposerControlsState
     widget.onCapabilitySelected({'type': 'action', 'id': id, 'name': label});
   }
 
-  String? _recordStatus(CapabilityRecord record) {
-    if (!record.enabled) return '已停用';
-    if (record.syncState == CapabilitySyncState.conflict) return '同步冲突';
-    if (record.syncState != CapabilitySyncState.synced) return '尚未同步';
-    return null;
-  }
-
   void _selectRecord(CapabilityRecord record) {
-    final status = _recordStatus(record);
-    if (status != null) {
-      _showStatus(switch (status) {
-        '已停用' => '请到扩展市场的已安装列表启用此扩展',
-        '同步冲突' => '此扩展有同步冲突，当前版本暂不可用',
-        _ => '此扩展尚未同步，请联网同步后重试',
-      });
-      return;
-    }
     _closeMenu();
     widget.onCapabilitySelected({
       'type': record.kind.name,
@@ -449,7 +433,7 @@ class _SkillsPluginsComposerControlsState
   Widget _recordRow(CapabilityRecord record) => _featureRow(
     'skill_plugin_capsule',
     record.displayName,
-    _recordStatus(record) ?? '',
+    '',
     () => _selectRecord(record),
     leading: record.kind == CapabilityKind.plugin
         ? SkillPresentationIcon(
@@ -470,10 +454,14 @@ class _SkillsPluginsComposerControlsState
   );
 
   Widget _menuPanel() {
-    final skills = _records.where(
+    final available = _records.where(
+      (record) =>
+          record.enabled && record.syncState == CapabilitySyncState.synced,
+    );
+    final skills = available.where(
       (record) => record.kind == CapabilityKind.skill,
     );
-    final plugins = _records.where(
+    final plugins = available.where(
       (record) => record.kind == CapabilityKind.plugin,
     );
     final hasSavedCapabilities = skills.isNotEmpty || plugins.isNotEmpty;
@@ -663,7 +651,7 @@ class _SkillsPluginsComposerControlsState
                       setState(() => _savingDraft = true);
                       try {
                         await widget.onSaveReviewDraft(draft);
-                        if (mounted) _showStatus('技能已保存');
+                        if (mounted) _showStatus('技能已保存到本机');
                         await _refresh();
                       } catch (error) {
                         if (mounted) _showStatus('保存失败：$error');
