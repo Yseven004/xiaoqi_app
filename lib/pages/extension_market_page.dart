@@ -836,6 +836,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         'type': r.kind.name,
         'id': r.id,
         'name': r.name,
+        'display_name': r.displayName,
         'version_id': r.currentVersionId,
       };
     }

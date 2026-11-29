@@ -6,7 +6,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:genkit/experimental_client.dart' as genkit_client;
 import 'package:http/http.dart' as http;
 
@@ -228,6 +229,7 @@ void verifyAttachmentConversionProfile(
 
 class CapabilityCloudSync {
   final _emailSessionRevision = ValueNotifier(0);
+  bool _changingEmailSession = false;
   ValueListenable<int> get emailSessionRevision => _emailSessionRevision;
   CapabilityCloudSync._()
     : _client = http.Client(),
@@ -379,10 +381,10 @@ class CapabilityCloudSync {
             readingBook != null
                 ? _readingBookEndpoint(readingBook.book, readingBook.version)
                 : annotationMessageId == null
-                    ? Uri.parse('$_baseUrl/attachments')
-                    : capabilityEndpoint(
-                        'annotation-images/${Uri.encodeComponent(annotationMessageId)}',
-                      ),
+                ? Uri.parse('$_baseUrl/attachments')
+                : capabilityEndpoint(
+                    'annotation-images/${Uri.encodeComponent(annotationMessageId)}',
+                  ),
             abortTrigger: abortTrigger,
           )
           ..headers.addAll(headers)
@@ -417,11 +419,14 @@ class CapabilityCloudSync {
     return _checkedAttachment(results.first as http.Response);
   }
 
-  Uri _readingBookEndpoint(String book, String version, {bool target = false}) =>
-      capabilityEndpoint(
-        'reading-books/${Uri.encodeComponent(book)}/'
-        '${Uri.encodeComponent(version)}${target ? '/target' : ''}',
-      );
+  Uri _readingBookEndpoint(
+    String book,
+    String version, {
+    bool target = false,
+  }) => capabilityEndpoint(
+    'reading-books/${Uri.encodeComponent(book)}/'
+    '${Uri.encodeComponent(version)}${target ? '/target' : ''}',
+  );
 
   Future<({Map<String, dynamic>? status, String? generation, bool bound})>
   readingBookStatus(
@@ -450,14 +455,16 @@ class CapabilityCloudSync {
     required String generation,
   }) async {
     final headers = await _attachmentHeaders(authorization);
-    final response = await _client.put(
-      Uri.parse('${_readingBookEndpoint(book, version)}/binding'),
-      headers: {
-        ...headers,
-        'X-Xiaoqi-Reading-Binding': binding,
-        'X-Xiaoqi-Reading-Authorization': generation,
-      },
-    ).timeout(const Duration(seconds: 12));
+    final response = await _client
+        .put(
+          Uri.parse('${_readingBookEndpoint(book, version)}/binding'),
+          headers: {
+            ...headers,
+            'X-Xiaoqi-Reading-Binding': binding,
+            'X-Xiaoqi-Reading-Authorization': generation,
+          },
+        )
+        .timeout(const Duration(seconds: 12));
     _checkedAttachment(response);
   }
 
@@ -774,6 +781,22 @@ class CapabilityCloudSync {
 
   Future<String?> get signedInEmail => _secureStorage.read(key: _emailKey);
 
+  Future<String?> get capabilityOwnerEmail async {
+    final revision = _emailSessionRevision.value;
+    if (_changingEmailSession || !await hasLocalEmailSession) return null;
+    final owner = (await signedInEmail)?.trim().toLowerCase();
+    if (_changingEmailSession || revision != _emailSessionRevision.value) {
+      return null;
+    }
+    return owner?.isNotEmpty == true ? owner : null;
+  }
+
+  void _checkCapabilitySession(int revision) {
+    if (_changingEmailSession || revision != _emailSessionRevision.value) {
+      throw StateError('账号已变化，请重新读取列表');
+    }
+  }
+
   Future<void> requestEmailLoginCode(String email) async {
     final response = await _client
         .post(
@@ -806,13 +829,18 @@ class CapabilityCloudSync {
       throw StateError(_errorMessage(decoded, '验证码无效或已过期'));
     }
 
-    await _secureStorage.write(key: _tokenKey, value: token);
-    await _secureStorage.write(key: _authMethodKey, value: 'email');
-    await _secureStorage.write(
-      key: _emailKey,
-      value: decoded['email']?.toString() ?? email.trim(),
-    );
-    _emailSessionRevision.value++;
+    _changingEmailSession = true;
+    try {
+      await _secureStorage.write(key: _tokenKey, value: token);
+      await _secureStorage.write(key: _authMethodKey, value: 'email');
+      await _secureStorage.write(
+        key: _emailKey,
+        value: decoded['email']?.toString() ?? email.trim(),
+      );
+    } finally {
+      _changingEmailSession = false;
+      _emailSessionRevision.value++;
+    }
 
     if (previousToken != null &&
         previousToken.isNotEmpty &&
@@ -869,10 +897,15 @@ class CapabilityCloudSync {
     invalidateMarketCache();
     _marketToken = null;
     CapabilityStore.instance.clearSkillPreviews();
-    await _secureStorage.delete(key: _tokenKey);
-    await _secureStorage.delete(key: _authMethodKey);
-    await _secureStorage.delete(key: _emailKey);
-    _emailSessionRevision.value++;
+    _changingEmailSession = true;
+    try {
+      await _secureStorage.delete(key: _tokenKey);
+      await _secureStorage.delete(key: _authMethodKey);
+      await _secureStorage.delete(key: _emailKey);
+    } finally {
+      _changingEmailSession = false;
+      _emailSessionRevision.value++;
+    }
   }
 
   Future<void> syncNow() {
@@ -995,10 +1028,16 @@ class CapabilityCloudSync {
   }
 
   Future<void> _syncCapabilityRecords() async {
+    final revision = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
     final token = await _requireToken();
     final store = CapabilityStore.instance;
 
     for (final record in await store.list(includeDeleted: true)) {
+      _checkCapabilitySession(revision);
+      if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
+        continue;
+      }
       if (record.isServerInstallation) continue;
       if (record.syncState == CapabilitySyncState.synced ||
           record.syncState == CapabilitySyncState.conflict) {
@@ -1014,6 +1053,7 @@ class CapabilityCloudSync {
             }),
           )
           .timeout(const Duration(seconds: 25));
+      _checkCapabilitySession(revision);
       final decoded = _decode(response);
       if (response.statusCode == 409) {
         await store.markConflict(record.id);
@@ -1034,12 +1074,16 @@ class CapabilityCloudSync {
       }
     }
 
+    _checkCapabilitySession(revision);
     invalidateMarketCache('capabilities');
     await refreshCapabilityRecords();
   }
 
   Future<void> refreshCapabilityRecords() async {
     final store = CapabilityStore.instance;
+    final revision = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
+    _checkCapabilitySession(revision);
     final items = await _marketRead<List<CapabilityRecord>>('capabilities', (
       token,
     ) async {
@@ -1052,14 +1096,8 @@ class CapabilityCloudSync {
           .map(CapabilityRecord.fromJson)
           .toList();
     }, ttl: const Duration(seconds: 30));
-    for (final remote in items) {
-      final local = await store.find(remote.id);
-      if (local == null ||
-          (local.syncState == CapabilitySyncState.synced &&
-              remote.cloudRevision > local.cloudRevision)) {
-        await store.applyRemote(remote);
-      }
-    }
+    _checkCapabilitySession(revision);
+    await store.mergeRefreshedRecords(items, ownerEmail: owner);
   }
 
   Future<Map<String, dynamic>> createAgentTask({
@@ -1110,14 +1148,14 @@ class CapabilityCloudSync {
   }) {
     genkit_client.AgentApi<Map<String, dynamic>> create() =>
         genkit_client.remoteAgent<Map<String, dynamic>>(
-        // _baseUrl already includes /v1, like the other capability endpoints.
-        url: readingDiscussion
-            ? '$_baseUrl/agent/reading-discussion'
-            : '$_baseUrl/agent/chat',
-        headers: () => expectedAuthorization == null
-            ? _requireToken().then(_headers)
-            : _attachmentHeaders(expectedAuthorization),
-      );
+          // _baseUrl already includes /v1, like the other capability endpoints.
+          url: readingDiscussion
+              ? '$_baseUrl/agent/reading-discussion'
+              : '$_baseUrl/agent/chat',
+          headers: () => expectedAuthorization == null
+              ? _requireToken().then(_headers)
+              : _attachmentHeaders(expectedAuthorization),
+        );
     return expectedAuthorization == null && !readingDiscussion
         ? _remoteAgent ??= create()
         : create();
@@ -2084,7 +2122,13 @@ class CapabilityCloudSync {
 
   Future<CapabilityRecord> syncAuthoredSkill(CapabilityRecord record) async {
     invalidateMarketCache('capabilities');
+    final revision = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
+    if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
+      throw StateError('请切换到扩展所属账号后同步');
+    }
     final token = await _requireToken();
+    _checkCapabilitySession(revision);
     final value = _checked(
       await _client
           .post(
@@ -2097,6 +2141,7 @@ class CapabilityCloudSync {
           )
           .timeout(const Duration(seconds: 45)),
     );
+    _checkCapabilitySession(revision);
     final saved = _preserveLocalVersionFiles(
       CapabilityRecord.fromJson(value['record']),
       record,

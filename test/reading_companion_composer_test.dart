@@ -130,6 +130,91 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('companion bubbles show only explicitly sent capability tags', (
+    tester,
+  ) async {
+    final companion = GlobalKey<ReadingCompanionState>();
+    final now = DateTime(2026);
+    const selectedSkill = {
+      'type': 'skill',
+      'id': 'reading-outline',
+      'name': 'outline',
+      'display_name': '章节提纲',
+      'composer_text_offset': 0,
+    };
+    const legacyAction = {
+      'type': 'action',
+      'id': 'create-skill',
+      'name': '创建技能',
+    };
+    final conversation = AiConversationRecord(
+      id: 'companion-capability-tags',
+      title: '伴读问答',
+      createdAt: now,
+      updatedAt: now,
+      messages: [
+        AiConversationMessage(
+          text: '',
+          displayText: '',
+          isUser: true,
+          createdAt: now,
+          capabilityMetadata: selectedSkill,
+          capabilityTagOrigin: 'explicit',
+        ),
+        AiConversationMessage(
+          text: '继续上一问',
+          isUser: true,
+          createdAt: now,
+          capabilityMetadata: selectedSkill,
+          capabilityTagOrigin: 'inherited',
+        ),
+        AiConversationMessage(
+          text: '用旧版入口',
+          isUser: true,
+          createdAt: now,
+          capabilityMetadata: legacyAction,
+        ),
+        AiConversationMessage(
+          text: '继续旧版任务',
+          isUser: true,
+          createdAt: now,
+          capabilityMetadata: legacyAction,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingCompanion(
+          key: companion,
+          bookId: null,
+          library: BookLibraryService(),
+          messages: conversation.messages,
+          conversation: conversation,
+          streamingReply: const AlwaysStoppedAnimation(''),
+          composerBuilder: (history) => history,
+          onPassageOpened: (_) {},
+        ),
+      ),
+    );
+    companion.currentState!.openHistoryChat();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(CapabilityInlineTag), findsNWidgets(2));
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is CapabilityInlineTag &&
+            widget.data['display_name'] == '章节提纲',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('创建技能'), findsOneWidget);
+    expect(find.text('继续上一问'), findsOneWidget);
+    expect(find.text('继续旧版任务'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('companion places live and saved processes with their answers', (
     tester,
   ) async {

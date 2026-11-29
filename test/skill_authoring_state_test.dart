@@ -150,4 +150,39 @@ void main() {
       );
     },
   );
+
+  test(
+    'a cloud refresh preserves the current account’s pending version',
+    () async {
+      final store = CapabilityStore.instance;
+      final original = await store.commitDraft(draft());
+      final cloud = CapabilityRecord.fromJson(
+        original.copyWith(cloudRevision: 1).toJson(),
+      );
+      await store.applyRemote(cloud);
+      final edited = await store.commitDraft(
+        draft().copyWith(
+          content: 'Local edits waiting to sync',
+          presentation: {'title': '新版论文精读'},
+        ),
+      );
+      await store.mergeRefreshedRecords([
+        cloud,
+      ], ownerEmail: 'alice@example.com');
+      final available = (await store.listForOwner('alice@example.com')).single;
+      expect(available.id, original.id);
+      expect(available.currentVersionId, edited.currentVersionId);
+      expect(available.displayName, '新版论文精读');
+      expect(available.syncState, CapabilitySyncState.pending);
+      expect(available.toJson(), isNot(contains('local_owner_email')));
+      expect(await store.listForOwner('bob@example.com'), isEmpty);
+
+      await store.applyRemote(
+        CapabilityRecord.fromJson(edited.copyWith(cloudRevision: 2).toJson()),
+      );
+      final synced = (await store.listForOwner('alice@example.com')).single;
+      expect(synced.currentVersionId, edited.currentVersionId);
+      expect(synced.syncState, CapabilitySyncState.synced);
+    },
+  );
 }

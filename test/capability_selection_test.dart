@@ -1,5 +1,8 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/capability_inline_label.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 
 void main() {
@@ -128,6 +131,192 @@ void main() {
     expect(selections.last['version_id'], 'new');
     controller.insertCapability({'type': 'action', 'id': 'create-image'});
     expect(controller.messageMetadata()!['selected_capabilities'], isNull);
+  });
+
+  test('independent inline positions survive trim, edit and history', () {
+    final controller = CapabilityTagTextController()..text = '  用，和。  ';
+    addTearDown(controller.dispose);
+    controller.selection = const TextSelection.collapsed(offset: 3);
+    controller.insertCapability({
+      ...selection('book-to-skill'),
+      'display_name': '精读批注',
+    });
+    controller.selection = const TextSelection.collapsed(offset: 6);
+    controller.insertCapability({
+      ...selection('maps', type: 'plugin'),
+      'display_name': '思维导图',
+    });
+    const marker = CapabilityTagTextController.objectMarker;
+    expect(controller.text, '  用${marker}，和${marker}。  ');
+    final metadata = controller.messageMetadata()!;
+    CapabilityTagTextController.normalizeMessageOffsets(
+      metadata,
+      controller.messageText,
+      '用，和。',
+    );
+    final agentData = CapabilityTagTextController.executionMetadata(metadata);
+    expect(agentData.containsKey('composer_tag_positions'), isFalse);
+    expect(agentData['selected_capabilities'], [
+      selection('book-to-skill'),
+      selection('maps', type: 'plugin'),
+    ]);
+    controller.setMessage('用，和。', metadata);
+    expect(controller.text, '用${marker}，和${marker}。');
+    expect(controller.messageMetadata(), metadata);
+  });
+
+  test('deleting the first adjacent tag keeps the second selection', () {
+    final controller = CapabilityTagTextController();
+    addTearDown(controller.dispose);
+    controller.insertCapability(selection('first'));
+    controller.insertCapability(selection('second'));
+    controller.selection = const TextSelection.collapsed(offset: 1);
+    controller.value = const TextEditingValue(
+      text: CapabilityTagTextController.objectMarker,
+      selection: TextSelection.collapsed(offset: 0),
+    );
+    expect(controller.messageMetadata()?['id'], 'second');
+  });
+
+  test('legacy grouped selections reopen together at their saved offset', () {
+    final controller = CapabilityTagTextController();
+    addTearDown(controller.dispose);
+    controller.setMessage('使用', {
+      ...selection('writer'),
+      'composer_text_offset': 1,
+      'selected_capabilities': [selection('reader'), selection('writer')],
+    });
+    const marker = CapabilityTagTextController.objectMarker;
+    expect(controller.text, '使${marker}${marker}用');
+    expect(controller.messageMetadata()?['selected_capabilities'], [
+      selection('reader'),
+      selection('writer'),
+    ]);
+  });
+
+  testWidgets(
+    'composer and sent bubble render distinct names at their body font size',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final controller = CapabilityTagTextController()..text = '处理材料';
+      addTearDown(controller.dispose);
+      controller.insertCapability({
+        ...selection('reader'),
+        'display_name': '精读批注',
+      });
+      controller.insertCapability({
+        ...selection('map', type: 'plugin'),
+        'display_name': '思维导图',
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                TextField(
+                  controller: controller,
+                  style: const TextStyle(fontSize: 19),
+                ),
+                CapabilityMessageText(
+                  message: controller.messageText,
+                  metadata: controller.messageMetadata(),
+                  textStyle: const TextStyle(fontSize: 16),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      List<TextStyle> labels(String name) => tester
+          .widgetList<Text>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Text &&
+                  widget.textSpan?.toPlainText(includePlaceholders: false) ==
+                      name,
+            ),
+          )
+          .map((text) => text.style!)
+          .toList();
+      final skills = labels('精读批注'), plugins = labels('思维导图');
+      expect(skills.map((s) => s.fontSize), [19, 16]);
+      expect(plugins.map((s) => s.fontSize), [19, 16]);
+      expect(skills[0].color, skills[1].color);
+      expect(plugins[0].color, plugins[1].color);
+      expect(skills[0].color, isNot(plugins[0].color));
+    },
+  );
+
+  testWidgets('creation actions use the shared text-sized inline label', (
+    tester,
+  ) async {
+    final controller = CapabilityTagTextController()..text = '处理材料';
+    addTearDown(controller.dispose);
+    for (final (id, name) in [
+      ('create-skill', '创建技能'),
+      ('create-image', '创建图像'),
+    ]) {
+      controller.clearCapabilities();
+      controller.insertCapability({'type': 'action', 'id': id, 'name': name});
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                TextField(
+                  controller: controller,
+                  style: const TextStyle(fontSize: 19),
+                ),
+                CapabilityMessageText(
+                  message: controller.messageText,
+                  metadata: controller.messageMetadata(),
+                  textStyle: const TextStyle(fontSize: 16),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(
+        tester
+            .widgetList<CapabilityInlineLabel>(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is CapabilityInlineLabel && widget.name == name,
+              ),
+            )
+            .map((label) => (label.style.fontSize, label.color)),
+        [
+          (19, CapabilityInlineLabel.skillInk),
+          (16, CapabilityInlineLabel.skillInk),
+        ],
+      );
+      expect(controller.messageMetadata()?['id'], id);
+    }
+  });
+
+  testWidgets('the new skill draft label still opens the review', (
+    tester,
+  ) async {
+    var reviewOpened = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CapabilityInlineTag(
+            data: const {
+              'type': 'draft',
+              'draft_id': 'draft-example',
+              'name': '阅读技能',
+            },
+            textStyle: const TextStyle(fontSize: 16),
+            onTap: () => reviewOpened = true,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(CapabilityInlineLabel));
+    expect(reviewOpened, isTrue);
   });
 
   test('selection cap matches server limit and snapshot retains selection', () {

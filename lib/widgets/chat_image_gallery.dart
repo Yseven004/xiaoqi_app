@@ -145,6 +145,7 @@ class ChatImageGallery extends StatefulWidget {
     required this.conversationId,
     required this.accountScope,
     required this.onComplete,
+    this.fullScreenPreview = false,
     super.key,
   });
   final List<ChatImageSource> images;
@@ -152,6 +153,7 @@ class ChatImageGallery extends StatefulWidget {
   final String conversationId;
   final String accountScope;
   final Future<void> Function(List<ChatImageEdit>) onComplete;
+  final bool fullScreenPreview;
   @override
   State<ChatImageGallery> createState() => _ChatImageGalleryState();
 }
@@ -180,6 +182,7 @@ class _ImageEditState {
 class _ChatImageGalleryState extends State<ChatImageGallery> {
   late int _index;
   late final PageController _pages;
+  final _pageViewKey = GlobalKey();
   late final HomeChatDrawingDraftStore _store;
   final _states = <String, _ImageEditState>{};
   final _errors = <String, Object>{};
@@ -202,6 +205,9 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
   bool _downloading = false;
   bool _zoomed = false;
   bool _closing = false;
+
+  bool get _fullScreenBrowse =>
+      widget.fullScreenPreview && !_drawing && !_commentMode;
 
   ChatImageSource get _source => widget.images[_index];
   _ImageEditState? get _current => _states[_source.id];
@@ -599,12 +605,9 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: _exitEmptyCommentMode,
-          child: SafeArea(
-            maintainBottomViewPadding: true,
-            child: Column(
-              children: [
-                if (widget.images.length > 1)
-                  Padding(
+          child: _galleryLayout(
+            count: widget.images.length > 1
+                ? Padding(
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
                       '${_index + 1} / ${widget.images.length}',
@@ -613,143 +616,250 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                         fontSize: 14,
                       ),
                     ),
-                  ),
-                SizedBox(
-                  height: 68,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 120),
-                    curve: Curves.easeOut,
-                    opacity: _commentMode ? 1 : 0,
-                    child: IgnorePointer(
-                      ignoring: !_commentMode,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Container(
-                            padding: const EdgeInsets.only(left: 18, right: 4),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF303032),
-                              borderRadius: BorderRadius.circular(22),
-                              border: Border.all(
-                                color: const Color(0xFF48484A),
+                  )
+                : null,
+            editor: SizedBox(
+              height: 68,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOut,
+                opacity: _commentMode ? 1 : 0,
+                child: IgnorePointer(
+                  ignoring: !_commentMode,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Container(
+                        padding: const EdgeInsets.only(left: 18, right: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF303032),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: const Color(0xFF48484A)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                total == 0 ? '点击图片以添加注释点位' : '$total 条注释',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                ),
                               ),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    total == 0 ? '点击图片以添加注释点位' : '$total 条注释',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                TextButton(
-                                  onPressed: _saving ? null : _finish,
-                                  style: TextButton.styleFrom(
-                                    backgroundColor: Colors.white,
-                                    foregroundColor: const Color(0xFF252525),
-                                    minimumSize: const Size(64, 40),
-                                    shape: const StadiumBorder(),
-                                  ),
-                                  child: Text(_saving ? '保存中…' : '完成'),
-                                ),
-                                IconButton(
-                                  tooltip: '关闭预览',
-                                  onPressed: _saving ? null : _close,
-                                  icon: svg.SvgPicture.asset(
-                                    'assets/icons/chat_note_editor/x.svg',
-                                    width: 22,
-                                    height: 22,
-                                    colorFilter: const ColorFilter.mode(
-                                      Colors.white,
-                                      BlendMode.srcIn,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(width: 12),
+                            TextButton(
+                              onPressed: _saving ? null : _finish,
+                              style: TextButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: const Color(0xFF252525),
+                                minimumSize: const Size(64, 40),
+                                shape: const StadiumBorder(),
+                              ),
+                              child: Text(_saving ? '保存中…' : '完成'),
                             ),
-                          ),
+                            IconButton(
+                              tooltip: '关闭预览',
+                              onPressed: _saving ? null : _close,
+                              icon: svg.SvgPicture.asset(
+                                'assets/icons/chat_note_editor/x.svg',
+                                width: 22,
+                                height: 22,
+                                colorFilter: const ColorFilter.mode(
+                                  Colors.white,
+                                  BlendMode.srcIn,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
                 ),
-                Expanded(
-                  child: PageView.builder(
-                    controller: _pages,
-                    itemCount: widget.images.length,
-                    physics:
-                        _zoomed ||
-                            _saving ||
-                            _drawing ||
-                            _drawingSnapshots.containsKey(_source.id) ||
-                            _failedDrawingSnapshots.contains(_source.id)
-                        ? const NeverScrollableScrollPhysics()
-                        : const PageScrollPhysics(),
-                    onPageChanged: (index) {
-                      _commitComment();
-                      FocusScope.of(context).unfocus();
-                      setState(() {
-                        _index = index;
-                        _zoomed = false;
-                      });
-                      unawaited(_load(_source));
-                    },
-                    itemBuilder: (context, index) =>
-                        _imagePage(widget.images[index]),
+              ),
+            ),
+            pages: PageView.builder(
+              key: _pageViewKey,
+              controller: _pages,
+              itemCount: widget.images.length,
+              physics:
+                  _zoomed ||
+                      _saving ||
+                      _drawing ||
+                      _drawingSnapshots.containsKey(_source.id) ||
+                      _failedDrawingSnapshots.contains(_source.id)
+                  ? const NeverScrollableScrollPhysics()
+                  : const PageScrollPhysics(),
+              onPageChanged: (index) {
+                _commitComment();
+                FocusScope.of(context).unfocus();
+                setState(() {
+                  _index = index;
+                  _zoomed = false;
+                });
+                unawaited(_load(_source));
+              },
+              itemBuilder: (context, index) => _imagePage(widget.images[index]),
+            ),
+            tools: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF28282A),
+                  borderRadius: BorderRadius.circular(26),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: TextButton(
+                        onPressed: _saving || _current == null ? null : _draw,
+                        style: TextButton.styleFrom(
+                          foregroundColor: _drawing
+                              ? const Color(0xFF252525)
+                              : Colors.white,
+                          backgroundColor: _drawing
+                              ? Colors.white
+                              : Colors.transparent,
+                          shape: const StadiumBorder(),
+                          minimumSize: const Size(88, 48),
+                        ),
+                        child: const Text('标注'),
+                      ),
+                    ),
+                    Flexible(
+                      child: TextButton(
+                        onPressed: _saving || _current == null
+                            ? null
+                            : _toggleCommentMode,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(88, 48),
+                          shape: const StadiumBorder(),
+                          backgroundColor: _commentMode
+                              ? Colors.white
+                              : Colors.transparent,
+                          foregroundColor: _commentMode
+                              ? const Color(0xFF252525)
+                              : Colors.white,
+                        ),
+                        child: const Text('注释'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _galleryLayout({
+    required Widget? count,
+    required Widget editor,
+    required Widget pages,
+    required Widget tools,
+  }) {
+    if (_fullScreenBrowse) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          pages,
+          if (count != null)
+            Align(
+              alignment: Alignment.topCenter,
+              child: SafeArea(bottom: false, child: count),
+            ),
+          Align(
+            alignment: Alignment.topRight,
+            child: SafeArea(
+              minimum: const EdgeInsets.all(6),
+              child: IconButton(
+                tooltip: '关闭预览',
+                onPressed: _close,
+                style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xA628282A),
+                ),
+                icon: svg.SvgPicture.asset(
+                  'assets/icons/chat_note_editor/x.svg',
+                  width: 22,
+                  height: 22,
+                  colorFilter: const ColorFilter.mode(
+                    Colors.white,
+                    BlendMode.srcIn,
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF28282A),
-                      borderRadius: BorderRadius.circular(26),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              minimum: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                children: [
+                  const SizedBox(width: 48),
+                  Expanded(child: Center(child: tools)),
+                  _downloadButton(),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    return SafeArea(
+      maintainBottomViewPadding: true,
+      child: Column(
+        children: [
+          ?count,
+          editor,
+          Expanded(child: pages),
+          tools,
+        ],
+      ),
+    );
+  }
+
+  Widget _downloadButton() {
+    final canDownload = _current != null && !_downloading;
+    return Semantics(
+      button: true,
+      enabled: canDownload,
+      child: Tooltip(
+        message: '下载原图',
+        child: GestureDetector(
+          onTap: canDownload
+              ? () {
+                  _exitEmptyCommentMode();
+                  unawaited(_download());
+                }
+              : null,
+          child: SizedBox.square(
+            dimension: 48,
+            child: ClipOval(
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    svg.SvgPicture.asset(
+                      'assets/icons/chat_annotations/glass-disc.svg',
+                      width: 48,
+                      height: 48,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextButton(
-                          onPressed: _saving || _current == null ? null : _draw,
-                          style: TextButton.styleFrom(
-                            foregroundColor: _drawing
-                                ? const Color(0xFF252525)
-                                : Colors.white,
-                            backgroundColor: _drawing
-                                ? Colors.white
-                                : Colors.transparent,
-                            shape: const StadiumBorder(),
-                            minimumSize: const Size(88, 48),
-                          ),
-                          child: const Text('标注'),
-                        ),
-                        TextButton(
-                          onPressed: _saving || _current == null
-                              ? null
-                              : _toggleCommentMode,
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(88, 48),
-                            shape: const StadiumBorder(),
-                            backgroundColor: _commentMode
-                                ? Colors.white
-                                : Colors.transparent,
-                            foregroundColor: _commentMode
-                                ? const Color(0xFF252525)
-                                : Colors.white,
-                          ),
-                          child: const Text('注释'),
-                        ),
-                      ],
-                    ),
-                  ),
+                    chatAnnotationIcon('download', size: 24),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -980,42 +1090,13 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                     ),
                   ),
                 if (!_drawing &&
+                    !_fullScreenBrowse &&
                     !visible.isEmpty &&
                     visible.width >= 64 &&
                     visible.height >= 64)
                   Positioned.fromRect(
                     rect: downloadRect,
-                    child: Semantics(
-                      button: true,
-                      label: '下载原图',
-                      child: Tooltip(
-                        message: '下载原图',
-                        child: GestureDetector(
-                          onTap: _downloading
-                              ? null
-                              : () {
-                                  _exitEmptyCommentMode();
-                                  _download();
-                                },
-                          child: ClipOval(
-                            child: BackdropFilter(
-                              filter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  svg.SvgPicture.asset(
-                                    'assets/icons/chat_annotations/glass-disc.svg',
-                                    width: 48,
-                                    height: 48,
-                                  ),
-                                  chatAnnotationIcon('download', size: 24),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                    child: _downloadButton(),
                   ),
                 if (!_drawing && source.id == _source.id && anchor != null)
                   Positioned(

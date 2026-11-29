@@ -38,6 +38,7 @@ class ComposerActionCapsule extends StatelessWidget {
           child: SizedBox(
             height: 48,
             child: Center(
+              widthFactor: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(13),

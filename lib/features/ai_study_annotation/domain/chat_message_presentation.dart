@@ -58,7 +58,7 @@ class ChatMessagePresentation {
 
 /// Read-only projection. Older runtime text and metadata are never rewritten.
 ChatMessagePresentation presentChatMessage(
-  AiConversationRecord record,
+  AiConversationRecord? record,
   AiConversationMessage message,
 ) {
   var text = message.displayText ?? message.text;
@@ -69,10 +69,10 @@ ChatMessagePresentation presentChatMessage(
       text = recovered.text;
       final ancestors = <AiConversationMessage>[];
       final seen = <String>{message.id};
-      var parent = record.nodeById(message.parentMessageId ?? '');
+      var parent = record?.nodeById(message.parentMessageId ?? '');
       while (parent != null && seen.add(parent.id)) {
         if (!parent.isUser && !parent.isDeletedMarker) ancestors.add(parent);
-        parent = record.nodeById(parent.parentMessageId ?? '');
+        parent = record?.nodeById(parent.parentMessageId ?? '');
       }
       annotations = recovered.annotations
           .map((a) {
@@ -103,7 +103,7 @@ ChatMessagePresentation presentChatMessage(
       !capability!.containsKey('composer_text_offset')) {
     // The old workflow fallback explicitly removed this offset. Hide it only
     // if an earlier ancestor proves that the same workflow was already active.
-    var parent = record.nodeById(message.parentMessageId ?? '');
+    var parent = record?.nodeById(message.parentMessageId ?? '');
     final seen = <String>{message.id};
     while (parent != null && seen.add(parent.id)) {
       if (parent.isUser && parent.capabilityMetadata != null) {
@@ -115,7 +115,7 @@ ChatMessagePresentation presentChatMessage(
         }
         break;
       }
-      parent = record.nodeById(parent.parentMessageId ?? '');
+      parent = record?.nodeById(parent.parentMessageId ?? '');
     }
   }
   return ChatMessagePresentation(text, annotations, capability);

@@ -22,9 +22,8 @@ class SkillsPluginsComposerControls extends StatefulWidget {
     required this.onDismissReviewDraft,
     required this.onDeleteReviewDraft,
     this.onRequestLogin,
-    this.onManageMcp,
     required this.isSignedIn,
-    required this.onSessionChanged,
+    required this.onOpenMenu,
     this.reviewDraft,
     this.leadingControl,
     super.key,
@@ -34,15 +33,13 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
   final VoidCallback onDrawingSelected;
   final CapabilityDraft? reviewDraft;
-  final Future<void> Function(CapabilityDraft draft, bool showInMenu)
-  onSaveReviewDraft;
+  final Future<void> Function(CapabilityDraft draft) onSaveReviewDraft;
   final Future<void> Function(CapabilityDraft draft) onReviseReviewDraft;
   final VoidCallback onDismissReviewDraft;
   final Future<void> Function(CapabilityDraft draft) onDeleteReviewDraft;
   final Future<bool> Function()? onRequestLogin;
-  final VoidCallback? onManageMcp;
   final bool isSignedIn;
-  final ValueChanged<bool> onSessionChanged;
+  final VoidCallback onOpenMenu;
   final Widget? leadingControl;
 
   @override
@@ -50,200 +47,262 @@ class SkillsPluginsComposerControls extends StatefulWidget {
       _SkillsPluginsComposerControlsState();
 }
 
+enum _ComposerMenu { capabilities, mcp }
+
 class _SkillsPluginsComposerControlsState
     extends State<SkillsPluginsComposerControls> {
+  final _cloud = CapabilityCloudSync.instance;
   final _store = CapabilityStore.instance;
   final _menuPortal = OverlayPortalController();
   final _menuTapRegionGroup = Object();
-  bool _open = false;
-  bool _manage = false;
+  final _stripKey = GlobalKey();
+  final _menuButtonsKey = GlobalKey();
+  final _capabilitiesKey = GlobalKey();
+  final _mcpKey = GlobalKey();
+  _ComposerMenu? _menu;
   List<CapabilityRecord> _records = const [];
   List<McpConnectionRecord> _mcpConnections = const [];
-  String? _pendingDeleteId;
   bool _savingDraft = false;
   bool _deletingDraft = false;
-  bool _cloudBusy = false;
-  bool _showDraftInMenu = true;
-  String? _reviewDraftId;
-  bool _showingMcpMenu = false;
+  bool _loadingMcp = false;
+  int _menuRequest = 0;
+  int _mcpRequest = 0;
+  int _recordsRequest = 0;
+  int _localRecordsRead = 0;
+  late final StreamSubscription<void> _recordsChanges;
+  bool _loadingRecords = false;
+  bool _recordsFailed = false;
+  bool _hasLoadedRecords = false;
   String? _mcpLoadError;
-
-  @override
-  void didUpdateWidget(covariant SkillsPluginsComposerControls oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isReadingSpace != widget.isReadingSpace) {
-      _pendingDeleteId = null;
-      if (widget.isReadingSpace) {
-        unawaited(_refresh());
-      } else {
-        _open = false;
-        _manage = false;
-        _records = const [];
-        _mcpConnections = const [];
-        _showingMcpMenu = false;
-      }
-    }
-    final nextId = widget.reviewDraft?.id;
-    if (nextId != _reviewDraftId) {
-      _reviewDraftId = nextId;
-      _showDraftInMenu = true;
-    }
-  }
 
   @override
   void initState() {
     super.initState();
-    if (widget.isReadingSpace) unawaited(_refresh());
+    _cloud.emailSessionRevision.addListener(_onSessionChanged);
+    _recordsChanges = _store.recordsChanges.listen(
+      (_) => unawaited(_readLocalRecords()),
+    );
+    unawaited(_refresh());
   }
 
-  Future<void> _refresh() async {
-    if (!widget.isReadingSpace) return;
-    final records = await _store.list();
-    if (!mounted || !widget.isReadingSpace) return;
-    setState(() {
-      _records = records.where((r) => r.enabled).toList();
-    });
-  }
-
-  Future<void> _signOut() async {
-    setState(() => _cloudBusy = true);
-    try {
-      await CapabilityCloudSync.instance.signOut();
-      widget.onSessionChanged(false);
-    } catch (error) {
-      if (mounted) _showStatus('退出登录失败：$error');
-    } finally {
-      if (mounted) setState(() => _cloudBusy = false);
+  @override
+  void didUpdateWidget(covariant SkillsPluginsComposerControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final leftReadingSpace = !widget.isReadingSpace && oldWidget.isReadingSpace;
+    if (leftReadingSpace) {
+      _menuRequest++;
+      _menu = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _menu == null && _menuPortal.isShowing) {
+          _menuPortal.hide();
+        }
+      });
+    }
+    if ((!widget.isSignedIn && oldWidget.isSignedIn) || leftReadingSpace) {
+      _discardRecords();
+      _mcpRequest++;
+      _mcpConnections = const [];
+      _mcpLoadError = null;
+      _loadingMcp = false;
+    }
+    if (widget.isReadingSpace &&
+        (!oldWidget.isReadingSpace ||
+            (widget.isSignedIn && !oldWidget.isSignedIn))) {
+      unawaited(_refresh());
     }
   }
 
-  void _selectAction(String id, String label, {String? targetId}) {
-    widget.onCapabilitySelected({
-      'type': 'action',
-      'id': id,
-      'name': label,
-      'target_id': ?targetId,
+  @override
+  void dispose() {
+    _cloud.emailSessionRevision.removeListener(_onSessionChanged);
+    unawaited(_recordsChanges.cancel());
+    super.dispose();
+  }
+
+  void _onSessionChanged() {
+    _mcpRequest++;
+    setState(() {
+      _discardRecords();
+      _mcpConnections = const [];
+      _loadingMcp = false;
+      _mcpLoadError = null;
     });
+    unawaited(_refresh());
+  }
+
+  void _discardRecords() {
+    _recordsRequest++;
+    _records = const [];
+    _loadingRecords = false;
+    _recordsFailed = false;
+    _hasLoadedRecords = false;
+  }
+
+  Future<bool> _readLocalRecords() async {
+    if (!mounted || !widget.isReadingSpace) return false;
+    final request = _recordsRequest;
+    final read = ++_localRecordsRead;
+    try {
+      final owner = await _cloud.capabilityOwnerEmail;
+      final records = owner == null
+          ? const <CapabilityRecord>[]
+          : await _store.listForOwner(owner);
+      if (!mounted || request != _recordsRequest) return false;
+      if (read == _localRecordsRead) {
+        setState(() {
+          _records = records;
+          if (records.isNotEmpty) _recordsFailed = false;
+        });
+      }
+      return owner != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _refresh() async {
+    final request = _recordsRequest;
+    if (!await _readLocalRecords() ||
+        !mounted ||
+        request != _recordsRequest ||
+        _loadingRecords) {
+      return;
+    }
+    _loadingRecords = true;
+    try {
+      await _cloud.refreshCapabilityRecords();
+      if (!mounted || request != _recordsRequest) return;
+      setState(() {
+        _hasLoadedRecords = true;
+        _recordsFailed = false;
+      });
+    } catch (_) {
+      if (mounted &&
+          request == _recordsRequest &&
+          !_hasLoadedRecords &&
+          _records.isEmpty) {
+        setState(() => _recordsFailed = true);
+      }
+    } finally {
+      if (mounted && request == _recordsRequest) {
+        _loadingRecords = false;
+      }
+    }
+  }
+
+  void _selectAction(String id, String label) {
     _closeMenu();
-    if (_manage) setState(() => _manage = false);
+    widget.onCapabilitySelected({'type': 'action', 'id': id, 'name': label});
+  }
+
+  String? _recordStatus(CapabilityRecord record) {
+    if (!record.enabled) return '已停用';
+    if (record.syncState == CapabilitySyncState.conflict) return '同步冲突';
+    if (record.syncState != CapabilitySyncState.synced) return '尚未同步';
+    return null;
   }
 
   void _selectRecord(CapabilityRecord record) {
-    final version = record.currentVersion;
+    final status = _recordStatus(record);
+    if (status != null) {
+      _showStatus(switch (status) {
+        '已停用' => '请到扩展市场的已安装列表启用此扩展',
+        '同步冲突' => '此扩展有同步冲突，当前版本暂不可用',
+        _ => '此扩展尚未同步，请联网同步后重试',
+      });
+      return;
+    }
+    _closeMenu();
     widget.onCapabilitySelected({
       'type': record.kind.name,
       'id': record.id,
       'name': record.name,
+      'display_name': record.displayName,
       'description': record.description,
-      'version_id': version?.id,
+      'version_id': record.currentVersion?.id,
     });
-    _closeMenu();
-    if (_manage) setState(() => _manage = false);
   }
 
   void _closeMenu() {
-    if (!_open) return;
+    _menuRequest++;
+    if (_menu == null) return;
     _menuPortal.hide();
-    setState(() {
-      _open = false;
-      _manage = false;
-      _showingMcpMenu = false;
-    });
+    setState(() => _menu = null);
   }
 
-  void _toggleMenu() {
+  Future<void> _toggleMenu(_ComposerMenu menu) async {
     if (!widget.isReadingSpace) return;
-    if (_open) {
+    if (_menu == menu) {
       _closeMenu();
       return;
     }
-    setState(() {
-      _open = true;
-      _manage = false;
-      _showingMcpMenu = false;
-    });
-    _menuPortal.show();
-    unawaited(_refresh());
-  }
-
-  Future<void> _toggleMcpMenu() async {
-    if (!widget.isReadingSpace) return;
-    if (_open) {
-      _closeMenu();
-      return;
-    }
-    if (!widget.isSignedIn) {
+    widget.onOpenMenu();
+    if (_menu != null) _closeMenu();
+    final request = ++_menuRequest;
+    if (menu == _ComposerMenu.mcp && !widget.isSignedIn) {
       final signedIn = await widget.onRequestLogin?.call() ?? false;
-      if (!signedIn || !mounted) {
+      if (!mounted || request != _menuRequest) return;
+      if (!signedIn) {
         _showStatus('登录后即可使用已保存的 MCP 连接器');
         return;
       }
     }
-    setState(() {
-      _open = true;
-      _manage = false;
-      _showingMcpMenu = true;
-    });
+    final buttons = _menuButtonsKey.currentContext;
+    if (buttons != null) {
+      await Scrollable.ensureVisible(
+        buttons,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    }
+    if (!mounted || request != _menuRequest || !widget.isReadingSpace) return;
+    setState(() => _menu = menu);
     _menuPortal.show();
-    await _refreshMcpConnections();
-  }
-
-  Future<void> _refreshMcpConnections() async {
-    try {
-      final items = await CapabilityCloudSync.instance.listMcpConnections();
-      if (!mounted) return;
-      setState(() {
-        _mcpConnections = items;
-        _mcpLoadError = null;
-      });
-    } catch (error) {
-      if (mounted) setState(() => _mcpLoadError = error.toString());
+    if (menu == _ComposerMenu.mcp) {
+      unawaited(_refreshMcpConnections());
+    } else {
+      unawaited(_refresh());
     }
   }
 
-  Widget _buildMcpMenuOverlay(
-    BuildContext context,
-    OverlayChildLayoutInfo info,
-  ) {
-    final target = MatrixUtils.transformRect(
-      info.childPaintTransform,
-      Offset.zero & info.childSize,
-    );
-    const width = 300.0;
-    final anchorX = target.center.dx
-        .clamp(16 + width / 2, info.overlaySize.width - 16 - width / 2)
-        .toDouble();
-    final top = MediaQuery.paddingOf(context).top + 12;
-    final height = (target.top - top - 12).clamp(1.0, 390.0).toDouble();
-    return Positioned(
-      left: anchorX - width / 2,
-      bottom: info.overlaySize.height - target.top + 8,
-      width: width,
-      height: height,
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: TapRegion(
-          groupId: _menuTapRegionGroup,
-          child: Container(
-            constraints: BoxConstraints(maxHeight: height),
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFFE0E3E8)),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x18000000),
-                  blurRadius: 22,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            child: SingleChildScrollView(child: _mcpMenuContents()),
-          ),
-        ),
-      ),
-    );
+  Future<void> _refreshMcpConnections() async {
+    final request = ++_mcpRequest;
+    setState(() {
+      _loadingMcp = true;
+      _mcpLoadError = null;
+    });
+    try {
+      final items = await _cloud.listMcpConnections();
+      if (!mounted || request != _mcpRequest) return;
+      setState(() {
+        _mcpConnections = items;
+        _loadingMcp = false;
+      });
+    } catch (error) {
+      if (!mounted || request != _mcpRequest) return;
+      setState(() {
+        _mcpLoadError = error.toString();
+        _loadingMcp = false;
+      });
+    }
+  }
+
+  void _selectMcp(McpConnectionRecord connection) {
+    if (!connection.isReady) {
+      _showStatus(
+        connection.needsLogin ? '请到扩展市场的连接管理完成授权' : '请到扩展市场的连接管理检查连接状态',
+      );
+      return;
+    }
+    _closeMenu();
+    widget.onCapabilitySelected({
+      'type': 'mcp',
+      'id': connection.id,
+      'name': connection.name,
+      'url': connection.url,
+      'has_bearer_token': connection.hasBearerToken,
+      if (connection.catalogId != null) 'catalog_id': connection.catalogId,
+      if (connection.version != null) 'version': connection.version,
+    });
   }
 
   Widget _mcpMenuContents() => Column(
@@ -272,6 +331,8 @@ class _SkillsPluginsComposerControlsState
             icon: const Icon(Icons.refresh),
           ),
         )
+      else if (_loadingMcp && _mcpConnections.isEmpty)
+        const Padding(padding: EdgeInsets.all(8), child: Text('正在读取连接器…'))
       else if (_mcpConnections.isEmpty)
         const Padding(
           padding: EdgeInsets.fromLTRB(8, 8, 8, 12),
@@ -285,89 +346,26 @@ class _SkillsPluginsComposerControlsState
           _featureRow(
             'mcp_connector',
             connection.name,
-            Uri.tryParse(connection.url)?.host ?? connection.url,
-            () {
-              widget.onCapabilitySelected({
-                'type': 'mcp',
-                'id': connection.id,
-                'name': connection.name,
-                'url': connection.url,
-                'has_bearer_token': connection.hasBearerToken,
-              });
-              _closeMenu();
+            switch (connection.status) {
+              McpInstallationState.ready =>
+                Uri.tryParse(connection.url)?.host ?? connection.url,
+              McpInstallationState.needsLogin => '待授权',
+              McpInstallationState.installing => '安装中',
+              McpInstallationState.connecting => '连接中',
+              McpInstallationState.failed => '连接失败',
+              McpInstallationState.unsupported => '暂不支持',
             },
+            () => _selectMcp(connection),
             leading: SkillPresentationIcon(
               connection.icon,
-              size: 29,
+              size: 22,
               defaultAsset: 'mcp',
             ),
           ),
-      const Divider(height: 12),
-      TextButton.icon(
-        onPressed: () {
-          _closeMenu();
-          widget.onManageMcp?.call();
-        },
-        icon: const Icon(Icons.settings_outlined, size: 18),
-        label: const Text('管理连接器'),
-        style: TextButton.styleFrom(alignment: Alignment.centerLeft),
-      ),
     ],
   );
 
-  void _showStatus(String message) {
-    AppToast.show(context, message);
-  }
-
-  Future<void> _delete(CapabilityRecord record) async {
-    if (_pendingDeleteId != record.id) {
-      setState(() => _pendingDeleteId = record.id);
-      return;
-    }
-    if (record.isServerInstallation) {
-      try {
-        await CapabilityCloudSync.instance.manageInstallation(
-          record,
-          uninstall: true,
-        );
-        await _refresh();
-      } catch (e) {
-        if (mounted) _showStatus('卸载失败：$e');
-      }
-      return;
-    }
-    await _store.markDeleted(record.id);
-    try {
-      if (await CapabilityCloudSync.instance.hasEmailSession) {
-        await CapabilityCloudSync.instance.syncCapabilityRecords();
-      }
-    } catch (_) {}
-    if (!mounted) return;
-    setState(() => _pendingDeleteId = null);
-    await _refresh();
-  }
-
-  Future<void> _toggleVisibility(CapabilityRecord record) async {
-    if (record.isServerInstallation) {
-      try {
-        await CapabilityCloudSync.instance.manageInstallation(
-          record,
-          showInMenu: !record.showInMenu,
-        );
-        await _refresh();
-      } catch (e) {
-        if (mounted) _showStatus('更新失败：$e');
-      }
-      return;
-    }
-    await _store.setMenuVisibility(record.id, !record.showInMenu);
-    try {
-      if (await CapabilityCloudSync.instance.hasEmailSession) {
-        await CapabilityCloudSync.instance.syncCapabilityRecords();
-      }
-    } catch (_) {}
-    await _refresh();
-  }
+  void _showStatus(String message) => AppToast.show(context, message);
 
   Widget _icon(String name, {double size = 20}) => SvgPicture.asset(
     'assets/icons/capabilities/$name.svg',
@@ -409,10 +407,10 @@ class _SkillsPluginsComposerControlsState
           child: Row(
             children: [
               SizedBox(
-                width: 34,
-                child: Center(child: leading ?? _icon(icon, size: 29)),
+                width: 24,
+                child: Center(child: leading ?? _icon(icon, size: 22)),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -425,17 +423,19 @@ class _SkillsPluginsComposerControlsState
                         height: 1.2,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFF758099),
-                        fontSize: 13,
-                        height: 1.25,
+                    if (description.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF647086),
+                          fontSize: 13,
+                          height: 1.25,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -446,92 +446,19 @@ class _SkillsPluginsComposerControlsState
     ),
   );
 
-  Widget _recordRow(
-    CapabilityRecord record, {
-    required bool managing,
-    bool skillSection = false,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 7),
-      child: Row(
-        children: [
-          SvgPicture.asset(
-            'assets/images/reading_sidebar_wrench.svg',
-            width: skillSection ? 22 : 18,
-            height: skillSection ? 22 : 18,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(9),
-              onTap: managing ? null : () => _selectRecord(record),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 11),
-                child: Row(
-                  children: [
-                    Flexible(
-                      flex: 2,
-                      child: Text(
-                        record.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: skillSection ? 17 : 15),
-                      ),
-                    ),
-                    if (!skillSection && record.description.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        flex: 3,
-                        child: Text(
-                          record.description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xFF777777),
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (managing) ...[
-            IconButton(
-              tooltip: record.showInMenu ? '隐藏' : '显示',
-              onPressed: () => _toggleVisibility(record),
-              icon: _icon(
-                record.showInMenu ? 'visibility' : 'visibility_off',
-                size: 19,
-              ),
-              constraints: const BoxConstraints.tightFor(width: 42, height: 44),
-              padding: EdgeInsets.zero,
-            ),
-            IconButton(
-              tooltip: '修改',
-              onPressed: () => _selectAction(
-                'revise-skill',
-                '修改技能：${record.name}',
-                targetId: record.id,
-              ),
-              icon: _icon('edit', size: 19),
-              constraints: const BoxConstraints.tightFor(width: 42, height: 44),
-              padding: EdgeInsets.zero,
-            ),
-            IconButton(
-              tooltip: _pendingDeleteId == record.id ? '再次点击确认删除' : '删除',
-              onPressed: () => _delete(record),
-              icon: _icon('delete', size: 19),
-              constraints: const BoxConstraints.tightFor(width: 42, height: 44),
-              padding: EdgeInsets.zero,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
+  Widget _recordRow(CapabilityRecord record) => _featureRow(
+    'skill_plugin_capsule',
+    record.displayName,
+    _recordStatus(record) ?? '',
+    () => _selectRecord(record),
+    leading: record.kind == CapabilityKind.plugin
+        ? SkillPresentationIcon(
+            record.presentation,
+            size: 22,
+            defaultAsset: 'extension',
+          )
+        : null,
+  );
 
   BoxDecoration _panelDecoration() => BoxDecoration(
     color: Colors.white,
@@ -544,10 +471,10 @@ class _SkillsPluginsComposerControlsState
 
   Widget _menuPanel() {
     final skills = _records.where(
-      (record) => record.kind == CapabilityKind.skill && record.showInMenu,
+      (record) => record.kind == CapabilityKind.skill,
     );
     final plugins = _records.where(
-      (record) => record.kind == CapabilityKind.plugin && record.showInMenu,
+      (record) => record.kind == CapabilityKind.plugin,
     );
     final hasSavedCapabilities = skills.isNotEmpty || plugins.isNotEmpty;
     return Padding(
@@ -576,168 +503,85 @@ class _SkillsPluginsComposerControlsState
             const Divider(height: 18, color: Color(0xFFE2E4E8)),
             if (skills.isNotEmpty) ...[
               const _GroupLabel('技能', emphasized: true),
-              for (final record in skills)
-                _recordRow(record, managing: false, skillSection: true),
+              for (final record in skills) _recordRow(record),
             ],
             if (plugins.isNotEmpty) ...[
               const _GroupLabel('插件'),
-              for (final record in plugins) _recordRow(record, managing: false),
+              for (final record in plugins) _recordRow(record),
             ],
           ],
-          const Divider(height: 18, color: Color(0xFFE2E4E8)),
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => setState(() => _manage = true),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(8, 7, 8, 7),
-                child: Row(
-                  children: [
-                    _icon('settings', size: 26),
-                    const SizedBox(width: 13),
-                    const Text(
-                      '管理我的能力',
-                      style: TextStyle(color: Color(0xFF111111), fontSize: 16),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          if (_recordsFailed)
+            TextButton(onPressed: _refresh, child: const Text('读取已安装能力失败，重试')),
         ],
       ),
     );
   }
 
-  Widget _managePanel() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              _icon('settings', size: 22),
-              const SizedBox(width: 10),
-              const Expanded(
-                child: Text('管理我的能力', style: TextStyle(fontSize: 16)),
-              ),
-              IconButton(
-                tooltip: '关闭',
-                onPressed: _closeMenu,
-                icon: const Icon(Icons.close, size: 19),
-                constraints: const BoxConstraints.tightFor(
-                  width: 40,
-                  height: 40,
-                ),
-                padding: EdgeInsets.zero,
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.isSignedIn ? '已登录个人账号（自动同步）' : '未登录个人账号',
-                    style: const TextStyle(
-                      color: Color(0xFF777777),
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-                if (_cloudBusy)
-                  const Text('处理中…', style: TextStyle(fontSize: 13))
-                else if (!widget.isSignedIn)
-                  TextButton(
-                    onPressed: () => widget.onRequestLogin?.call(),
-                    child: const Text('去登录'),
-                  ),
-                if (widget.isSignedIn)
-                  TextButton(onPressed: _signOut, child: const Text('退出')),
-              ],
-            ),
-          ),
-          if (_records.isEmpty)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(8, 5, 8, 10),
-              child: Text(
-                '还没有保存的能力。',
-                style: TextStyle(color: Color(0xFF777777), fontSize: 13),
-              ),
-            ),
-          for (final record in _records) _recordRow(record, managing: true),
-
-          if (_pendingDeleteId != null)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(8, 2, 8, 8),
-              child: Text(
-                '再次点删除即可确认；删除会同步为删除标记。',
-                style: TextStyle(color: Color(0xFF777777), fontSize: 12),
-              ),
-            ),
-          const Divider(height: 12, color: Color(0xFFE5E5E5)),
-          TextButton(
-            onPressed: () => setState(() => _manage = false),
-            style: TextButton.styleFrom(alignment: Alignment.centerLeft),
-            child: const Text('返回技能 / 插件'),
-          ),
-        ],
-      ),
+  Rect? _anchorRect(
+    GlobalKey key,
+    RenderBox strip,
+    OverlayChildLayoutInfo info,
+  ) {
+    final box = key.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final inStrip = MatrixUtils.transformRect(
+      box.getTransformTo(strip),
+      Offset.zero & box.size,
     );
+    return MatrixUtils.transformRect(info.childPaintTransform, inStrip);
   }
-
-  Widget _panel() => Container(
-    clipBehavior: Clip.antiAlias,
-    decoration: _panelDecoration(),
-    child: SingleChildScrollView(
-      child: _manage ? _managePanel() : _menuPanel(),
-    ),
-  );
 
   Widget _buildMenuOverlay(BuildContext context, OverlayChildLayoutInfo info) {
-    final target = MatrixUtils.transformRect(
-      info.childPaintTransform,
-      Offset.zero & info.childSize,
+    final menu = _menu;
+    final strip = _stripKey.currentContext?.findRenderObject();
+    if (menu == null || strip is! RenderBox || !strip.attached) {
+      return const SizedBox.shrink();
+    }
+    final skills = _anchorRect(_capabilitiesKey, strip, info);
+    final mcp = _anchorRect(_mcpKey, strip, info);
+    final target = menu == _ComposerMenu.mcp ? mcp : skills;
+    if (target == null) return const SizedBox.shrink();
+
+    final safe = MediaQuery.paddingOf(context);
+    final usableLeft = safe.left + 16;
+    final usableRight = info.overlaySize.width - safe.right - 16;
+    final center = target.center.dx;
+    double centeredWidth(double x) =>
+        2 * math.min(x - usableLeft, usableRight - x);
+    final width = math.min(
+      (info.overlaySize.width * .4).clamp(210.0, 240.0).toDouble(),
+      math.min(
+        centeredWidth(skills?.center.dx ?? center),
+        centeredWidth(mcp?.center.dx ?? center),
+      ),
     );
-    final availableWidth = info.overlaySize.width - 32;
-    final width = math
-        .min(
-          _manage ? 320.0 : 240.0,
-          math.min(
-            availableWidth,
-            math.max(
-              _manage ? 220.0 : 210.0,
-              info.overlaySize.width * (_manage ? .48 : .40),
-            ),
-          ),
-        )
-        .toDouble();
-    final anchorX = target.center.dx
-        .clamp(16 + width / 2, info.overlaySize.width - 16 - width / 2)
-        .toDouble();
-    final left = anchorX - width / 2;
-    final safeTop = MediaQuery.paddingOf(context).top + 12;
-    // 不强制最小高度，否则键盘或窄屏把触发器推到顶部时，Positioned
-    // 会被算到屏幕外；滚动容器本身可以处理更小的可用高度。
-    final availableHeight = (target.top - safeTop - 12)
-        .clamp(1.0, 460.0)
-        .toDouble();
+    const gap = 8.0;
+    final bottom = target.top - gap;
+    final height = math.min(460.0, bottom - safe.top - 8);
+    if (width <= 0 || height <= 0) return const SizedBox.shrink();
     return Positioned(
-      left: left,
-      bottom: info.overlaySize.height - target.top + 8,
+      left: center - width / 2,
+      bottom: info.overlaySize.height - bottom,
       width: width,
-      height: availableHeight,
+      height: height,
       child: Align(
         alignment: Alignment.bottomCenter,
         child: TapRegion(
           groupId: _menuTapRegionGroup,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: availableHeight),
-            child: _panel(),
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              decoration: _panelDecoration(),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                child: menu == _ComposerMenu.mcp
+                    ? Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: _mcpMenuContents(),
+                      )
+                    : _menuPanel(),
+              ),
+            ),
           ),
         ),
       ),
@@ -809,35 +653,6 @@ class _SkillsPluginsComposerControlsState
           '试用回复已显示在对话中。检查后保存，或补充建议再生成一版。',
           style: TextStyle(color: Color(0xFF777777), fontSize: 13),
         ),
-        Semantics(
-          label: '在胶囊中显示',
-          child: Row(
-            children: [
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: Checkbox(
-                  value: _showDraftInMenu,
-                  onChanged: (value) =>
-                      setState(() => _showDraftInMenu = value ?? false),
-                  activeColor: const Color(0xFF424242),
-                ),
-              ),
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () =>
-                    setState(() => _showDraftInMenu = !_showDraftInMenu),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12, horizontal: 2),
-                  child: Text(
-                    '在胶囊中显示',
-                    style: TextStyle(color: Color(0xFF424242), fontSize: 14),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
         const SizedBox(height: 7),
         Row(
           children: [
@@ -847,7 +662,7 @@ class _SkillsPluginsComposerControlsState
                   : () async {
                       setState(() => _savingDraft = true);
                       try {
-                        await widget.onSaveReviewDraft(draft, _showDraftInMenu);
+                        await widget.onSaveReviewDraft(draft);
                         if (mounted) _showStatus('技能已保存');
                         await _refresh();
                       } catch (error) {
@@ -905,53 +720,105 @@ class _SkillsPluginsComposerControlsState
     ),
   );
 
+  Widget _trigger(
+    _ComposerMenu menu,
+    GlobalKey key,
+    String label,
+    String icon,
+  ) {
+    return SizedBox(
+      key: key,
+      child: TapRegion(
+        groupId: _menuTapRegionGroup,
+        onTapOutside: (_) => _closeMenu(),
+        child: _pill(
+          label: label,
+          icon: icon,
+          expanded: _menu == menu,
+          onTap: widget.isReadingSpace
+              ? () => unawaited(_toggleMenu(menu))
+              : null,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final skillsPill = _pill(
-      label: '技能 / 插件',
-      icon: 'skill_plugin_capsule',
-      expanded: _open,
-      onTap: widget.isReadingSpace ? _toggleMenu : null,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.isReadingSpace && widget.reviewDraft != null)
-          _draftReviewPanel(widget.reviewDraft!),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              if (widget.leadingControl != null) ...[
-                widget.leadingControl!,
-                const SizedBox(width: 8),
-              ],
-              if (widget.isReadingSpace)
-                OverlayPortal.overlayChildLayoutBuilder(
-                  controller: _menuPortal,
-                  overlayChildBuilder: (context, info) => _showingMcpMenu
-                      ? _buildMcpMenuOverlay(context, info)
-                      : _buildMenuOverlay(context, info),
-                  child: TapRegion(
-                    groupId: _menuTapRegionGroup,
-                    onTapOutside: (_) => _closeMenu(),
-                    child: skillsPill,
-                  ),
-                )
-              else
-                skillsPill,
-              const SizedBox(width: 8),
-              _pill(
-                label: 'MCP 连接器',
-                icon: 'mcp_connector',
-                expanded: _open && _showingMcpMenu,
-                onTap: widget.isReadingSpace ? _toggleMcpMenu : null,
+    return PopScope<void>(
+      canPop: _menu == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _menu != null) _closeMenu();
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.isReadingSpace && widget.reviewDraft != null)
+            _draftReviewPanel(widget.reviewDraft!),
+          OverlayPortal.overlayChildLayoutBuilder(
+            controller: _menuPortal,
+            overlayChildBuilder: _buildMenuOverlay,
+            child: SizedBox(
+              key: _stripKey,
+              width: double.infinity,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // Both menu anchors occupy the same visible scroll segment.
+                  const gap = 8.0;
+                  final buttonConstraints = BoxConstraints(
+                    maxWidth: math.max(1.0, (constraints.maxWidth - gap) / 2),
+                  );
+                  return NotificationListener<ScrollStartNotification>(
+                    onNotification: (event) {
+                      if (event.dragDetails != null && _menu != null) {
+                        _closeMenu();
+                      }
+                      return false;
+                    },
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          if (widget.leadingControl != null) ...[
+                            widget.leadingControl!,
+                            const SizedBox(width: gap),
+                          ],
+                          Row(
+                            key: _menuButtonsKey,
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: gap,
+                            children: [
+                              ConstrainedBox(
+                                constraints: buttonConstraints,
+                                child: _trigger(
+                                  _ComposerMenu.capabilities,
+                                  _capabilitiesKey,
+                                  '技能 / 插件',
+                                  'skill_plugin_capsule',
+                                ),
+                              ),
+                              ConstrainedBox(
+                                constraints: buttonConstraints,
+                                child: _trigger(
+                                  _ComposerMenu.mcp,
+                                  _mcpKey,
+                                  'MCP 连接器',
+                                  'mcp_connector',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
-            ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

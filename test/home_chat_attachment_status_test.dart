@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/services/home_chat_attachment_preparer.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
+import 'package:xiaoqi_app/widgets/home_composer_attachment_tray.dart';
 
 const first = HomeChatAttachment(
   id: 'first',
@@ -23,6 +24,125 @@ const second = HomeChatAttachment(
 );
 
 void main() {
+  testWidgets('home thumbnail center previews while its upper corner removes', (
+    tester,
+  ) async {
+    const image = HomeChatAttachment(
+      id: 'image',
+      name: '照片.jpg',
+      path: '/draft/photo.jpg',
+      mimeType: 'image/jpeg',
+      byteLength: 1024,
+      source: 'image',
+    );
+    final states = ValueNotifier<Map<String, AttachmentPreparationState>>({});
+    addTearDown(states.dispose);
+    final tapped = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: HomeComposerAttachmentTray(
+            attachments: const [image],
+            preparationStates: states,
+            onPreviewImage: (item) => tapped.add('preview ${item.id}'),
+            onRemove: (item) => tapped.add('remove ${item.id}'),
+            onRetry: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(RotationTransition), findsNothing);
+    await tester.tapAt(tester.getCenter(find.byType(Image)));
+    await tester.tap(find.byTooltip('移除照片.jpg'));
+    expect(tapped, ['preview image', 'remove image']);
+  });
+
+  testWidgets(
+    'home draft file shows its actual preparation phase in the card',
+    (tester) async {
+      final states = ValueNotifier<Map<String, AttachmentPreparationState>>({});
+      addTearDown(states.dispose);
+      String? retried;
+      String? removed;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: HomeComposerAttachmentTray(
+              attachments: const [first],
+              preparationStates: states,
+              onPreviewImage: null,
+              onRemove: (item) => removed = item.id,
+              onRetry: (item) => retried = item.id,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('准备中…'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(RotationTransition), findsOneWidget);
+      final rect = tester.getRect(find.text(first.name));
+      for (final (phase, label, progress) in [
+        ('uploading', '上传中…', .42),
+        ('ocr', '处理中…', null),
+      ]) {
+        states.value = {
+          first.id: AttachmentPreparationState(
+            attachmentId: first.id,
+            phase: phase,
+            label: phase,
+            progress: progress,
+          ),
+        };
+        await tester.pump();
+        expect(find.text(label), findsOneWidget);
+        expect(tester.getRect(find.text(first.name)), rect);
+        expect(
+          tester
+              .widget<CircularProgressIndicator>(
+                find.byType(CircularProgressIndicator),
+              )
+              .value,
+          progress ?? .72,
+        );
+        expect(
+          find.byType(RotationTransition),
+          progress == null ? findsOneWidget : findsNothing,
+        );
+      }
+      states.value = {
+        first.id: AttachmentPreparationState(
+          attachmentId: first.id,
+          phase: 'failed',
+          label: '读取失败',
+          error: '连接中断',
+          retryable: true,
+        ),
+      };
+      await tester.pump();
+      await tester.tap(find.text('重试'));
+      expect(retried, first.id);
+      states.value = {
+        first.id: AttachmentPreparationState(
+          attachmentId: first.id,
+          phase: 'ready',
+          label: '已可阅读',
+          ready: true,
+        ),
+      };
+      await tester.pump();
+      expect(find.text('2 KB'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.text('PDF'), findsOneWidget);
+      await tester.tap(find.byTooltip('移除${first.name}'));
+      expect(removed, first.id);
+    },
+  );
+
   testWidgets(
     'selection feedback appears on first frame and reports real upload progress',
     (tester) async {

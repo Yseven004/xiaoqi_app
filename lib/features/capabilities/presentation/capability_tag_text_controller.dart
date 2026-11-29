@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-/// A capability stored at one object-replacement character in the composer.
+import 'capability_inline_label.dart';
+
 class CapabilityTextTag {
   CapabilityTextTag({
     required this.offset,
@@ -9,16 +10,15 @@ class CapabilityTextTag {
     this.isExplicit = true,
   }) : data = Map<String, Object?>.unmodifiable(data);
 
-  /// UTF-16 offset in the controller value, including preceding tag markers.
+  /// UTF-16 offset including preceding object markers in the editing value.
   final int offset;
   final Map<String, Object?> data;
   final bool isExplicit;
 
-  CapabilityTextTag copyAt(int nextOffset) =>
-      CapabilityTextTag(offset: nextOffset, data: data, isExplicit: isExplicit);
+  CapabilityTextTag copyAt(int value) =>
+      CapabilityTextTag(offset: value, data: data, isExplicit: isExplicit);
 }
 
-/// In-memory composer draft, including the metadata hidden behind inline tags.
 class CapabilityTextSnapshot {
   const CapabilityTextSnapshot({required this.value, this.tag});
 
@@ -26,167 +26,248 @@ class CapabilityTextSnapshot {
   final CapabilityTextTag? tag;
 }
 
-/// Keeps each capability as one editable inline unit in a standard TextField.
 class CapabilityTagTextController extends TextEditingController {
   static const objectMarker = '\uFFFC';
+  static const _positions = 'composer_tag_positions';
+  static const _offset = 'composer_text_offset';
 
-  CapabilityTextTag? _tag;
+  List<CapabilityTextTag> _tags = [];
   bool _settingTaggedValue = false;
 
   String get messageText => text.replaceAll(objectMarker, '');
-  bool get hasExplicitCapability => _tag?.isExplicit == true;
+  bool get hasExplicitCapability => _tags.any((tag) => tag.isExplicit);
 
-  CapabilityTextSnapshot snapshot() =>
-      CapabilityTextSnapshot(value: value, tag: _tag);
+  CapabilityTextSnapshot snapshot() => CapabilityTextSnapshot(
+    value: value,
+    tag: _tags.isEmpty
+        ? null
+        : CapabilityTextTag(
+            offset: _tags.first.offset,
+            data: messageMetadata()!,
+            isExplicit: hasExplicitCapability,
+          ),
+  );
 
   void restore(CapabilityTextSnapshot snapshot) {
-    _tag = snapshot.tag;
+    _tags = _restoreTags(
+      snapshot.value.text.replaceAll(objectMarker, ''),
+      snapshot.tag?.data,
+      isExplicit: snapshot.tag?.isExplicit ?? true,
+    );
     _setTaggedValue(snapshot.value);
   }
 
-  /// Removes selected capabilities while keeping any message text and caret.
   void clearCapabilities() {
-    final tag = _tag;
-    if (tag == null) return;
-    final nextText = text.replaceAll(objectMarker, '');
+    if (_tags.isEmpty) return;
     final oldCaret = value.selection.extentOffset;
-    _tag = null;
+    final caret = oldCaret - _tags.where((tag) => tag.offset < oldCaret).length;
+    final clean = messageText;
+    _tags = [];
     _setTaggedValue(
       TextEditingValue(
-        text: nextText,
+        text: clean,
         selection: TextSelection.collapsed(
-          offset: (oldCaret - (tag.offset < oldCaret ? 1 : 0))
-              .clamp(0, nextText.length)
-              .toInt(),
+          offset: caret.clamp(0, clean.length),
         ),
       ),
     );
   }
 
-  /// Inserts at the selection and replaces any selected text or whole tags.
   void insertCapability(Map<String, Object?> metadata) {
-    // Keep the existing inline unit, but let its selection contain multiple
-    // extensions. Selecting the same extension twice does not duplicate it.
-    if (metadata['type'] != 'action' &&
-        _tag != null &&
-        _tag!.data['type'] != 'action') {
-      final existing = _tag!.data;
-      final selections = (existing['selected_capabilities'] is List
-          ? (existing['selected_capabilities'] as List)
-                .whereType<Map>()
-                .map((v) => Map<String, Object?>.from(v))
-                .toList()
-          : (existing['type'] == 'skill' || existing['type'] == 'plugin'
-                ? [Map<String, Object?>.from(existing)]
-                : <Map<String, Object?>>[]));
-      final connectors = (existing['selected_mcp_connections'] is List
-          ? (existing['selected_mcp_connections'] as List)
-                .whereType<Map>()
-                .map((v) => Map<String, Object?>.from(v))
-                .toList()
-          : (existing['type'] == 'mcp'
-                ? [Map<String, Object?>.from(existing)]
-                : <Map<String, Object?>>[]));
-      if (metadata['type'] == 'mcp') {
-        connectors.removeWhere((v) => v['id'] == metadata['id']);
-        connectors.add(Map<String, Object?>.from(metadata));
-        if (connectors.length > 8) return;
-      } else {
-        selections.removeWhere((v) => v['id'] == metadata['id']);
-        selections.add(Map<String, Object?>.from(metadata));
-        if (selections.length > 16) return;
+    final selection = value.selection;
+    var caret = selection.isValid ? selection.start : text.length;
+    final end = selection.isValid ? selection.end : caret;
+    var draft = text.replaceRange(caret, end, '');
+    var tags = _afterReplacement(_tags, caret, end, 0);
+    // Actions are exclusive. Reselecting an extension moves its one tag.
+    for (final tag in List.of(tags.reversed)) {
+      final previous = tag.data;
+      if (previous['type'] == 'action' ||
+          metadata['type'] == 'action' ||
+          (previous['id'] == metadata['id'] &&
+              previous['type'] == metadata['type'])) {
+        draft = draft.replaceRange(tag.offset, tag.offset + 1, '');
+        tags = _afterReplacement(tags, tag.offset, tag.offset + 1, 0);
+        if (tag.offset < caret) caret--;
       }
-      final labels = [
-        ...selections.map((v) => v['name']),
-        ...connectors.map((v) => v['name']),
-      ].whereType<Object>().map((v) => v.toString());
-      metadata = {
-        ...metadata,
-        'name': labels.join('、'),
-        if (selections.isNotEmpty) 'selected_capabilities': selections,
-        if (connectors.isNotEmpty) 'selected_mcp_connections': connectors,
-      };
     }
-    final selectionStart = value.selection.isValid
-        ? value.selection.start
-        : value.text.length;
-    final selectionEnd = value.selection.isValid
-        ? value.selection.end
-        : selectionStart;
-    final existingTag = _tag;
-    final cleanText = text.replaceAll(objectMarker, '');
-    final start =
-        (selectionStart -
-                (existingTag != null && existingTag.offset < selectionStart
-                    ? 1
-                    : 0))
-            .clamp(0, cleanText.length)
-            .toInt();
-    final end =
-        (selectionEnd -
-                (existingTag != null && existingTag.offset < selectionEnd
-                    ? 1
-                    : 0))
-            .clamp(start, cleanText.length)
-            .toInt();
-    final before = cleanText.substring(0, start);
-    final after = cleanText.substring(end);
-    _tag = CapabilityTextTag(offset: start, data: metadata);
+    final connector = metadata['type'] == 'mcp';
+    final count = tags
+        .where((tag) => (tag.data['type'] == 'mcp') == connector)
+        .length;
+    if (count >= (connector ? 8 : 16)) return;
+    _tags = [
+      ..._afterReplacement(tags, caret, caret, 1),
+      CapabilityTextTag(offset: caret, data: metadata),
+    ]..sort((a, b) => a.offset.compareTo(b.offset));
     _setTaggedValue(
       TextEditingValue(
-        text: '$before$objectMarker$after',
-        selection: TextSelection.collapsed(offset: start + 1),
+        text: draft.replaceRange(caret, caret, objectMarker),
+        selection: TextSelection.collapsed(offset: caret + 1),
       ),
     );
   }
 
-  /// Recreates a sent message while keeping its tag at the original text offset.
+  static List<CapabilityTextTag> _afterReplacement(
+    List<CapabilityTextTag> tags,
+    int start,
+    int end,
+    int inserted,
+  ) => [
+    for (final tag in tags)
+      if (tag.offset < start)
+        tag
+      else if (tag.offset >= end)
+        tag.copyAt(tag.offset + inserted - (end - start)),
+  ];
+
   void setMessage(
     String message,
     Map<String, Object?>? metadata, {
     bool isExplicit = true,
   }) {
-    final offset = metadata?['composer_text_offset'] is int
-        ? (metadata!['composer_text_offset'] as int)
-              .clamp(0, message.length)
-              .toInt()
-        : 0;
-    if (metadata == null) {
-      _tag = null;
-      _setTaggedValue(
-        TextEditingValue(
-          text: message,
-          selection: TextSelection.collapsed(offset: message.length),
-        ),
-      );
-      return;
+    _tags = _restoreTags(message, metadata, isExplicit: isExplicit);
+    var draft = message;
+    for (final tag in _tags) {
+      // Earlier tags have already been inserted into the string.
+      draft = draft.replaceRange(tag.offset, tag.offset, objectMarker);
     }
-    final tagData = Map<String, Object?>.from(metadata)
-      ..['composer_text_offset'] = offset;
-    _tag = CapabilityTextTag(
-      offset: offset,
-      data: tagData,
-      isExplicit: isExplicit,
-    );
     _setTaggedValue(
       TextEditingValue(
-        text:
-            '${message.substring(0, offset)}$objectMarker${message.substring(offset)}',
-        selection: TextSelection.collapsed(offset: offset + 1),
+        text: draft,
+        selection: TextSelection.collapsed(
+          offset: _tags.isEmpty ? draft.length : _tags.last.offset + 1,
+        ),
       ),
     );
   }
 
+  static List<CapabilityTextTag> _restoreTags(
+    String message,
+    Map<String, Object?>? metadata, {
+    bool isExplicit = true,
+  }) {
+    if (metadata == null) return [];
+    int bounded(Object? value) =>
+        value is int ? value.clamp(0, message.length) : 0;
+    final origin = bounded(metadata[_offset]);
+    final items = [
+      for (final key in ['selected_capabilities', 'selected_mcp_connections'])
+        if (metadata[key] case final List values)
+          for (final item in values.whereType<Map>())
+            Map<String, Object?>.from(item),
+    ];
+    if (items.isEmpty) {
+      final data = Map.of(metadata)
+        ..remove(_offset)
+        ..remove(_positions);
+      return [
+        CapabilityTextTag(offset: origin, data: data, isExplicit: isExplicit),
+      ];
+    }
+    // A legacy selection put all its extensions at the same text offset.
+    final ordered = <CapabilityTextTag>[];
+    final used = <int>{};
+    if (metadata[_positions] case final List positions) {
+      for (final slot in positions.whereType<Map>()) {
+        final index = slot['selection'];
+        if (index is! int ||
+            index < 0 ||
+            index >= items.length ||
+            !used.add(index)) {
+          continue;
+        }
+        ordered.add(
+          CapabilityTextTag(
+            offset: bounded(slot['offset']),
+            data: items[index],
+            isExplicit: isExplicit,
+          ),
+        );
+      }
+    }
+    for (final (index, item) in items.indexed) {
+      if (!used.contains(index)) {
+        ordered.add(
+          CapabilityTextTag(offset: origin, data: item, isExplicit: isExplicit),
+        );
+      }
+    }
+    // A stable tie-break matters for multiple adjacent tags.
+    final sorted = ordered.indexed.toList()
+      ..sort(
+        (a, b) => a.$2.offset == b.$2.offset
+            ? a.$1.compareTo(b.$1)
+            : a.$2.offset.compareTo(b.$2.offset),
+      );
+    return [
+      for (final (index, entry) in sorted.indexed)
+        entry.$2.copyAt(entry.$2.offset + index),
+    ];
+  }
+
   Map<String, Object?>? messageMetadata() {
-    final tag = _tag;
-    if (tag == null) return null;
-    return Map<String, Object?>.from(tag.data)
-      ..['composer_text_offset'] = tag.offset;
+    if (_tags.isEmpty) return null;
+    if (_tags.length == 1) {
+      return {..._tags.first.data, _offset: _tags.first.offset};
+    }
+    final capabilities = _tags
+        .where((tag) => tag.data['type'] != 'mcp')
+        .toList();
+    final connectors = _tags.where((tag) => tag.data['type'] == 'mcp').toList();
+    final grouped = [...capabilities, ...connectors];
+    return {
+      ..._tags.last.data,
+      'name': grouped.map((tag) => tag.data['name']).join('、'),
+      if (capabilities.isNotEmpty)
+        'selected_capabilities': [for (final tag in capabilities) tag.data],
+      if (connectors.isNotEmpty)
+        'selected_mcp_connections': [for (final tag in connectors) tag.data],
+      _offset: _tags.first.offset,
+      _positions: [
+        for (final (index, tag) in _tags.indexed)
+          {'selection': grouped.indexOf(tag), 'offset': tag.offset - index},
+      ],
+    };
+  }
+
+  static void normalizeMessageOffsets(
+    Map<String, Object?>? metadata,
+    String rawText,
+    String normalizedText,
+  ) {
+    if (metadata == null) return;
+    final trimmedPrefix = rawText.length - rawText.trimLeft().length;
+    int normalize(Object? value) => ((value is int ? value : 0) - trimmedPrefix)
+        .clamp(0, normalizedText.length);
+    metadata[_offset] = normalize(metadata[_offset]);
+    if (metadata[_positions] case final List positions) {
+      metadata[_positions] = [
+        for (final slot in positions.whereType<Map>())
+          {...slot, 'offset': normalize(slot['offset'])},
+      ];
+    }
+  }
+
+  static Map<String, Object?> executionMetadata(Map<String, Object?> data) {
+    final result = Map.of(data)
+      ..remove(_positions)
+      ..remove(_offset)
+      ..remove('display_name');
+    for (final key in ['selected_capabilities', 'selected_mcp_connections']) {
+      if (result[key] case final List values) {
+        result[key] = [
+          for (final item in values.whereType<Map>())
+            executionMetadata(Map<String, Object?>.from(item)),
+        ];
+      }
+    }
+    return result;
   }
 
   @override
   set value(TextEditingValue newValue) {
-    if (!_settingTaggedValue) _reconcileTags(text, newValue.text);
+    if (!_settingTaggedValue) _reconcileTags(value, newValue);
     super.value = newValue;
   }
 
@@ -196,31 +277,22 @@ class CapabilityTagTextController extends TextEditingController {
     TextStyle? style,
     required bool withComposing,
   }) {
-    final tag = _tag;
-    if (tag == null) {
+    if (_tags.isEmpty) {
       return super.buildTextSpan(
         context: context,
         style: style,
         withComposing: withComposing,
       );
     }
-
     final spans = <InlineSpan>[];
     var cursor = 0;
-    if (tag.offset > cursor) {
-      _appendText(spans, cursor, tag.offset, style, withComposing);
+    for (final tag in _tags) {
+      if (cursor < tag.offset) {
+        _appendText(spans, cursor, tag.offset, style, withComposing);
+      }
+      spans.add(_tagSpan(tag.data, style, emphasize: true));
+      cursor = tag.offset + 1;
     }
-    spans.add(
-      WidgetSpan(
-        alignment: PlaceholderAlignment.middle,
-        child: CapabilityInlineTag(
-          data: tag.data,
-          textStyle: style,
-          emphasize: true,
-        ),
-      ),
-    );
-    cursor = tag.offset + 1;
     if (cursor < text.length) {
       _appendText(spans, cursor, text.length, style, withComposing);
     }
@@ -263,9 +335,10 @@ class CapabilityTagTextController extends TextEditingController {
     }
   }
 
-  void _reconcileTags(String oldText, String newText) {
-    final tag = _tag;
-    if (tag == null || oldText == newText) return;
+  void _reconcileTags(TextEditingValue oldValue, TextEditingValue nextValue) {
+    final oldText = oldValue.text;
+    final newText = nextValue.text;
+    if (_tags.isEmpty || oldText == newText) return;
     var prefix = 0;
     final sharedLength = oldText.length < newText.length
         ? oldText.length
@@ -273,6 +346,12 @@ class CapabilityTagTextController extends TextEditingController {
     while (prefix < sharedLength &&
         oldText.codeUnitAt(prefix) == newText.codeUnitAt(prefix)) {
       prefix++;
+    }
+    // Adjacent tags have identical marker characters. Use the caret to tell
+    // which one was deleted when the surrounding text alone is ambiguous.
+    if (oldValue.selection.isValid && nextValue.selection.isValid) {
+      prefix = prefix.clamp(0, oldValue.selection.start);
+      prefix = prefix.clamp(0, nextValue.selection.start);
     }
     var oldEnd = oldText.length;
     var newEnd = newText.length;
@@ -282,12 +361,7 @@ class CapabilityTagTextController extends TextEditingController {
       oldEnd--;
       newEnd--;
     }
-    if (tag.offset < prefix) return;
-    if (tag.offset >= oldEnd) {
-      _tag = tag.copyAt(tag.offset + newEnd - oldEnd);
-    } else {
-      _tag = null;
-    }
+    _tags = _afterReplacement(_tags, prefix, oldEnd, newEnd - prefix);
   }
 
   void _setTaggedValue(TextEditingValue nextValue) {
@@ -318,32 +392,46 @@ class CapabilityMessageText extends StatelessWidget {
     if (capability == null) {
       return Text(message, style: textStyle);
     }
-    final rawOffset = capability['composer_text_offset'];
-    final offset = rawOffset is int
-        ? rawOffset.clamp(0, message.length).toInt()
-        : 0;
-    return Text.rich(
-      TextSpan(
-        style: textStyle,
-        children: [
-          if (offset > 0) TextSpan(text: message.substring(0, offset)),
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            child: CapabilityInlineTag(data: capability, textStyle: textStyle),
-          ),
-          if (offset < message.length)
-            TextSpan(text: message.substring(offset)),
-        ],
-      ),
-    );
+    final tags = CapabilityTagTextController._restoreTags(message, capability);
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final (index, tag) in tags.indexed) {
+      final offset = tag.offset - index;
+      if (offset > cursor) {
+        spans.add(TextSpan(text: message.substring(cursor, offset)));
+      }
+      spans.add(_tagSpan(tag.data, textStyle));
+      cursor = offset;
+    }
+    if (cursor < message.length) {
+      spans.add(TextSpan(text: message.substring(cursor)));
+    }
+    return Text.rich(TextSpan(style: textStyle, children: spans));
   }
 }
+
+WidgetSpan _tagSpan(
+  Map<String, Object?> data,
+  TextStyle? textStyle, {
+  bool emphasize = false,
+}) => WidgetSpan(
+  alignment: PlaceholderAlignment.baseline,
+  baseline: TextBaseline.alphabetic,
+  child: CapabilityInlineTag(
+    key: ValueKey((data['type'], data['id'], data['version_id'])),
+    data: data,
+    textStyle: textStyle,
+    emphasize: emphasize,
+    inTextSpan: true,
+  ),
+);
 
 class CapabilityInlineTag extends StatelessWidget {
   const CapabilityInlineTag({
     required this.data,
     this.textStyle,
     this.emphasize = false,
+    this.inTextSpan = false,
     this.onTap,
     super.key,
   });
@@ -351,12 +439,58 @@ class CapabilityInlineTag extends StatelessWidget {
   final Map<String, Object?> data;
   final TextStyle? textStyle;
   final bool emphasize;
+  final bool inTextSpan;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final name = data['name']?.toString() ?? '能力';
     final inheritedStyle = textStyle ?? DefaultTextStyle.of(context).style;
+    if (data['type'] == 'skill' || data['type'] == 'plugin') {
+      return InstalledCapabilityInlineLabel(
+        key: ValueKey((data['type'], data['id'], data['version_id'])),
+        selection: data,
+        style: inheritedStyle,
+        inTextSpan: inTextSpan,
+      );
+    }
+    final builtIn = switch ((data['type'], data['id'])) {
+      ('action', 'create-skill') => (
+        '创建技能',
+        '技能',
+        CapabilityInlineLabel.skillIconAsset,
+      ),
+      ('action', 'revise-skill') => (
+        '修改技能',
+        '技能',
+        CapabilityInlineLabel.skillIconAsset,
+      ),
+      ('action', 'create-image') => (
+        '创建图像',
+        '图像工具',
+        'assets/icons/capabilities/image.svg',
+      ),
+      ('draft', _) => ('技能草稿', '技能草稿', CapabilityInlineLabel.skillIconAsset),
+      _ => null,
+    };
+    if (builtIn != null) {
+      final (fallback, role, iconAsset) = builtIn;
+      return CapabilityInlineLabel(
+        name: data['name']?.toString() ?? fallback,
+        role: role,
+        style: inheritedStyle,
+        color: CapabilityInlineLabel.skillInk,
+        inTextSpan: inTextSpan,
+        onTap: onTap,
+        iconBuilder: (_) => SvgPicture.asset(
+          iconAsset,
+          colorFilter: const ColorFilter.mode(
+            CapabilityInlineLabel.skillInk,
+            BlendMode.srcIn,
+          ),
+        ),
+      );
+    }
     final tagContent = Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,

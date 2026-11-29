@@ -179,12 +179,13 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
       )
     else
       for (final record in records)
-        _menuRow(record.name, asset, () {
+        _menuRow(record.displayName, asset, () {
           _activate(() {
             widget.onCapabilitySelected({
               'type': record.kind.name,
               'id': record.id,
               'name': record.name,
+              'display_name': record.displayName,
               'description': record.description,
               'version_id': record.currentVersion?.id,
             });

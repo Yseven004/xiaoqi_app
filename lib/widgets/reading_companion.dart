@@ -24,7 +24,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
+import '../features/ai_study_annotation/domain/chat_message_presentation.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/presentation/capability_tag_text_controller.dart';
 import '../models/book_source.dart';
 import '../models/companion_source_range.dart';
 import '../models/page_annotation.dart';
@@ -295,6 +297,7 @@ class ReadingCompanion extends StatefulWidget {
     required this.bookId,
     required this.library,
     required this.messages,
+    this.conversation,
     required this.streamingReply,
     required this.composerBuilder,
     required this.onPassageOpened,
@@ -330,6 +333,7 @@ class ReadingCompanion extends StatefulWidget {
   final int? bookId;
   final BookLibraryService library;
   final List<AiConversationMessage> messages;
+  final AiConversationRecord? conversation;
   final String? savedPassageExcerpt;
   final CompanionAnnotationSelection? savedPassageOrigin;
   final String? savedPassageMarkdown;
@@ -1675,6 +1679,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                     _CompanionHistory(
                       controller: _chatScroll,
                       messages: widget.messages,
+                      conversation: widget.conversation,
                       streamingReply: widget.streamingReply,
                       messageKeys: _messageKeys,
                       seed: _discussionSeed,
@@ -8619,6 +8624,7 @@ class _CompanionHistory extends StatelessWidget {
   const _CompanionHistory({
     required this.controller,
     required this.messages,
+    required this.conversation,
     required this.streamingReply,
     required this.messageKeys,
     this.seed,
@@ -8631,6 +8637,7 @@ class _CompanionHistory extends StatelessWidget {
 
   final ScrollController controller;
   final List<AiConversationMessage> messages;
+  final AiConversationRecord? conversation;
   final ValueListenable<String> streamingReply;
   final Map<String, GlobalKey> messageKeys;
   final String? seed;
@@ -8703,42 +8710,49 @@ class _CompanionHistory extends StatelessWidget {
     BuildContext context,
     AiConversationMessage message,
     String text,
-  ) => Align(
-    alignment: Alignment.centerRight,
-    child: FractionallySizedBox(
-      widthFactor: .86,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 13),
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final attachment in message.attachments)
-                Text(
-                  attachment.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 13,
-                    height: 1.5,
+  ) {
+    final capability = presentChatMessage(conversation, message).capability;
+    return Align(
+      alignment: Alignment.centerRight,
+      child: FractionallySizedBox(
+        widthFactor: .86,
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 13),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final attachment in message.attachments)
+                  Text(
+                    attachment.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
                   ),
-                ),
-              if (text.isNotEmpty)
-                Text(text, style: const TextStyle(fontSize: 16, height: 1.5)),
-            ],
+                if (text.isNotEmpty || capability != null)
+                  CapabilityMessageText(
+                    message: text,
+                    metadata: capability,
+                    textStyle: const TextStyle(fontSize: 16, height: 1.5),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _assistantTurn(
     BuildContext context,

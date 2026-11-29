@@ -55,9 +55,9 @@ class CapabilityStore {
   static const _draftDeletionQueueKey = 'xiaoqi_capability_draft_deletions_v1';
   static const _deletedDraftIdsKey = 'xiaoqi_capability_deleted_draft_ids_v1';
   final Random _random = Random.secure();
-  Future<void>? _authoringWrites;
-  Future<T> _writeAuthoring<T>(Future<T> Function() action) {
-    final active = _authoringWrites;
+  Future<void>? _storeWrites;
+  Future<T> _writeStore<T>(Future<T> Function() action) {
+    final active = _storeWrites;
     final result = active == null
         ? Future<T>.sync(action)
         : active.then((_) => action());
@@ -65,10 +65,10 @@ class CapabilityStore {
       (_) {},
       onError: (Object _, StackTrace __) {},
     );
-    _authoringWrites = tail;
+    _storeWrites = tail;
     unawaited(
       tail.then((_) {
-        if (identical(_authoringWrites, tail)) _authoringWrites = null;
+        if (identical(_storeWrites, tail)) _storeWrites = null;
       }),
     );
     return result;
@@ -78,6 +78,8 @@ class CapabilityStore {
   final Map<String, CapabilityDraft> _skillPreviews = {};
   final _draftChanges = StreamController<void>.broadcast();
   Stream<void> get draftChanges => _draftChanges.stream;
+  final _recordsChanges = StreamController<void>.broadcast();
+  Stream<void> get recordsChanges => _recordsChanges.stream;
 
   Future<List<CapabilityRecord>> list({bool includeDeleted = false}) async {
     final prefs = await SharedPreferences.getInstance();
@@ -100,6 +102,11 @@ class CapabilityStore {
       .where((record) => record.showInMenu)
       .toList(growable: false);
 
+  Future<List<CapabilityRecord>> listForOwner(String email) async =>
+      (await list())
+          .where((record) => record.localOwnerEmail == email)
+          .toList(growable: false);
+
   String _authoringKey(String? account) =>
       'xiaoqi_skill_authoring_${sha256.convert(utf8.encode(account ?? ""))}';
 
@@ -112,12 +119,12 @@ class CapabilityStore {
   }
 
   Future<void> saveAuthoringDraft(CapabilityDraft draft) =>
-      _writeAuthoring(() => _saveAuthoringDraft(draft));
+      _writeStore(() => _saveAuthoringDraft(draft));
 
   Future<CapabilityDraft> applySyncedAuthoringDraft(
     CapabilityDraft sent,
     CapabilityDraft remote,
-  ) => _writeAuthoring(() async {
+  ) => _writeStore(() async {
     if (sent.id != remote.id ||
         sent.kind != remote.kind ||
         sent.cloudOwnerEmail != remote.cloudOwnerEmail) {
@@ -155,7 +162,7 @@ class CapabilityStore {
   Future<void> markDraftSyncIssue(
     CapabilityDraft draft,
     DraftSyncIssue issue,
-  ) => _writeAuthoring(() async {
+  ) => _writeStore(() async {
     final current = (await authoringDrafts(
       draft.cloudOwnerEmail,
     )).where((item) => item.id == draft.id).firstOrNull;
@@ -251,7 +258,7 @@ class CapabilityStore {
   }
 
   Future<void> _removeAuthoringDraft(CapabilityDraft draft) =>
-      _writeAuthoring(() async {
+      _writeStore(() async {
         final prefs = await SharedPreferences.getInstance();
         final key = _authoringKey(draft.cloudOwnerEmail);
         final drafts = _decodeDrafts(prefs.getString(key))..remove(draft.id);
@@ -371,7 +378,7 @@ class CapabilityStore {
     required String id,
     required int cloudRevision,
     required String accountEmail,
-  }) => _writeAuthoring(() async {
+  }) => _writeStore(() async {
     final prefs = await SharedPreferences.getInstance();
     final email = accountEmail.trim().toLowerCase();
     final queue = (await pendingDraftDeletions())
@@ -401,7 +408,7 @@ class CapabilityStore {
   });
 
   Future<void> rememberRemoteDraftDeletion(String id, {String? accountEmail}) =>
-      _writeAuthoring(() async {
+      _writeStore(() async {
         final prefs = await SharedPreferences.getInstance();
         final deletedIds = await deletedDraftIds();
         deletedIds.add(id);
@@ -419,7 +426,7 @@ class CapabilityStore {
       });
 
   Future<void> completeDraftDeletion(String id, String accountEmail) =>
-      _writeAuthoring(() async {
+      _writeStore(() async {
         final prefs = await SharedPreferences.getInstance();
         final email = accountEmail.trim().toLowerCase();
         final queue = (await pendingDraftDeletions())
@@ -449,34 +456,74 @@ class CapabilityStore {
     );
   }
 
-  Future<void> applyRemote(CapabilityRecord record) async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> applyRemote(CapabilityRecord record) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
-    final normalized = record.copyWith(syncState: CapabilitySyncState.synced);
     final index = records.indexWhere((item) => item.id == record.id);
+    final previousOwner = index < 0 ? null : records[index].localOwnerEmail;
+    if (previousOwner != null &&
+        record.localOwnerEmail != null &&
+        record.localOwnerEmail != previousOwner) {
+      throw StateError('扩展所属账号不一致');
+    }
+    final normalized = record.copyWith(
+      syncState: CapabilitySyncState.synced,
+      localOwnerEmail: record.localOwnerEmail ?? previousOwner,
+    );
     if (index < 0) {
       records.add(normalized);
     } else {
       records[index] = normalized;
     }
-    await prefs.setString(
-      _recordsKey,
-      jsonEncode(records.map((item) => item.toJson()).toList()),
-    );
-  }
+    await _saveRecords(records);
+  });
+
+  Future<void> mergeRefreshedRecords(
+    List<CapabilityRecord> refreshed, {
+    required String? ownerEmail,
+  }) => _writeStore(() async {
+    final records = {
+      for (final record in await list(includeDeleted: true)) record.id: record,
+    };
+    var changed = false;
+    for (final remote in refreshed) {
+      final local = records[remote.id];
+      if (local?.localOwnerEmail != null &&
+          local?.localOwnerEmail != ownerEmail) {
+        continue;
+      }
+      if (local == null ||
+          (local.syncState == CapabilitySyncState.synced &&
+              remote.cloudRevision > local.cloudRevision)) {
+        records[remote.id] = remote.copyWith(
+          syncState: CapabilitySyncState.synced,
+          localOwnerEmail: ownerEmail,
+        );
+        changed = true;
+      } else if (ownerEmail != null && local.localOwnerEmail == null) {
+        // An authenticated match can identify an older cached record.
+        records[local.id] = local.copyWith(localOwnerEmail: ownerEmail);
+        changed = true;
+      }
+    }
+    if (changed) await _saveRecords(records.values);
+  });
 
   Future<CapabilityRecord> commitDraft(
     CapabilityDraft draft, {
     String? existingId,
     bool? showInMenu,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
+  }) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
     final now = DateTime.now();
     final existingIndex = records.indexWhere(
       (record) => record.id == (existingId ?? draft.id),
     );
     final previous = existingIndex < 0 ? null : records[existingIndex];
+    final owner = draft.cloudOwnerEmail?.trim().toLowerCase();
+    if (previous?.localOwnerEmail != null &&
+        previous?.localOwnerEmail != owner) {
+      throw StateError('请切换到扩展所属账号后保存');
+    }
     if (previous?.isServerInstallation == true) {
       throw StateError('已安装的第三方扩展不能覆盖为作者作品');
     }
@@ -529,6 +576,7 @@ class CapabilityStore {
       keywordsEdited: previous?.keywordsEdited ?? false,
       publicationId: previous?.publicationId,
       publishedRevision: previous?.publishedRevision ?? 0,
+      localOwnerEmail: (owner?.isNotEmpty ?? false) ? owner : null,
     );
     final nextRecords = [...records];
     if (existingIndex < 0) {
@@ -536,13 +584,9 @@ class CapabilityStore {
     } else {
       nextRecords[existingIndex] = next;
     }
-    final saved = await prefs.setString(
-      _recordsKey,
-      jsonEncode(nextRecords.map((record) => record.toJson()).toList()),
-    );
-    if (!saved) throw StateError('技能保存失败，编辑内容仍保留在当前页面');
+    await _saveRecords(nextRecords);
     return next;
-  }
+  });
 
   Future<void> setMenuVisibility(String id, bool visible) async {
     await _update(
@@ -570,16 +614,24 @@ class CapabilityStore {
   Future<void> _update(
     String id,
     CapabilityRecord Function(CapabilityRecord) transform,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
+  ) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
     final index = records.indexWhere((record) => record.id == id);
     if (index < 0) return;
     records[index] = transform(records[index]);
-    await prefs.setString(
+    await _saveRecords(records);
+  });
+
+  Future<void> _saveRecords(Iterable<CapabilityRecord> records) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = await prefs.setString(
       _recordsKey,
-      jsonEncode(records.map((record) => record.toJson()).toList()),
+      jsonEncode([
+        for (final record in records) record.toJson(includeLocalMetadata: true),
+      ]),
     );
+    if (!saved) throw StateError('扩展记录保存失败，本机内容仍保留');
+    _recordsChanges.add(null);
   }
 
   Map<String, CapabilityDraft> _decodeDrafts(String? raw) {

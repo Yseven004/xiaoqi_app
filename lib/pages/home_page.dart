@@ -5,7 +5,12 @@ import 'dart:math' show cos, max, min, pi, sin;
 import 'dart:ui' show ImageByteFormat, ImageFilter;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, ValueListenable, defaultTargetPlatform, kIsWeb, listEquals;
+    show
+        TargetPlatform,
+        ValueListenable,
+        defaultTargetPlatform,
+        kIsWeb,
+        listEquals;
 import 'package:flutter/gestures.dart'
     show LongPressGestureRecognizer, PointerDownEvent;
 import 'package:flutter/material.dart';
@@ -23,7 +28,6 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:photo_manager/photo_manager.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -80,7 +84,9 @@ import '../widgets/reading_task_switcher.dart';
 import '../widgets/reading_companion.dart';
 import '../widgets/reading_companion_composer.dart';
 import '../widgets/composer_action_capsule.dart';
+import '../widgets/home_chat_attachment_action_panel.dart';
 import '../widgets/home_chat_attachment_controls.dart';
+import '../widgets/home_composer_attachment_tray.dart';
 import '../widgets/home_chat_model_selector.dart';
 import '../widgets/message_selection_action_card.dart';
 import '../widgets/app_toast.dart';
@@ -582,7 +588,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     },
   );
   final _streamingReply = ValueNotifier<String>('');
-  final _streamingReadingEvidence = ValueNotifier<List<ReadingCompanionEvidence>>(const []);
+  final _streamingReadingEvidence =
+      ValueNotifier<List<ReadingCompanionEvidence>>(const []);
   final _agentStreamPresentation = ValueNotifier<_AgentStreamPresentation>(
     const _AgentStreamPresentation(),
   );
@@ -692,7 +699,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _voiceListenRequested = false;
   bool _attachmentPanelOpen = false;
   bool _attachmentPanelPending = false;
-  bool _loadingRecentPhotos = false;
   bool _preparingAttachments = false;
   List<HomeChatAttachment> _attachments = const [];
   List<ChatAnnotation> _annotations = const [];
@@ -731,8 +737,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _composerWasExpandedBeforeMessageEdit = false;
   bool _composerWasFocusedBeforeMessageEdit = false;
   bool _savingMessageEdit = false;
-  List<AssetEntity> _recentPhotos = const [];
-  final Set<String> _recentPhotoImportsInProgress = <String>{};
   int _voiceSession = 0;
   Future<void>? _voiceStartOperation;
 
@@ -764,7 +768,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _refreshEmailSession() async {
     final signedIn = await CapabilityCloudSync.instance.hasEmailSession;
     if (mounted) setState(() => _emailSignedIn = signedIn);
-    if (signedIn) unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
+    if (signedIn)
+      unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
   }
 
   Future<bool> _openEmailLogin() async {
@@ -1136,7 +1141,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _toggleAttachmentPanel() async {
+  void _toggleAttachmentPanel() {
     if (_space != _HomeSpace.reading) return;
     if (_voicePanelVisible || _composerExpanded) return;
     if (_attachmentPanelOpen || _attachmentPanelPending) {
@@ -1146,112 +1151,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final waitForKeyboard = _currentKeyboardInset > 0;
     _setAttachmentPanel(open: !waitForKeyboard, pending: waitForKeyboard);
     _dismissComposerFocus();
-    unawaited(_loadRecentPhotos());
-  }
-
-  Future<void> _loadRecentPhotos() async {
-    if (_loadingRecentPhotos) return;
-    if (kIsWeb ||
-        (defaultTargetPlatform != TargetPlatform.android &&
-            defaultTargetPlatform != TargetPlatform.iOS)) {
-      return;
-    }
-    setState(() {
-      _loadingRecentPhotos = true;
-    });
-    try {
-      const requestOption = PermissionRequestOption(
-        androidPermission: AndroidPermission(
-          type: RequestType.image,
-          mediaLocation: false,
-        ),
-      );
-      var permission = await PhotoManager.getPermissionState(
-        requestOption: requestOption,
-      );
-      if (!permission.hasAccess) {
-        permission = await PhotoManager.requestPermissionExtend(
-          requestOption: requestOption,
-        );
-      }
-      if (!permission.hasAccess) {
-        if (mounted) setState(() => _recentPhotos = const []);
-        return;
-      }
-
-      final albums = await PhotoManager.getAssetPathList(
-        type: RequestType.image,
-        filterOption: FilterOptionGroup(
-          orders: [
-            const OrderOption(type: OrderOptionType.createDate, asc: false),
-          ],
-        ),
-      );
-      if (albums.isEmpty) {
-        if (mounted) setState(() => _recentPhotos = const []);
-        return;
-      }
-      final recentAlbum = albums.firstWhere(
-        (album) => album.isAll,
-        orElse: () => albums.first,
-      );
-      final photos = await recentAlbum.getAssetListRange(start: 0, end: 10);
-      if (mounted) {
-        setState(() => _recentPhotos = photos);
-        if (photos.isNotEmpty) {
-          unawaited(
-            PhotoCachingManager()
-                .requestCacheAssets(
-                  assets: photos,
-                  option: const ThumbnailOption(
-                    size: ThumbnailSize.square(160),
-                    quality: 80,
-                  ),
-                )
-                .catchError((_) {}),
-          );
-        }
-      }
-    } catch (error) {
-      if (mounted) _showReplyError('读取近期图片失败：$error');
-    } finally {
-      if (mounted) setState(() => _loadingRecentPhotos = false);
-    }
-  }
-
-  Future<void> _addRecentPhoto(AssetEntity photo) async {
-    HomeChatAttachment? existingAttachment;
-    for (final attachment in _attachments) {
-      if (attachment.sourceAssetId == photo.id) {
-        existingAttachment = attachment;
-        break;
-      }
-    }
-    if (existingAttachment != null) {
-      await _removeAttachment(existingAttachment);
-      return;
-    }
-    if (_attachments.length >= 9) {
-      _showReplyError('每个会话最多添加 9 个文件');
-      return;
-    }
-    if (!_recentPhotoImportsInProgress.add(photo.id)) return;
-    try {
-      final file = await photo.file;
-      if (file == null) {
-        if (mounted) _showReplyError('无法读取这张图片');
-        return;
-      }
-      await _importPickedFiles(
-        [XFile(file.path)],
-        'image',
-        sourceAssetIds: [photo.id],
-      );
-    } catch (error) {
-      if (mounted) _showReplyError('添加图片失败：$error');
-    } finally {
-      _recentPhotoImportsInProgress.remove(photo.id);
-    }
   }
 
   Future<void> _addAttachments(int action) async {
@@ -1260,7 +1159,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _showReplyError('每个会话最多添加 9 个文件');
       return;
     }
-    if (_attachmentPanelOpen) setState(() => _attachmentPanelOpen = false);
+    _setAttachmentPanel(open: false);
     try {
       if (action == 0) {
         final images = await ImagePicker().pickMultiImage();
@@ -1327,21 +1226,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _addRecentImageToDraft(
+    String path,
+    String assetId,
+    (String?, String?) draft,
+  ) async {
+    if (!mounted ||
+        draft != (_conversation?.id, _editingQuestion?.id) ||
+        _attachments.any((item) => item.sourceAssetId == assetId)) {
+      return;
+    }
+    await _importAttachmentPaths([path], 'image', sourceAssetIds: [assetId]);
+  }
+
   Future<void> _importAttachmentPaths(
     Iterable<String> paths,
-    String source,
-  ) async {
+    String source, {
+    List<String?>? sourceAssetIds,
+  }) async {
     final picked = <XFile>[];
     for (final path in paths) {
       picked.add(XFile(path));
     }
-    await _importPickedFiles(picked, source);
+    await _importPickedFiles(picked, source, sourceAssetIds: sourceAssetIds);
   }
 
   Future<void> _importPickedFiles(
     List<XFile> files,
     String source, {
-    List<String?> sourceAssetIds = const [],
+    List<String?>? sourceAssetIds,
   }) async {
     final conversationId = _conversation?.id;
     if (conversationId == null) return;
@@ -1369,7 +1282,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         mimeType: mime,
         byteLength: 0,
         source: source,
-        sourceAssetId: index < sourceAssetIds.length
+        sourceAssetId: sourceAssetIds != null && index < sourceAssetIds.length
             ? sourceAssetIds[index]
             : null,
       );
@@ -1528,7 +1441,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _cancelledAttachmentPreparations.remove(attachment.id);
     final stable = attachment.path.isEmpty
         ? await (_attachmentCopies[attachment.id] ??
-            Future<HomeChatAttachment>.value(attachment))
+              Future<HomeChatAttachment>.value(attachment))
         : attachment;
     if (isCancelled?.call() == true ||
         _cancelledAttachmentPreparations.contains(attachment.id)) {
@@ -1549,9 +1462,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
       ];
       _applyAnnotations(
-        updated.where((annotation) => annotation.isImage ||
-            annotation.comment.trim().isNotEmpty ||
-            annotation.explanationImageIds.isNotEmpty).toList(),
+        updated
+            .where(
+              (annotation) =>
+                  annotation.isImage ||
+                  annotation.comment.trim().isNotEmpty ||
+                  annotation.explanationImageIds.isNotEmpty,
+            )
+            .toList(),
       );
       return;
     }
@@ -1560,9 +1478,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         .toList();
     final conversation = _conversation;
     final wasEditing = _editingQuestion != null;
-    final isPending = _pendingAnnotationBatch?.attachments.any(
-      (item) => item.id == attachment.id && item.path == attachment.path,
-    ) ?? false;
+    final isPending =
+        _pendingAnnotationBatch?.attachments.any(
+          (item) => item.id == attachment.id && item.path == attachment.path,
+        ) ??
+        false;
     if (!isPending) {
       _removedAttachmentIds.add(attachment.id);
       _cancelAttachmentPreparation(attachment);
@@ -1586,9 +1506,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
     final drawingPath = attachment.drawingDraftPath;
-    if (drawingPath != null && !retained.any((item) =>
-        item.drawingDraftPath == drawingPath &&
-        item.drawingDraftScope == attachment.drawingDraftScope)) {
+    if (drawingPath != null &&
+        !retained.any(
+          (item) =>
+              item.drawingDraftPath == drawingPath &&
+              item.drawingDraftScope == attachment.drawingDraftScope,
+        )) {
       await _deleteDrawingDrafts(conversation?.id ?? '', [attachment]);
     }
   }
@@ -1772,11 +1695,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     try {
       final decoded = raw == null ? const [] : jsonDecode(raw);
-      final values = (decoded is Map ? decoded['annotations'] as List : decoded as List)
-          .map(ChatAnnotation.fromJson)
-          .where((a) => a.isImage || (a.quote.isNotEmpty &&
-              (a.comment.trim().isNotEmpty || a.explanationImageIds.isNotEmpty)))
-          .toList();
+      final values =
+          (decoded is Map ? decoded['annotations'] as List : decoded as List)
+              .map(ChatAnnotation.fromJson)
+              .where(
+                (a) =>
+                    a.isImage ||
+                    (a.quote.isNotEmpty &&
+                        (a.comment.trim().isNotEmpty ||
+                            a.explanationImageIds.isNotEmpty)),
+              )
+              .toList();
       final images = decoded is Map
           ? (decoded['images'] as List? ?? const [])
                 .map(HomeChatAttachment.fromJson)
@@ -1789,8 +1718,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             )
           : null;
       setState(() {
-        _annotations = [...values, ..._annotations.where((a) => a.isImage && !known.contains(a.id))];
-        _attachments = [..._attachments.where((item) => !item.isAnnotationExplanation), ...images];
+        _annotations = [
+          ...values,
+          ..._annotations.where((a) => a.isImage && !known.contains(a.id)),
+        ];
+        _attachments = [
+          ..._attachments.where((item) => !item.isAnnotationExplanation),
+          ...images,
+        ];
         _pendingAnnotationBatch = pending;
         _pendingAnnotationBatchScope = pending == null ? null : scope;
       });
@@ -1798,23 +1733,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final draftRecord = decoded as Map;
         final rawAttachments = draftRecord['draft_attachments'] as List?;
         if (rawAttachments != null) {
-          _attachments = rawAttachments.map(HomeChatAttachment.fromJson).toList();
+          _attachments = rawAttachments
+              .map(HomeChatAttachment.fromJson)
+              .toList();
         } else {
           _attachments = [
             ..._attachments,
-            ...pending.attachments.where((item) =>
-                !_attachments.any((current) => current.id == item.id)),
+            ...pending.attachments.where(
+              (item) => !_attachments.any((current) => current.id == item.id),
+            ),
           ];
         }
         if (_composerController.messageText.trim().isEmpty &&
             !_composerController.hasExplicitCapability) {
           final draftComposer = draftRecord['draft_composer'];
-          final metadata = draftComposer is Map ? draftComposer['capability'] : null;
+          final metadata = draftComposer is Map
+              ? draftComposer['capability']
+              : null;
           _composerController.setMessage(
-            draftComposer is Map ? draftComposer['text'] as String? ?? '' : pending.displayText ?? '',
+            draftComposer is Map
+                ? draftComposer['text'] as String? ?? ''
+                : pending.displayText ?? '',
             draftComposer is Map
                 ? (metadata is Map ? Map<String, Object?>.from(metadata) : null)
-                : pending.capabilityTagOrigin == 'explicit' ? pending.capabilityMetadata : null,
+                : pending.capabilityTagOrigin == 'explicit'
+                ? pending.capabilityMetadata
+                : null,
             isExplicit: draftComposer is Map
                 ? draftComposer['explicit'] == true
                 : pending.capabilityTagOrigin == 'explicit',
@@ -1846,29 +1790,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final batchAttachments = pending == null
         ? null
         : _attachments.map((item) => item.toJson()).toList();
-    final batchComposer = pending == null ? null : {
-      'text': _composerController.messageText,
-      'capability': _composerController.messageMetadata(),
-      'explicit': _composerController.hasExplicitCapability,
-    };
+    final batchComposer = pending == null
+        ? null
+        : {
+            'text': _composerController.messageText,
+            'capability': _composerController.messageMetadata(),
+            'explicit': _composerController.hasExplicitCapability,
+          };
     final retainedScope = accountScope ?? _pendingAnnotationBatchScope;
     final scope = retainedScope == null
         ? _currentDrawingAccountScope()
         : Future.value(retainedScope);
-    return _annotationSaveQueue = Future.wait<void>([
-      _annotationSaveQueue.catchError((Object _) {}),
-      ?waitFor,
-    ])
-        .then((_) async {
+    return _annotationSaveQueue =
+        Future.wait<void>([
+          _annotationSaveQueue.catchError((Object _) {}),
+          ?waitFor,
+        ]).then((_) async {
           final key = 'home-chat-annotations:${await scope}:$id';
           final prefs = await SharedPreferences.getInstance();
-          if (!await prefs.setString(key, jsonEncode({
-            'annotations': values,
-            'images': images,
-            'pending': ?pending,
-            'draft_attachments': ?batchAttachments,
-            'draft_composer': ?batchComposer,
-          }))) {
+          if (!await prefs.setString(
+            key,
+            jsonEncode({
+              'annotations': values,
+              'images': images,
+              'pending': ?pending,
+              'draft_attachments': ?batchAttachments,
+              'draft_composer': ?batchComposer,
+            }),
+          )) {
             throw StateError('注释草稿保存失败');
           }
         });
@@ -1879,41 +1828,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final conversation = _conversation;
     final referenced = values.expand((a) => a.explanationImageIds).toSet();
     final discarded = _attachments
-        .where((item) => item.isAnnotationExplanation && !referenced.contains(item.id))
+        .where(
+          (item) =>
+              item.isAnnotationExplanation && !referenced.contains(item.id),
+        )
         .toList(growable: false);
     setState(() {
       _annotations = List.of(values);
-      _attachments = _attachments.where((item) => !discarded.contains(item)).map((item) {
-        if (item.originalImagePath == null) return item;
-        final comments = values
-            .where((a) => a.attachmentId == item.id)
-            .toList();
-        final changed =
-            jsonEncode(comments.map((a) => a.toJson()).toList()) !=
-            jsonEncode(item.imageAnnotations.map((a) => a.toJson()).toList());
-        return item.copyWith(
-          imageAnnotations: comments,
-          annotationSnapshotDirty: item.annotationSnapshotDirty || changed,
-        );
-      }).toList();
+      _attachments = _attachments
+          .where((item) => !discarded.contains(item))
+          .map((item) {
+            if (item.originalImagePath == null) return item;
+            final comments = values
+                .where((a) => a.attachmentId == item.id)
+                .toList();
+            final changed =
+                jsonEncode(comments.map((a) => a.toJson()).toList()) !=
+                jsonEncode(
+                  item.imageAnnotations.map((a) => a.toJson()).toList(),
+                );
+            return item.copyWith(
+              imageAnnotations: comments,
+              annotationSnapshotDirty: item.annotationSnapshotDirty || changed,
+            );
+          })
+          .toList();
     });
     unawaited(
-      _persistAnnotationDraft().then((_) async {
-        if (conversation == null || discarded.isEmpty) return;
-        final historyFiles = (await _retainedChatAttachments(conversation))
-            .map((item) => item.path).toSet();
-        for (final item in discarded) {
-          if (historyFiles.contains(item.path) ||
-              _attachments.any((value) => value.path == item.path)) continue;
-          try {
-            await File(item.path).delete();
-          } on FileSystemException {
-            // The file may already have been removed.
-          }
-        }
-      }).catchError((Object _) {
-        if (mounted) _showReplyError('注释草稿保存失败，请重试');
-      }),
+      _persistAnnotationDraft()
+          .then((_) async {
+            if (conversation == null || discarded.isEmpty) return;
+            final historyFiles = (await _retainedChatAttachments(
+              conversation,
+            )).map((item) => item.path).toSet();
+            for (final item in discarded) {
+              if (historyFiles.contains(item.path) ||
+                  _attachments.any((value) => value.path == item.path))
+                continue;
+              try {
+                await File(item.path).delete();
+              } on FileSystemException {
+                // The file may already have been removed.
+              }
+            }
+          })
+          .catchError((Object _) {
+            if (mounted) _showReplyError('注释草稿保存失败，请重试');
+          }),
     );
     unawaited(
       _persistAttachments().catchError((Object _) {
@@ -1927,14 +1888,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Offset anchor, {
     Rect? Function()? resolveAnchor,
   }) async {
-    if (_pendingAnnotationBatch != null && (_isGenerating || _isPreparingToSend)) return;
+    if (_pendingAnnotationBatch != null &&
+        (_isGenerating || _isPreparingToSend))
+      return;
     if (_editingQuestion != null) {
       _showReplyError('请先完成当前消息修改');
       return;
     }
     final conversationId = _conversation?.id;
     if (conversationId == null) return;
-    final existing = _annotations.where((a) => a.id == annotation.id).firstOrNull;
+    final existing = _annotations
+        .where((a) => a.id == annotation.id)
+        .firstOrNull;
     final updated = await _editAnnotationDraft(
       existing ?? annotation,
       resolveAnchor: resolveAnchor,
@@ -1968,9 +1933,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
     final revision = sessionRevision.value;
     final scope = await _currentDrawingAccountScope();
-    if (!mounted || conversationId == null || _conversation?.id != conversationId ||
-        sessionRevision.value != revision) return null;
-    if (_editingQuestion == null && _pendingAnnotationBatch != null &&
+    if (!mounted ||
+        conversationId == null ||
+        _conversation?.id != conversationId ||
+        sessionRevision.value != revision)
+      return null;
+    if (_editingQuestion == null &&
+        _pendingAnnotationBatch != null &&
         _pendingAnnotationBatchScope != scope) {
       _showReplyError('请切换到原账号编辑待发注释');
       return null;
@@ -1986,7 +1955,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     _dismissAnnotationComment?.call();
     final epoch = ++_annotationCommentEpoch;
-    if (!_keyboardOverlayLayoutLocked || _unlockKeyboardOverlayLayoutAfterImeHides) {
+    if (!_keyboardOverlayLayoutLocked ||
+        _unlockKeyboardOverlayLayoutAfterImeHides) {
       _annotationCommentOwnsLayoutLock = true;
     }
     _unlockKeyboardOverlayLayoutAfterImeHides = false;
@@ -2022,12 +1992,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         onImportImages: (files, limit) async {
           final selected = <HomeChatAttachment>[];
           try {
-            if (!isCurrentEditor() || await _currentDrawingAccountScope() != scope) {
+            if (!isCurrentEditor() ||
+                await _currentDrawingAccountScope() != scope) {
               return selected;
             }
             for (final file in files.take(limit)) {
               if (!isCurrentEditor()) break;
-              final mime = _attachmentMime(file.name.split('.').last.toLowerCase());
+              final mime = _attachmentMime(
+                file.name.split('.').last.toLowerCase(),
+              );
               if (mime == null || !mime.startsWith('image/')) {
                 _showReplyError('所选图片格式不受支持');
                 continue;
@@ -2065,12 +2038,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           return selected;
         },
       );
-      if (result == null || !mounted || _conversation?.id != conversationId ||
-          await _currentDrawingAccountScope() != scope || !mounted ||
-          sessionRevision.value != revision) return null;
+      if (result == null ||
+          !mounted ||
+          _conversation?.id != conversationId ||
+          await _currentDrawingAccountScope() != scope ||
+          !mounted ||
+          sessionRevision.value != revision)
+        return null;
       retained = result.images;
       final ids = _attachments.map((item) => item.id).toSet();
-      _attachments = [..._attachments, ...retained.where((item) => !ids.contains(item.id))];
+      _attachments = [
+        ..._attachments,
+        ...retained.where((item) => !ids.contains(item.id)),
+      ];
       if (_editingQuestion != null) {
         for (final item in retained.where((item) => !ids.contains(item.id))) {
           _messageEditAddedAttachments[item.id] = item;
@@ -2149,48 +2129,71 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       item.isAnnotationExplanation &&
       (item.belongsToExplanationOwner(scope) ||
           (item.annotationOwnerScope == null &&
-              _editingQuestion?.attachments.any((stored) => stored.id == item.id) != true));
+              _editingQuestion?.attachments.any(
+                    (stored) => stored.id == item.id,
+                  ) !=
+                  true));
 
   Future<void> _reviewAnnotations() async {
-    if (_pendingAnnotationBatch != null && (_isGenerating || _isPreparingToSend)) return;
+    if (_pendingAnnotationBatch != null &&
+        (_isGenerating || _isPreparingToSend))
+      return;
     final id = _conversation?.id;
     final editingId = _editingQuestion?.id;
     final sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
     final revision = sessionRevision.value;
     final scope = await _currentDrawingAccountScope();
-    if (!mounted || _conversation?.id != id || _editingQuestion?.id != editingId ||
-        sessionRevision.value != revision) return;
+    if (!mounted ||
+        _conversation?.id != id ||
+        _editingQuestion?.id != editingId ||
+        sessionRevision.value != revision)
+      return;
     await showChatAnnotationReview(
-        context,
-        annotations: _annotations,
-        guardContent: (child) => guardPrivateAnnotationContent(revision, child),
-        explanationImages: () => _attachments.where((item) =>
-            sessionRevision.value == revision && _canViewDraftExplanation(item, scope)).toList(),
-        onEditAnnotation: (sheetContext, annotation) =>
-            _editAnnotationDraft(annotation, editorContext: sheetContext),
-        onChanged: (values) {
-          if (mounted &&
-              _conversation?.id == id &&
-              _editingQuestion?.id == editingId) {
-            _applyAnnotations(values);
-          }
-        },
+      context,
+      annotations: _annotations,
+      guardContent: (child) => guardPrivateAnnotationContent(revision, child),
+      explanationImages: () => _attachments
+          .where(
+            (item) =>
+                sessionRevision.value == revision &&
+                _canViewDraftExplanation(item, scope),
+          )
+          .toList(),
+      onEditAnnotation: (sheetContext, annotation) =>
+          _editAnnotationDraft(annotation, editorContext: sheetContext),
+      onChanged: (values) {
+        if (mounted &&
+            _conversation?.id == id &&
+            _editingQuestion?.id == editingId) {
+          _applyAnnotations(values);
+        }
+      },
     );
   }
 
-  Future<void> _openPendingImage(HomeChatAttachment attachment) async {
+  Future<void> _openPendingImage(
+    HomeChatAttachment attachment, {
+    bool fullScreenPreview = false,
+  }) async {
     final images = _attachments
-        .where((a) => a.isEditableImage)
+        .where((a) => a.isEditableImage && a.path.isNotEmpty)
         .map((a) => ChatImageSource.fromAttachment(a, pending: true))
         .toList();
     final index = images.indexWhere((a) => a.id == attachment.id);
-    if (index >= 0) await _openImageGallery(images, index);
+    if (index >= 0) {
+      await _openImageGallery(
+        images,
+        index,
+        fullScreenPreview: fullScreenPreview,
+      );
+    }
   }
 
   Future<void> _openImageGallery(
     List<ChatImageSource> images,
-    int index,
-  ) async {
+    int index, {
+    bool fullScreenPreview = false,
+  }) async {
     final id = _conversation?.id;
     if (id == null || images.isEmpty) return;
     _dismissComposerFocus();
@@ -2201,6 +2204,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,
         pageBuilder: (_, _, _) => ChatImageGallery(
+          fullScreenPreview: fullScreenPreview,
           images: images,
           initialIndex: index,
           conversationId: id,
@@ -2281,6 +2285,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           mimeType: 'image/png',
           byteLength: png.length,
           source: 'drawing',
+          sourceAssetId: edit.source.pending
+              ? edit.source.attachment?.sourceAssetId
+              : null,
           originalImagePath: original.path,
           originalImageName: edit.source.name,
           annotationImagePath: clean.path,
@@ -2442,16 +2449,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_attachmentPanelOpen == open && _attachmentPanelPending == pending) {
       return;
     }
-    void update() {
+    setState(() {
       _attachmentPanelOpen = open;
       _attachmentPanelPending = pending;
-    }
-
-    if (_attachmentPanelOpen != open) {
-      _transitionComposerSize(update);
-    } else {
-      setState(update);
-    }
+    });
   }
 
   void _onMessagesScrolled() {
@@ -2635,9 +2636,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (keyboardInset == 0 && _companionChatKeyboardClosing) {
       setState(() => _companionChatKeyboardClosing = false);
     }
-    if (_readingCompanionOpen &&
-        keyboardInset == 0 &&
-        _composerController.messageText.isEmpty) {
+    if (keyboardInset == 0 && _composerController.text.isEmpty) {
       _dismissComposerFocus();
     }
     _keyboardInsetSettleTimer?.cancel();
@@ -2934,7 +2933,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         for (final item in _attachments)
           if (!item.isAnnotationExplanation)
             item
-          else if (source.attachments.any((previous) => previous.id == item.id) &&
+          else if (source.attachments.any(
+                (previous) => previous.id == item.id,
+              ) &&
               !item.belongsToExplanationOwner(scope))
             throw const FormatException('解释图属于原账号，请用原账号重新发送')
           else
@@ -3250,10 +3251,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final pending = _pendingAnnotationBatch;
     if (conversation == null || pending == null) return;
     final question = conversation.nodeById(pending.id);
-    if (question != null && !question.agentTaskPending &&
-        conversation.nodes.any((answer) => !answer.isUser &&
-            answer.parentMessageId == pending.id && !answer.isIncomplete &&
-            !answer.isDeletedMarker)) {
+    if (question != null &&
+        !question.agentTaskPending &&
+        conversation.nodes.any(
+          (answer) =>
+              !answer.isUser &&
+              answer.parentMessageId == pending.id &&
+              !answer.isIncomplete &&
+              !answer.isDeletedMarker,
+        )) {
       _finishPendingAnnotationBatch(conversation.id, pending.id);
     }
   }
@@ -3270,7 +3276,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final sentAnnotations = {
       for (final item in batch.annotations) item.id: jsonEncode(item.toJson()),
     };
-    final sentAttachments = {for (final item in batch.attachments) item.id: item};
+    final sentAttachments = {
+      for (final item in batch.attachments) item.id: item,
+    };
     final changedAttachmentIds = {
       for (final item in _attachments)
         if (sentAttachments[item.id]?.hasSameDraftMaterial(item) == false)
@@ -3279,8 +3287,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final accountScope = _pendingAnnotationBatchScope;
     final composerText = _composerController.messageText;
     final composerCapability = _composerController.messageMetadata();
-    _normalizeCapabilityTextOffset(composerCapability, composerText, batch.text);
-    final shouldClearComposer = composerText.trim() == (batch.displayText ?? '') &&
+    _normalizeCapabilityTextOffset(
+      composerCapability,
+      composerText,
+      batch.text,
+    );
+    final shouldClearComposer =
+        composerText.trim() == (batch.displayText ?? '') &&
         _batchHasSameExplicitCapability(
           batch,
           _composerController.hasExplicitCapability,
@@ -3289,13 +3302,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _pendingAnnotationBatch = null;
       _pendingAnnotationBatchScope = null;
-      _annotations = _annotations.where((item) =>
-          changedAttachmentIds.contains(item.attachmentId) ||
-          sentAnnotations[item.id] != jsonEncode(item.toJson())).toList();
-      final stillReferenced = _annotations.expand((item) => item.explanationImageIds).toSet();
-      _attachments = _attachments.where((item) =>
-          stillReferenced.contains(item.id) ||
-          !(sentAttachments[item.id]?.hasSameDraftMaterial(item) ?? false)).toList();
+      _annotations = _annotations
+          .where(
+            (item) =>
+                changedAttachmentIds.contains(item.attachmentId) ||
+                sentAnnotations[item.id] != jsonEncode(item.toJson()),
+          )
+          .toList();
+      final stillReferenced = _annotations
+          .expand((item) => item.explanationImageIds)
+          .toSet();
+      _attachments = _attachments
+          .where(
+            (item) =>
+                stillReferenced.contains(item.id) ||
+                !(sentAttachments[item.id]?.hasSameDraftMaterial(item) ??
+                    false),
+          )
+          .toList();
       ++_annotationDraftEpoch;
     });
     if (shouldClearComposer) {
@@ -3309,18 +3333,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) _showReplyError('已发送，待发注释清理失败');
       }),
     );
-    final retainedAttachments = [..._attachments, ...?_attachmentsBeforeMessageEdit];
-    unawaited(_deleteDrawingDrafts(conversationId, batch.attachments.where((item) =>
-        !retainedAttachments.any((current) =>
-            current.drawingDraftScope == item.drawingDraftScope &&
-            current.drawingDraftPath == item.drawingDraftPath))));
+    final retainedAttachments = [
+      ..._attachments,
+      ...?_attachmentsBeforeMessageEdit,
+    ];
+    unawaited(
+      _deleteDrawingDrafts(
+        conversationId,
+        batch.attachments.where(
+          (item) => !retainedAttachments.any(
+            (current) =>
+                current.drawingDraftScope == item.drawingDraftScope &&
+                current.drawingDraftPath == item.drawingDraftPath,
+          ),
+        ),
+      ),
+    );
   }
 
   bool _batchHasSameExplicitCapability(
     AiConversationMessage batch,
     bool hasExplicitCapability,
     Map<String, Object?>? capability,
-  ) => (batch.capabilityTagOrigin == 'explicit') == hasExplicitCapability &&
+  ) =>
+      (batch.capabilityTagOrigin == 'explicit') == hasExplicitCapability &&
       (!hasExplicitCapability ||
           jsonEncode(batch.capabilityMetadata) == jsonEncode(capability));
 
@@ -3365,12 +3401,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final passage = current.id == _companionConversationId
         ? _readingPassage
         : null;
-    final explanation = current.id == _companionConversationId &&
-        !current.hasCompanionQuestion ? _companionExplanationSeed : null;
+    final explanation =
+        current.id == _companionConversationId && !current.hasCompanionQuestion
+        ? _companionExplanationSeed
+        : null;
     final intentText = isAnnotationBatch
-        ? [rawText, ...annotationsForMessage.map((item) => item.comment)].join('\n')
+        ? [
+            rawText,
+            ...annotationsForMessage.map((item) => item.comment),
+          ].join('\n')
         : text;
-    final continuesWork = current.hasOpenWork && !_startsSeparateWork(intentText);
+    final continuesWork =
+        current.hasOpenWork && !_startsSeparateWork(intentText);
     final workId = continuesWork
         ? current.activeWorkId ?? CapabilityCloudSync.newTaskId()
         : CapabilityCloudSync.newTaskId();
@@ -3439,24 +3481,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ];
       if (!mounted || _conversation?.id != current.id) return;
       if (annotationTaskId != null) {
-        final remote = await CapabilityCloudSync.instance.findTask(annotationTaskId);
+        final remote = await CapabilityCloudSync.instance.findTask(
+          annotationTaskId,
+        );
         if (!mounted || _conversation?.id != current.id) return;
         if (remote != null) {
           final status = remote['status'];
-          final failed = const {'failed', 'paused', 'cancelled'}.contains(status);
+          final failed = const {
+            'failed',
+            'paused',
+            'cancelled',
+          }.contains(status);
           if (!failed) {
-            unawaited(Future<void>(() => _resumePendingCapabilityTask(current)));
+            unawaited(
+              Future<void>(() => _resumePendingCapabilityTask(current)),
+            );
             return;
           }
-          final sameContents = batch != null && batch.text == text &&
-              jsonEncode(batch.annotations.map((item) => item.toJson()).toList()) ==
-                  jsonEncode(annotationsForMessage.map((item) => item.toJson()).toList()) &&
+          final sameContents =
+              batch != null &&
+              batch.text == text &&
+              jsonEncode(
+                    batch.annotations.map((item) => item.toJson()).toList(),
+                  ) ==
+                  jsonEncode(
+                    annotationsForMessage.map((item) => item.toJson()).toList(),
+                  ) &&
               batch.attachments.length == selectedAttachments.length &&
-              batch.attachments.indexed.every((entry) =>
-                  entry.$2.hasSameDraftMaterial(selectedAttachments[entry.$1])) &&
-              _batchHasSameExplicitCapability(batch, hasExplicitCapability, selectedCapability);
+              batch.attachments.indexed.every(
+                (entry) => entry.$2.hasSameDraftMaterial(
+                  selectedAttachments[entry.$1],
+                ),
+              ) &&
+              _batchHasSameExplicitCapability(
+                batch,
+                hasExplicitCapability,
+                selectedCapability,
+              );
           if (sameContents && remote['agent_snapshot_id'] != null) {
-            unawaited(Future<void>(() => _continueStoppedReply(parentMessageId: batch.id)));
+            unawaited(
+              Future<void>(
+                () => _continueStoppedReply(parentMessageId: batch.id),
+              ),
+            );
             return;
           }
           if (remote['annotation_retry_safe'] != true) {
@@ -3467,7 +3534,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
     } on FormatException catch (error) {
-      if (mounted && _conversation?.id == current.id) _showReplyError(error.message);
+      if (mounted && _conversation?.id == current.id)
+        _showReplyError(error.message);
       return;
     } on Object {
       if (mounted && _conversation?.id == current.id) {
@@ -3492,12 +3560,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       readingPassage: passage == null
           ? current.companionPassage
           : readingPassageMarkdown(
-              source: passage.sourceName,
-              locator: passage.locator,
-              text: passage.text,
-            ) + (explanation == null
-                ? ''
-                : '\n\n### 此前的临时解释\n$explanation'),
+                  source: passage.sourceName,
+                  locator: passage.locator,
+                  text: passage.text,
+                ) +
+                (explanation == null ? '' : '\n\n### 此前的临时解释\n$explanation'),
       annotations: annotationsForMessage,
       capabilityTagOrigin: capabilityTagOrigin,
       workId: batch?.workId ?? workId,
@@ -3739,20 +3806,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (saved) _finishPendingAnnotationBatch(conversationId, userMessage.id);
     } on TimeoutException {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
-      if (!isAnnotationBatch) await _savePartialAgentReply(
-          conversationId: conversationId,
-          parentMessageId: userMessage.id,
-        );
+        if (!isAnnotationBatch)
+          await _savePartialAgentReply(
+            conversationId: conversationId,
+            parentMessageId: userMessage.id,
+          );
         _clearStreamingReply();
         _showReplyError('回复超时，请稍后重试');
         if (!isAnnotationBatch) restoreAnnotationDraft();
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
-        if (!isAnnotationBatch) await _savePartialAgentReply(
-          conversationId: conversationId,
-          parentMessageId: userMessage.id,
-        );
+        if (!isAnnotationBatch)
+          await _savePartialAgentReply(
+            conversationId: conversationId,
+            parentMessageId: userMessage.id,
+          );
         _clearStreamingReply();
         final restoredQuestion =
             error is _AgentTaskFailure &&
@@ -3770,10 +3839,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } catch (_) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
-        if (!isAnnotationBatch) await _savePartialAgentReply(
-          conversationId: conversationId,
-          parentMessageId: userMessage.id,
-        );
+        if (!isAnnotationBatch)
+          await _savePartialAgentReply(
+            conversationId: conversationId,
+            parentMessageId: userMessage.id,
+          );
         _clearStreamingReply();
         _showReplyError('回复失败，请稍后重试');
         if (!isAnnotationBatch) restoreAnnotationDraft();
@@ -4226,8 +4296,10 @@ $materialIndex
       if (!allowedMessageIds.contains(message.id)) continue;
       for (final attachment in message.attachments) {
         if (attachment.isAnnotationExplanation) continue;
-        if (annotationQuestionId != null && attachment.isImage &&
-            message.id != annotationQuestionId) continue;
+        if (annotationQuestionId != null &&
+            attachment.isImage &&
+            message.id != annotationQuestionId)
+          continue;
         final ready = await _prepareAttachment(attachment);
         materialsById[attachment.id] = {
           'id': attachment.id,
@@ -4250,7 +4322,7 @@ $materialIndex
     if (metadata?['type'] == 'skill' ||
         metadata?['type'] == 'plugin' ||
         metadata?['type'] == 'mcp') {
-      return Map<String, Object?>.from(metadata!);
+      return CapabilityTagTextController.executionMetadata(metadata!);
     }
     final targetId =
         metadata?['target_id']?.toString() ??
@@ -4278,12 +4350,17 @@ $materialIndex
   }) async {
     final annotations = question.annotations;
     final images = {
-      for (final item in question.attachments.where((item) => item.isAnnotationExplanation))
+      for (final item in question.attachments.where(
+        (item) => item.isAnnotationExplanation,
+      ))
         item.id: item,
     };
-    final ids = annotations.expand((annotation) => annotation.explanationImageIds).toList();
+    final ids = annotations
+        .expand((annotation) => annotation.explanationImageIds)
+        .toList();
     if (ids.isEmpty) return const [];
-    if (question.attachments.length > 9 || ids.length > 9 ||
+    if (question.attachments.length > 9 ||
+        ids.length > 9 ||
         ids.toSet().length != ids.length ||
         ids.any((id) => !images.containsKey(id))) {
       throw const AiException('解释图或附件数量无效，已保留整批注释');
@@ -4309,14 +4386,18 @@ $materialIndex
       for (final id in imageIds) {
         if (!isCurrent()) return const [];
         try {
-          uploaded.add(await _attachmentPreparer.uploadAnnotationImage(
-            images[id]!,
-            messageId: question.id,
-            authorization: authorization,
-            byteBudget: imageBudget,
-          ));
+          uploaded.add(
+            await _attachmentPreparer.uploadAnnotationImage(
+              images[id]!,
+              messageId: question.id,
+              authorization: authorization,
+              byteBudget: imageBudget,
+            ),
+          );
         } on Object catch (error) {
-          final detail = error is FormatException ? error.message : '请检查图片或网络连接';
+          final detail = error is FormatException
+              ? error.message
+              : '请检查图片或网络连接';
           throw AiException('注释 ${index + 1} 的解释图准备失败。$detail。已保留整批注释');
         }
       }
@@ -4372,9 +4453,12 @@ $materialIndex
     final hasExplanationImages = question.annotations.any(
       (annotation) => annotation.explanationImageIds.isNotEmpty,
     );
-    final hasAnnotationBatch = hasExplanationImages || annotationTaskId != null ||
+    final hasAnnotationBatch =
+        hasExplanationImages ||
+        annotationTaskId != null ||
         _pendingAnnotationBatch?.id == question.id;
-    if (hasAnnotationBatch && _pendingAnnotationBatch?.id == question.id &&
+    if (hasAnnotationBatch &&
+        _pendingAnnotationBatch?.id == question.id &&
         await _currentDrawingAccountScope() != _pendingAnnotationBatchScope) {
       throw const AiException('账号已变更，请打开原账号会话重试');
     }
@@ -4485,7 +4569,8 @@ $materialIndex
         capability?['type'] == 'action' && capability?['id'] == 'create-image';
     if (!_isCurrentRequest(generation, conversationId)) return null;
 
-    final taskId = resumeTaskId ?? annotationTaskId ?? CapabilityCloudSync.newTaskId();
+    final taskId =
+        resumeTaskId ?? annotationTaskId ?? CapabilityCloudSync.newTaskId();
     Map<String, dynamic>? recovery;
     var continueAbortedTurn = false;
     if (resumeTaskId != null) {
@@ -4547,7 +4632,9 @@ $materialIndex
     final currentTurnText = hasAnnotationBatch
         ? [
             directive,
-            ...question.annotations.map((annotation) => annotation.comment.trim()),
+            ...question.annotations.map(
+              (annotation) => annotation.comment.trim(),
+            ),
           ].where((text) => text.isNotEmpty).join('\n')
         : directive;
     final latestLegacyMessage = chatAnnotationRequestMessage(
@@ -4650,12 +4737,13 @@ $materialIndex
                 (capability['type'] == 'mcp' ? [capability] : const []),
       'materials': materials,
       if (readingDiscussion && bookId != null)
-        'reading_companion_book': await ReadingBookPreparation.instance.bookKey(bookId),
+        'reading_companion_book': await ReadingBookPreparation.instance.bookKey(
+          bookId,
+        ),
       if (readingDiscussion && bookId != null && sourceId != null)
-        'reading_companion_version': (await _bookLibrary.listSourcesForBook(bookId))
-            .where((source) => source.id == sourceId)
-            .firstOrNull
-            ?.contentHash,
+        'reading_companion_version': (await _bookLibrary.listSourcesForBook(
+          bookId,
+        )).where((source) => source.id == sourceId).firstOrNull?.contentHash,
       if (hasAnnotationBatch) 'annotation_batch': true,
       if (annotationGroups.isNotEmpty) 'annotation_groups': annotationGroups,
       if (intentMode != null) 'intent_mode': intentMode,
@@ -4679,10 +4767,11 @@ $materialIndex
       readingDiscussion: readingDiscussion,
     );
     if (readingDiscussion) {
-      await ReadingBookPreparation.instance.rememberDiscussionOwner(
-        conversationId,
-        expectedAuthorization: authorization,
-      )
+      await ReadingBookPreparation.instance
+          .rememberDiscussionOwner(
+            conversationId,
+            expectedAuthorization: authorization,
+          )
           .catchError((Object _) {});
     }
     if (!isCurrent()) return null;
@@ -6090,14 +6179,13 @@ $text''';
     );
   }
 
-  Future<void> _saveSkillDraft(CapabilityDraft draft, bool showInMenu) async {
+  Future<void> _saveSkillDraft(CapabilityDraft draft) async {
     final existing = await CapabilityStore.instance.find(
       draft.targetCapabilityId ?? draft.id,
     );
     final record = await CapabilityStore.instance.commitDraft(
       draft,
       existingId: existing?.id,
-      showInMenu: showInMenu,
     );
     // Discard the preview only after the formal version is safely stored.
     await _discardSkillPreview(draft);
@@ -6141,14 +6229,11 @@ $text''';
     String rawText,
     String normalizedText,
   ) {
-    if (metadata == null) return;
-    final offset = metadata['composer_text_offset'] is int
-        ? metadata['composer_text_offset'] as int
-        : 0;
-    final removedPrefix = rawText.length - rawText.trimLeft().length;
-    metadata['composer_text_offset'] = (offset - removedPrefix)
-        .clamp(0, normalizedText.length)
-        .toInt();
+    CapabilityTagTextController.normalizeMessageOffsets(
+      metadata,
+      rawText,
+      normalizedText,
+    );
   }
 
   void _scheduleStreamingReplyUpdate(int generation, String conversationId) {
@@ -7185,10 +7270,14 @@ $text''';
         return;
       }
       final result = completedText ?? _streamingReplyBuffer.toString();
-      if (readingEvidence.isEmpty && _conversation?.usesDedicatedCompanion == true) {
-        final task = await CapabilityCloudSync.instance.getTask(taskId)
+      if (readingEvidence.isEmpty &&
+          _conversation?.usesDedicatedCompanion == true) {
+        final task = await CapabilityCloudSync.instance
+            .getTask(taskId)
             .catchError((Object _) => <String, dynamic>{});
-        readingEvidence = ReadingCompanionEvidence.fromPayload(task['reading_evidence']);
+        readingEvidence = ReadingCompanionEvidence.fromPayload(
+          task['reading_evidence'],
+        );
         if (!_isCurrentRequest(generation, conversationId)) return;
       }
       await LearningNotesService.instance.collectTask(
@@ -9465,9 +9554,11 @@ $text''';
     if (!_companionPreferences.enabled.value && _readingCompanionOpen) {
       if (_readingCompanionKey.currentState?.finishInkForBack(
             onSaved: () {
-              if (mounted && !_companionPreferences.enabled.value) _closeReadingCompanion();
+              if (mounted && !_companionPreferences.enabled.value)
+                _closeReadingCompanion();
             },
-          ) == true) {
+          ) ==
+          true) {
         return;
       }
       _closeReadingCompanion();
@@ -9744,6 +9835,7 @@ $text''';
       onSourceChanged: _changeCompanionSource,
       library: _bookLibrary,
       messages: chat == null ? const [] : _messages,
+      conversation: chat,
       savedPassageExcerpt: chat?.companionPassageExcerpt,
       savedPassageOrigin: chat?.companionPassageOrigin,
       savedPassageMarkdown:
@@ -9841,7 +9933,9 @@ $text''';
                 mcpCatalogOnly: true,
               ),
               onManageMcp: () => _openCompanionMarket(ExtensionKind.mcp),
-              attachments: _attachments.where((item) => !item.isAnnotationExplanation).toList(),
+              attachments: _attachments
+                  .where((item) => !item.isAnnotationExplanation)
+                  .toList(),
               attachmentPreparationStates: _attachmentPreparer.states,
               onRemoveAttachment: _removeAttachment,
               onRetryAttachment: _retryAttachment,
@@ -9870,7 +9964,8 @@ $text''';
   }
 
   Future<void> _openCompanionBookSources() async {
-    int? currentBookId() => _companionTarget?.source.bookId ?? _selectedReadingTaskBookId;
+    int? currentBookId() =>
+        _companionTarget?.source.bookId ?? _selectedReadingTaskBookId;
     final bookId = currentBookId();
     if (bookId == null) {
       await _openBookLibraryFromSidebar();
@@ -9885,9 +9980,7 @@ $text''';
             BookSourcesPage(bookId: bookId, bookLibraryService: _bookLibrary),
       ),
     );
-    if (!mounted ||
-        !_readingCompanionOpen ||
-        currentBookId() != bookId) {
+    if (!mounted || !_readingCompanionOpen || currentBookId() != bookId) {
       return;
     }
     final item = await _bookLibrary.getBookLibraryItem(bookId);
@@ -10524,14 +10617,20 @@ $text''';
         final materials = await _bookLibrary.listSourcesForBook(bookId);
         if (!current()) return;
         final hasReadableMaterial = materials.any(
-          (source) => SourceDocumentLoader.isReadableSource(source) &&
+          (source) =>
+              SourceDocumentLoader.isReadableSource(source) &&
               File(source.filePath).existsSync(),
         );
         if (!hasReadableMaterial) {
           final available = await _hasSavedCompanionAnnotations(bookId);
           if (!current()) return;
           if (available) {
-            _showCompanionTask(task, null, bookId: bookId, title: item.book.title);
+            _showCompanionTask(
+              task,
+              null,
+              bookId: bookId,
+              title: item.book.title,
+            );
             return;
           }
         }
@@ -10722,6 +10821,8 @@ $text''';
             _allowAgentQuestionPop ||
             (!_voicePanelVisible &&
                 !_composerExpanded &&
+                !_attachmentPanelOpen &&
+                !_attachmentPanelPending &&
                 !_readingCompanionOpen &&
                 !_spaceMenuOpen &&
                 _agentClarification.value?.questionPanel != true),
@@ -10744,6 +10845,10 @@ $text''';
           }
           if (_composerExpanded) {
             _setComposerExpanded(false);
+            return;
+          }
+          if (_attachmentPanelOpen || _attachmentPanelPending) {
+            _setAttachmentPanel(open: false);
             return;
           }
           if (_readingCompanionOpen && !_spaceMenuOpen) {
@@ -10926,6 +11031,10 @@ $text''';
                                           context,
                                         ).bottom >
                                         0;
+                                    final attachmentDraft = (
+                                      _conversation?.id,
+                                      _editingQuestion?.id,
+                                    );
                                     return AnimatedSize(
                                       duration:
                                           _composerSizeTransitioning &&
@@ -10961,21 +11070,13 @@ $text''';
                                                   _applyAnnotations(const []),
                                               onPreviewImage: (item) =>
                                                   unawaited(
-                                                    _openPendingImage(item),
+                                                    _openPendingImage(
+                                                      item,
+                                                      fullScreenPreview: true,
+                                                    ),
                                                   ),
                                               onRequestLogin: _openEmailLogin,
                                               isSignedIn: _emailSignedIn,
-                                              onSessionChanged: (signedIn) {
-                                                if (_emailSignedIn !=
-                                                    signedIn) {
-                                                  setState(() {
-                                                    _emailSignedIn = signedIn;
-                                                    if (!signedIn)
-                                                      _pendingSkillDraftReview =
-                                                          null;
-                                                  });
-                                                }
-                                              },
                                               controller: _composerController,
                                               focusNode: _composerFocusNode,
                                               modelSelection: _selectedModel,
@@ -10995,10 +11096,6 @@ $text''';
                                                     _composerFocusNode
                                                         .unfocus();
                                                   },
-                                              onOpenExtensionMarket: () =>
-                                                  _openExtensionMarket(
-                                                    kind: ExtensionKind.mcp,
-                                                  ),
                                               pendingSkillDraftReview:
                                                   _pendingSkillDraftReview,
                                               onSaveSkillDraft: _saveSkillDraft,
@@ -11056,15 +11153,15 @@ $text''';
                                                   _voiceTranscribing,
                                               voiceSoundLevel: _voiceSoundLevel,
                                               attachments: _attachments
-                                                  .where((item) => !item.isAnnotationExplanation)
+                                                  .where(
+                                                    (item) => !item
+                                                        .isAnnotationExplanation,
+                                                  )
                                                   .toList(),
                                               attachmentPreparationStates:
                                                   _attachmentPreparer.states,
                                               onRetryAttachment:
                                                   _retryAttachment,
-                                              recentPhotos: _recentPhotos,
-                                              loadingRecentPhotos:
-                                                  _loadingRecentPhotos,
                                               preparingAttachments:
                                                   _preparingAttachments,
                                               attachmentPanelOpen:
@@ -11076,15 +11173,15 @@ $text''';
                                               onToggleAttachmentPanel:
                                                   _toggleAttachmentPanel,
                                               onAddAttachment: _addAttachments,
-                                              onAddRecentPhoto: _addRecentPhoto,
+                                              onRecentImageSelected:
+                                                  (path, assetId) =>
+                                                      _addRecentImageToDraft(
+                                                        path,
+                                                        assetId,
+                                                        attachmentDraft,
+                                                      ),
                                               onRemoveAttachment:
                                                   _removeAttachment,
-                                              onEditDrawing: (attachment) =>
-                                                  unawaited(
-                                                    _openDrawingBoard(
-                                                      editing: attachment,
-                                                    ),
-                                                  ),
                                               onVoiceLongPressStart:
                                                   _startVoiceInput,
                                               onVoiceLongPressMove:
@@ -11835,15 +11932,12 @@ class _HomeComposer extends StatefulWidget {
     this.onPreviewImage,
     this.onRequestLogin,
     required this.isSignedIn,
-    required this.onSessionChanged,
     required this.controller,
     required this.focusNode,
     required this.modelSelection,
     required this.modelSelectionEnabled,
     required this.onCapabilitySelected,
-    required this.onOpenExtensionMarket,
     required this.onDrawingSelected,
-    required this.onEditDrawing,
     required this.pendingSkillDraftReview,
     required this.onSaveSkillDraft,
     required this.onReviseSkillDraft,
@@ -11875,15 +11969,13 @@ class _HomeComposer extends StatefulWidget {
     required this.voiceTranscribing,
     required this.voiceSoundLevel,
     required this.attachments,
-    required this.recentPhotos,
-    required this.loadingRecentPhotos,
     required this.preparingAttachments,
     required this.attachmentPanelOpen,
     required this.attachmentPanelPending,
     required this.resizeToAvoidBottomInset,
     required this.onToggleAttachmentPanel,
     required this.onAddAttachment,
-    required this.onAddRecentPhoto,
+    required this.onRecentImageSelected,
     required this.onRemoveAttachment,
     required this.onVoiceLongPressStart,
     required this.onVoiceLongPressMove,
@@ -11897,18 +11989,14 @@ class _HomeComposer extends StatefulWidget {
   final VoidCallback? onRemoveAnnotations;
   final ValueChanged<HomeChatAttachment>? onPreviewImage;
   final bool isSignedIn;
-  final ValueChanged<bool> onSessionChanged;
   final TextEditingController controller;
   final FocusNode focusNode;
   final HomeChatModelSelection modelSelection;
   final bool modelSelectionEnabled;
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
-  final VoidCallback onOpenExtensionMarket;
   final VoidCallback onDrawingSelected;
-  final ValueChanged<HomeChatAttachment> onEditDrawing;
   final CapabilityDraft? pendingSkillDraftReview;
-  final Future<void> Function(CapabilityDraft draft, bool showInMenu)
-  onSaveSkillDraft;
+  final Future<void> Function(CapabilityDraft draft) onSaveSkillDraft;
   final Future<void> Function(CapabilityDraft draft) onReviseSkillDraft;
   final VoidCallback onDismissSkillDraftReview;
   final Future<void> Function(CapabilityDraft draft) onDeleteSkillDraft;
@@ -11941,16 +12029,15 @@ class _HomeComposer extends StatefulWidget {
   final ValueListenable<Map<String, AttachmentPreparationState>>
   attachmentPreparationStates;
   final ValueChanged<HomeChatAttachment> onRetryAttachment;
-  final List<AssetEntity> recentPhotos;
-  final bool loadingRecentPhotos;
   final bool preparingAttachments;
   final bool attachmentPanelOpen;
   final bool attachmentPanelPending;
   final bool resizeToAvoidBottomInset;
   final VoidCallback onToggleAttachmentPanel;
   final ValueChanged<int> onAddAttachment;
-  final ValueChanged<AssetEntity> onAddRecentPhoto;
-  final ValueChanged<HomeChatAttachment> onRemoveAttachment;
+  final Future<void> Function(String path, String assetId)
+  onRecentImageSelected;
+  final Future<void> Function(HomeChatAttachment) onRemoveAttachment;
   final VoidCallback onVoiceLongPressStart;
   final ValueChanged<double> onVoiceLongPressMove;
   final VoidCallback onVoiceLongPressEnd;
@@ -11963,7 +12050,6 @@ class _HomeComposer extends StatefulWidget {
 class _HomeComposerState extends State<_HomeComposer> {
   final Object _composerTapRegionGroup = Object();
   final _draftScrollController = ScrollController();
-  final _attachmentPanelKey = GlobalKey();
   final _composerAddButtonKey = GlobalKey();
   final _composerModelButtonKey = GlobalKey();
   final _composerVoiceButtonKey = GlobalKey();
@@ -11972,19 +12058,7 @@ class _HomeComposerState extends State<_HomeComposer> {
   bool _hasScrollableDraft = false;
   bool? _pendingScrollableDraft;
   int _metricsRevision = 0;
-  double _attachmentPanelHeight = 0;
-
-  bool _onAttachmentPanelSizeChanged(SizeChangedLayoutNotification _) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final height = _attachmentPanelKey.currentContext?.size?.height;
-      if (height == null || (height - _attachmentPanelHeight).abs() < 0.5) {
-        return;
-      }
-      setState(() => _attachmentPanelHeight = height);
-    });
-    return false;
-  }
+  bool _hasRecentPhotos = false;
 
   @override
   void dispose() {
@@ -12014,6 +12088,11 @@ class _HomeComposerState extends State<_HomeComposer> {
       setState(() => _hasScrollableDraft = hasScrollableDraft);
     });
     return false;
+  }
+
+  void _onRecentPhotosChanged(bool hasPhotos) {
+    if (_hasRecentPhotos == hasPhotos) return;
+    setState(() => _hasRecentPhotos = hasPhotos);
   }
 
   bool _isBlankComposerPosition(PointerDownEvent event) {
@@ -12106,15 +12185,16 @@ class _HomeComposerState extends State<_HomeComposer> {
   @override
   Widget build(BuildContext context) {
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-    // Let the keyboard clear a matching amount of space before the panel takes
-    // over, so the composer stays in place through the handoff.
-    final keyboardHandoffHeight =
-        widget.attachmentPanelPending && widget.resizeToAvoidBottomInset
-        ? (_attachmentPanelHeight - keyboardInset).clamp(
-            0.0,
-            _attachmentPanelHeight,
-          )
-        : 0.0;
+    final panelOpen = widget.attachmentPanelOpen && !widget.expanded;
+    final panelPending = widget.attachmentPanelPending && !widget.expanded;
+    final panelHeight = HomeChatAttachmentActionPanel.heightFor(
+      context,
+      includeRecentPhotos: _hasRecentPhotos,
+    );
+    // As the keyboard falls, reveal only the part of the panel it has cleared.
+    final keyboardReveal = widget.resizeToAvoidBottomInset
+        ? (1 - keyboardInset / panelHeight).clamp(0.0, 1.0).toDouble()
+        : 1.0;
     final composerCard = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.voiceRecording ? null : _requestKeyboard,
@@ -12207,16 +12287,13 @@ class _HomeComposerState extends State<_HomeComposer> {
                               onRemove: widget.onRemoveAnnotations ?? () {},
                             ),
                           if (widget.attachments.isNotEmpty)
-                            HomeChatAttachmentTray(
+                            HomeComposerAttachmentTray(
                               onPreviewImage: widget.onPreviewImage,
                               attachments: widget.attachments,
                               preparationStates:
                                   widget.attachmentPreparationStates,
                               onRetry: widget.onRetryAttachment,
                               onRemove: widget.onRemoveAttachment,
-                              onEditDrawing: widget.isEditingMessage
-                                  ? null
-                                  : widget.onEditDrawing,
                             ),
                           Flexible(
                             fit: widget.expanded
@@ -12407,8 +12484,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                     selection: widget.modelSelection,
                                     enabled: widget.modelSelectionEnabled,
                                     onOpen: widget.focusNode.unfocus,
-                                    onChanged:
-                                        widget.onModelSelectionChanged,
+                                    onChanged: widget.onModelSelectionChanged,
                                   ),
                                 ),
                                 const SizedBox(width: 4),
@@ -12426,9 +12502,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                 KeyedSubtree(
                                   key: _composerSendButtonKey,
                                   child:
-                                      ValueListenableBuilder<
-                                        TextEditingValue
-                                      >(
+                                      ValueListenableBuilder<TextEditingValue>(
                                         valueListenable: widget.controller,
                                         builder: (context, value, _) =>
                                             widget.showReadingTasks &&
@@ -12443,8 +12517,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                               )
                                             : _SendButton(
                                                 canSend:
-                                                    widget
-                                                        .showReadingTasks &&
+                                                    widget.showReadingTasks &&
                                                     (value.text
                                                             .trim()
                                                             .isNotEmpty ||
@@ -12454,11 +12527,9 @@ class _HomeComposerState extends State<_HomeComposer> {
                                                         widget
                                                             .annotations
                                                             .isNotEmpty) &&
-                                                    !widget
-                                                        .isSavingMessageEdit,
+                                                    !widget.isSavingMessageEdit,
                                                 isGenerating:
-                                                    widget
-                                                        .showReadingTasks &&
+                                                    widget.showReadingTasks &&
                                                     widget.isGenerating,
                                                 onSend: widget.onSend,
                                                 onStop: widget.onStop,
@@ -12511,35 +12582,51 @@ class _HomeComposerState extends State<_HomeComposer> {
     );
     final children = <Widget>[
       if (widget.expanded) Expanded(child: composerCard) else composerCard,
-      if (keyboardHandoffHeight > 0) SizedBox(height: keyboardHandoffHeight),
-      NotificationListener<SizeChangedLayoutNotification>(
-        onNotification: _onAttachmentPanelSizeChanged,
-        child: AnimatedOpacity(
-          duration: MediaQuery.disableAnimationsOf(context)
+      if (!widget.expanded)
+        TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: panelOpen || panelPending ? 1 : 0),
+          duration: panelPending || MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
-              : const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          opacity: widget.attachmentPanelOpen && !widget.expanded ? 1 : 0,
-          child: Visibility(
-            visible: widget.attachmentPanelOpen && !widget.expanded,
-            maintainState: true,
-            child: SizeChangedLayoutNotifier(
-              child: HomeChatAttachmentActionPanel(
-                key: _attachmentPanelKey,
-                visible: widget.attachmentPanelOpen && !widget.expanded,
-                onSelected: widget.onAddAttachment,
-                onRecentPhotoSelected: widget.onAddRecentPhoto,
-                recentPhotos: widget.recentPhotos,
-                selectedRecentPhotoIds: widget.attachments
-                    .map((attachment) => attachment.sourceAssetId)
-                    .whereType<String>()
-                    .toSet(),
-                loadingRecentPhotos: widget.loadingRecentPhotos,
+              : const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          builder: (context, value, child) => ClipRect(
+            child: Align(
+              alignment: Alignment.topCenter,
+              heightFactor: value * keyboardReveal,
+              child: ExcludeSemantics(
+                excluding: !panelOpen,
+                child: IgnorePointer(
+                  ignoring: !panelOpen,
+                  child: ExcludeFocus(
+                    excluding: !panelOpen,
+                    child: Opacity(
+                      opacity: value * keyboardReveal,
+                      child: child,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
+          child: HomeChatAttachmentActionPanel(
+            onSelected: widget.onAddAttachment,
+            isVisible: panelOpen,
+            selectedAssetIds: widget.attachments
+                .map((attachment) => attachment.sourceAssetId)
+                .whereType<String>()
+                .toSet(),
+            onRecentImageSelected: widget.onRecentImageSelected,
+            onRecentImageDeselected: (assetId) async {
+              final attachment = widget.attachments
+                  .where((item) => item.sourceAssetId == assetId)
+                  .firstOrNull;
+              if (attachment != null) {
+                await widget.onRemoveAttachment(attachment);
+              }
+            },
+            onRecentPhotosChanged: _onRecentPhotosChanged,
+          ),
         ),
-      ),
     ];
     final composer = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -12548,10 +12635,12 @@ class _HomeComposerState extends State<_HomeComposer> {
         if (!widget.expanded)
           SkillsPluginsComposerControls(
             isReadingSpace: widget.showReadingTasks,
-            onManageMcp: widget.onOpenExtensionMarket,
             onRequestLogin: widget.onRequestLogin,
             isSignedIn: widget.isSignedIn,
-            onSessionChanged: widget.onSessionChanged,
+            onOpenMenu: () {
+              widget.focusNode.unfocus();
+              if (panelOpen || panelPending) widget.onToggleAttachmentPanel();
+            },
             onCapabilitySelected: widget.onCapabilitySelected,
             onDrawingSelected: widget.onDrawingSelected,
             reviewDraft: widget.showReadingTasks
@@ -12590,7 +12679,13 @@ class _HomeComposerState extends State<_HomeComposer> {
           widget.onToggleAttachmentPanel();
         }
       },
-      child: composer,
+      child: widget.expanded
+          ? composer
+          : SingleChildScrollView(
+              primary: false,
+              reverse: true,
+              child: composer,
+            ),
     );
   }
 }
@@ -14154,7 +14249,8 @@ class _ConversationMessages extends StatefulWidget {
     ChatAnnotation,
     Offset, {
     Rect? Function()? resolveAnchor,
-  }) onAnnotate;
+  })
+  onAnnotate;
   final VoidCallback onAnnotationNavigation;
   final Future<void> Function(List<ChatImageSource>, int) onPreviewImages;
 
@@ -15363,9 +15459,12 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       context,
       annotations: annotations,
       guardContent: (child) => guardPrivateAnnotationContent(revision, child),
-      explanationImages: () => scope == 'local' || sessionRevision.value != revision
+      explanationImages: () =>
+          scope == 'local' || sessionRevision.value != revision
           ? const []
-          : message.attachments.where((item) => item.belongsToExplanationOwner(scope)).toList(),
+          : message.attachments
+                .where((item) => item.belongsToExplanationOwner(scope))
+                .toList(),
       onLocate: (annotation) => unawaited(_locateAnnotation(annotation)),
     );
   }
@@ -15384,7 +15483,9 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
             crossAxisAlignment: CrossAxisAlignment.end,
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (message.attachments.any((item) => !item.isAnnotationExplanation))
+              if (message.attachments.any(
+                (item) => !item.isAnnotationExplanation,
+              ))
                 HomeChatMessageAttachments(
                   attachments: message.attachments
                       .where((item) => !item.isAnnotationExplanation)
@@ -15409,7 +15510,11 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                 ChatAnnotationCountChip(
                   count: presentation.annotations.length,
                   onTap: () => unawaited(
-                    _showSentAnnotationReview(context, message, presentation.annotations),
+                    _showSentAnnotationReview(
+                      context,
+                      message,
+                      presentation.annotations,
+                    ),
                   ),
                 ),
               ],
@@ -15732,53 +15837,55 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       alignment: Alignment.centerLeft,
       child: Theme(
         data: _assistantMarkdownTheme,
-        child: ChatAnnotatedMarkdown(markdown: GptMarkdown(
-          markdownText,
-          style: const TextStyle(
-            color: Color(0xFF303134),
-            fontSize: 16,
-            height: 1.55,
-          ),
-          styleSheet: _homeAssistantMarkdownStyle,
-          inlineLinkBuilder: chatAnnotationLinkSpan,
-          inlinePatterns: showStreamingDots
-              ? [
-                  InlinePattern(
-                    pattern: _streamingReplyDotsPattern,
-                    builder: (context, _, _) => WidgetSpan(
-                      alignment: PlaceholderAlignment.middle,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 4),
-                        child: const _StreamingReplyDots(),
+        child: ChatAnnotatedMarkdown(
+          markdown: GptMarkdown(
+            markdownText,
+            style: const TextStyle(
+              color: Color(0xFF303134),
+              fontSize: 16,
+              height: 1.55,
+            ),
+            styleSheet: _homeAssistantMarkdownStyle,
+            inlineLinkBuilder: chatAnnotationLinkSpan,
+            inlinePatterns: showStreamingDots
+                ? [
+                    InlinePattern(
+                      pattern: _streamingReplyDotsPattern,
+                      builder: (context, _, _) => WidgetSpan(
+                        alignment: PlaceholderAlignment.middle,
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 4),
+                          child: const _StreamingReplyDots(),
+                        ),
                       ),
                     ),
-                  ),
-                ]
-              : null,
-          textDirection: Directionality.of(context),
-          animation: GptMarkdownAnimation.none,
-          blockAnimation: GptMarkdownBlockAnimation.none,
-          isStreaming: isStreaming,
-          onLinkTap: (url, _) {
-            final uri = Uri.tryParse(url);
-            if (uri?.scheme == 'xiaoqi-annotation') {
-              final index = int.tryParse(uri!.path);
-              if (question != null &&
-                  uri.queryParameters['question'] == question.id &&
-                  index != null &&
-                  index > 0 &&
-                  index <= annotations.length) {
-                unawaited(_locateAnnotation(annotations[index - 1]));
+                  ]
+                : null,
+            textDirection: Directionality.of(context),
+            animation: GptMarkdownAnimation.none,
+            blockAnimation: GptMarkdownBlockAnimation.none,
+            isStreaming: isStreaming,
+            onLinkTap: (url, _) {
+              final uri = Uri.tryParse(url);
+              if (uri?.scheme == 'xiaoqi-annotation') {
+                final index = int.tryParse(uri!.path);
+                if (question != null &&
+                    uri.queryParameters['question'] == question.id &&
+                    index != null &&
+                    index > 0 &&
+                    index <= annotations.length) {
+                  unawaited(_locateAnnotation(annotations[index - 1]));
+                }
+                return;
               }
-              return;
-            }
-            unawaited(_openAgentUrl(url));
-          },
-          onSourceTagTap: (content) =>
-              _showAgentSourcesSheet(sources, selectedId: content),
-          inlineSourceTagBuilder: (details) => details.defaultSpan(),
-          useDollarSignsForLatex: false,
-        )),
+              unawaited(_openAgentUrl(url));
+            },
+            onSourceTagTap: (content) =>
+                _showAgentSourcesSheet(sources, selectedId: content),
+            inlineSourceTagBuilder: (details) => details.defaultSpan(),
+            useDollarSignsForLatex: false,
+          ),
+        ),
       ),
     );
   }

@@ -218,6 +218,7 @@ class CapabilityRecord {
     this.presentation = const {},
     this.publicationId,
     this.publishedRevision = 0,
+    this.localOwnerEmail,
   });
 
   final String id;
@@ -241,6 +242,7 @@ class CapabilityRecord {
   final Map<String, dynamic> presentation;
   final String? publicationId;
   final int publishedRevision;
+  final String? localOwnerEmail;
   String get displayName =>
       presentation['title']?.toString().trim().isNotEmpty == true
       ? presentation['title'].toString()
@@ -271,6 +273,7 @@ class CapabilityRecord {
     Map<String, dynamic>? presentation,
     String? publicationId,
     int? publishedRevision,
+    String? localOwnerEmail,
   }) => CapabilityRecord(
     id: id,
     kind: kind,
@@ -293,9 +296,10 @@ class CapabilityRecord {
     presentation: presentation ?? this.presentation,
     publicationId: publicationId ?? this.publicationId,
     publishedRevision: publishedRevision ?? this.publishedRevision,
+    localOwnerEmail: localOwnerEmail ?? this.localOwnerEmail,
   );
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson({bool includeLocalMetadata = false}) => {
     'schema_version': 1,
     'id': id,
     'kind': kind.name,
@@ -318,6 +322,8 @@ class CapabilityRecord {
     'presentation': presentation,
     if (publicationId != null) 'publication_id': publicationId,
     'published_revision': publishedRevision,
+    if (includeLocalMetadata && localOwnerEmail != null)
+      'local_owner_email': localOwnerEmail,
   };
 
   factory CapabilityRecord.fromJson(Object? raw) {
@@ -367,6 +373,7 @@ class CapabilityRecord {
           : const {},
       publicationId: raw['publication_id']?.toString(),
       publishedRevision: (raw['published_revision'] as num?)?.toInt() ?? 0,
+      localOwnerEmail: raw['local_owner_email']?.toString(),
     );
   }
 }

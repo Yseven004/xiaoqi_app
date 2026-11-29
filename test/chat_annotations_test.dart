@@ -685,6 +685,69 @@ void main() {
   });
 
   testWidgets(
+    'draft photo opens edge to edge and closes back to its composer',
+    (tester) async {
+      final bytes = await tester.runAsync(pictureBytes);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                child: const Text('草稿图片'),
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => ChatImageGallery(
+                      fullScreenPreview: true,
+                      images: [
+                        ChatImageSource(
+                          id: 'draft',
+                          name: '照片.png',
+                          loadOriginal: () async => bytes!,
+                        ),
+                      ],
+                      initialIndex: 0,
+                      conversationId: 'test',
+                      accountScope: 'test',
+                      onComplete: (_) async {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('草稿图片'));
+      await tester.pumpAndSettle();
+      final viewer = find.byKey(const ValueKey('gallery-viewer:draft'));
+      await waitFor(tester, () => viewer.evaluate().isNotEmpty);
+      expect(
+        tester.getSize(viewer),
+        tester.getSize(find.byType(Scaffold).last),
+      );
+      final viewport = tester.getRect(viewer);
+      for (final action in [
+        find.text('标注'),
+        find.text('注释'),
+        find.byTooltip('下载原图'),
+      ]) {
+        expect(action, findsOneWidget);
+        expect(
+          viewport.bottom - tester.getRect(action).bottom,
+          inInclusiveRange(0.0, 48.0),
+        );
+      }
+      await tester.tap(viewer);
+      await tester.pumpAndSettle();
+      expect(find.text('标注'), findsOneWidget);
+      expect(find.byTooltip('下载原图'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭预览'));
+      await tester.pumpAndSettle();
+      expect(find.text('草稿图片'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'gallery keeps comments per image and finishes all changed images',
     (tester) async {
       tester.view.physicalSize = const Size(600, 1000);
