@@ -108,7 +108,8 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       if (allowedExtensions.isEmpty) {
         throw const FormatException('无法取得支持的文件格式，请稍后重试。');
       }
-      final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      final android =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
       final pickerExtensions = android
           ? marketAndroidPickerExtensions(skill: widget.skill, policy: _policy)
           : allowedExtensions;
@@ -1068,7 +1069,7 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
     fixedActions: true,
     children: [
       const Text(
-        '连接你信任的 MCP 服务器，让小七使用其中的工具。',
+        '连接你信任的 MCP 服务器，让 π 使用其中的工具。',
         style: TextStyle(color: marketMuted, fontSize: 15, height: 1.65),
       ),
       const SizedBox(height: 6),
@@ -1098,9 +1099,9 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
                         clipBehavior: Clip.none,
                         children: [
                           SkillPresentationIcon(
-                              _icon,
-                              size: inputHeight,
-                              defaultAsset: 'mcp',
+                            _icon,
+                            size: inputHeight,
+                            defaultAsset: 'mcp',
                           ),
                           if (canEditIcon)
                             Positioned(
@@ -1157,9 +1158,7 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
         enableSuggestions: false,
         autocorrect: false,
         decoration: _inputDecoration(
-          _connection?.hasBearerToken == true
-              ? '留空保留已保存的令牌'
-              : '仅在服务器需要时填写',
+          _connection?.hasBearerToken == true ? '留空保留已保存的令牌' : '仅在服务器需要时填写',
         ),
       ),
       if (_error != null)

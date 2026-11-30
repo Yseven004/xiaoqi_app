@@ -989,7 +989,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
     if (!await _confirm(
       '安装 ${entry.name}',
-      '连接后，小七可在你的任务中调用其中的工具。需要访问外部数据时仍按任务确认。',
+      '连接后，π 可在你的任务中调用其中的工具。需要访问外部数据时仍按任务确认。',
       '安装插件',
     ))
       return;
@@ -1006,7 +1006,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     if (_busyIds.contains(entry.id)) return;
     if (!await _confirm(
       '移除 ${entry.name}？',
-      '移除后，小七将不再使用这项扩展。你可以稍后重新添加。',
+      '移除后，π 将不再使用这项扩展。你可以稍后重新添加。',
       '移除',
     ))
       return;
@@ -1545,7 +1545,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       name: 'Create Skill',
       description: '把对话里的工作做法保存为可复用的私人技能。',
       kind: ExtensionKind.skill,
-      author: '小栖',
+      author: 'π',
       category: '内置技能',
       aliases: ['创建技能', '生成技能'],
       examples: ['把刚才整理讲义的方式做成技能。'],
@@ -1556,7 +1556,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       name: 'Find Skills',
       description: '查找能完成任务的技能、插件和 MCP。',
       kind: ExtensionKind.skill,
-      author: '小栖',
+      author: 'π',
       category: '内置技能',
       aliases: ['查找能力', '查找技能', '找技能', '搜索插件', '查找 MCP'],
       examples: ['找一个能读取 Zotero 资料库的能力。'],
@@ -1567,7 +1567,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       name: 'Skill Installer',
       description: '安装技能和插件，管理本人安装的能力。',
       kind: ExtensionKind.skill,
-      author: '小栖',
+      author: 'π',
       category: '内置技能',
       aliases: ['安装与管理', '安装技能', '安装插件', '管理技能', '管理插件'],
       examples: ['查看我已安装的技能。'],
@@ -1587,7 +1587,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     2 when _showMyPlugins => '管理内置插件和个人插件',
     2 => '你自己导入或创建的$_label',
     _ =>
-      _kind == ExtensionKind.plugin ? '连接你的工具，让小七与你协同工作' : '用于扩展小七能力的说明与工作方法',
+      _kind == ExtensionKind.plugin ? '连接你的工具，让 π与你协同工作' : '用于扩展 π 能力的说明与工作方法',
   };
 
   Widget _tabContent() {

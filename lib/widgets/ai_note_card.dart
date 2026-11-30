@@ -25,9 +25,10 @@ class _AiNoteCardState extends State<AiNoteCard>
       vsync: this,
       duration: const Duration(milliseconds: 100),
     );
-    _pressAnimation = Tween<double>(begin: 1.0, end: 0.98).animate(
-      CurvedAnimation(parent: _pressController, curve: Curves.easeIn),
-    );
+    _pressAnimation = Tween<double>(
+      begin: 1.0,
+      end: 0.98,
+    ).animate(CurvedAnimation(parent: _pressController, curve: Curves.easeIn));
   }
 
   @override
@@ -94,7 +95,7 @@ class _AiNoteCardState extends State<AiNoteCard>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          note.title.isNotEmpty ? note.title : '✨ 小七的分析',
+                          note.title.isNotEmpty ? note.title : '✨ π 的分析',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(

@@ -3401,7 +3401,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
         builder: (context) => AlertDialog(
           title: const Text('开启连续翻译'),
           content: const Text(
-            '当前 PDF 页或电子书屏内正文会通过小栖服务发送给 DeepSeek。翻页后继续翻译，点击「原」可停止。',
+            'π 会将当前 PDF 页或电子书屏内正文发送给 DeepSeek。翻页后继续翻译，点击「原」可停止。',
           ),
           actions: [
             TextButton(
@@ -4280,11 +4280,14 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     };
     if (chapterId == null) return null;
     final document = _deferredEpubDocument ?? _epubDocument ?? loaded.document;
-    final available = document?.chapters.any((item) => item.id == chapterId) == true
+    final available =
+        document?.chapters.any((item) => item.id == chapterId) == true
         ? document
         : await _ensureEpubChapter(chapterId);
     if (!mounted || cancelled() || available == null) return null;
-    final chapter = available.chapters.where((item) => item.id == chapterId).firstOrNull;
+    final chapter = available.chapters
+        .where((item) => item.id == chapterId)
+        .firstOrNull;
     if (chapter == null) return null;
     final anchor = _flowAnnotationOrigin(available, selection);
     final end = switch (selection.canonicalRange) {
@@ -4334,10 +4337,16 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       if (!mounted || cancelled()) return null;
     }
     final chapter = document?.chapters
-        .where((item) => item.title.replaceAll(RegExp(r'\s+'), ' ').trim() == location)
+        .where(
+          (item) =>
+              item.title.replaceAll(RegExp(r'\s+'), ' ').trim() == location,
+        )
         .singleOrNull;
     if (chapter == null) return null;
-    return _showFlowReadingOrigin(chapter, resolveReadingEvidenceBlock(chapter, quote));
+    return _showFlowReadingOrigin(
+      chapter,
+      resolveReadingEvidenceBlock(chapter, quote),
+    );
   }
 
   Future<bool?> _jumpReadingEvidence(
@@ -4377,8 +4386,13 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
 
   bool _supportsPreciseFlowMark(XiaoqiDocumentBlock block) =>
       switch (block.kind) {
-        'divider' || 'table' || 'math' || 'formula' ||
-        'chart' || 'image' || 'figure' => false,
+        'divider' ||
+        'table' ||
+        'math' ||
+        'formula' ||
+        'chart' ||
+        'image' ||
+        'figure' => false,
         _ => true,
       };
 
@@ -4439,10 +4453,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
 
     // Match within the original page first. The open reader may join a
     // paragraph across pages or use a different window of the same book.
-    final sourceChapter = CompanionReflowPage.readingWindow(
-      [reflowPage],
-      prepared.pages.length,
-    ).chapters.single;
+    final sourceChapter = CompanionReflowPage.readingWindow([
+      reflowPage,
+    ], prepared.pages.length).chapters.single;
     ({String blockId, int start, int end})? match;
     final canonical = selection?.canonicalRange;
     if (canonical is CompanionPdfSourceRange) {
@@ -4529,7 +4542,11 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
           }
         }
       } else if (start != null && end != null && start.blockId == end.blockId) {
-        visible = (blockId: start.blockId, start: start.offset, end: end.offset);
+        visible = (
+          blockId: start.blockId,
+          start: start.offset,
+          end: end.offset,
+        );
       }
     }
     _navigationRevision++;
@@ -4598,7 +4615,8 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       if (!mounted || cancelled() || !identical(_pdfDocumentRef, document)) {
         return null;
       }
-      if (origin == null || _pdfPage != page || origin.page != page) return false;
+      if (origin == null || _pdfPage != page || origin.page != page)
+        return false;
       if (_pdfPageTurnMode == ReaderPaginationMode.vertical) {
         final location = _pdf.calcRectForRectInsidePage(
           pageNumber: page,
@@ -4635,7 +4653,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     final loaded = await document.pages[page - 1].waitForLoaded(
       timeout: const Duration(seconds: 4),
     );
-    if (loaded == null || cancelled() || !identical(_pdfDocumentRef, document)) {
+    if (loaded == null ||
+        cancelled() ||
+        !identical(_pdfDocumentRef, document)) {
       return null;
     }
     final text = await companionNativePdfPage(loaded).loadStructuredText();
@@ -5084,16 +5104,16 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
                   : math.max(0, evidenceMark.start - slice.startOffset);
               final evidenceEnd = evidenceMark == null
                   ? 0
-                  : math.min(displayText.length, evidenceMark.end - slice.startOffset);
-              final sourceHighlight = markedBlock &&
+                  : math.min(
+                      displayText.length,
+                      evidenceMark.end - slice.startOffset,
+                    );
+              final sourceHighlight =
+                  markedBlock &&
                       supportsPreciseMark &&
                       displayText == slice.text &&
                       evidenceStart < evidenceEnd
-                  ? (
-                      start: evidenceStart,
-                      end: evidenceEnd,
-                      color: markColor,
-                    )
+                  ? (start: evidenceStart, end: evidenceEnd, color: markColor)
                   : null;
               final pdfPage = slice.block.kind == 'image' && sourcePage != null
                   ? _convertedPages[sourcePage]

@@ -24,7 +24,7 @@ void main() {
                   approved = await showAgentCapabilityApproval(context, {
                     'title': '查资料',
                     'description': '查找账号里的资料。',
-                    'source': '小栖市场',
+                    'source': 'π 市场',
                     'action_label': '安装',
                     'approval_hash': 'authorized-candidate',
                     'details': {
@@ -50,7 +50,7 @@ void main() {
       await tester.tap(find.text('打开确认'));
       await tester.pumpAndSettle();
       expect(find.text('查资料'), findsOneWidget);
-      expect(find.text('来源  小栖市场'), findsOneWidget);
+      expect(find.text('来源  π 市场'), findsOneWidget);
       expect(find.text('目标版本  2'), findsOneWidget);
       expect(find.text('需要登录授权。'), findsOneWidget);
       expect(find.textContaining('需要连接到资料库。'), findsOneWidget);

@@ -8681,7 +8681,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (files.isEmpty) throw StateError('长图生成失败');
       await SharePlus.instance.share(
-        ShareParams(files: files, text: '来自小栖的问答'),
+        ShareParams(files: files, text: '来自 π 的问答'),
       );
     }
 
@@ -9154,8 +9154,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             children: [
               Text(
                 kind == _ReplyFeedbackKind.helpful
-                    ? '告诉小七，这条回复哪里帮到了你。反馈接收暂未开放，内容不会发送或保存。'
-                    : '选择原因，告诉小七这条回复哪里没有满足你的需要。反馈接收暂未开放，内容不会发送或保存。',
+                    ? '告诉 π，这条回复哪里帮到了你。反馈接收暂未开放，内容不会发送或保存。'
+                    : '选择原因，告诉 π 这条回复哪里没有满足你的需要。反馈接收暂未开放，内容不会发送或保存。',
                 style: const TextStyle(color: Color(0xFF70747C), height: 1.35),
               ),
               const SizedBox(height: 18),
@@ -16873,7 +16873,7 @@ class _ChatSharePreview extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text(
-          '小栖',
+          'π',
           style: TextStyle(
             color: Color(0xFF24272C),
             fontSize: 17,

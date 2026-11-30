@@ -579,7 +579,7 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
           child: Semantics(
             liveRegion: true,
             child: Text(
-              _turn == null ? '正在准备…' : '小七正在处理…',
+              _turn == null ? '正在准备…' : 'π 正在处理…',
               style: BookFlowTheme.body,
             ),
           ),
