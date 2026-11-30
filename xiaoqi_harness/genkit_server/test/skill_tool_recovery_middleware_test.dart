@@ -6,6 +6,52 @@ import 'package:xiaoqi_genkit_server/src/skill_tool_recovery_middleware.dart';
 
 void main() {
   test(
+    'explicitly loaded instructions stay scoped to their original model context',
+    () async {
+      final events = <Map<String, Object?>>[];
+      var validated = 0;
+      var reads = 0;
+      final loader = SkillToolRecoveryMiddleware(
+        skillIds: ['alpha'],
+        onEvent: events.add,
+        beforeLoad: (_) {
+          validated++;
+          return {'capability_name': 'Alpha'};
+        },
+        alreadyLoaded: (_, scope) =>
+            scope['xiaoqi_plugin_agent_invocation'] == null,
+      );
+      final request = ToolRequestPart(
+        toolRequest: ToolRequest(
+          name: 'use_skill',
+          input: {'skillName': 'alpha'},
+        ),
+      );
+      Future<ToolResult> read(
+        ToolRequestPart _,
+        ActionFnArg<void, dynamic, void> context,
+      ) async {
+        reads++;
+        return ToolResult.response('source instructions');
+      }
+
+      final cached = await loader.tool(request, ActionFnArg(), read);
+      expect(
+        jsonDecode((cached as ToolResponseResult).output as String)['status'],
+        'already_loaded',
+      );
+      expect(events, isEmpty);
+      await loader.tool(
+        request,
+        ActionFnArg(context: {'xiaoqi_plugin_agent_invocation': 'child'}),
+        read,
+      );
+      expect(reads, 1);
+      expect(validated, 2);
+      expect(events.map((e) => e['type']), ['tool_started', 'tool_succeeded']);
+    },
+  );
+  test(
     'successful load activates its original session and returns compatibility notes',
     () async {
       final activated = <String>[];

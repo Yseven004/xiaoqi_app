@@ -263,6 +263,17 @@ class CapabilityTagTextController extends TextEditingController {
 
   Map<String, Object?>? messageMetadata() => _metadataForTags(_tags);
 
+  /// The labels submitted by the user, in the order shown in the composer.
+  static Iterable<String> submittedLabels(
+    String message,
+    Map<String, Object?>? metadata,
+  ) sync* {
+    for (final tag in _restoreTags(message, metadata)) {
+      final name = (tag.data['display_name'] ?? tag.data['name'])?.toString();
+      if (name != null && name.trim().isNotEmpty) yield name;
+    }
+  }
+
   static Map<String, Object?>? availableMetadata(
     String message,
     Map<String, Object?>? metadata,

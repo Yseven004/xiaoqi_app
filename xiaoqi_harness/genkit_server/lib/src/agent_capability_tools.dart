@@ -68,7 +68,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'search_capability_market',
-      '确实缺少任务能力，或用户明确想找扩展时，查询小栖市场里的技能、插件和 MCP。query 只传 1–6 个简短公开关键词，不得传资料、对话、账号或凭据。仅搜索，不安装。没有合适条目且允许联网时再用 web_search 找公开 GitHub 候选。',
+      '确实缺少任务能力，或用户明确想找扩展时，查询π 市场里的技能、插件和 MCP。query 只传 1–6 个简短公开关键词，不得传资料、对话、账号或凭据。仅搜索，不安装。没有合适条目且允许联网时再用 web_search 找公开 GitHub 候选。',
       const {
         'query': {'type': 'string', 'minLength': 1, 'maxLength': 160},
         'kind': {
@@ -348,7 +348,7 @@ class AgentCapabilityTools {
         arguments: input,
         title: title,
         description: candidate['description']?.toString() ?? '',
-        source: market ? '小栖市场' : candidate['source_url'].toString(),
+        source: market ? 'π 市场' : candidate['source_url'].toString(),
         label: update ? '更新' : '安装',
         target: target,
         mustConfirm:

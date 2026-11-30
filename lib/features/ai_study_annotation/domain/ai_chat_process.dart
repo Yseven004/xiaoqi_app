@@ -38,8 +38,10 @@ String savedChatProcessStatus(String? status, {required bool isIncomplete}) =>
     switch (status) {
       'completed' => 'completed',
       'waiting_for_user' => 'waiting',
+      'awaiting_network_permission' => 'permission',
+      'blocked' => 'blocked',
       'stopped' => 'stopped',
-      'failed' => 'failed',
+      'failed' || 'incomplete' || 'partially_completed' => 'failed',
       _ => isIncomplete ? 'stopped' : 'completed',
     };
 
@@ -51,7 +53,15 @@ List<Map<String, Object?>> mergeChatProcessDetails(
   final positions = <String, int>{};
   for (final detail in details) {
     final text = detail['text']?.toString().trim() ?? '';
-    if (text.isEmpty || detail['type'] == 'thinking_update') continue;
+    if (text.isEmpty ||
+        detail['kind'] == 'reasoning' ||
+        detail['source'] == 'model_reasoning' ||
+        const {
+          'thinking_update',
+          'reasoning_update',
+        }.contains(detail['type'])) {
+      continue;
+    }
     final row = <String, Object?>{
       for (final key in const [
         'step_id',
@@ -60,6 +70,14 @@ List<Map<String, Object?>> mergeChatProcessDetails(
         'type',
         'status',
         'tool',
+        'tool_ref',
+        'version_id',
+        'component_id',
+        'public_message_id',
+        'tool_name',
+        'capability_kind',
+        'capability_name',
+        'capability_id',
         'source_count',
         'source',
         'revision',
@@ -96,12 +114,6 @@ List<Map<String, Object?>> settleChatProcessDetails(
       final legacyActive = state == null && text.startsWith('正在');
       if (state != 'running' && state != 'waiting' && !legacyActive) return row;
       final stopped = status == 'stopped';
-      if (row['kind'] == 'reasoning' && row['source'] == 'model_reasoning') {
-        return <String, Object?>{
-          ...row,
-          'status': stopped ? 'stopped' : 'incomplete',
-        };
-      }
       final label = text.replaceFirst(RegExp(r'^正在'), '');
       return <String, Object?>{
         ...row,

@@ -290,6 +290,12 @@ Future<void> main() async {
             'description': '新任务、从快照分支，或从最近恢复点继续。',
           },
           'message': {'type': 'string', 'description': '本轮用户消息；继续已中止任务时留空。'},
+          'capability_labels': {
+            'type': 'array',
+            'items': {'type': 'string'},
+            'description': '提交的可见能力标签，按界面顺序提供。',
+          },
+          'capability': {'type': 'object'},
           'cancel_after_ms': {
             'type': 'integer',
             'minimum': 1000,
@@ -365,9 +371,13 @@ Future<void> main() async {
       }
 
       final messageText = input['message']?.toString() ?? '';
+      final labels = (input['capability_labels'] as List? ?? const [])
+          .whereType<String>()
+          .where((label) => label.trim().isNotEmpty)
+          .toList(growable: false);
       final isResume = const {'resume', 'continue_aborted'}.contains(operation);
-      if (!isResume && messageText.trim().isEmpty) {
-        throw const FormatException('新任务或分支需要填写 message');
+      if (!isResume && messageText.trim().isEmpty && labels.isEmpty) {
+        throw const FormatException('新任务或分支需要发送文字或能力标签');
       }
 
       final priorMetadata = _asMap(input['turn_metadata']);
@@ -419,7 +429,9 @@ Future<void> main() async {
               'problem_attempt_stage_id': workflowId,
               'work_goal': messageText.trim(),
               'capability_scope_operation': 'replace',
-              'keep_work_open': false,
+              if (input['capability'] is Map) 'capability': input['capability'],
+              if (messageText.trim().isEmpty && labels.isNotEmpty)
+                'intent_mode': 'capability_only',
               'model_id': _nonEmpty(input['model_id'])
                   ? input['model_id']
                   : Platform.environment['XIAOQI_DEFAULT_TEXT_MODEL']
@@ -437,7 +449,7 @@ Future<void> main() async {
               'materials': _asList(input['materials']),
               if (annotationGroups.isNotEmpty)
                 'annotation_groups': annotationGroups,
-              'current_turn_text': messageText.trim(),
+              'current_turn_text': messageText,
             };
 
       final snapshotId = _nonEmpty(input['snapshot_id'])
@@ -455,7 +467,12 @@ Future<void> main() async {
       };
       final message = Message(
         role: Role.user,
-        content: [if (!isResume) TextPart(text: messageText)],
+        content: [
+          if (!isResume) ...[
+            if (messageText.isNotEmpty) TextPart(text: messageText),
+            for (final label in labels) TextPart(text: label),
+          ],
+        ],
         metadata: metadata,
       );
       final annotationRun = turnMetadata.containsKey('annotation_groups');
@@ -520,6 +537,10 @@ Future<void> main() async {
           'task_status': taskStatus,
           'text': finalText,
           'reasoning': finalReasoning,
+          if (response.state?['agent_process'] case final List process)
+            'public_activity': process,
+          if (response.state?['material_evidence'] case final List evidence)
+            'material_evidence': evidence,
           'task_id': taskId,
           'workflow_id': workflowId,
           'attempt_id': attemptId,

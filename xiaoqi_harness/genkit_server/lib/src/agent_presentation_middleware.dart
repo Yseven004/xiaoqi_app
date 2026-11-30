@@ -5,7 +5,6 @@ import 'package:genkit/genkit.dart';
 import 'package:uuid/uuid.dart';
 
 import 'public_agent_process.dart';
-import 'public_reasoning_buffer.dart';
 import 'model_tool_protocol.dart';
 
 /// Redacts implementation details before model text reaches the user.
@@ -36,19 +35,17 @@ String sanitizeAssistantText(String text) {
   return sanitized;
 }
 
-/// Publishes checked provider reasoning independently of private model history.
+/// Projects public prose and tool events without changing private model history.
 class AgentPresentationMiddleware extends GenerateMiddleware {
   AgentPresentationMiddleware({
     required this.preparing,
     required this.onEvent,
-    this.protectedValues = const [],
     this.allowToolCalls = true,
     this.toolProtocolFallback,
   });
 
   final bool preparing;
   final void Function(Map<String, Object?> event) onEvent;
-  final Iterable<String> protectedValues;
   final bool allowToolCalls;
   // Book search reads its durable result to recover from malformed model I/O.
   final String Function()? toolProtocolFallback;
@@ -66,66 +63,45 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
   ) async {
     onEvent({'type': 'thinking_started'});
     final modelStopwatch = Stopwatch()..start();
-    var answerStarted = false;
+    // genkit_openai 1.0.2 reports index 0 for text on every model step.
+    // This public correlation id never enters model input or recovery state.
+    final publicMessageId = const Uuid().v4();
+    int? firstTokenMs;
+    final published = StringBuffer();
     final guardToolProtocol = toolProtocolFallback != null;
     final declaredTools =
         request.tools?.map((tool) => tool.name).toSet() ?? const <String>{};
     final canCallTools =
         allowToolCalls && request.toolChoice != ToolChoice.none;
-    final reasoningId = const Uuid().v4();
-    final reasoning = PublicReasoningBuffer(
-      protectedValues: protectedValues,
-      onUpdate: (text, revision, status) => onEvent({
-        'type': 'reasoning_update',
-        'source': 'model_reasoning',
-        'reasoning_id': reasoningId,
-        'revision': revision,
-        'status': status,
-        'text': text,
-      }),
-    );
     ModelToolProtocolBuffer textBuffer = ModelToolProtocolBuffer();
     final wrapped = context.copyWith(
       sendChunk: (chunk) {
         final forwarded = <Part>[];
         for (final part in chunk.content) {
           if (context.cancel?.isCancelled == true) return;
-          if (part.isReasoning) {
-            reasoning.add(part.reasoning ?? '');
-            continue;
-          }
+          if (part.isReasoning) continue;
           if (part.isToolRequest && (!allowToolCalls || guardToolProtocol)) {
             continue;
-          }
-          if (part.isToolRequest || (!preparing && part.isText)) {
-            reasoning.boundary();
           }
           if (part.isText) {
             final visible = textBuffer.add(part.text ?? '');
             if (preparing || guardToolProtocol) continue;
             final text = sanitizeAssistantText(visible);
             if (text.isEmpty) continue;
+            firstTokenMs ??= modelStopwatch.elapsedMilliseconds;
+            published.write(text);
             forwarded.add(TextPart(text: text));
           } else {
             forwarded.add(part);
           }
         }
         if (forwarded.isEmpty || context.cancel?.isCancelled == true) return;
-        if (!preparing &&
-            !answerStarted &&
-            forwarded.any((part) => part.isText && part.text!.isNotEmpty)) {
-          answerStarted = true;
-          onEvent({
-            'type': 'answer_started',
-            'model_first_token_ms': modelStopwatch.elapsedMilliseconds,
-          });
-        }
         context.sendChunk(
           ModelResponseChunk(
             role: chunk.role,
             index: chunk.index,
             content: forwarded,
-            custom: chunk.custom,
+            custom: {...?chunk.custom, 'public_message_id': publicMessageId},
           ),
         );
       },
@@ -134,121 +110,115 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
       if (preparing || text.isEmpty || context.cancel?.isCancelled == true) {
         return;
       }
-      if (!answerStarted) {
-        answerStarted = true;
-        onEvent({
-          'type': 'answer_started',
-          'model_first_token_ms': modelStopwatch.elapsedMilliseconds,
-        });
-      }
+      final visible = sanitizeAssistantText(text);
+      firstTokenMs ??= modelStopwatch.elapsedMilliseconds;
+      published.write(visible);
       context.sendChunk(
         ModelResponseChunk(
           role: role,
-          content: [TextPart(text: sanitizeAssistantText(text))],
+          custom: {'public_message_id': publicMessageId},
+          content: [TextPart(text: visible)],
         ),
       );
     }
 
-    try {
-      var modelRequest = request;
-      late ModelResponse response;
-      for (var attempt = 0; attempt < 2; attempt++) {
-        textBuffer = ModelToolProtocolBuffer();
-        response = await next(modelRequest, wrapped);
-        final tail = textBuffer.finish();
-        final rawText =
-            response.message?.content
-                .where((part) => part.isText)
-                .map((part) => part.text ?? '')
-                .join() ??
-            '';
-        final toolNames = (response.message?.content ?? const <Part>[])
-            .map((part) => part.toolRequestPart?.toolRequest.name)
-            .nonNulls
-            .toList();
-        final unexpectedCall =
-            toolNames.isNotEmpty &&
-            (!allowToolCalls ||
-                (guardToolProtocol &&
-                    (!canCallTools ||
-                        toolNames.length > 1 ||
-                        !declaredTools.contains(toolNames.first))));
-        if (textBuffer.sawProtocol ||
-            containsModelToolProtocol(rawText) ||
-            unexpectedCall) {
-          if (attempt == 0 &&
-              !answerStarted &&
-              (!guardToolProtocol ||
-                  (canCallTools &&
-                      declaredTools.isNotEmpty &&
-                      !_repairedToolProtocol)) &&
-              context.cancel?.isCancelled != true) {
-            // No tool has executed at the model boundary. Retry the format,
-            // never a billable tool request or an already published answer.
-            if (guardToolProtocol) _repairedToolProtocol = true;
-            final retryTools = canCallTools && declaredTools.isNotEmpty;
-            modelRequest = ModelRequest.fromJson({
-              ...request.toJson(),
-              'messages': [
-                ...request.messages.map((message) => message.toJson()),
-                Message(
-                  role: Role.system,
-                  content: [
-                    TextPart(
-                      text:
-                          '上一响应未遵守 API 输出格式。禁止把内部工具协议写入正文。'
-                          '${retryTools ? "需要工具时仅使用本请求声明的原生 tool_calls；否则直接回答。" : "本阶段禁止工具调用和追问卡片，只输出自然语言 Markdown 最终回答，不再规划任务。"}'
-                          '${guardToolProtocol && retryTools ? "每次只能请求一个已声明工具。author 等字段是参数名，不是工具名。" : ""}',
-                    ),
-                  ],
-                ).toJson(),
-              ],
-            });
-            continue;
-          }
-          context.cancel?.throwIfCancelled();
-          final fallback = toolProtocolFallback?.call();
-          if (fallback != null) {
-            final message = Message(
-              role: Role.model,
-              content: [TextPart(text: fallback)],
-            );
-            response = ModelResponse.fromJson({
-              ...response.toJson(),
-              'message': message.toJson(),
-              'finishReason': FinishReason.stop.value,
-            });
-            publishText(fallback, Role.model);
-            break;
-          }
-          throw const FormatException('模型返回了无效的响应格式，请重试。');
+    var modelRequest = request;
+    late ModelResponse response;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      textBuffer = ModelToolProtocolBuffer();
+      response = await next(modelRequest, wrapped);
+      final tail = textBuffer.finish();
+      final rawText =
+          response.message?.content
+              .where((part) => part.isText)
+              .map((part) => part.text ?? '')
+              .join() ??
+          '';
+      final toolNames = (response.message?.content ?? const <Part>[])
+          .map((part) => part.toolRequestPart?.toolRequest.name)
+          .nonNulls
+          .toList();
+      final unexpectedCall =
+          toolNames.isNotEmpty &&
+          (!allowToolCalls ||
+              (guardToolProtocol &&
+                  (!canCallTools ||
+                      toolNames.length > 1 ||
+                      !declaredTools.contains(toolNames.first))));
+      if (textBuffer.sawProtocol ||
+          containsModelToolProtocol(rawText) ||
+          unexpectedCall) {
+        if (attempt == 0 &&
+            published.isEmpty &&
+            (!guardToolProtocol ||
+                (canCallTools &&
+                    declaredTools.isNotEmpty &&
+                    !_repairedToolProtocol)) &&
+            context.cancel?.isCancelled != true) {
+          // No tool has executed at the model boundary. Retry the format,
+          // never a billable tool request or an already published answer.
+          if (guardToolProtocol) _repairedToolProtocol = true;
+          final retryTools = canCallTools && declaredTools.isNotEmpty;
+          modelRequest = ModelRequest.fromJson({
+            ...request.toJson(),
+            'messages': [
+              ...request.messages.map((message) => message.toJson()),
+              Message(
+                role: Role.system,
+                content: [
+                  TextPart(
+                    text:
+                        '上一响应未遵守 API 输出格式。禁止把内部工具协议写入正文。'
+                        '${retryTools ? "需要工具时仅使用本请求声明的原生 tool_calls；否则直接回答。" : "本阶段禁止工具调用和追问卡片，只输出自然语言 Markdown 最终回答，不再规划任务。"}'
+                        '${guardToolProtocol && retryTools ? "每次只能请求一个已声明工具。author 等字段是参数名，不是工具名。" : ""}',
+                  ),
+                ],
+              ).toJson(),
+            ],
+          });
+          continue;
         }
-        final text = guardToolProtocol
-            ? (toolNames.isEmpty ? rawText : '')
-            : tail;
-        publishText(text, response.message?.role);
-        break;
+        context.cancel?.throwIfCancelled();
+        final fallback = toolProtocolFallback?.call();
+        if (fallback != null) {
+          final message = Message(
+            role: Role.model,
+            content: [TextPart(text: fallback)],
+          );
+          response = ModelResponse.fromJson({
+            ...response.toJson(),
+            'message': message.toJson(),
+            'finishReason': FinishReason.stop.value,
+          });
+          publishText(fallback, Role.model);
+          break;
+        }
+        throw const FormatException('模型返回了无效的响应格式，请重试。');
       }
-      reasoning.finish(
-        finalText:
-            response.message?.content
-                .where((p) => p.isReasoning)
-                .map((p) => p.reasoning ?? '')
-                .join() ??
-            '',
-        status: context.cancel?.isCancelled == true
-            ? 'stopped'
-            : response.finishReason == FinishReason.stop
-            ? 'completed'
-            : 'incomplete',
-      );
-      return response;
-    } on Object {
-      reasoning.finish(
-        status: context.cancel?.isCancelled == true ? 'stopped' : 'incomplete',
-      );
-      rethrow;
+      final text = guardToolProtocol || (published.isEmpty && tail.isEmpty)
+          ? rawText
+          : tail;
+      publishText(text, response.message?.role);
+      break;
     }
+    if (published.isNotEmpty && context.cancel?.isCancelled != true) {
+      // A model can write public prose *before* choosing a tool. Only its
+      // complete native message distinguishes that prose from an answer.
+      if (response.message?.content.any((part) => part.isToolRequest) == true) {
+        onEvent({
+          'type': 'public_commentary',
+          'text': published.toString(),
+          'public_message_id': publicMessageId,
+        });
+      } else if (response.finishReason == FinishReason.stop ||
+          response.finishReason == FinishReason.length) {
+        onEvent({
+          'type': 'answer_started',
+          'model_first_token_ms': firstTokenMs,
+        });
+      }
+    }
+    return response;
   }
 
   @override
@@ -262,7 +232,15 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     next,
   ) => runZoned(() async {
     final tool = request.toolRequest.name.split('/').last;
-    onEvent({'type': 'tool_requested', 'tool': tool});
+    // The skill loader can satisfy this request from the current context.
+    // Its own events represent verified reads and errors.
+    if (tool == 'use_skill') return next(request, context);
+    onEvent({
+      'type': 'tool_requested',
+      'tool': tool,
+      'source': 'model_tool',
+      if (request.toolRequest.ref != null) 'tool_ref': request.toolRequest.ref,
+    });
     try {
       final result = await next(request, context);
       var status = result.hasInterrupt ? 'waiting' : 'completed';

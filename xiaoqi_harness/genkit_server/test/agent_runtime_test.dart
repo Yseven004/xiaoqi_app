@@ -225,51 +225,17 @@ void main() {
   });
 
   test(
-    'explains a single selected capability and gives a next action',
-    () async {
-      final directory = Directory.systemTemp.createTempSync(
-        'xiaoqi-agent-capability-only-test-',
-      );
-      final store = CloudStore(root: directory.path);
-      final runtime = GenkitXiaoqiAgentRuntime(
-        store,
-        _RecordingImageService(store),
-      );
-
-      try {
-        final answer = await runtime.run(
-          tenantId: 'personal',
-          taskId: 'capability-only-test',
-          request: {
-            'model_id': 'deepseek-flash',
-            'intent_mode': 'capability_only',
-            'current_turn_text': '',
-            'capability': {'type': 'skill', 'id': 'study-notes-studio'},
-            'selected_capabilities': [
-              {
-                'type': 'skill',
-                'id': 'study-notes-studio',
-                'name': 'study-notes-studio',
-                'description': '把学习资料整理成结构化笔记和复习提纲',
-              },
-            ],
-            'messages': [
-              {'role': 'user', 'content': '我选择了这个技能'},
-            ],
-          },
-          onDelta: (_) {},
-          cancellation: CancellationController().token,
-        );
-
-        expect(answer, contains('结构化笔记和复习提纲'));
-        expect(answer, contains('直接告诉我目标'));
-      } finally {
-        store.close();
-        directory.deleteSync(recursive: true);
-      }
+    'initial history may end in an assistant or contain an empty user turn',
+    () {
+      final messages = agentMessagesFromRequest([
+        {'role': 'user', 'content': ''},
+        {'role': 'assistant', 'content': '上一轮回答'},
+      ], history: true);
+      expect(messages.map((message) => message.role.value), ['user', 'model']);
+      expect(messages.first.content, isEmpty);
+      expect(agentMessagesFromRequest([], history: true), isEmpty);
     },
   );
-
   test('does not invent an attachment overview from its filename', () async {
     final directory = Directory.systemTemp.createTempSync(
       'xiaoqi-agent-attachment-only-test-',
@@ -352,41 +318,6 @@ void main() {
       directory.deleteSync(recursive: true);
     }
   });
-
-  test(
-    'selected create-image action with empty current input asks first',
-    () async {
-      final directory = Directory.systemTemp.createTempSync(
-        'xiaoqi-agent-empty-image-test-',
-      );
-      final store = CloudStore(root: directory.path);
-      final images = _RecordingImageService(store);
-      final runtime = GenkitXiaoqiAgentRuntime(store, images);
-
-      try {
-        final answer = await runtime.run(
-          tenantId: 'personal',
-          taskId: 'empty-image-action-test',
-          request: {
-            'model_id': 'deepseek-flash',
-            'capability': {'type': 'action', 'id': 'create-image'},
-            'current_turn_text': '',
-            'messages': [
-              {'role': 'user', 'content': '我选择了“创建图像”，请结合当前对话继续。'},
-            ],
-          },
-          onDelta: (_) {},
-          cancellation: CancellationController().token,
-        );
-
-        expect(answer, contains('你想生成什么内容的图片'));
-        expect(images.prompt, isNull);
-      } finally {
-        store.close();
-        directory.deleteSync(recursive: true);
-      }
-    },
-  );
 
   test(
     'semantically classified image requests reach the image executor',

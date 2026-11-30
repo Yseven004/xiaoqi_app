@@ -191,8 +191,8 @@ void main() {
           'explanation image and normal attachment keep the clarification tool',
         'followup' =>
           'followup can inspect a numbered image in the authorized history',
-        _ =>
-          '$scenario streams real attachment content without unrelated tools',
+        'full' => 'explicit full reading covers all pages in bounded batches',
+        _ => '$scenario enters the Agent with actual submitted input',
       },
       () async {
         final requests = <Map<String, dynamic>>[];
@@ -303,7 +303,24 @@ void main() {
             expect(output['text'], contains('光合作用'));
             return;
           }
-          expect(requests, hasLength(scenario == 'full' ? 4 : 1));
+          if (scenario == 'overview' || scenario == 'image') {
+            final request = requests.single;
+            expect(
+              jsonEncode(request['tools']),
+              contains('read_task_material'),
+            );
+            expect(output['text'], '这份资料介绍光合作用。');
+            final encoded = jsonEncode(request['messages']);
+            expect(encoded, isNot(contains('请先概览')));
+            if (scenario == 'image') {
+              expect(encoded, contains('data:image/png;base64,'));
+            } else {
+              expect(output['calls'], isEmpty);
+              expect(encoded, isNot(contains('介绍植物如何通过光合作用获得能量')));
+            }
+            return;
+          }
+          expect(requests, hasLength(4));
           for (final request in requests) {
             expect(request['tools'] ?? const [], isEmpty);
           }
@@ -326,18 +343,6 @@ void main() {
             (output['events'] as List).last,
             containsPair('type', 'answer_started'),
           );
-          if (scenario == 'overview') {
-            expect(
-              (output['events'] as List).last['model_first_token_ms'],
-              isA<num>(),
-            );
-          }
-          if (scenario == 'image') {
-            expect(
-              jsonEncode(requests.single['messages']),
-              contains('data:image/png;base64,'),
-            );
-          }
           if (scenario == 'full') {
             final calls = (output['calls'] as List).cast<Map>();
             expect(calls.map((call) => call['mode']), [

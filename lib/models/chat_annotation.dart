@@ -32,22 +32,21 @@ class ChatAnnotation {
     String? comment,
     String? attachmentId,
     List<String>? explanationImageIds,
-  }) =>
-      ChatAnnotation(
-        id: id,
-        messageId: messageId,
-        attachmentId: attachmentId ?? this.attachmentId,
-        quote: quote,
-        comment: comment ?? this.comment,
-        x: x,
-        y: y,
-        startOffset: startOffset,
-        endOffset: endOffset,
-        sourceHash: sourceHash,
-        explanationImageIds: List.unmodifiable(
-          explanationImageIds ?? this.explanationImageIds,
-        ),
-      );
+  }) => ChatAnnotation(
+    id: id,
+    messageId: messageId,
+    attachmentId: attachmentId ?? this.attachmentId,
+    quote: quote,
+    comment: comment ?? this.comment,
+    x: x,
+    y: y,
+    startOffset: startOffset,
+    endOffset: endOffset,
+    sourceHash: sourceHash,
+    explanationImageIds: List.unmodifiable(
+      explanationImageIds ?? this.explanationImageIds,
+    ),
+  );
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -112,11 +111,13 @@ String appendChatAnnotations(
 String chatAnnotationGroupText(
   ChatAnnotation annotation,
   List<ChatAnnotation> annotations,
-  Map<String, String> attachmentNames,
-) {
+  Map<String, String> attachmentNames, {
+  bool preserveComment = false,
+}) {
   final result = StringBuffer();
   if (annotation.isImage) {
-    final number = annotations
+    final number =
+        annotations
             .where((other) => other.attachmentId == annotation.attachmentId)
             .toList()
             .indexOf(annotation) +
@@ -128,10 +129,14 @@ String chatAnnotationGroupText(
     );
   } else {
     result.write('选中原文：\n');
-    result.write(annotation.quote.split('\n').map((line) => '> $line').join('\n'));
+    result.write(
+      annotation.quote.split('\n').map((line) => '> $line').join('\n'),
+    );
   }
   if (annotation.comment.trim().isNotEmpty) {
-    result.write('\n我的评论：${annotation.comment.trim()}');
+    result.write(
+      '\n我的评论：${preserveComment ? annotation.comment : annotation.comment.trim()}',
+    );
   }
   return result.toString();
 }

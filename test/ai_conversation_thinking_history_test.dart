@@ -231,10 +231,7 @@ void main() {
         'question',
         'stopped',
       ]);
-      expect(
-        restored.messages.last.agentProcessDetails.single['text'],
-        '先核对资料。',
-      );
+      expect(restored.messages.last.agentProcessDetails, isEmpty);
       expect(
         restored.answerVersionsFor(restored.messages.last).single.id,
         'stopped',

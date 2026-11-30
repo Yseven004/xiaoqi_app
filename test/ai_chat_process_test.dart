@@ -26,29 +26,27 @@ void main() {
     },
   );
 
-  test('native reasoning revisions preserve paragraphs and cannot regress', () {
-    final first = <String, Object?>{
-      'step_id': 'native:1',
-      'kind': 'reasoning',
-      'source': 'model_reasoning',
-      'revision': 1,
-      'status': 'running',
-      'text': '先核对采访。',
-    };
-    final latest = {
-      ...first,
-      'revision': 2,
-      'text': '先核对采访。\n\nThen compare the dates.',
-    };
-    final rows = mergeChatProcessDetails([first, latest, first, latest]);
-    expect(rows, hasLength(1));
-    expect(rows.single['text'], latest['text']);
-    expect(rows.single['source'], 'model_reasoning');
-    final stopped = settleChatProcessDetails(rows, status: 'stopped');
-    expect(stopped.single['text'], latest['text']);
-    expect(stopped.single['status'], 'stopped');
-    expect(settleChatProcessDetails(stopped, status: 'stopped'), stopped);
-  });
+  test(
+    'private reasoning from old snapshots is filtered at the public boundary',
+    () {
+      final first = <String, Object?>{
+        'step_id': 'native:1',
+        'kind': 'reasoning',
+        'source': 'model_reasoning',
+        'revision': 1,
+        'status': 'running',
+        'text': '先核对采访。',
+      };
+      final latest = {
+        ...first,
+        'revision': 2,
+        'text': '先核对采访。\n\nThen compare the dates.',
+      };
+      final rows = mergeChatProcessDetails([first, latest, first, latest]);
+      expect(rows, isEmpty);
+      expect(settleChatProcessDetails(rows, status: 'stopped'), isEmpty);
+    },
+  );
   test(
     'saved old active or missing states follow the message terminal state',
     () {
@@ -81,7 +79,7 @@ void main() {
         for (var index = 2; index <= 60; index++)
           {
             'step_id': 'turn:$index',
-            'kind': 'reasoning',
+            'kind': 'commentary',
             'text': '第 $index 段公开说明。',
           },
       ]);
@@ -133,10 +131,7 @@ void main() {
         {'kind': 'reasoning', 'text': '正在检查回答结构'},
         {'kind': 'reasoning', 'text': '先核对原始采访。', 'raw_log': 'private'},
       ], status: 'completed');
-      expect(rows, hasLength(2));
-      expect(rows.first['status'], 'incomplete');
-      expect(rows.last['text'], '先核对原始采访。');
-      expect(rows.last.containsKey('raw_log'), isFalse);
+      expect(rows, isEmpty);
     },
   );
 }

@@ -22,6 +22,9 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/agent_material_evidence.dart';
+import 'agent_reply_markdown.dart';
+import 'agent_material_navigation.dart';
 
 import '../config/agent_surface_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
@@ -319,6 +322,7 @@ class ReadingCompanion extends StatefulWidget {
     this.onContinueExplanation,
     this.onReadingTargetChanged,
     this.streamingEvidence,
+    this.liveReplyMetadata,
     this.liveAgentProcess,
     this.liveQuestionSubmissions = const [],
     this.onResultSeen,
@@ -359,6 +363,7 @@ class ReadingCompanion extends StatefulWidget {
   )?
   onExplainPassage;
   final ValueChanged<ReadingCompanionExplanation>? onContinueExplanation;
+  final ValueListenable<AgentReplyMetadata>? liveReplyMetadata;
   final ValueListenable<List<ReadingCompanionEvidence>>? streamingEvidence;
   final Widget? liveAgentProcess;
   final List<Map<String, Object?>> liveQuestionSubmissions;
@@ -1725,6 +1730,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                       messageKeys: _messageKeys,
                       seed: _discussionSeed,
                       streamingEvidence: widget.streamingEvidence,
+                      liveReplyMetadata: widget.liveReplyMetadata,
                       liveAgentProcess: widget.liveAgentProcess,
                       liveQuestionSubmissions: widget.liveQuestionSubmissions,
                       latestResultKey: _latestResultKey,
@@ -8675,6 +8681,7 @@ class _CompanionHistory extends StatelessWidget {
     required this.messageKeys,
     this.seed,
     required this.streamingEvidence,
+    required this.liveReplyMetadata,
     required this.liveAgentProcess,
     required this.liveQuestionSubmissions,
     required this.latestResultKey,
@@ -8695,7 +8702,8 @@ class _CompanionHistory extends StatelessWidget {
   final GlobalKey latestResultKey;
   final String? continuingReplyId;
   final Widget? Function(AiConversationMessage)? savedAgentProcessBuilder;
-  final ValueChanged<ReadingCompanionEvidence> onOpenEvidence;
+  final Future<void> Function(ReadingCompanionEvidence) onOpenEvidence;
+  final ValueListenable<AgentReplyMetadata>? liveReplyMetadata;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -8830,6 +8838,8 @@ class _CompanionHistory extends StatelessWidget {
                 visibleChatAssistantText(text),
                 message.readingEvidence,
                 saved,
+                metadata: message,
+                question: conversation?.nodeById(message.parentMessageId ?? ''),
               )
             else
               _streamingAnswer(
@@ -8839,6 +8849,7 @@ class _CompanionHistory extends StatelessWidget {
                 ),
                 savedEvidence: message.readingEvidence,
                 savedSubmissions: saved,
+                message: message,
               ),
             for (final artifact in message.outputArtifacts)
               if (artifact['media_type']?.toString().startsWith('image/') ==
@@ -8862,21 +8873,19 @@ class _CompanionHistory extends StatelessWidget {
     String text, {
     List<ReadingCompanionEvidence> savedEvidence = const [],
     List<Map<String, Object?>> savedSubmissions = const [],
+    AiConversationMessage? message,
   }) {
     final live = streamingEvidence;
-    final submissions = [...savedSubmissions, ...liveQuestionSubmissions];
-    if (live == null) {
-      return _answerWithEvidence(context, text, savedEvidence, submissions);
-    }
-    return ValueListenableBuilder(
-      valueListenable: live,
-      builder: (context, evidence, _) => _answerWithEvidence(
+    final metadata = liveReplyMetadata;
+    return ListenableBuilder(
+      listenable: Listenable.merge([live, metadata]),
+      builder: (context, _) => _answerWithEvidence(
         context,
         text,
-        ReadingCompanionEvidence.merge(
-          [...savedEvidence, ...evidence].where((entry) => entry.showsAsA2ui),
-        ),
-        submissions,
+        ReadingCompanionEvidence.merge([...savedEvidence, ...?live?.value]),
+        [...savedSubmissions, ...liveQuestionSubmissions],
+        metadata: metadata?.value ?? message,
+        question: conversation?.nodeById(message?.parentMessageId ?? ''),
       ),
     );
   }
@@ -8885,11 +8894,14 @@ class _CompanionHistory extends StatelessWidget {
     BuildContext context,
     String text,
     List<ReadingCompanionEvidence> evidence,
-    List<Map<String, Object?>> submissions,
-  ) {
+    List<Map<String, Object?>> submissions, {
+    AgentReplyMetadata? metadata,
+    AiConversationMessage? question,
+  }) {
+    text = presentedAgentReply(text, metadata?.agentProcessDetails ?? const []);
     final hasEvidence = evidence.any((entry) => entry.showsAsA2ui);
     if (submissions.isEmpty && !hasEvidence) {
-      return _answer(context, text);
+      return _answer(context, text, metadata: metadata, question: question);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -8899,7 +8911,12 @@ class _CompanionHistory extends StatelessWidget {
           submissions,
         ).indexed)
           switch (part) {
-            AgentReplyText(:final text) => _answer(context, text),
+            AgentReplyText(:final text) => _answer(
+              context,
+              text,
+              metadata: metadata,
+              question: question,
+            ),
             AgentReplyQuestion(:final value) => AgentQuestionSummary(
               key: ValueKey((value['task_id'], value['interrupt_ref'], index)),
               value: value,
@@ -8911,12 +8928,55 @@ class _CompanionHistory extends StatelessWidget {
     );
   }
 
-  Widget _answer(BuildContext context, String text) {
+  Widget _answer(
+    BuildContext context,
+    String text, {
+    AgentReplyMetadata? metadata,
+    AiConversationMessage? question,
+  }) {
     if (text.trim().isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: GptMarkdown(
-        text,
+        markAgentActivityMentions(
+          text,
+          metadata?.agentProcessDetails ?? const [],
+        ),
+        inlinePatterns: agentCapabilityPatterns(
+          metadata?.agentProcessDetails ?? const [],
+        ),
+        inlineLinkBuilder: (link) => agentSourceSpan(
+          link,
+          metadata?.agentWebSources ?? const [],
+          metadata?.materialEvidence ?? const [],
+        ),
+        onLinkTap: (url, _) async {
+          final uri = Uri.tryParse(url);
+          if (uri?.scheme == 'pi-source') {
+            final evidence = metadata?.materialEvidence
+                .where((m) => m.url == url)
+                .firstOrNull;
+            final record = conversation;
+            if (record != null && evidence != null)
+              await openAgentMaterialEvidence(
+                context,
+                evidence,
+                record,
+                question: question,
+                revealInBook: onOpenEvidence,
+              );
+          } else if (uri != null &&
+              {'https', 'http'}.contains(uri.scheme) &&
+              uri.host.isNotEmpty) {
+            try {
+              if (await launchUrl(uri, mode: LaunchMode.externalApplication))
+                return;
+            } on Exception {
+              /* Show the link error below. */
+            }
+            if (context.mounted) AppToast.show(context, '暂时无法打开这个网页');
+          }
+        },
         style: TextStyle(
           fontFamily: 'NotoSerifCJKSC',
           fontSize: 16,

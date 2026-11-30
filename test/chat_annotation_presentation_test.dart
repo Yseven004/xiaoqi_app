@@ -339,31 +339,6 @@ void main() {
     );
   });
 
-  test('remote current-turn content carries formatting on reused sessions', () {
-    final original = <String, Object?>{'role': 'user', 'content': '请解释注释'};
-    final request = chatAnnotationRequestMessage(original, annotationCount: 2);
-    expect(request['content'], contains('段落末尾'));
-    expect(request['content'], contains('有效编号 1 至 2'));
-    expect(original['content'], '请解释注释');
-    final media = <String, Object?>{
-      'role': 'user',
-      'content': [
-        {'type': 'text', 'text': '本轮原文'},
-        {
-          'type': 'image_url',
-          'image_url': {'url': 'data:image/png;base64,test'},
-        },
-      ],
-    };
-    final prepared = chatAnnotationRequestMessage(media, annotationCount: 1);
-    expect((prepared['content'] as List).take(2), media['content']);
-    expect((prepared['content'] as List).last['text'], contains('有效编号 1 至 1'));
-    expect(
-      chatAnnotationRequestMessage(original, annotationCount: 0),
-      same(original),
-    );
-  });
-
   test(
     'unknown, overflowing and partial marker indices never become links',
     () {
@@ -642,9 +617,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已发送注释'), findsOneWidget);
       expect(find.text('注释 1'), findsOneWidget);
-      final quoteLine = find.text(
-        '引文  ${quote.replaceAll(RegExp(r"\s+"), " ")}',
-      );
+      final quoteLine = find.text(quote);
       expect(quoteLine, findsOneWidget);
       expect(tester.widget<Text>(quoteLine).maxLines, 1);
       expect(find.text('评论：'), findsOneWidget);

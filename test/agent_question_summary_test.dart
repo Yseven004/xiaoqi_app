@@ -47,7 +47,7 @@ void main() {
   );
 
   testWidgets(
-    'expands the submitted options, free text and skipped question in order',
+    'shows the first submitted answer and pages through the read-only pairs',
     (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
@@ -69,15 +69,45 @@ void main() {
           ),
         ),
       );
-      expect(find.text('要保留哪些字段？'), findsNothing);
-      await tester.tap(find.text('已提交问答（2 题）'));
+      expect(find.text('要保留哪些字段？'), findsOneWidget);
+      expect(
+        find.textContaining('日期、作者\n没有作者时留空', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('还有补充吗？'), findsNothing);
+      expect(
+        tester
+            .widget<IconButton>(
+              find
+                  .ancestor(
+                    of: find.byTooltip('上一题'),
+                    matching: find.byType(IconButton),
+                  )
+                  .first,
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byTooltip('下一题'));
       await tester.pump();
-      expect(find.text('日期、作者\n没有作者时留空'), findsOneWidget);
       expect(find.text('还有补充吗？'), findsOneWidget);
-      expect(find.text('未回答'), findsOneWidget);
-      await tester.tap(find.text('已提交问答（2 题）'));
+      expect(find.textContaining('未回答', findRichText: true), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find
+                  .ancestor(
+                    of: find.byTooltip('下一题'),
+                    matching: find.byType(IconButton),
+                  )
+                  .first,
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byTooltip('上一题'));
       await tester.pump();
-      expect(find.text('未回答'), findsNothing);
+      expect(find.text('1 / 2'), findsOneWidget);
     },
   );
 }

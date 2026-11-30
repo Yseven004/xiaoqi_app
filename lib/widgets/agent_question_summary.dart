@@ -99,7 +99,7 @@ class AgentQuestionSummary extends StatefulWidget {
 }
 
 class _AgentQuestionSummaryState extends State<AgentQuestionSummary> {
-  bool _expanded = false;
+  int _page = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -108,82 +108,113 @@ class _AgentQuestionSummaryState extends State<AgentQuestionSummary> {
     final questions = rawQuestions
         .whereType<Map>()
         .where(
-          (question) =>
-              question['question'] is String &&
-              (question['question'] as String).trim().isNotEmpty,
+          (q) =>
+              q['question'] is String &&
+              (q['question'] as String).trim().isNotEmpty,
         )
         .toList();
     if (questions.isEmpty) return const SizedBox.shrink();
-    final answers = widget.value['draft'] ?? widget.value['answers'];
+    final page = _page.clamp(0, questions.length - 1);
+    final question = questions[page];
+    final answers = widget.value['answers'] ?? widget.value['draft'];
+    final answer = _answerText(answers is Map ? answers[question['id']] : null);
     final theme = agentSurfaceTheme(context);
     final colors = theme.colorScheme;
+    final pair = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          question['question'] as String,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '你的回答　',
+                style: TextStyle(color: colors.onSurfaceVariant),
+              ),
+              TextSpan(text: answer),
+            ],
+          ),
+          style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurface),
+        ),
+      ],
+    );
+    final pager = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _pageButton(-1, page, questions.length, theme),
+        Semantics(
+          liveRegion: true,
+          label: '第 ${page + 1} 题，共 ${questions.length} 题',
+          excludeSemantics: true,
+          child: Text(
+            '${page + 1} / ${questions.length}',
+            style: theme.textTheme.labelMedium,
+          ),
+        ),
+        _pageButton(1, page, questions.length, theme),
+      ],
+    );
     return Theme(
       data: theme,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Material(
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsetsDirectional.fromSTEB(14, 8, 6, 8),
+        decoration: BoxDecoration(
           color: colors.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: colors.outlineVariant),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Semantics(
-                expanded: _expanded,
-                child: ListTile(
-                  minTileHeight: 48,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-                  title: Text(
-                    '已提交问答（${questions.length} 题）',
-                    style: theme.textTheme.labelLarge,
-                  ),
-                  trailing: SvgPicture.asset(
-                    _expanded
-                        ? 'assets/icons/extension_market/detail/caret-up.svg'
-                        : 'assets/icons/extension_market/detail/caret-down.svg',
-                    width: 16,
-                    height: 16,
-                    colorFilter: ColorFilter.mode(
-                      colors.onSurfaceVariant,
-                      BlendMode.srcIn,
-                    ),
-                    excludeFromSemantics: true,
-                  ),
-                  onTap: () => setState(() => _expanded = !_expanded),
-                ),
-              ),
-              if (_expanded)
-                for (final question in questions) ...[
-                  Divider(height: 1, color: colors.outlineVariant),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          question['question'] as String,
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _answerText(
-                            answers is Map ? answers[question['id']] : null,
-                          ),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (questions.length == 1) return pair;
+            if (constraints.maxWidth /
+                    MediaQuery.textScalerOf(context).scale(1) <
+                260) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  pair,
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: pager,
                   ),
                 ],
-            ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: pair),
+                pager,
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _pageButton(int direction, int page, int count, ThemeData theme) {
+    final next = page + direction;
+    final enabled = next >= 0 && next < count;
+    return IconButton(
+      tooltip: direction < 0 ? '上一题' : '下一题',
+      onPressed: enabled ? () => setState(() => _page = next) : null,
+      icon: RotatedBox(
+        quarterTurns: direction < 0 ? 2 : 0,
+        child: SvgPicture.asset(
+          'assets/icons/extension_market/detail/caret-right.svg',
+          width: 16,
+          height: 16,
+          colorFilter: ColorFilter.mode(
+            enabled ? theme.colorScheme.onSurface : theme.disabledColor,
+            BlendMode.srcIn,
           ),
         ),
       ),

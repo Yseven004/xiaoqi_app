@@ -40,10 +40,14 @@ import 'package:genkit/genkit.dart'
         GenkitException,
         Message,
         ModelResponseChunk,
+        Part,
         PartExtension,
         Role,
         StatusCode,
-        TextPart;
+        TextPart,
+        ToolRequestPart,
+        ToolResponse,
+        ToolResponsePart;
 import 'package:genkit/io.dart' show GenkitRouter, RequestData;
 import 'package:genkit_shelf/genkit_shelf.dart' show GenkitRouterShelf;
 import 'package:mailer/mailer.dart' hide Message;
@@ -1672,6 +1676,11 @@ class XiaoqiApi {
       final resumeControl = rawResume is Map
           ? Map<String, dynamic>.from(rawResume)
           : null;
+      if (input.message?.role == Role.user &&
+          input.resume == null &&
+          resumeControl == null) {
+        messages = _messagesForNewInput(messages);
+      }
       var currentUserIndex = messages.lastIndexWhere(
         (message) => message.role == Role.user,
       );
@@ -1780,11 +1789,10 @@ class XiaoqiApi {
 
       final rawLegacyHistory = config['legacy_history'];
       if (messages.length == 1 && rawLegacyHistory is List) {
-        final seeded = agentMessagesFromRequest([
-          ...rawLegacyHistory,
-          _legacyMessageFor(currentUser),
-        ]);
-        messages = [...seeded.take(seeded.length - 1), currentUser];
+        messages = [
+          ...agentMessagesFromRequest(rawLegacyHistory, history: true),
+          currentUser,
+        ];
       }
       final cleanConfig =
           resolveCapabilityScope(
@@ -2038,6 +2046,11 @@ class XiaoqiApi {
           (reopenCapabilityInterrupt ||
               (input.message == null || isDuplicateAnnotationSubmission) &&
                   replayableStatuses.contains(settled['status']))) {
+        if (settled['material_evidence'] case final List references) {
+          session.updateCustom(
+            (current) => {...?current, 'material_evidence': references},
+          );
+        }
         if (readingDiscussion && settled['reading_evidence'] is List) {
           session.updateCustom(
             (current) => {
@@ -2151,20 +2164,64 @@ class XiaoqiApi {
                 'matches': store.get(taskKey)?.value['reading_evidence'],
               })
             : <Map<String, Object?>>[];
+        final materialEvidence = <String, Map<String, Object?>>{
+          for (final record
+              in (boundTask.value['material_evidence'] as List? ?? const [])
+                  .whereType<Map>())
+            if (record['id'] case final String id)
+              id: Map<String, Object?>.from(record),
+        };
+        final continuing = hasResumeAction || resumeControl != null;
+        final priorPresentation = continuing ? session.getCustom() : null;
+        final priorElapsed =
+            (priorPresentation?['process_elapsed_ms'] as num?)?.toInt() ?? 0;
+        final publicProcess = PublicAgentProcess(
+          _uuid.v4(),
+          restored: (priorPresentation?['agent_process'] as List? ?? const [])
+              .whereType<Map>(),
+        );
+        final processClock = Stopwatch()..start();
         session.updateCustom(
           (_) => {
-            'agent_process': <Map<String, dynamic>>[],
+            'agent_process': publicProcess.rows,
+            'process_elapsed_ms': priorElapsed,
+            'process_started_at_ms': DateTime.now().millisecondsSinceEpoch,
             'process_phase': 'thinking',
             'current_step': '正在思考',
             'answer_started': false,
             'process_status': 'thinking',
-            'web_sources': <Map<String, Object?>>[],
+            'web_sources': continuing
+                ? (boundTask.value['web_sources'] ??
+                      priorPresentation?['web_sources'] ??
+                      const [])
+                : const [],
+            if (materialEvidence.isNotEmpty)
+              'material_evidence': materialEvidence.values.toList(),
             if (readingDiscussion) 'reading_evidence': readingEvidence,
           },
         );
 
-        final publicProcess = PublicAgentProcess(_uuid.v4());
         void addProcessEvent(Map<String, Object?> rawEvent) {
+          if (isPrivateProcessRow(rawEvent)) return;
+          if ((rawEvent['type'], rawEvent['references']) case (
+            'material_evidence',
+            final List references,
+          )) {
+            for (final record in references.whereType<Map<String, Object?>>()) {
+              if (record['id'] case final String id) {
+                materialEvidence[id] = record;
+              }
+            }
+            final value = materialEvidence.values.toList(growable: false);
+            _mutateTask(
+              taskKey,
+              (task) => {...task, 'material_evidence': value},
+            );
+            session.updateCustom(
+              (current) => {...?current, 'material_evidence': value},
+            );
+            return;
+          }
           if (rawEvent['type'] == 'reading_evidence') {
             if (!readingDiscussion) return;
             readingEvidence = readingBookEvidence({
@@ -2208,11 +2265,13 @@ class XiaoqiApi {
           }
           final event = publicProcess.add(rawEvent);
           if (event != null) _appendEvent(taskKey, event);
-          if (rawEvent['type'] == 'answer_started')
-            publicProcess.finish('completed');
           final labelEvent = <String, dynamic>{
             'type': rawEvent['type'],
-            'tool': publicToolName(rawEvent['tool']?.toString() ?? ''),
+            'tool':
+                event?['tool'] ??
+                publicToolName(rawEvent['tool']?.toString() ?? ''),
+            if (event?['capability_name'] != null)
+              'capability_name': event!['capability_name'],
           };
           session.updateCustom((current) {
             final custom = current == null
@@ -2232,17 +2291,20 @@ class XiaoqiApi {
           });
         }
 
-        void finishProcess(String status) {
+        void finishProcess(String status, {bool pendingQuestion = false}) {
           publicProcess.finish(status);
+          processClock.stop();
           session.updateCustom(
             (current) => {
               ...?current,
               'agent_process': publicProcess.rows,
               'process_status': status,
+              'process_elapsed_ms':
+                  priorElapsed + processClock.elapsedMilliseconds,
               'current_step': switch (status) {
                 'completed' => '已完成',
                 'stopped' => '已停止',
-                'waiting' => '等待操作确认',
+                'waiting' => pendingQuestion ? '等你回答' : '需要授权',
                 _ => '生成未完成',
               },
             },
@@ -2411,11 +2473,32 @@ class XiaoqiApi {
           rethrow;
         }
 
-        finishProcess(switch (result.finishReason) {
-          AgentFinishReason.aborted => 'stopped',
-          AgentFinishReason.interrupted => 'waiting',
-          _ => 'completed',
-        });
+        final resumedRefs =
+            input.resume?.respond
+                ?.map((part) => part.toolResponse.ref)
+                .whereType<String>()
+                .toSet() ??
+            const <String>{};
+        publicProcess.acknowledgeResponses(
+          result.messages
+              .where((message) => message.role == Role.tool)
+              .expand((message) => message.content)
+              .map((part) => part.toolResponsePart?.toolResponse.ref)
+              .whereType<String>()
+              .where(resumedRefs.contains),
+        );
+        finishProcess(
+          switch (result.finishReason) {
+            AgentFinishReason.aborted => 'stopped',
+            AgentFinishReason.interrupted => 'waiting',
+            AgentFinishReason.failed ||
+            AgentFinishReason.blocked ||
+            AgentFinishReason.length => 'incomplete',
+            _ => 'completed',
+          },
+          pendingQuestion:
+              _interruptData(result.messages)?['type'] == 'user_questions',
+        );
         final resultMessages = _coalesceRepeatedToolInterrupts(result.messages);
         for (
           var index = 0;
@@ -2532,6 +2615,8 @@ class XiaoqiApi {
         final partialImage =
             result.finishReason != AgentFinishReason.interrupted &&
             requestedImage &&
+            (request['current_turn_text']?.toString().trim().isNotEmpty ??
+                true) &&
             storedArtifacts.isEmpty;
         final resultText = partialImage
             ? '${result.text}\n\n图片未生成，文字内容已完成。你可以单独重试图片。'
@@ -2548,7 +2633,10 @@ class XiaoqiApi {
             ? pauseRequested
                   ? 'pausing'
                   : 'failed'
-            : annotationVisionFailed
+            : const {
+                AgentFinishReason.failed,
+                AgentFinishReason.blocked,
+              }.contains(result.finishReason)
             ? 'failed'
             : result.finishReason == AgentFinishReason.interrupted
             ? interruptType == 'user_questions' ||
@@ -2557,9 +2645,10 @@ class XiaoqiApi {
                   : 'awaiting_network_permission'
             : result.waitingForUser
             ? 'waiting_for_user'
-            : problemLimitReached || request['keep_work_open'] == true
-            ? 'waiting_for_user'
-            : partialImage || result.extensionEvidenceMissing
+            : problemLimitReached ||
+                  result.finishReason == AgentFinishReason.length ||
+                  partialImage ||
+                  result.extensionEvidenceMissing
             ? 'partially_completed'
             : 'completed';
         if (finalTaskStatus == 'completed' &&
@@ -2924,6 +3013,64 @@ class XiaoqiApi {
     'capability_mcp_setup',
   };
 
+  /// A fresh user turn can branch from an interrupted snapshot. In that new
+  /// branch only, omit abandoned calls so no provider sees a tool request
+  /// followed by a user message instead of a matching tool result.
+  static List<Message> _messagesForNewInput(List<Message> messages) {
+    final branch = <Message>[];
+    for (var i = 0; i < messages.length; i++) {
+      final message = messages[i];
+      if (message.role != Role.model ||
+          i + 1 == messages.length ||
+          messages[i + 1].role != Role.user ||
+          !message.content.any(
+            (p) =>
+                p.isToolRequest && p.metadata?.containsKey('interrupt') == true,
+          )) {
+        branch.add(message);
+        continue;
+      }
+      final kept = <Part>[];
+      final receipts = <Part>[];
+      for (final part in message.content) {
+        final request = part.toolRequestPart?.toolRequest;
+        if (request == null) {
+          kept.add(part);
+          continue;
+        }
+        // Genkit 1.0.2 preserves completed siblings of a parallel interrupt
+        // in pendingOutput, including null. Use only these actual receipts.
+        final metadata = part.metadata;
+        if (metadata == null ||
+            metadata.containsKey('interrupt') ||
+            !metadata.containsKey('pendingOutput'))
+          continue;
+        kept.add(ToolRequestPart(toolRequest: request));
+        receipts.add(
+          ToolResponsePart(
+            toolResponse: ToolResponse(
+              name: request.name,
+              ref: request.ref,
+              output: metadata['pendingOutput'],
+              content: metadata['pendingContent'] as List?,
+            ),
+            metadata: (metadata['pendingMetadata'] as Map?)
+                ?.cast<String, dynamic>(),
+          ),
+        );
+      }
+      if (receipts.isEmpty) kept.removeWhere((part) => part.isReasoning);
+      if (kept.isNotEmpty) {
+        branch.add(
+          Message(role: Role.model, content: kept, metadata: message.metadata),
+        );
+      }
+      if (receipts.isNotEmpty)
+        branch.add(Message(role: Role.tool, content: receipts));
+    }
+    return branch;
+  }
+
   // Genkit 1.0.2 can append a replacement interrupt after the still-pending
   // model message. A restart updated that request, so only its latest copy
   // should reach the snapshot and the provider. Remove this when the locked
@@ -3024,8 +3171,6 @@ class XiaoqiApi {
 
   static String _agentProcessLabel(Map<String, dynamic> event) {
     final connection = event['connection_name'] ?? event['capability_name'];
-    if (event['type'] == 'reasoning_translation_failed') return '正在整理思考';
-    if (event['type'] == 'reasoning_update') return '正在思考';
     if (event['type'] == 'tool_failed') return '正在处理工具结果';
     if (event['type'] == 'steering_applied') return '正在应用补充指令';
     return switch (_agentProcessPhase(event)) {
@@ -3033,7 +3178,7 @@ class XiaoqiApi {
       'connecting_mcp' =>
         connection == null ? '正在连接 MCP' : '正在连接 MCP · $connection',
       'using_mcp' => connection == null ? '正在调用 MCP' : '正在调用 MCP · $connection',
-      'waiting_permission' => '等待操作确认',
+      'waiting_permission' => '需要授权',
       'searching' => '正在搜索',
       'reading_web' => '正在阅读网页',
       'using_skill' => connection == null ? '正在调用技能' : '正在调用技能 · $connection',
@@ -4105,6 +4250,7 @@ class XiaoqiApi {
               approval['approved'] is! bool ||
               approval['approval_hash'] is! String))
         return _error('插件操作确认格式无效', 400);
+      final panelProcess = PublicAgentProcess(_uuid.v4());
       final result = await active.runMcpAppAction(
         tenantId: device.tenant,
         taskId: taskId,
@@ -4116,7 +4262,10 @@ class XiaoqiApi {
             ? null
             : Map<String, dynamic>.from(approval as Map),
         cancellation: cancellation.token,
-        onProcessEvent: (event) => _appendEvent(taskKey, event),
+        onProcessEvent: (event) {
+          final row = panelProcess.add(event);
+          if (row != null) _appendEvent(taskKey, row);
+        },
       );
       if (result.finishReason == AgentFinishReason.interrupted) {
         final pending = result.messages
@@ -4243,6 +4392,8 @@ class XiaoqiApi {
           'reading_evidence': readingBookEvidence({
             'matches': value['reading_evidence'],
           }),
+        if (value['material_evidence'] case final List references)
+          'material_evidence': references,
         'learning_notes': value['status'] == 'completed'
             ? value['learning_notes'] ?? const []
             : const [],
@@ -4283,6 +4434,7 @@ class XiaoqiApi {
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
           .where((item) => (item['seq'] as num? ?? 0) > after)
+          .where((item) => !isPrivateProcessRow(item))
           .map((item) => _publicEvent(item, taskId))
           .toList();
       return _json({
@@ -4466,8 +4618,8 @@ class XiaoqiApi {
       final sequence = body['sequence'] is num
           ? (body['sequence'] as num).toInt()
           : 0;
-      final content = body['content']?.toString().trim() ?? '';
-      if (sequence < 1 || content.isEmpty || content.length > 4000) {
+      final content = body['content'] as String? ?? '';
+      if (sequence < 1 || content.trim().isEmpty || content.length > 4000) {
         return _error('补充指令无效或超过 4000 字', 400);
       }
       final key = 'task/${device.tenant}/$taskId';
@@ -5143,6 +5295,7 @@ class XiaoqiApi {
   }
 
   void _appendEvent(String key, Map<String, dynamic> event) {
+    if (isPrivateProcessRow(event)) return;
     _mutateTask(key, (value) {
       final events = (value['events'] as List? ?? const [])
           .whereType<Map>()
@@ -5211,6 +5364,15 @@ class XiaoqiApi {
   };
 
   Map<String, dynamic> _publicEvent(Map<String, dynamic> item, String taskId) {
+    // Previous panel actions journalled executor events directly. Render their
+    // public identity/status without exposing old arguments or diagnostics.
+    final type = item['type']?.toString() ?? '';
+    if (item['kind'] == null &&
+        (type.startsWith('tool_') || type.startsWith('mcp_'))) {
+      final row = PublicAgentProcess('event-${item['seq']}').add(item);
+      if (row != null) return {'seq': item['seq'], ...row};
+      return {'seq': item['seq'], 'type': type};
+    }
     final result = {...item};
     if (result['artifacts'] is List) {
       result['artifacts'] = (result['artifacts'] as List)

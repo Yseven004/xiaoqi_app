@@ -89,16 +89,50 @@ Future<void> main(List<String> args) async {
   );
   final events = <Map<String, Object?>>[];
   try {
+    if (args.firstOrNull == 'tag-submissions') {
+      final records = <Map>[];
+      for (final (id, label) in [
+        ('create-skill', '创建技能'),
+        ('create-image', '创建图像'),
+      ]) {
+        final events = <Map>[];
+        store.put('task/personal/$id', {'status': 'running'}, null);
+        final result = await runtime.runAgentTurn(
+          tenantId: 'personal',
+          taskId: id,
+          request: {
+            '_authenticated_device_key': owner,
+            'model_id': 'deepseek-flash',
+            'intent_mode': 'capability_only',
+            'current_turn_text': '',
+            'capability': {'type': 'action', 'id': id},
+          },
+          messages: [
+            Message(
+              role: Role.user,
+              content: [TextPart(text: label)],
+            ),
+          ],
+          onChunk: (_) {},
+          onProcessEvent: events.add,
+          cancellation: CancellationController().token,
+        );
+        records.add({
+          'id': id,
+          'text': result.text,
+          'events': events,
+          'awaiting': result.waitingForUser,
+        });
+      }
+      stdout.writeln('RESULT:' + jsonEncode({'records': records}));
+      return;
+    }
     if (args.firstOrNull == 'reading-citations') {
       const account = 'fixture-account';
       const bookId = 'ready-book';
       _seedReadyBook(store, readingBookOwner('personal', account), bookId);
       final captured = <Map<String, Object?>>[];
-      const questions = [
-        '把“花园小径”翻成英文。',
-        '请按书里情节解释“花园小径”。',
-        '请核对“花园小径”的原文出处。',
-      ];
+      const questions = ['把“花园小径”翻成英文。', '请按书里情节解释“花园小径”。', '请核对“花园小径”的原文出处。'];
       for (final (index, question) in questions.indexed) {
         final taskId = 'citation-$index';
         store.put('task/personal/$taskId', {
@@ -124,7 +158,10 @@ Future<void> main(List<String> args) async {
             ],
           },
           messages: [
-            Message(role: Role.user, content: [TextPart(text: question)]),
+            Message(
+              role: Role.user,
+              content: [TextPart(text: question)],
+            ),
           ],
           onChunk: (_) {},
           onProcessEvent: turnEvents.add,
@@ -208,20 +245,29 @@ void _seedReadyBook(CloudStore store, String tenant, String bookId) {
       ],
     });
     final version = 'b' * 64;
-    db.execute('''
+    db.execute(
+      '''
       INSERT INTO reading_book_sources
         (id, tenant, book_key, version, format, sha256, original_key,
          generation, status, catalog, updated)
       VALUES (?, ?, ?, ?, 'pdf', ?, 'fixture.pdf', 'test', 'complete', ?, 0)
-    ''', [bookId, tenant, 'a' * 64, version, version, catalog]);
-    db.execute('''
+    ''',
+      [bookId, tenant, 'a' * 64, version, version, catalog],
+    );
+    db.execute(
+      '''
       INSERT INTO reading_book_units (source, unit, state, bytes)
       VALUES (?, 21, 'ready', 100)
-    ''', [bookId]);
-    db.execute('''
+    ''',
+      [bookId],
+    );
+    db.execute(
+      '''
       INSERT INTO reading_book_passages (source, unit, part, locator, quote, searchable)
       VALUES (?, 21, 0, 'PDF 第 21 页', '沿着花园小径走到了门口。', '沿着花园小径走到了门口。')
-    ''', [bookId]);
+    ''',
+      [bookId],
+    );
   } finally {
     db.close();
   }

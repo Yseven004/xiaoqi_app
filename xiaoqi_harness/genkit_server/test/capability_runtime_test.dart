@@ -1040,7 +1040,7 @@ void main() {
             }
           } else if (scenario == 'implicit-text-skill') {
             expect(classifierCalls, 0);
-            expect(result['missing'], isFalse);
+            expect(result['missing'], isFalse, reason: jsonEncode(result));
             expect(result['generated'], 0);
             expect(result['text'], contains('纯文字整理已完成'));
             expect(

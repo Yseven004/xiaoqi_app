@@ -92,10 +92,7 @@ void main() {
         );
         expect(response.text, '结果为二。');
         expect(calls, 2);
-        expect(
-          events.where((e) => e['source'] == 'model_reasoning'),
-          isNotEmpty,
-        );
+        expect(events.where((e) => e['source'] == 'model_reasoning'), isEmpty);
         client.close();
       },
     );

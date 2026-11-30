@@ -68,6 +68,81 @@ void main() {
     },
   );
 
+  test(
+    'label-only messages reach the model once and keep actual preload activity',
+    () async {
+      final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => model.close(force: true));
+      final requests = <Map>[];
+      model.listen((request) async {
+        requests.add(
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map,
+        );
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        );
+        request.response.write(
+          'data: ' +
+              jsonEncode({
+                'id': 'tag-response',
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {'content': '来自测试模型的引导'},
+                    'finish_reason': 'stop',
+                  },
+                ],
+              }) +
+              '\n\ndata: [DONE]\n\n',
+        );
+        await request.response.close();
+      });
+      final result = await runFixture(model.port, args: ['tag-submissions']);
+      expect(requests, hasLength(2));
+      for (final (i, label) in ['创建技能', '创建图像'].indexed) {
+        final messages = (requests[i]['messages'] as List).whereType<Map>();
+        final user = messages.where((m) => m['role'] == 'user').single;
+        final systemText = jsonEncode(
+          messages.where((m) => m['role'] == 'system').toList(),
+        );
+        expect(RegExp('<skills>').allMatches(systemText), hasLength(1));
+        expect(systemText, isNot(contains('Rendering UI with A2UI')));
+        if (i == 1) {
+          expect(user['content'], [
+            {'type': 'text', 'text': '创建图像'},
+          ]);
+          expect(systemText, isNot(contains('用户仅选择创建图像')));
+        }
+        expect(
+          (requests[i]['tools'] as List).whereType<Map>().map(
+            (tool) => tool['function']['name'],
+          ),
+          isNot(contains('ask_user')),
+        );
+        expect(user['content'], [
+          {'type': 'text', 'text': label},
+        ]);
+        final record = result['records'][i] as Map;
+        expect(record['text'], '来自测试模型的引导');
+        expect(record['awaiting'], isFalse);
+        final preloads = (record['events'] as List).whereType<Map>().where(
+          (e) => e['source'] == 'host_preload' && e['type'] == 'tool_succeeded',
+        );
+        expect(preloads.length, i == 0 ? 1 : 0);
+        if (i == 0) {
+          expect(preloads.single['capability_id'], 'create-skill');
+          expect(
+            jsonEncode(messages.where((m) => m['role'] == 'system').toList()),
+            contains('当前已载入技能'),
+          );
+        }
+      }
+    },
+    timeout: Timeout(Duration(minutes: 2)),
+  );
+
   for (final consecutiveRepeats in [false, true]) {
     test(
       consecutiveRepeats
@@ -171,13 +246,9 @@ void main() {
             'use_skill',
           ]),
         );
-        expect(observedSystem, contains('找书助手'));
-        expect(observedSystem, contains('用 edition 描述来源标明的版本'));
-        expect(observedSystem, contains('publicationYear 是来源注明的出版年份'));
-        expect(observedSystem, contains('最多五轮'));
-        expect(observedSystem, contains('attemptsRemaining'));
-        expect(observedSystem, contains('搜索只查找电子书获取入口，不会预先下载整本'));
-        expect(observedSystem, contains('仍不表示用户已下载或已入库'));
+        expect(observedSystem, contains('你是 π'));
+        expect(observedSystem, contains('找书入口上下文'));
+        expect(observedSystem, isNot(contains('publicationYear 是来源注明的出版年份')));
         expect(observedSystem, isNot(contains('Rendering UI with A2UI')));
         expect(toolResults, hasLength(consecutiveRepeats ? 3 : 5));
         expect(
@@ -529,7 +600,7 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
   test(
-    'reading discussion publishes book sources only for an explicit request',
+    'reading provides inline references and uses the separate source card for an explicit request',
     () async {
       final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => model.close(force: true));
@@ -538,27 +609,29 @@ void main() {
         final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         if (jsonEncode(body['messages']).contains('XIAOQI_TURN_INTENT_V1')) {
           request.response.headers.contentType = ContentType.json;
-          request.response.write(jsonEncode({
-            'id': 'reading-intent-fixture',
-            'choices': [
-              {
-                'index': 0,
-                'message': {
-                  'role': 'assistant',
-                  'content': jsonEncode({
-                    'mode': 'answer',
-                    'image_count': 0,
-                    'answer_required': true,
-                    'skill_ids': [],
-                    'connection_ids': [],
-                    'target_artifact_id': null,
-                    'clarification': null,
-                  }),
+          request.response.write(
+            jsonEncode({
+              'id': 'reading-intent-fixture',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {
+                    'role': 'assistant',
+                    'content': jsonEncode({
+                      'mode': 'answer',
+                      'image_count': 0,
+                      'answer_required': true,
+                      'skill_ids': [],
+                      'connection_ids': [],
+                      'target_artifact_id': null,
+                      'clarification': null,
+                    }),
+                  },
+                  'finish_reason': 'stop',
                 },
-                'finish_reason': 'stop',
-              },
-            ],
-          }));
+              ],
+            }),
+          );
           await request.response.close();
           return;
         }
@@ -601,11 +674,7 @@ void main() {
           'data: ${jsonEncode({
             'id': 'reading-citations-fixture',
             'choices': [
-              {
-                'index': 0,
-                'delta': delta,
-                'finish_reason': lookup ? 'tool_calls' : 'stop',
-              },
+              {'index': 0, 'delta': delta, 'finish_reason': lookup ? 'tool_calls' : 'stop'},
             ],
           })}\n\ndata: [DONE]\n\n',
         );
@@ -614,10 +683,15 @@ void main() {
 
       final output = await runFixture(model.port, args: ['reading-citations']);
       expect(requests.length, 5, reason: jsonEncode(output));
-      expect(jsonEncode(requests.first['tools']), contains('read_task_material'));
+      expect(
+        jsonEncode(requests.first['tools']),
+        contains('read_task_material'),
+      );
       final initialMessages = jsonEncode(requests.first['messages']);
-      expect(initialMessages, contains('先回答读者当前的问题'));
-      expect(initialMessages, contains('核实的出处由 A2UI 展示'));
+      expect(initialMessages, contains('你是 π'));
+      expect(initialMessages, contains('阅读伴读'));
+      expect(initialMessages, contains('pi-source:'));
+      expect(initialMessages, isNot(contains('核实的出处由 A2UI 展示')));
       expect(initialMessages, isNot(contains('回答必须说明实际阅读范围')));
       expect(initialMessages, isNot(contains('沿着花园小径走到了门口')));
 
@@ -644,6 +718,17 @@ void main() {
       expect(
         checkedEvents.any((event) => event['type'] == 'reading_evidence'),
         isFalse,
+      );
+      expect(
+        checkedEvents.any(
+          (event) =>
+              event['type'] == 'material_evidence' &&
+              (event['references'] as List).whereType<Map>().any(
+                (r) =>
+                    r['material_id'] == 'fixture-material' && r['page'] == 21,
+              ),
+        ),
+        isTrue,
       );
       final cited = turns.last;
       expect(cited['text'], isEmpty);

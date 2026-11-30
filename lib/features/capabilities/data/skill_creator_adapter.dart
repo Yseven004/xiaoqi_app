@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
 
-/// Adapts the pinned Anthropic Skill Creator writing guidance to Xiaoqi.
+/// Adapts the pinned Anthropic Skill Creator writing guidance to π.
 class SkillCreatorAdapter {
   SkillCreatorAdapter._();
 

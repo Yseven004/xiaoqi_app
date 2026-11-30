@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:shelf/shelf.dart';
+import 'public_agent_process.dart';
 
 bool _isApproval(Map part) {
   final metadata = part['metadata'];
@@ -14,11 +15,14 @@ Object? publicAgentPayload(Object? value) {
   if (value is List) {
     return [
       for (final item in value)
-        if (item is! Map || !const {'system', 'tool'}.contains(item['role']))
+        if (item is! Map ||
+            (!const {'system', 'tool'}.contains(item['role']) &&
+                !isPrivateProcessRow(item)))
           publicAgentPayload(item),
     ];
   }
   if (value is! Map) return value;
+  if (isPrivateProcessRow(value)) return null;
   final result = <String, dynamic>{};
   for (final entry in value.entries) {
     final key = entry.key.toString();
@@ -49,6 +53,15 @@ Object? publicAgentPayload(Object? value) {
             (key == 'metadata' && value['role'] != 'user')) &&
         value.containsKey('content')) {
       // Model/provider debugging metadata is not user content.
+      if (key == 'custom' && entry.value is Map) {
+        final id = (entry.value as Map)['public_message_id'];
+        if (id is String &&
+            RegExp(
+              r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+            ).hasMatch(id)) {
+          result[key] = {'public_message_id': id};
+        }
+      }
       continue;
     } else {
       result[key] = publicAgentPayload(entry.value);

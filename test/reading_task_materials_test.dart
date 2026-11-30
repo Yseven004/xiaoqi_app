@@ -39,7 +39,7 @@ void main() {
 
       final first = await service.prepare(library: library, bookId: 1);
       expect(first.issues, isEmpty);
-      expect(first.materials.single, containsPair('name', '测试资料.md'));
+      expect(first.materials.single, containsPair('name', '测试资料.epub'));
       expect(first.materials.single, containsPair('attachment_id', 'book-1'));
       expect(cloud.uploaded, [epubBytes]);
       expect(cloud.uploadMimes, ['application/epub+zip']);
@@ -136,7 +136,7 @@ void main() {
         sourceId: 2,
       );
       expect(selected.issues, isEmpty);
-      expect(selected.materials.single['name'], '选中的原书.md');
+      expect(selected.materials.single['name'], '选中的原书.epub');
       expect(cloud.uploaded, [selectedBytes]);
 
       final missing = await service.prepare(

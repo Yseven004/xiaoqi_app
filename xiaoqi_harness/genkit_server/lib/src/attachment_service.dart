@@ -51,8 +51,12 @@ class AttachmentService {
     Request request,
     String tenant, {
     bool annotationImage = false,
-    Future<Map<String, dynamic>> Function(File original, String format, String hash)?
-        registerReadingBook,
+    Future<Map<String, dynamic>> Function(
+      File original,
+      String format,
+      String hash,
+    )?
+    registerReadingBook,
   }) => _respond(() async {
     await _initialization;
     _ensureOpen();
@@ -122,8 +126,14 @@ class AttachmentService {
     }
     final sizeLimit = annotationImage
         ? 5 * 1024 * 1024
-        : readingBook ? maxReadingBookFileBytes : maxFileBytes;
-    final sizeLabel = annotationImage ? '5 MB' : readingBook ? '256 MB' : '50 MB';
+        : readingBook
+        ? maxReadingBookFileBytes
+        : maxFileBytes;
+    final sizeLabel = annotationImage
+        ? '5 MB'
+        : readingBook
+        ? '256 MB'
+        : '50 MB';
     final length = int.tryParse(request.headers['content-length'] ?? '');
     if (length != null && (length < 1 || length > sizeLimit)) {
       throw AttachmentFailure(
@@ -214,10 +224,15 @@ class AttachmentService {
       final detectedMime = kind == 'image'
           ? lookupMimeType(name, headerBytes: header)
           : mime;
-      if (kind == 'image' && (!_isImageHeader(header, detectedMime) ||
-          (annotationImage && !const {
-            'image/jpeg', 'image/png', 'image/webp', 'image/gif',
-          }.contains(detectedMime)))) {
+      if (kind == 'image' &&
+          (!_isImageHeader(header, detectedMime) ||
+              (annotationImage &&
+                  !const {
+                    'image/jpeg',
+                    'image/png',
+                    'image/webp',
+                    'image/gif',
+                  }.contains(detectedMime)))) {
         throw const AttachmentFailure(
           '图片格式无效或不支持',
           code: 'invalid_image',
@@ -484,6 +499,7 @@ class AttachmentService {
       'name': record['name'],
       'kind': record['kind'],
       'mime_type': record['mime_type'],
+      'source_version': record['sha256'],
       if (_usesMarkItDown(record)) ...{
         'source_format': record['source_format'],
         'source_page_count': record['source_page_count'],

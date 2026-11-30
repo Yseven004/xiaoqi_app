@@ -35,6 +35,7 @@ class _StreamingRuntime
   _StreamingRuntime();
 
   bool interruptFirstTurn = false;
+  Message? pendingFirstMessage;
   var turnCount = 0;
   List<ToolRequestPart>? lastRestart;
   Map<String, dynamic>? lastRequest;
@@ -112,6 +113,13 @@ class _StreamingRuntime
       );
     }
 
+    if (pendingFirstMessage != null && turnCount == 1) {
+      return XiaoqiAgentTurnResult(
+        text: '',
+        messages: [...messages, pendingFirstMessage!],
+        finishReason: AgentFinishReason.interrupted,
+      );
+    }
     if (interruptFirstTurn && restart == null) {
       final permissionRequest = ToolRequestPart(
         toolRequest: ToolRequest(
@@ -125,6 +133,7 @@ class _StreamingRuntime
         ),
         metadata: {'interrupt': true},
       );
+      onProcessEvent({'type': 'public_commentary', 'text': '我会先查阅文档。'});
       onProcessEvent({
         'type': 'permission_required',
         'tool': 'request_network_permission',
@@ -571,7 +580,10 @@ void main() {
     }, null);
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
-    Future<Map<String, dynamic>> read(String token, [String suffix = '']) async {
+    Future<Map<String, dynamic>> read(
+      String token, [
+      String suffix = '',
+    ]) async {
       final request = await client.getUrl(
         Uri.parse(
           'http://127.0.0.1:${server.port}/v1/agent/tasks/reading-evidence$suffix',
@@ -585,6 +597,7 @@ void main() {
       return jsonDecode(await utf8.decoder.bind(response).join())
           as Map<String, dynamic>;
     }
+
     expect((await read(ownerToken))['reading_evidence'], [reference]);
     expect((await read(otherToken))['reading_evidence'], isNull);
     expect((await read(ownerToken, '/events'))['events'], [evidenceEvent]);
@@ -1397,11 +1410,11 @@ void main() {
       expect(
         titles,
         containsAllInOrder([
-          '正在连接 MCP',
-          '等待操作确认',
-          '正在调用 MCP',
-          '正在调用技能',
-          '等待操作确认',
+          '正在连接 MCP · 资料库',
+          '需要授权',
+          '正在调用 MCP · 资料库',
+          '正在调用技能 · 资料整理',
+          '需要授权',
           '正在搜索',
           '正在思考',
           '正在执行代码',
@@ -1527,12 +1540,10 @@ void main() {
       final rows = (response.state!['agent_process'] as List)
           .whereType<Map>()
           .toList();
-      expect(rows, hasLength(57));
-      expect(rows.map((row) => row['step_id']).toSet(), hasLength(57));
-      expect(
-        rows.where((row) => row['kind'] == 'reasoning').single['text'],
-        '已找到原始采访，接下来核对成本案例。',
-      );
+      expect(rows, hasLength(56));
+      expect(rows.map((row) => row['step_id']).toSet(), hasLength(56));
+      expect(rows.where((row) => row['kind'] == 'reasoning'), isEmpty);
+      expect(observed.toString(), isNot(contains('已找到原始采访')));
       expect(rows.every((row) => row['status'] == 'completed'), isTrue);
       expect(response.state!['process_status'], 'completed');
       expect(observed.toString(), isNot(contains('private-')));
@@ -1618,6 +1629,94 @@ void main() {
     },
   );
 
+  for (final parallel in [false, true]) {
+    test(
+      'new input branches from pending ask_user without answering it (parallel=$parallel)',
+      () async {
+        runtime.pendingFirstMessage = Message(
+          role: Role.model,
+          content: [
+            ReasoningPart(
+              reasoning: 'private reasoning to replay with real tool calls',
+            ),
+            TextPart(text: '需要确认范围。'),
+            if (parallel)
+              ToolRequestPart(
+                toolRequest: ToolRequest(
+                  name: 'read_task_material',
+                  ref: 'material-1',
+                  input: {},
+                ),
+                metadata: {
+                  'pendingOutput': null,
+                  'pendingMetadata': {'was_executed': true},
+                },
+              ),
+            ToolRequestPart(
+              toolRequest: ToolRequest(name: 'ask_user', ref: 'q1', input: {}),
+              metadata: {
+                'interrupt': {
+                  'type': 'user_questions',
+                  'questions': [
+                    {'question': '要哪一章？'},
+                  ],
+                },
+              },
+            ),
+          ],
+        );
+        final first = await ownerAgent.chat().send(
+          message: userMessage('帮我阅读', 'branch-source'),
+        );
+        expect(first.finishReason, AgentFinishReason.interrupted);
+        final branch = ownerAgent.chat(snapshotId: first.snapshotId);
+        await branch.send(message: userMessage('改成解释这个词', 'branch-target'));
+        final history = runtime.lastMessages!;
+        expect(history.last.content.single.text, '改成解释这个词');
+        expect(
+          history
+              .expand((m) => m.content)
+              .where((p) => p.toolRequest?.name == 'ask_user'),
+          isEmpty,
+        );
+        expect(
+          history
+              .expand((m) => m.content)
+              .where((p) => p.toolResponse?.name == 'ask_user'),
+          isEmpty,
+        );
+        expect(
+          history.expand((m) => m.content).any((p) => p.text == '需要确认范围。'),
+          isTrue,
+        );
+        expect(history.map((m) => m.role), [
+          Role.user,
+          Role.model,
+          if (parallel) Role.tool,
+          Role.user,
+        ]);
+        if (parallel) {
+          expect(history[1].content.last.toolRequest?.ref, 'material-1');
+          expect(history[2].content.single.toolResponse?.ref, 'material-1');
+          expect(history[2].content.single.metadata?['was_executed'], true);
+        }
+        final original = ownerAgent.chat(snapshotId: first.snapshotId);
+        await original.resume(
+          respond: [
+            first.interrupts.singleWhere((i) => i.name == 'ask_user').respond({
+              'answer': '第一章',
+            }),
+          ],
+        );
+        expect(runtime.lastMessages!.last.content.last.toolRequest?.ref, 'q1');
+        expect(
+          runtime.lastMessages!.last.content.last.metadata?['interrupt'],
+          isNotNull,
+        );
+      },
+    );
+  }
+
   test('surfaces a permission interrupt and resumes through Genkit', () async {
     // The API keeps this same runtime instance from setUp.
     runtime.interruptFirstTurn = true;
@@ -1641,7 +1740,16 @@ void main() {
       ],
     );
     await resumed.stream.drain<void>();
-    expect((await resumed.response).text, '你好');
+    final completed = await resumed.response;
+    expect(completed.text, '你好');
+    final explanations = (completed.state!['agent_process'] as List)
+        .whereType<Map>()
+        .where((row) => row['kind'] == 'commentary');
+    expect(explanations.single['text'], '我会先查阅文档。');
+    expect(
+      explanations.single['step_id'],
+      (interrupted.state!['agent_process'] as List).first['step_id'],
+    );
     expect(runtime.lastRestart, hasLength(1));
     expect(runtime.lastRestart!.single.metadata?['resumed'], {
       'authorized_network_domains': ['example.com'],

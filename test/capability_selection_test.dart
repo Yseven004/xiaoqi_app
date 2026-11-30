@@ -10,6 +10,32 @@ import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_tex
 import 'package:xiaoqi_app/features/capabilities/presentation/created_skill_reply.dart';
 
 void main() {
+  test('submitted labels preserve display names and mixed composer order', () {
+    final controller = CapabilityTagTextController()..text = '  原话🙂\n ';
+    addTearDown(controller.dispose);
+    controller.insertCapability({
+      'id': 'documents',
+      'type': 'mcp',
+      'name': 'internal-id',
+      'display_name': '项目文档',
+    });
+    controller.insertCapability({
+      'id': 'meeting',
+      'type': 'skill',
+      'name': 'meeting',
+      'display_name': '站会整理',
+    });
+
+    expect(controller.messageText, '  原话🙂\n ');
+    expect(
+      CapabilityTagTextController.submittedLabels(
+        controller.messageText,
+        controller.messageMetadata(),
+      ),
+      ['项目文档', '站会整理'],
+    );
+  });
+
   test('old local capability records retain their enabled default', () {
     final record = CapabilityRecord.fromJson({
       'id': 'existing',

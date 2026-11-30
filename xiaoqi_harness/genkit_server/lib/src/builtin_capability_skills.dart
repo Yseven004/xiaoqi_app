@@ -6,15 +6,10 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
   'create-skill': (
     name: 'Create Skill',
     guide: '''
-将用户明确要求复用的做法做成个人技能。先从当前请求、材料及实用例子提取目标、
-触发条件、输入和交付物。信息够用就直接生成，仅在存在实质歧义时问一个具体问题。
-使用 write_task_text_file 写好完整 SKILL.md，记录工具返回的 artifact_id。
-YAML 须有英文连字符名称和清楚的 description，说明何时使用及何时不使用。
-用主文件写关键步骤和可核查的完成标准。必要资源放 references、assets 或 scripts。
-真实需要脚本才生成脚本，并验证运行要求。技能正文、文档和脚本不能授予权限。
-按典型触发、相似但不应触发、缺少输入三种情况检查技能。工具或连接尚不可用时说明具体阻塞。
-用 save_private_skill 将确切任务产物保存到个人技能。用户只要草稿时不调用保存，给出草稿文件。
-收到已启用回执后只简短介绍技能。聊天宿主显示可点击的标签和启用状态。
+把当前对话中用户明确想复用的做法整理成个人 Skill。若用户只发送此标签且没有可复用流程，用一句自然简短的话邀请用户发一项真实任务或例子；不要列举示例、固定字段或预告产物。
+信息充分时直接编写并保存；只有会实质改变技能内容的歧义才问一个具体问题。用户只要草稿时不保存。
+用 write_task_text_file 写完整 SKILL.md 和确有需要的资源，按回执引用 artifact_id；再用 save_private_skill 保存并依据回执说明结果。
+只把用户明确说过的要求写成规则；不要自行补充字段、占位词、改写策略、分类或额外步骤。会改变结果的重要细节不明确时再问。Skill 的 description 写清何时使用；正文保留完成任务所需的方法，不添加固定回答模板、假设案例或无关检查清单。
 ''',
   ),
   'find-skills': (
@@ -42,9 +37,9 @@ YAML 须有英文连字符名称和清楚的 description，说明何时使用及
 };
 
 const _builtinDescriptions = {
-  'create-skill': 'Create Skill. 将用户的可重复流程创建为个人技能，或准备技能草稿。',
-  'find-skills': 'Find Skills. 缺少能力或用户明确寻找技能、插件、MCP 时使用。',
-  'skill-installer': 'Skill Installer. 安装、查询、启停、检查更新、更新或卸载个人技能和插件。',
+  'create-skill': '用户明确想把可重复的工作流程做成个人 Skill，或需要可试用的技能草稿时使用。',
+  'find-skills': '用户在找技能、插件或 MCP 连接，或任务确实缺少对应能力时，查找适用候选并解释选择依据。',
+  'skill-installer': '用户要安装或管理个人技能或插件时，用于查询安装、启停、检查更新、更新或卸载。',
 };
 
 String? selectedBuiltinCapability(Object? selection) {

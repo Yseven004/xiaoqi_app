@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'public_reasoning_buffer.dart';
 
 /// Correlates runtime evidence with the invocation enclosing it, including
 /// concurrent calls of the same tool. Never serialized to the client.
@@ -16,6 +15,9 @@ String publicToolName(String raw) => switch (raw.split('/').last) {
   'use_skill' => 'use_skill',
   'search_plugin_commands' => 'search_plugin_commands',
   'run_plugin_command' => 'run_plugin_command',
+  'run_plugin_agent' ||
+  'read_plugin_agent_resource' ||
+  'plugin_hook' => raw.split('/').last,
   'read_plugin_command_resource' => 'read_plugin_command_resource',
   'set_task_deliverables' => 'task_plan',
   'read_skill_resource' => 'read_skill_resource',
@@ -35,6 +37,7 @@ String publicToolName(String raw) => switch (raw.split('/').last) {
   'connect_capability_mcp' => 'connect_capability_mcp',
   'read_mcp_resource' => 'read_mcp_resource',
   'generate_image' => 'generate_image',
+  'mcp_connection' => 'mcp_connection',
   _ when raw.startsWith('mcp_') || raw.startsWith('MCP') => 'mcp_tool',
   _ => 'tool',
 };
@@ -50,6 +53,9 @@ String publicToolLabel(String tool) => switch (tool) {
   'use_skill' => '读取技能',
   'search_plugin_commands' => '检索插件命令',
   'run_plugin_command' => '读取插件命令',
+  'run_plugin_agent' => '运行插件助手',
+  'read_plugin_agent_resource' => '读取插件资料',
+  'plugin_hook' => '执行插件操作',
   'read_plugin_command_resource' => '读取插件资料',
   'task_plan' => '核对交付要求',
   'read_skill_resource' => '读取技能资料',
@@ -74,14 +80,68 @@ String publicToolLabel(String tool) => switch (tool) {
   _ => '工具调用',
 };
 
+bool isPrivateProcessRow(Map row) =>
+    row['kind'] == 'reasoning' ||
+    row['type'] == 'reasoning_update' ||
+    row['source'] == 'model_reasoning';
+
+// Labels are supplied by the host catalog, never by raw model/tool arguments.
+String? _label(Object? value) {
+  if (value is! String) return null;
+  final label = value.trim();
+  if (label.isEmpty ||
+      label.length > 140 ||
+      RegExp(
+        r'[\x00-\x1f\x7f<>]|https?://|[A-Za-z]:[\\/]|(?:^|\s)/(?:workspace|opt|home)/',
+        caseSensitive: false,
+      ).hasMatch(label))
+    return null;
+  return label;
+}
+
 /// The only projection of runtime events allowed into the chat's custom state.
 class PublicAgentProcess {
-  PublicAgentProcess(this.turnId);
+  PublicAgentProcess(this.turnId, {Iterable<Map> restored = const []}) {
+    for (final previous in restored) {
+      if (isPrivateProcessRow(previous) ||
+          !const ['event', 'commentary'].contains(previous['kind']) ||
+          previous['step_id'] is! String ||
+          previous['sequence'] is! int)
+        continue;
+      final row = <String, dynamic>{
+        for (final key in const [
+          'step_id',
+          'public_message_id',
+          'sequence',
+          'kind',
+          'type',
+          'status',
+          'text',
+          'tool',
+          'capability_kind',
+          'capability_name',
+          'capability_id',
+          'version_id',
+          'component_id',
+          'source',
+          'tool_name',
+          'tool_ref',
+          'source_count',
+        ])
+          if (previous[key] != null) key: previous[key],
+      };
+      final ref = row['tool_ref'];
+      if (ref is String) _byToolRef[ref] = _rows.length;
+      _rows.add(row);
+      final sequence = row['sequence'] as int;
+      if (sequence > _sequence) _sequence = sequence;
+    }
+  }
   final String turnId;
   final _rows = <Map<String, dynamic>>[];
   final _invocations = <Object, int>{};
   final _unscoped = <String, int>{};
-  final _reasoning = <String, int>{};
+  final _byToolRef = <String, int>{};
   var _sequence = 0;
 
   List<Map<String, dynamic>> get rows =>
@@ -89,42 +149,18 @@ class PublicAgentProcess {
 
   Map<String, dynamic>? add(Map<String, Object?> event) {
     final type = event['type']?.toString() ?? '';
-    if (type == 'reasoning_update') {
-      final text = event['text']?.toString() ?? '';
-      final id = event['reasoning_id']?.toString() ?? '';
-      final revision = event['revision'];
-      final status = event['status'];
-      if (event['source'] != 'model_reasoning' ||
-          id.isEmpty ||
-          revision is! int ||
-          revision < 1 ||
-          text.trim().isEmpty ||
-          !isPublicReasoning(text) ||
-          !const {
-            'running',
-            'completed',
-            'stopped',
-            'incomplete',
-          }.contains(status)) {
-        return null;
-      }
-      final index = _reasoning[id];
-      final fields = <String, dynamic>{
-        'kind': 'reasoning',
+    if (isPrivateProcessRow(event)) return null;
+    if (type == 'public_commentary') {
+      final text = event['text'];
+      if (text is! String || text.trim().isEmpty) return null;
+      return _insert({
+        'kind': 'commentary',
+        if (_label(event['public_message_id']) case final String id)
+          'public_message_id': id,
         'type': type,
-        'source': 'model_reasoning',
-        'revision': revision,
-        'status': status,
+        'status': 'completed',
         'text': text,
-      };
-      if (index == null) {
-        _reasoning[id] = _rows.length;
-        return _insert(fields);
-      }
-      if (revision <= (_rows[index]['revision'] as int)) return null;
-      final row = <String, dynamic>{..._rows[index], ...fields};
-      _rows[index] = row;
-      return row;
+      });
     }
     var tool = publicToolName(event['tool']?.toString() ?? '');
     if (type.startsWith('mcp_connection')) tool = 'mcp_connection';
@@ -162,7 +198,24 @@ class PublicAgentProcess {
     };
     if (status == null) return null;
     final invocation = Zone.current[publicProcessInvocation];
-    var index = invocation == null ? _unscoped[tool] : _invocations[invocation];
+    final unscopedKey =
+        '$tool:${event['capability_id'] ?? event['connection_id'] ?? event['connection_name'] ?? ''}';
+    var index = invocation == null
+        ? _unscoped[unscopedKey]
+        : _invocations[invocation];
+    final ref = _label(event['tool_ref']);
+    if (ref != null) index ??= _byToolRef[ref];
+    if (event['source'] == 'host_preload' && event['capability_id'] != null) {
+      final previous = _rows.indexWhere(
+        (row) =>
+            row['source'] == 'host_preload' &&
+            row['capability_id'] == event['capability_id'] &&
+            row['component_id'] == event['component_id'] &&
+            row['version_id'] == event['version_id'] &&
+            row['status'] == 'completed',
+      );
+      if (previous >= 0) return null;
+    }
     // A new unscoped start after a terminal result is a new invocation.
     if (index != null &&
         invocation == null &&
@@ -172,12 +225,13 @@ class PublicAgentProcess {
     if (index == null) {
       index = _rows.length;
       _insert({'kind': 'event', 'tool': tool});
-      if (invocation == null) {
-        _unscoped[tool] = index;
-      } else {
-        _invocations[invocation] = index;
-      }
     }
+    if (invocation == null) {
+      _unscoped[unscopedKey] = index;
+    } else {
+      _invocations[invocation] = index;
+    }
+    if (ref != null) _byToolRef[ref] = index;
     final previous = _rows[index];
     // Runtime failure/skip evidence beats the generic "tool returned" hook.
     if (type == 'tool_returned' && !_active(previous)) return null;
@@ -185,10 +239,29 @@ class PublicAgentProcess {
     final sourceCount = count is num && count.isFinite && count >= 0
         ? count.toInt()
         : null;
+    // Middleware knows the alias, while the executor knows the bound plugin
+    // or MCP identity. A generic return must not downgrade either one.
+    if (tool == 'tool' && previous['tool'] != null)
+      tool = previous['tool'] as String;
+    final name =
+        previous['capability_name'] ??
+        _label(event['capability_name'] ?? event['connection_name']);
+    final toolName = _label(event['tool_name']) ?? previous['tool_name'];
+    final capabilityKind = switch (tool) {
+      'use_skill' || 'read_skill_resource' || 'execute_skill_script' => 'skill',
+      'mcp_tool' || 'mcp_connection' || 'read_mcp_resource' => 'mcp',
+      'run_plugin_command' ||
+      'run_plugin_agent' ||
+      'read_plugin_command_resource' ||
+      'read_plugin_agent_resource' ||
+      'plugin_hook' => 'plugin',
+      _ => previous['capability_kind'] ?? 'tool',
+    };
     final label = publicToolLabel(tool);
     final text = switch (status) {
       'running' => '正在$label',
-      'waiting' => '等待操作确认',
+      'waiting' when tool == 'ask_user' => '等你回答',
+      'waiting' => '需要授权',
       'completed' when tool == 'web_search' && sourceCount != null =>
         '搜索到 $sourceCount 个网页',
       'completed' => '已完成$label',
@@ -200,6 +273,18 @@ class PublicAgentProcess {
     final row = <String, dynamic>{
       ...previous,
       'tool': tool,
+      'capability_kind': capabilityKind,
+      if (name != null) 'capability_name': name,
+      if (toolName != null) 'tool_name': toolName,
+      for (final field in [
+        'capability_id',
+        'version_id',
+        'component_id',
+        'tool_ref',
+      ])
+        if (_label(event[field]) case final String value) field: value,
+      if (const ['host_preload', 'model_tool'].contains(event['source']))
+        'source': event['source'],
       'type': switch (status) {
         'completed' => 'tool_succeeded',
         'failed' => 'tool_failed',
@@ -220,19 +305,26 @@ class PublicAgentProcess {
       final row = _rows[index];
       if (!_active(row)) continue;
       final stopped = status == 'stopped';
-      if (row['kind'] == 'reasoning') {
-        _rows[index] = {
-          ...row,
-          'status': stopped ? 'stopped' : 'incomplete',
-          'revision': (row['revision'] as int) + 1,
-        };
-        continue;
-      }
       _rows[index] = {
         ...row,
         'status': stopped ? 'stopped' : 'incomplete',
         'text':
             '${publicToolLabel(row['tool']?.toString() ?? '')}${stopped ? '已停止' : '未完成'}',
+      };
+    }
+  }
+
+  /// An official resume response acknowledges an interrupt without invoking
+  /// its tool a second time. Settle only a row actually present in history.
+  void acknowledgeResponses(Iterable<String> refs) {
+    for (final ref in refs) {
+      final index = _byToolRef[ref];
+      if (index == null || _rows[index]['status'] != 'waiting') continue;
+      _rows[index] = {
+        ..._rows[index],
+        'status': 'completed',
+        'type': 'tool_succeeded',
+        'text': _rows[index]['tool'] == 'ask_user' ? '已回答' : '已确认',
       };
     }
   }

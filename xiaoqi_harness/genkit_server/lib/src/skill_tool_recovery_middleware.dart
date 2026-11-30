@@ -13,6 +13,7 @@ class SkillToolRecoveryMiddleware extends GenerateMiddleware {
     required Iterable<String> skillIds,
     required this.onEvent,
     this.beforeLoad,
+    this.alreadyLoaded,
     this.onLoaded,
     this.compatibilityNotes,
   }) : skillIds = List.unmodifiable(skillIds.toSet().toList()..sort());
@@ -20,6 +21,7 @@ class SkillToolRecoveryMiddleware extends GenerateMiddleware {
   final List<String> skillIds;
   final void Function(Map<String, Object?> event) onEvent;
   final Map<String, Object?> Function(String id)? beforeLoad;
+  final bool Function(String id, Map<String, dynamic> context)? alreadyLoaded;
   final void Function(String id, Map<String, dynamic> context)? onLoaded;
   final List<String> Function(String id)? compatibilityNotes;
 
@@ -36,16 +38,26 @@ class SkillToolRecoveryMiddleware extends GenerateMiddleware {
     final name = request.toolRequest.name.split('/').last;
     if (name != 'use_skill') return next(request, context);
 
-    onEvent({'type': 'tool_started', 'tool': 'use_skill'});
     try {
       final input = request.toolRequest.input;
       final id = input is Map ? input['skillName']?.toString() ?? '' : '';
       final binding = beforeLoad?.call(id) ?? const <String, Object?>{};
+      final scope = Map<String, dynamic>.from(context.context ?? const {});
+      if (alreadyLoaded?.call(id, scope) == true) {
+        return ToolResult.response(
+          jsonEncode({'status': 'already_loaded', 'skill_id': id}),
+        );
+      }
+      onEvent({
+        'type': 'tool_started',
+        'tool': 'use_skill',
+        'source': 'model_tool',
+        if (request.toolRequest.ref != null)
+          'tool_ref': request.toolRequest.ref,
+        ...binding,
+      });
       final result = await next(request, context);
-      onLoaded?.call(
-        id,
-        Map<String, dynamic>.from(context.context ?? const {}),
-      );
+      onLoaded?.call(id, scope);
       onEvent({'type': 'tool_succeeded', 'tool': 'use_skill', ...binding});
       final notes = compatibilityNotes?.call(id) ?? const <String>[];
       if (notes.isNotEmpty && result is ToolResponseResult) {
@@ -57,10 +69,20 @@ class SkillToolRecoveryMiddleware extends GenerateMiddleware {
       }
       return result;
     } on Object {
-      if (context.cancel?.isCancelled == true) rethrow;
+      if (context.cancel?.isCancelled == true) {
+        onEvent({
+          'type': 'tool_cancelled',
+          'tool': 'use_skill',
+          'source': 'model_tool',
+        });
+        rethrow;
+      }
       onEvent({
         'type': 'tool_failed',
         'tool': 'use_skill',
+        'source': 'model_tool',
+        if (request.toolRequest.ref != null)
+          'tool_ref': request.toolRequest.ref,
         'message': '技能标识未匹配到本轮可用目录',
       });
       return ToolResult.response(

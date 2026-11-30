@@ -134,6 +134,7 @@ Future<void> main(List<String> args) async {
             {
               'id': 'local-id',
               'name': '附件',
+              'kind': scenario == 'image' ? 'image' : 'document',
               'attachment_id': scenario == 'image'
                   ? 'image-resource'
                   : 'document-resource',
@@ -177,7 +178,9 @@ Future<void> main(List<String> args) async {
                           },
                         },
                       ]
-                    : '我上传了附件',
+                    : scenario == 'full'
+                    ? '请逐页分析全文'
+                    : '附件',
               },
             ]),
       onChunk: (_) {},

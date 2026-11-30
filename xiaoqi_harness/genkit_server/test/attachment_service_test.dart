@@ -342,6 +342,33 @@ void main() {
       expect(material['text'], isNot(contains('样本文字')));
       expect(material['read_pages'], [2]);
       expect(material['skipped_pdf_pages'], 6);
+      final runtime = GenkitXiaoqiAgentRuntime(
+        store,
+        ImageService(store),
+        attachments: service,
+      );
+      final cited = await runtime.readTaskMaterial(
+        tenantId: 'owner',
+        materials: [
+          {'id': 'original-book', 'attachment_id': id},
+        ],
+        materialId: 'original-book',
+        query: 'PDF 第 8 页',
+      );
+      expect(cited['source_version'], matches(r'^[a-f0-9]{64}$'));
+      expect(cited['read_source_locations'], [
+        {'page': 8, 'locator': '第 8 页'},
+      ]);
+      final atEnd = await runtime.readTaskMaterial(
+        tenantId: 'owner',
+        materials: [
+          {'id': 'original-book', 'attachment_id': id},
+        ],
+        materialId: 'original-book',
+        query: 'PDF 第 8 页',
+        offset: (cited['text'] as String).length,
+      );
+      expect(atEnd['read_source_locations'], isNull);
       final scanned = await service.material(
         'owner',
         id,

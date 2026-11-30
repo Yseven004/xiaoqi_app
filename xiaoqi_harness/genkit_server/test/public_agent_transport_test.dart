@@ -8,7 +8,10 @@ void main() {
   final message = {
     'role': 'model',
     'metadata': {'debug': 'private-debug'},
-    'custom': {'debug': 'private-custom'},
+    'custom': {
+      'debug': 'private-custom',
+      'public_message_id': 'c3ae101b-70f3-4ad6-8588-6becb4a3b427',
+    },
     'content': [
       {'reasoning': 'private-reasoning'},
       {
@@ -39,6 +42,12 @@ void main() {
     'snapshot projection hides internal context and preserves explicit approvals',
     () {
       final payload = publicAgentPayload({
+        'custom': {
+          'agent_process': [
+            {'kind': 'reasoning', 'text': 'private-legacy-thought'},
+            {'kind': 'commentary', 'text': '公开说明。'},
+          ],
+        },
         'messages': [
           {
             'role': 'system',
@@ -73,6 +82,8 @@ void main() {
       final encoded = jsonEncode(payload);
       expect(encoded, isNot(contains('private-')));
       expect(encoded, contains('公开回答'));
+      expect(encoded, contains('公开说明'));
+      expect(encoded, contains('c3ae101b-70f3-4ad6-8588-6becb4a3b427'));
       expect(encoded, contains('example.com'));
       expect(encoded, contains('保留交互数据'));
     },

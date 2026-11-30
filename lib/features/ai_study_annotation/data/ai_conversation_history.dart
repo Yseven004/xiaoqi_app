@@ -9,6 +9,7 @@ import '../domain/ai_chat_process.dart';
 import '../../../models/home_chat_attachment.dart';
 import '../../../models/chat_annotation.dart';
 import '../../../models/reading_companion_evidence.dart';
+import '../../../models/agent_material_evidence.dart';
 import '../../../services/companion_annotation_store.dart';
 import '../../../services/reading_book_preparation.dart';
 
@@ -19,7 +20,7 @@ String _newMessageId() =>
     'message-${DateTime.now().microsecondsSinceEpoch}-${_generatedMessageSequence++}';
 
 /// A message node in a locally stored conversation tree.
-class AiConversationMessage {
+class AiConversationMessage implements AgentReplyMetadata {
   AiConversationMessage({
     required this.text,
     required this.isUser,
@@ -51,6 +52,7 @@ class AiConversationMessage {
     this.agentProcessExpanded = false,
     this.agentWebSources = const [],
     this.readingEvidence = const [],
+    this.materialEvidence = const [],
     this.bookSearchId,
     Map<String, Object?>? agentClarification,
   }) : id = id ?? _newMessageId(),
@@ -93,6 +95,7 @@ class AiConversationMessage {
   final bool agentProcessExpanded;
   final List<AiChatWebSource> agentWebSources;
   final List<ReadingCompanionEvidence> readingEvidence;
+  final List<AgentMaterialEvidence> materialEvidence;
   final String? bookSearchId;
   final Map<String, Object?>? agentClarification;
 
@@ -147,6 +150,7 @@ class AiConversationMessage {
     bool? agentProcessExpanded,
     List<AiChatWebSource>? agentWebSources,
     List<ReadingCompanionEvidence>? readingEvidence,
+    List<AgentMaterialEvidence>? materialEvidence,
     String? bookSearchId,
     Map<String, Object?>? agentClarification,
     bool clearAgentClarification = false,
@@ -194,6 +198,7 @@ class AiConversationMessage {
     agentProcessExpanded: agentProcessExpanded ?? this.agentProcessExpanded,
     agentWebSources: agentWebSources ?? this.agentWebSources,
     readingEvidence: readingEvidence ?? this.readingEvidence,
+    materialEvidence: materialEvidence ?? this.materialEvidence,
     bookSearchId: bookSearchId ?? this.bookSearchId,
     agentClarification: clearAgentClarification
         ? null
@@ -248,6 +253,10 @@ class AiConversationMessage {
     if (agentWebSources.isNotEmpty)
       'agent_web_sources': agentWebSources
           .map((source) => source.toJson())
+          .toList(),
+    if (materialEvidence.isNotEmpty)
+      'material_evidence': materialEvidence
+          .map((entry) => entry.toJson())
           .toList(),
     if (readingEvidence.isNotEmpty)
       'reading_evidence': readingEvidence.map((entry) => entry.toJson()).toList(),
@@ -328,7 +337,12 @@ class AiConversationMessage {
                 .map(AiChatWebSource.fromJson)
                 .toList(growable: false)
           : const [],
-      readingEvidence: ReadingCompanionEvidence.fromPayload(raw['reading_evidence']),
+      readingEvidence: ReadingCompanionEvidence.fromPayload(
+        raw['reading_evidence'],
+      ),
+      materialEvidence: AgentMaterialEvidence.fromPayload(
+        raw['material_evidence'],
+      ),
       bookSearchId: raw['book_search_id'] is String
           ? raw['book_search_id'] as String
           : null,

@@ -135,9 +135,9 @@ class ReadingTaskMaterials {
         if (stat.type != FileSystemEntityType.file) {
           throw const _ReadingTaskMaterialFailure('找不到原文件，请重新导入');
         }
-        final stamp = _sourceStamp(source, stat);
+        final materialId = localMaterialId(source, stat);
         final attachment = HomeChatAttachment(
-          id: 'reading-book-$stamp',
+          id: materialId,
           name: '$title.$format',
           path: source.filePath,
           mimeType: mimeType,
@@ -158,8 +158,8 @@ class ReadingTaskMaterials {
           source.bookId,
         )).where((item) => item.id == source.id).firstOrNull;
         if (current == null ||
-            _sourceStamp(current, await File(current.filePath).stat()) !=
-                stamp) {
+            localMaterialId(current, await File(current.filePath).stat()) !=
+                materialId) {
           throw const _ReadingTaskMaterialFailure('资料已更新，请重新发送问题');
         }
         final remoteId = prepared.remoteAttachmentId;
@@ -171,7 +171,7 @@ class ReadingTaskMaterials {
         }
         materials.add({
           'id': attachment.id,
-          'name': '$title.md',
+          'name': source.displayName,
           'attachment_id': remoteId,
           'kind': 'document',
         });
@@ -211,7 +211,11 @@ class ReadingTaskMaterials {
     throw const _ReadingTaskAccountChanged();
   }
 
-  String _sourceStamp(BookSourceRecord source, FileStat stat) => sha256
+  /// Identifies the local source that was used to prepare a converted material.
+  static String localMaterialId(BookSourceRecord source, FileStat stat) =>
+      'reading-book-${_sourceStamp(source, stat)}';
+
+  static String _sourceStamp(BookSourceRecord source, FileStat stat) => sha256
       .convert(
         utf8.encode(
           jsonEncode([

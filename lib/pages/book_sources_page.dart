@@ -240,7 +240,7 @@ class _BookSourcesPageState extends State<BookSourcesPage>
             source: source,
             bookLibraryService: widget.bookLibraryService,
           )
-        : _PdfSourceReaderPage(source: source);
+        : PdfSourceReaderPage(path: source.filePath, title: source.displayName);
     await Navigator.of(
       context,
     ).push<void>(MaterialPageRoute(builder: (_) => reader));
@@ -980,18 +980,22 @@ class _SourcesIconButton extends StatelessWidget {
   );
 }
 
-class _PdfSourceReaderPage extends StatefulWidget {
-  const _PdfSourceReaderPage({required this.source});
-
-  final BookSourceRecord source;
-
+class PdfSourceReaderPage extends StatefulWidget {
+  const PdfSourceReaderPage({
+    super.key,
+    required this.path,
+    required this.title,
+    this.initialPage = 1,
+  });
+  final String path, title;
+  final int initialPage;
   @override
-  State<_PdfSourceReaderPage> createState() => _PdfSourceReaderPageState();
+  State<PdfSourceReaderPage> createState() => _PdfSourceReaderPageState();
 }
 
-class _PdfSourceReaderPageState extends State<_PdfSourceReaderPage> {
+class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
   late final PdfViewerController _controller;
-  int _page = 1;
+  late int _page = widget.initialPage;
   Object? _error;
 
   @override
@@ -1023,7 +1027,7 @@ class _PdfSourceReaderPageState extends State<_PdfSourceReaderPage> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    widget.source.displayName,
+                    widget.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: BookFlowTheme.heading,
@@ -1036,7 +1040,8 @@ class _PdfSourceReaderPageState extends State<_PdfSourceReaderPage> {
           Expanded(
             child: _error == null
                 ? PdfViewer.file(
-                    widget.source.filePath,
+                    widget.path,
+                    initialPageNumber: widget.initialPage,
                     controller: _controller,
                     params: PdfViewerParams(
                       onPageChanged: (page) {
@@ -1071,9 +1076,25 @@ class _PdfSourceReaderPageState extends State<_PdfSourceReaderPage> {
 }
 
 class EpubSourceReaderPage extends StatefulWidget {
-  const EpubSourceReaderPage({required this.source, this.bookLibraryService});
+  const EpubSourceReaderPage({
+    super.key,
+    required BookSourceRecord this.source,
+    this.bookLibraryService,
+    this.chapterId,
+  }) : attachmentPath = null,
+       attachmentName = null;
+  const EpubSourceReaderPage.attachment({
+    super.key,
+    required String path,
+    required String title,
+    this.chapterId,
+  }) : attachmentPath = path,
+       attachmentName = title,
+       source = null,
+       bookLibraryService = null;
+  final String? chapterId, attachmentPath, attachmentName;
 
-  final BookSourceRecord source;
+  final BookSourceRecord? source;
   final BookLibraryService? bookLibraryService;
 
   @override
@@ -1090,11 +1111,17 @@ class _EpubSourceReaderPageState extends State<EpubSourceReaderPage> {
   }
 
   Future<XiaoqiDocument> _loadDocument() async {
+    final source = widget.source;
+    if (source == null)
+      return const SourceDocumentLoader().parseFile(
+        widget.attachmentPath!,
+        format: 'epub',
+      );
     final revision = await widget.bookLibraryService?.loadBookSourceRevision(
-      widget.source,
+      source,
     );
     return revision ??
-        await SourceDocumentLoader.parseBookSourceInBackground(widget.source);
+        await SourceDocumentLoader.parseBookSourceInBackground(source);
   }
 
   @override
@@ -1115,7 +1142,7 @@ class _EpubSourceReaderPageState extends State<EpubSourceReaderPage> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    widget.source.displayName,
+                    widget.source?.displayName ?? widget.attachmentName!,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: BookFlowTheme.heading,
@@ -1138,7 +1165,28 @@ class _EpubSourceReaderPageState extends State<EpubSourceReaderPage> {
                     format: 'epub',
                   );
                 }
-                return _EpubDocumentView(document: snapshot.data!);
+                final document = snapshot.data!;
+                if (widget.chapterId case final String id) {
+                  final chapter = document.chapters
+                      .where(
+                        (c) => c.id == id || c.id == 'epub:$id' || c.href == id,
+                      )
+                      .firstOrNull;
+                  if (chapter == null)
+                    return const _ReaderPlaceholder(text: '此章节在该版本中不可用');
+                  return ListView(
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      Text(chapter.title, style: BookFlowTheme.heading),
+                      const SizedBox(height: 12),
+                      SelectableText(
+                        chapter.plainText,
+                        style: BookFlowTheme.body,
+                      ),
+                    ],
+                  );
+                }
+                return _EpubDocumentView(document: document);
               },
             ),
           ),

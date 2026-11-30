@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
 /// Public reading locators come from the book index, which has already
 /// resolved the current account's authorized source. Model text and tool
 /// arguments cannot add items to this list.
@@ -89,3 +93,50 @@ String? _bounded(Object? raw, int limit) {
   if (raw is! String || raw.trim().isEmpty) return null;
   return String.fromCharCodes(raw.trim().runes.take(limit));
 }
+
+/// Public references point only to versions and positions the tool returned.
+List<Map<String, Object?>> taskMaterialEvidence(
+  String materialId,
+  Map<String, dynamic> result,
+) {
+  if (result['ok'] != true) return const [];
+  final locations = [
+    ...readingBookEvidence(result),
+    if (result['read_source_locations'] case final List pages)
+      ...pages.whereType<Map<String, Object?>>(),
+  ];
+  if (locations.isEmpty &&
+      (result['text']?.toString().trim().isNotEmpty ?? false)) {
+    locations.add(const {});
+  }
+  final references = <String, Map<String, Object?>>{};
+  for (final location in locations) {
+    final version = location['source_version'] ?? result['source_version'];
+    final page = location['page'];
+    final chapterId = location['chapter_id'];
+    final identity = jsonEncode([materialId, version, page, chapterId]);
+    final sourceId = sha256.convert(utf8.encode(identity)).toString();
+    references[sourceId] = {
+      'id': sourceId,
+      'material_id': materialId,
+      'title': result['name']?.toString() ?? '资料',
+      if (version != null) 'source_version': version,
+      if (page != null) 'page': page,
+      if (chapterId != null) 'chapter_id': chapterId,
+      if (location['locator'] case final String locator) 'locator': locator,
+    };
+  }
+  return references.values.toList(growable: false);
+}
+
+List<Map<String, Object?>> taskMaterialSourceLinks(
+  List<Map<String, Object?>> references,
+) => [
+  for (final reference in references)
+    {
+      'source_id': reference['id'],
+      'title': reference['title'],
+      if (reference['page'] case final int page) 'page': page,
+      if (reference['locator'] case final String label) 'locator': label,
+    },
+];

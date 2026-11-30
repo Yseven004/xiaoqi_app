@@ -1612,8 +1612,7 @@ class CapabilityCloudSync {
     required int sequence,
     required String content,
   }) async {
-    final text = content.trim();
-    if (text.isEmpty || text.length > 4000 || sequence < 1) {
+    if (content.trim().isEmpty || content.length > 4000 || sequence < 1) {
       throw const FormatException('补充指令无效或超过 4000 字');
     }
     final token = await _requireToken();
@@ -1623,7 +1622,7 @@ class CapabilityCloudSync {
       body: jsonEncode({
         'message_id': messageId,
         'sequence': sequence,
-        'content': text,
+        'content': content,
       }),
     );
     if (response.statusCode == 409 &&

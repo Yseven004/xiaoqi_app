@@ -3,7 +3,11 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $serverRoot = Join-Path $repoRoot 'xiaoqi_harness\genkit_server'
 $envFile = Join-Path $repoRoot 'private\models.local.env'
-$dataRoot = Join-Path $repoRoot '.codex-artifacts\genkit-devtools\data'
+$dataRoot = if ([string]::IsNullOrWhiteSpace($env:XIAOQI_DEVTOOLS_DATA_DIR)) {
+    Join-Path $repoRoot '.codex-artifacts\genkit-devtools\data'
+} else {
+    [System.IO.Path]::GetFullPath($env:XIAOQI_DEVTOOLS_DATA_DIR)
+}
 
 if (-not (Test-Path -LiteralPath $serverRoot -PathType Container)) {
     throw 'Genkit server package directory was not found.'

@@ -20,11 +20,10 @@ class XiaoqiMcpService {
     final ai = Genkit(promptDir: null, isDevEnv: false);
     ai.definePrompt(
       name: 'xiaoqi-assistant-guidance',
-      description: '小七助手的中文回复与工具使用约定。',
+      description: 'π 的简短回复与工具使用原则。',
       prompt:
-          '你是小七的 AI 助手。请优先使用中文回答，遵循用户最新要求；'
-          '只有用户明确要求生成或编辑图片时才调用生图工具。'
-          '调用工具后如实说明结果，不要声称完成未执行的操作。',
+          '你是 π，默认使用简体中文并遵循用户当前要求。'
+          '按工具说明选择能力，依据实际调用结果回答。',
     );
     ai.defineResource(
       name: 'skills',
@@ -63,7 +62,7 @@ class XiaoqiMcpService {
     );
     ai.defineTool<Map<String, dynamic>, Map<String, dynamic>>(
       name: 'list_skills',
-      description: '列出云端已同步的技能及当前版本。',
+      description: '用户要查看本人已同步的个人 Skill 与版本时调用；无参数，返回技能 ID、名称、描述及版本摘要。',
       fn: (input, context) async {
         final items = <Map<String, dynamic>>[];
         for (final (_, doc) in store.list('cap/personal/', limit: 200)) {
@@ -94,7 +93,7 @@ class XiaoqiMcpService {
     ai.defineTool<Map<String, dynamic>, String>(
       name: 'read_skill_resource',
       description:
-          '读取某个已同步技能版本内的 SKILL.md 或 references/、assets/、scripts/ 文件，可按 offset 分段。',
+          '需要继续读取已选个人 Skill 的方法或资源时调用。capability_id 和 version_id 使用 list_skills 的结果；path 限于 SKILL.md、references/、assets/ 或 scripts/，offset/limit 按字符分页；返回文件文本和分页位置。',
       fn: (input, context) async => ToolResult.response(
         _readSkillResource(
           input['capability_id']?.toString() ?? '',
@@ -107,7 +106,8 @@ class XiaoqiMcpService {
     );
     ai.defineTool<Map<String, dynamic>, String>(
       name: 'read_task_material',
-      description: '读取任务附带文字资料，可按字符 offset 分段。',
+      description:
+          '回答需要核对当前任务的文字附件时调用。task_id 和 material_id 来自当前任务；offset/limit 按字符分页，返回原文片段及分页位置。',
       fn: (input, context) async => ToolResult.response(
         _readMaterial(
           input['task_id']?.toString() ?? '',
@@ -120,12 +120,13 @@ class XiaoqiMcpService {
     ai.defineTool<Map<String, dynamic>, String>(
       name: 'draft_workspace',
       description:
-          '列出、读取或写入一个任务的临时草稿文件。只允许 SKILL.md 与 references/、assets/、scripts/ 目录。',
+          '创建或修改 Skill 草稿时管理当前任务文件。task_id 使用当前任务；action 为 list/read/write，path 限于 SKILL.md、references/、assets/ 或 scripts/。read 支持 offset/limit；write 的正文放在 content。返回文件清单、文本或写入回执。',
       fn: (input, context) async => ToolResult.response(_draftWorkspace(input)),
     );
     ai.defineTool<Map<String, dynamic>, Map<String, dynamic>>(
       name: 'generate_image',
-      description: '生成或编辑图片。只有用户明确提出图片生成或编辑要求时才调用。',
+      description:
+          '用户明确要求生成或编辑图片时调用。prompt 描述目标，image_url 可提供待编辑图片，count/size 可选；结果返回生成任务和图片产物引用。',
       fn: (input, context) async {
         final taskId = 'mcp-${const Uuid().v4().replaceAll('-', '')}';
         final taskKey = 'task/personal/$taskId';

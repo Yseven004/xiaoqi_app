@@ -219,54 +219,42 @@ void main() {
     },
   );
 
-  test(
-    'preparation projects provider reasoning but suppresses raw parts and drafts',
-    () async {
-      final chunks = <ModelResponseChunk>[];
-      final events = <Map<String, Object?>>[];
-      final middleware = AgentPresentationMiddleware(
-        preparing: true,
-        onEvent: events.add,
-      );
-      final request = ToolRequestPart(
-        toolRequest: ToolRequest(name: 'web_search', input: {'query': '资料'}),
-      );
-      await middleware.model(
-        ModelRequest(messages: []),
-        ActionFnArg<ModelResponseChunk, ModelRequest, void>(
-          sendChunk: chunks.add,
-        ),
-        (_, context) async {
-          context.sendChunk(
-            ModelResponseChunk(
-              content: [
-                ReasoningPart(reasoning: 'I should search first.'),
-                TextPart(text: '【准备完成】'),
-              ],
-            ),
-          );
-          context.sendChunk(ModelResponseChunk(content: [request]));
-          return ModelResponse(finishReason: FinishReason.stop);
-        },
-      );
-      final parts = chunks.expand((chunk) => chunk.content);
-      expect(parts.where((part) => part.isReasoning), isEmpty);
-      expect(parts.where((part) => part.isText), isEmpty);
-      expect(parts.where((part) => part.isToolRequest), hasLength(1));
-      expect(
-        events
-            .where((event) => event['type'] == 'reasoning_update')
-            .last['text'],
-        'I should search first.',
-      );
-      expect(
-        events
-            .where((event) => event['type'] == 'reasoning_update')
-            .last['source'],
-        'model_reasoning',
-      );
-    },
-  );
+  test('preparation keeps provider reasoning and drafts private', () async {
+    final chunks = <ModelResponseChunk>[];
+    final events = <Map<String, Object?>>[];
+    final middleware = AgentPresentationMiddleware(
+      preparing: true,
+      onEvent: events.add,
+    );
+    final request = ToolRequestPart(
+      toolRequest: ToolRequest(name: 'web_search', input: {'query': '资料'}),
+    );
+    await middleware.model(
+      ModelRequest(messages: []),
+      ActionFnArg<ModelResponseChunk, ModelRequest, void>(
+        sendChunk: chunks.add,
+      ),
+      (_, context) async {
+        context.sendChunk(
+          ModelResponseChunk(
+            content: [
+              ReasoningPart(reasoning: 'I should search first.'),
+              TextPart(text: '【准备完成】'),
+            ],
+          ),
+        );
+        context.sendChunk(ModelResponseChunk(content: [request]));
+        return ModelResponse(finishReason: FinishReason.stop);
+      },
+    );
+    final parts = chunks.expand((chunk) => chunk.content);
+    expect(parts.where((part) => part.isReasoning), isEmpty);
+    expect(parts.where((part) => part.isText), isEmpty);
+    expect(parts.where((part) => part.isToolRequest), hasLength(1));
+    expect(events, [
+      {'type': 'thinking_started'},
+    ]);
+  });
 
   test(
     'authored summaries are ignored, unsafe reasoning is filtered',
@@ -327,13 +315,50 @@ void main() {
     expect(chunks.single.content.single.text, '这是回答。');
     expect(events.map((event) => event['type']), [
       'thinking_started',
-      'reasoning_update',
-      'reasoning_update',
       'answer_started',
     ]);
     expect(events.last['model_first_token_ms'], isA<int>());
     expect(events.last['model_first_token_ms'] as int, greaterThanOrEqualTo(0));
   });
+
+  test(
+    'a streamed preamble is classified before tool execution, without ending the answer timer',
+    () async {
+      final events = <Map<String, Object?>>[];
+      final middleware = AgentPresentationMiddleware(
+        preparing: false,
+        onEvent: events.add,
+      );
+      final part = TextPart(text: '我会用站会整理提取阻塞。');
+      final call = ToolRequestPart(
+        toolRequest: ToolRequest(name: 'use_skill', ref: 'call_1', input: {}),
+      );
+      final message = Message(role: Role.model, content: [part, call]);
+      final chunks = <ModelResponseChunk>[];
+      await middleware.model(
+        ModelRequest(messages: []),
+        ActionFnArg<ModelResponseChunk, ModelRequest, void>(
+          sendChunk: chunks.add,
+        ),
+        (_, ctx) async {
+          ctx.sendChunk(ModelResponseChunk(content: [part]));
+          expect(events, [
+            {'type': 'thinking_started'},
+          ]);
+          return ModelResponse(
+            finishReason: FinishReason.stop,
+            message: message,
+          );
+        },
+      );
+      expect(chunks.single.content.single.text, part.text);
+      expect(events.last, {
+        'type': 'public_commentary',
+        'text': part.text,
+        'public_message_id': chunks.single.custom!['public_message_id'],
+      });
+    },
+  );
 
   test('sanitizes internal configuration terms', () {
     final output = sanitizeAssistantText(
