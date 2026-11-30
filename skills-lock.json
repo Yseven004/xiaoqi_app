@@ -1,11 +1,18 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "developing-genkit-dart": {
       "source": "genkit-ai/skills",
       "sourceType": "github",
       "skillPath": "skills/developing-genkit-dart/SKILL.md",
-      "computedHash": "646891c8722c4e919911735d1ee890e480bf357a4b5bff89fb2d82b1adfc3519"
+      "computedHash": "04d12860664ebcea4a563b7bacac1d3310edf7f823385e379820bfaede06bccc"
+    },
+    "find-skills": {
+      "source": "vercel-labs/skills",
+      "commit": "e7fd0e9e52f029fe87729d8185cb8caf7049f678",
+      "sourceType": "github",
+      "skillPath": "skills/find-skills/SKILL.md",
+      "computedHash": "7bc223e2aafbdbf6e50ea243ba6ef67fe432bb069ab439fea0390795dac0bf7f"
     }
   }
 }

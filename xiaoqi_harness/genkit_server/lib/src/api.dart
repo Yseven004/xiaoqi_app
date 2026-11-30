@@ -809,15 +809,8 @@ class XiaoqiApi {
           }
         }),
       )
-      ..get('/v1/mcp/oauth/callback', (request) async {
-        final html = await McpConnectionService(
-          store,
-        ).oauthCallback(request.url.queryParameters);
-        return Response.ok(
-          html,
-          headers: const {'content-type': 'text/html; charset=utf-8'},
-        );
-      })
+      ..get(mcpOAuthCallbackPath, _mcpOAuthCallback)
+      ..get(mcpStandardOAuthCallbackPath, _mcpOAuthCallback)
       ..get(
         '/v1/mcp/connections',
         (request) => _authenticated(
@@ -1205,13 +1198,31 @@ class XiaoqiApi {
   Handler get handler {
     final shelfRouter = router;
     final agentHandler = _agentRouter.asShelfHandler();
-    return const Pipeline().addMiddleware(logRequests()).addHandler((
-      request,
-    ) async {
+    Future<Response> handle(Request request) async {
       final response = await shelfRouter.call(request);
       if (!identical(response, Router.routeNotFound)) return response;
       return publicAgentResponse(await agentHandler(request));
-    });
+    }
+
+    final withRequestLog = logRequests()(handle);
+    return (request) => switch (request.requestedUri.path) {
+      mcpOAuthCallbackPath || mcpStandardOAuthCallbackPath => handle(request),
+      _ => withRequestLog(request),
+    };
+  }
+
+  Future<Response> _mcpOAuthCallback(Request request) async {
+    final html = await McpConnectionService(
+      store,
+    ).oauthCallback(request.url.queryParameters);
+    return Response.ok(
+      html,
+      headers: const {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      },
+    );
   }
 
   Future<void> close() async {

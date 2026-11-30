@@ -10,10 +10,13 @@ import 'package:path_provider/path_provider.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 
 class OnlineBookSearch {
-  OnlineBookSearch._();
+  OnlineBookSearch._() {
+    sessionRevision.addListener(() => enabled.value = null);
+  }
 
   static final instance = OnlineBookSearch._();
   final enabled = ValueNotifier<bool?>(null);
+  final sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
   final _transfers = <String, Set<http.Client>>{};
 
   static String newId() => CapabilityCloudSync.newTaskId();
@@ -24,6 +27,7 @@ class OnlineBookSearch {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 12),
     String? transferId,
+    int? settingsSession,
   }) async {
     final sync = CapabilityCloudSync.instance;
     final client = http.Client();
@@ -32,6 +36,7 @@ class OnlineBookSearch {
     }
     try {
       final headers = await sync.authenticatedHeaders();
+      if (settingsSession != null) _checkSettingsSession(settingsSession);
       final request = http.Request(method, sync.capabilityEndpoint(path))
         ..headers.addAll(headers);
       if (body != null) request.body = jsonEncode(body);
@@ -56,13 +61,27 @@ class OnlineBookSearch {
   }
 
   Future<bool> loadEnabled() async {
-    final value =
-        (await _request('GET', 'book-search-settings'))['enabled'] == true;
+    final session = sessionRevision.value;
+    final response = await _request(
+      'GET',
+      'book-search-settings',
+      settingsSession: session,
+    );
+    _checkSettingsSession(session);
+    final value = response['enabled'];
+    if (value is! bool) throw const FormatException('找书设置回复无效');
     return enabled.value = value;
   }
 
   Future<void> setEnabled(bool value) async {
-    await _request('PUT', 'book-search-settings', body: {'enabled': value});
+    final session = sessionRevision.value;
+    await _request(
+      'PUT',
+      'book-search-settings',
+      body: {'enabled': value},
+      settingsSession: session,
+    );
+    _checkSettingsSession(session);
     enabled.value = value;
     if (!value) {
       for (final clients in _transfers.values) {
@@ -71,6 +90,12 @@ class OnlineBookSearch {
         }
       }
       _transfers.clear();
+    }
+  }
+
+  void _checkSettingsSession(int session) {
+    if (session != sessionRevision.value) {
+      throw StateError('账号已切换，请重新读取找书设置');
     }
   }
 

@@ -18,6 +18,8 @@ import 'trusted_mcp_read_profiles.dart';
 import 'user_action_authorization.dart';
 
 const mcpToolRequestTimeout = Duration(seconds: 60);
+const mcpOAuthCallbackPath = '/v1/mcp/oauth/callback';
+const mcpStandardOAuthCallbackPath = '/oauth/callback';
 
 Future<List<Map<String, dynamic>>> listAllMcpTools(
   Future<Map<String, dynamic>> Function(String? cursor) readPage,
@@ -127,6 +129,7 @@ class McpCatalogEntry {
     this.tokenUrl,
     this.clientId,
     this.clientSecret,
+    this.oauthRedirectPath = mcpOAuthCallbackPath,
     this.scopes = const [],
     this.package,
     this.packageVersion,
@@ -149,6 +152,7 @@ class McpCatalogEntry {
   final Uri? tokenUrl;
   final String? clientId;
   final String? clientSecret;
+  final String oauthRedirectPath;
   final List<String> scopes;
   final String? package;
   final String? packageVersion;
@@ -168,7 +172,13 @@ class McpCatalogEntry {
     final runtime = raw['runtime']?.toString() ?? 'remote_https';
     final rawUrl = raw['url']?.toString().trim() ?? '';
     final package = raw['package']?.toString().trim();
+    final oauthRedirectPath =
+        raw['oauth_redirect_path']?.toString() ?? mcpOAuthCallbackPath;
     if (id.isEmpty || name.isEmpty || description.isEmpty) {
+      return null;
+    }
+    if (oauthRedirectPath != mcpOAuthCallbackPath &&
+        oauthRedirectPath != mcpStandardOAuthCallbackPath) {
       return null;
     }
     try {
@@ -194,6 +204,7 @@ class McpCatalogEntry {
         tokenUrl: Uri.tryParse(raw['token_url']?.toString() ?? ''),
         clientId: raw['client_id']?.toString(),
         clientSecret: raw['client_secret']?.toString(),
+        oauthRedirectPath: oauthRedirectPath,
         scopes: (raw['scopes'] as List? ?? const [])
             .map((value) => value.toString())
             .where((value) => value.isNotEmpty)
@@ -244,12 +255,18 @@ class McpCatalogEntry {
 /// Tenant-scoped remote MCP connection storage and transport setup.
 /// Credentials are encrypted at rest using the server's existing secret.
 class McpConnectionService {
-  McpConnectionService(this.store, {String? pepper, this.discoverTools})
-    : _pepper =
-          pepper ?? Platform.environment['CAPABILITY_AUTH_CODE_PEPPER'] ?? '';
+  McpConnectionService(
+    this.store, {
+    String? pepper,
+    String? publicHost,
+    this.discoverTools,
+  }) : _pepper =
+           pepper ?? Platform.environment['CAPABILITY_AUTH_CODE_PEPPER'] ?? '',
+       _publicHost = publicHost ?? Platform.environment['XIAOQI_PUBLIC_HOST'];
 
   final CloudStore store;
   final String _pepper;
+  final String? _publicHost;
   final Future<List<Map<String, dynamic>>> Function(McpConnectionCredentials)?
   discoverTools;
   static const _uuid = Uuid();
@@ -507,6 +524,8 @@ class McpConnectionService {
     }
     final authorizeUrl = entry.authorizeUrl!;
     final clientId = entry.clientId!;
+    _requireCredentialEncryption();
+    final redirectUri = _oauthRedirectUri(entry.oauthRedirectPath).toString();
     final state = _uuid.v4();
     final verifier = base64Url
         .encode(List<int>.generate(32, (_) => Random.secure().nextInt(256)))
@@ -518,15 +537,15 @@ class McpConnectionService {
       'connection_id': connection.id,
       'catalog_id': entry.id,
       'verifier': verifier,
+      'redirect_uri': redirectUri,
       'authorization_revision': connection.authorizationRevision,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     }, null);
-    final redirectUri = _oauthRedirectUri();
     final query = <String, String>{
       ...authorizeUrl.queryParameters,
       'response_type': 'code',
       'client_id': clientId,
-      'redirect_uri': redirectUri.toString(),
+      'redirect_uri': redirectUri,
       'state': state,
       'code_challenge': challenge,
       'code_challenge_method': 'S256',
@@ -762,6 +781,10 @@ class McpConnectionService {
             : '授权未完成，请回到小栖重试。',
       );
     }
+    final redirectUri = pendingValue['redirect_uri'];
+    if (redirectUri is! String || redirectUri.isEmpty) {
+      return _oauthPage('登录已过期', '请回到小栖重新点击“登录”。');
+    }
     final entry = catalog()
         .where((item) => item.id == pendingValue['catalog_id'])
         .firstOrNull;
@@ -780,7 +803,7 @@ class McpConnectionService {
               'client_id': entry.clientId!,
               if (entry.clientSecret != null)
                 'client_secret': entry.clientSecret!,
-              'redirect_uri': _oauthRedirectUri().toString(),
+              'redirect_uri': redirectUri,
               'code_verifier': pendingValue['verifier']?.toString() ?? '',
             },
           )
@@ -906,14 +929,18 @@ class McpConnectionService {
         '[凭据已隐藏]',
       );
 
-  static Uri _oauthRedirectUri() {
-    final host = Platform.environment['XIAOQI_PUBLIC_HOST']?.trim() ?? '';
+  Uri _oauthRedirectUri(String path) {
+    final host = _publicHost?.trim() ?? '';
     if (host.isEmpty) throw StateError('服务端没有配置 OAuth 回调地址');
-    final base = Uri.parse(host);
-    return base.replace(
-      path: '/v1/mcp/oauth/callback',
-      queryParameters: const {},
-      fragment: null,
+    final base = Uri.parse(host.contains('://') ? host : 'https://$host');
+    if (base.host.isEmpty || !const {'http', 'https'}.contains(base.scheme)) {
+      throw StateError('服务端 OAuth 回调地址无效');
+    }
+    return Uri(
+      scheme: base.scheme,
+      host: base.host,
+      port: base.hasPort ? base.port : null,
+      path: path,
     );
   }
 
@@ -1064,10 +1091,14 @@ class McpConnectionService {
     );
   }
 
-  Future<Map<String, Object?>> _encrypt(String value) async {
+  void _requireCredentialEncryption() {
     if (_pepper.length < 32) {
       throw StateError('服务器凭据加密密钥未配置，请联系管理员修复服务端配置');
     }
+  }
+
+  Future<Map<String, Object?>> _encrypt(String value) async {
+    _requireCredentialEncryption();
     final nonce = await _cipher.newNonce();
     final box = await _cipher.encrypt(
       utf8.encode(value),

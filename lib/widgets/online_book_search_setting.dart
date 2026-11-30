@@ -6,15 +6,26 @@ import '../services/online_book_search.dart';
 import 'app_toast.dart';
 import 'xiaoqi_switch_tile.dart';
 
-class OnlineBookSearchSetting extends StatefulWidget {
+class OnlineBookSearchSetting extends StatelessWidget {
   const OnlineBookSearchSetting({super.key});
 
   @override
-  State<OnlineBookSearchSetting> createState() =>
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: OnlineBookSearch.instance.sessionRevision,
+    builder: (context, revision, _) =>
+        _OnlineBookSearchSetting(key: ValueKey(revision)),
+  );
+}
+
+class _OnlineBookSearchSetting extends StatefulWidget {
+  const _OnlineBookSearchSetting({super.key});
+
+  @override
+  State<_OnlineBookSearchSetting> createState() =>
       _OnlineBookSearchSettingState();
 }
 
-class _OnlineBookSearchSettingState extends State<OnlineBookSearchSetting> {
+class _OnlineBookSearchSettingState extends State<_OnlineBookSearchSetting> {
   final _search = OnlineBookSearch.instance;
   bool? _pending;
   bool _loading = true;
@@ -64,7 +75,7 @@ class _OnlineBookSearchSettingState extends State<OnlineBookSearchSetting> {
           : '查找并导入电子书',
       iconAsset: 'assets/images/online_book_search.svg',
       iconPadding: 5,
-      value: _loading || _failed ? null : _pending ?? enabled,
+      value: _pending ?? enabled,
       onChanged: _loading || _failed || _pending != null ? null : _toggle,
       onRetry: _failed ? _load : null,
     ),

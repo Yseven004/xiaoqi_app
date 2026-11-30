@@ -1,9 +1,43 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+
+class _OAuthConnections extends McpConnectionService {
+  _OAuthConnections(super.store, String publicHost)
+    : super(
+        pepper: 'test-pepper-' * 4,
+        publicHost: publicHost,
+        discoverTools: (connection) async {
+          expect(connection.bearerToken, 'test-access-token');
+          return [
+            {'name': 'read_test_data'},
+          ];
+        },
+      );
+
+  @override
+  List<McpCatalogEntry> catalog() => [
+    McpCatalogEntry(
+      id: 'test-oauth',
+      name: 'Test OAuth',
+      description: 'Local OAuth exchange fixture',
+      url: Uri.https('service.example', '/mcp'),
+      version: '1',
+      runtime: 'remote_https',
+      authMode: 'oauth',
+      status: 'verified',
+      authorizeUrl: Uri.https('service.example', '/authorize'),
+      tokenUrl: Uri.https('service.example', '/token'),
+      clientId: 'test-client',
+      oauthRedirectPath: mcpStandardOAuthCallbackPath,
+    ),
+  ];
+}
 
 void main() {
   late Directory root;
@@ -20,6 +54,72 @@ void main() {
     store.close();
     await root.delete(recursive: true);
   });
+
+  test(
+    'OAuth exchanges the original callback URI and expires old attempts',
+    () async {
+      const tenant = 'tenant-a';
+      final login = _OAuthConnections(store, 'app.example');
+      final installed = await login.install(tenant, 'test-oauth');
+      final id = installed['id'] as String;
+      final started = await login.startLogin(tenant, id);
+      final query = Uri.parse(started['auth_url'] as String).queryParameters;
+      final state = query['state']!;
+      const redirectUri = 'https://app.example/oauth/callback';
+      expect(query['redirect_uri'], redirectUri);
+      expect(query['code_challenge_method'], 'S256');
+      final pending = store.get('mcp-oauth/$tenant/$state')!.value;
+      store.put(
+        'mcp-oauth/$tenant/legacy',
+        {...pending}..remove('redirect_uri'),
+        null,
+      );
+
+      // The original address must survive a deployment with a different host.
+      final callback = _OAuthConnections(store, 'new-app.example');
+      var tokenRequests = 0;
+      await http.runWithClient(
+        () async {
+          expect(
+            await callback.oauthCallback({
+              'state': 'legacy',
+              'code': 'legacy-code',
+            }),
+            contains('登录已过期'),
+          );
+          expect(tokenRequests, 0);
+          expect(store.get('mcp-oauth/$tenant/legacy'), isNull);
+          final result = await callback.oauthCallback({
+            'state': state,
+            'code': 'test-code',
+          });
+          expect(result, contains('登录成功'));
+          expect(tokenRequests, 1);
+          expect(callback.list(tenant).single['status'], 'ready');
+          expect(callback.list(tenant).single['tool_count'], 1);
+          expect(
+            jsonEncode(callback.list(tenant)),
+            isNot(contains('test-access-token')),
+          );
+          expect(
+            await callback.oauthCallback({'state': state, 'code': 'test-code'}),
+            contains('登录已过期'),
+          );
+          expect(tokenRequests, 1);
+        },
+        () => MockClient((request) async {
+          tokenRequests++;
+          expect(request.url, Uri.https('service.example', '/token'));
+          expect(request.method, 'POST');
+          final form = Uri.splitQueryString(request.body);
+          expect(form['redirect_uri'], redirectUri);
+          expect(form['code'], 'test-code');
+          expect(form['code_verifier'], pending['verifier']);
+          return http.Response('{"access_token":"test-access-token"}', 200);
+        }),
+      );
+    },
+  );
 
   test(
     'GitHub catalog stays unready until the exact connection has tools',
@@ -374,7 +474,7 @@ void main() {
   test(
     'normalizes verified catalog entries without exposing OAuth secrets',
     () {
-      final entry = McpCatalogEntry.fromJson({
+      final catalog = {
         'id': 'github',
         'name': 'GitHub',
         'description': 'Repository tools',
@@ -385,10 +485,24 @@ void main() {
         'client_secret': 'do-not-return',
         'keywords': ['代码仓库'],
         'scopes': ['repo'],
-      });
+      };
+      final entry = McpCatalogEntry.fromJson(catalog);
 
       expect(entry, isNotNull);
       expect(entry!.requiresLogin, isTrue);
+      expect(entry.oauthRedirectPath, mcpOAuthCallbackPath);
+      final standard = McpCatalogEntry.fromJson({
+        ...catalog,
+        'oauth_redirect_path': mcpStandardOAuthCallbackPath,
+      });
+      expect(standard?.oauthRedirectPath, mcpStandardOAuthCallbackPath);
+      expect(
+        McpCatalogEntry.fromJson({
+          ...catalog,
+          'oauth_redirect_path': '/unexpected/callback',
+        }),
+        isNull,
+      );
       expect(entry.toPublic(), {
         'id': 'github',
         'name': 'GitHub',

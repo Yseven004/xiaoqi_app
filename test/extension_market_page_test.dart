@@ -253,6 +253,9 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(const MaterialApp(home: ExtensionMarketPage()));
     await tester.pumpAndSettle();
+    expect(find.text('内置插件'), findsNothing);
+    expect(find.text('沉浸伴读'), findsNothing);
+    expect(find.text('网上找书'), findsNothing);
 
     await tester.tap(find.text('已安装'));
     await tester.pumpAndSettle();
@@ -395,7 +398,7 @@ void main() {
   );
 
   testWidgets(
-    'built-in skills are searchable in Market and My Skills and use the same chat selection',
+    'built-in skills appear in My Skills and use the same chat selection',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(834, 1194));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -425,10 +428,11 @@ void main() {
       await tester.pumpAndSettle();
       const names = ['Create Skill', 'Find Skills', 'Skill Installer'];
       for (final name in names) {
-        expect(find.text(name), findsOneWidget);
+        expect(find.text(name), findsNothing);
         expect(find.byTooltip('添加 $name'), findsNothing);
         expect(find.byTooltip('管理 $name'), findsNothing);
       }
+      expect(find.text('内置技能'), findsNothing);
       await tester.tap(find.text('已安装'));
       await tester.pumpAndSettle();
       expect(find.text('内置技能'), findsNothing);

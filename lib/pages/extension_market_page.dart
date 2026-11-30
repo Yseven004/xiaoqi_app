@@ -1755,31 +1755,21 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Widget _publicContent() {
     final entries = _matching(_publicEntries);
     final showCatalog = _kind == ExtensionKind.plugin;
-    final builtIns = showCatalog
-        ? const <_MarketEntry>[]
-        : _matching(_builtInSkills);
     final catalogError = showCatalog ? _catalogError : null;
     final waiting =
         entries.isEmpty && (_loadingSkills || showCatalog && _loadingCatalog);
-    if (waiting && builtIns.isEmpty) {
+    if (waiting) {
       return marketSkeleton();
     }
-    if (builtIns.isNotEmpty ||
-        entries.isNotEmpty ||
+    if (entries.isNotEmpty ||
         _skillsError != null ||
         catalogError != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (builtIns.isNotEmpty) ...[
-            _groupHeading('内置技能'),
-            _list(builtIns),
-            if (entries.isNotEmpty) const Divider(height: 18, color: marketLine),
-          ],
           if (_skillsError case final error?) marketError(error, _reloadSkills),
           if (catalogError != null) marketError(catalogError, _reloadCatalog),
           if (entries.isNotEmpty) _list(entries),
-          if (waiting) marketSkeleton(),
         ],
       );
     }

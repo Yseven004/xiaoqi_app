@@ -87,6 +87,19 @@ class _SwitchIndicator extends StatelessWidget {
     const inset = 2.0;
     const thumbSize = height - 2 * inset;
     const travel = width - 2 * inset - thumbSize;
+    const trackRadius = BorderRadius.all(Radius.circular(height / 2));
+    if (value == null) {
+      return const SizedBox(
+        width: width,
+        height: height,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Color(0xFFD5D8DE),
+            borderRadius: trackRadius,
+          ),
+        ),
+      );
+    }
     final direction = Directionality.of(context) == TextDirection.ltr ? 1 : -1;
 
     return RepaintBoundary(
@@ -108,14 +121,12 @@ class _SwitchIndicator extends StatelessWidget {
           ),
           builder: (context, progress, thumb) => DecoratedBox(
             decoration: BoxDecoration(
-              color: value == null
-                  ? const Color(0xFFD5D8DE)
-                  : Color.lerp(
-                      const Color(0xFF858784),
-                      const Color(0xFF247344),
-                      progress,
-                    ),
-              borderRadius: const BorderRadius.all(Radius.circular(height / 2)),
+              color: Color.lerp(
+                const Color(0xFF858784),
+                const Color(0xFF247344),
+                progress,
+              ),
+              borderRadius: trackRadius,
             ),
             child: Padding(
               padding: const EdgeInsets.all(inset),

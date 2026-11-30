@@ -11,6 +11,7 @@ import 'package:xiaoqi_genkit_server/src/book_search_plugin.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_service.dart';
 import 'package:xiaoqi_genkit_server/src/code_execution_service.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
+import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
@@ -143,6 +144,24 @@ void main() {
     final response = await call('GET', '/v1/capabilities', auth: false);
     expect(response.statusCode, 401);
   });
+
+  test(
+    'both OAuth callback addresses handle expired state privately',
+    () async {
+      for (final path in [mcpOAuthCallbackPath, mcpStandardOAuthCallbackPath]) {
+        final response = await api.handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost$path?state=expired&code=fake'),
+          ),
+        );
+        expect(response.statusCode, 200);
+        expect(response.headers['cache-control'], 'no-store');
+        expect(response.headers['referrer-policy'], 'no-referrer');
+        expect(await response.readAsString(), contains('登录已过期'));
+      }
+    },
+  );
 
   test(
     'book search HTTP routes authenticate, stop early and honor the switch',
