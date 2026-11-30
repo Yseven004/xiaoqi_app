@@ -1656,7 +1656,7 @@ class XiaoqiApi {
         );
       }
       executedTenantId = tenantId;
-      var messages = session.getMessages();
+      var messages = _coalesceRepeatedToolInterrupts(session.getMessages());
       final rawResume = input.message?.metadata?['xiaoqi_agent_resume'];
       final resumeControl = rawResume is Map
           ? Map<String, dynamic>.from(rawResume)
@@ -2398,7 +2398,7 @@ class XiaoqiApi {
           AgentFinishReason.interrupted => 'waiting',
           _ => 'completed',
         });
-        final resultMessages = result.messages.toList();
+        final resultMessages = _coalesceRepeatedToolInterrupts(result.messages);
         for (
           var index = 0;
           index < messages.length && index < resultMessages.length;
@@ -2905,6 +2905,41 @@ class XiaoqiApi {
     'capability_refresh',
     'capability_mcp_setup',
   };
+
+  // Genkit 1.0.2 can append a replacement interrupt after the still-pending
+  // model message. A restart updated that request, so only its latest copy
+  // should reach the snapshot and the provider. Remove this when the locked
+  // SDK keeps one pending message across repeated restarts.
+  static List<Message> _coalesceRepeatedToolInterrupts(List<Message> messages) {
+    String? pendingContent(Message message) {
+      if (message.role != Role.model ||
+          !message.content.any(
+            (part) => part.isToolRequest && part.metadata?['interrupt'] != null,
+          ) ||
+          message.content.any(
+            (part) => part.isToolRequest && part.toolRequest?.ref == null,
+          )) {
+        return null;
+      }
+      return jsonEncode([
+        for (final part in message.content)
+          Map<String, dynamic>.of(part.toJson())..remove('metadata'),
+      ]);
+    }
+
+    final normalized = <Message>[];
+    String? previous;
+    for (final message in messages) {
+      final current = pendingContent(message);
+      if (current != null && current == previous) {
+        normalized[normalized.length - 1] = message;
+      } else {
+        normalized.add(message);
+      }
+      previous = current;
+    }
+    return normalized;
+  }
 
   static Map<String, dynamic>? _interruptData(List<Message> messages) {
     final last = messages.lastOrNull;

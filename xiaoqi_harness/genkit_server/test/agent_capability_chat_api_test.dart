@@ -49,6 +49,22 @@ void main() {
             orElse: () => const {},
           )['content'],
         );
+        if (userText == fixture.connect) {
+          for (final (index, message) in messages.indexed) {
+            final calls = message['tool_calls'];
+            if (message['role'] != 'assistant' || calls is! List) continue;
+            final expected = calls.whereType<Map>().map((call) => call['id']);
+            final responses = messages
+                .skip(index + 1)
+                .takeWhile((part) => part['role'] == 'tool')
+                .map((part) => part['tool_call_id']);
+            fixture.expectThat(
+              expected.join(',') == responses.join(','),
+              'provider received unpaired MCP tool requests after resume',
+              {'expected': expected.toList(), 'responses': responses.toList()},
+            );
+          }
+        }
         String? tool;
         String? ref;
         Object? input;
