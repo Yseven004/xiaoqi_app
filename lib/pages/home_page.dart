@@ -5606,6 +5606,10 @@ $materialIndex
       }
       notesService.finishWithoutUpdates(conversationId);
       final createdSkill =
+          CreatedSkillReceipt.fromTaskArtifactMetadata(
+            response.artifacts.map((artifact) => artifact.metadata),
+            taskId: taskId,
+          ) ??
           CreatedSkillReceipt.fromPayload(
             response.state?[CreatedSkillReceipt.field],
             taskId: taskId,

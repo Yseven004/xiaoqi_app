@@ -61,6 +61,18 @@ class CreatedSkillReceipt {
     );
   }
 
+  static CreatedSkillReceipt? fromTaskArtifactMetadata(
+    Iterable<Object?> metadata, {
+    required String taskId,
+  }) {
+    for (final artifact in metadata.whereType<Map>()) {
+      if (artifact['task_id'] != taskId) continue;
+      final receipt = fromPayload(artifact[field], taskId: taskId);
+      if (receipt != null) return receipt;
+    }
+    return null;
+  }
+
   String get messageText => '$displayName$savedStatus\n$description';
 
   List<Map<String, Object?>> visibleArtifacts(

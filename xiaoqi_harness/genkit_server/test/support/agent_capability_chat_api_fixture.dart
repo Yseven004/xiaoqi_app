@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:genkit/experimental.dart';
 import 'package:genkit/genkit.dart';
 import 'package:genkit_mcp/genkit_mcp.dart';
+import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
@@ -41,6 +42,27 @@ const mcpReadMarker = 'VERIFIED-SELECTED-MCP-NOTE';
 const makerTitle = '考前笔记';
 const owner = 'alice';
 const other = 'bob';
+
+class _CoalescingClient extends http.BaseClient {
+  final _delegate = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = await _delegate.send(request);
+    // Exercise the normal case where intermediate SSE frames and the terminal
+    // result reach the Genkit client in the same transport buffer.
+    final bytes = await response.stream.toBytes();
+    return http.StreamedResponse(
+      Stream.value(bytes),
+      response.statusCode,
+      headers: response.headers,
+      request: request,
+    );
+  }
+
+  @override
+  void close() => _delegate.close();
+}
 
 class _TracingMcpConnections extends FixtureMcpConnections {
   _TracingMcpConnections(CloudStore store, int port)
@@ -228,18 +250,26 @@ Future<void> main() async {
     InternetAddress.loopbackIPv4,
     0,
   );
+  final agentUrl = 'http://127.0.0.1:${server.port}/v1/agent/chat';
+  Map<String, String> headers(String tenant) => {
+    'authorization': 'Bearer $tenant',
+    'x-xiaoqi-contract': apiContractVersion,
+  };
   final agents = {
     for (final tenant in [owner, other])
       tenant: remoteAgent<Map<String, dynamic>>(
-        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
-        headers: () async => {
-          'authorization': 'Bearer $tenant',
-          'x-xiaoqi-contract': apiContractVersion,
-        },
+        url: agentUrl,
+        headers: () => headers(tenant),
       ),
   };
   final alice = agents[owner]!;
   final bob = agents[other]!;
+  final coalescingClient = _CoalescingClient();
+  final creatorAgent = remoteAgent<Map<String, dynamic>>(
+    url: agentUrl,
+    headers: () => headers(owner),
+    httpClient: coalescingClient,
+  );
   try {
     final explicitChat = alice.chat();
     final direct = await finish(
@@ -561,7 +591,7 @@ Future<void> main() async {
     );
 
     final created = await finish(
-      alice.chat().sendStream(
+      creatorAgent.chat().sendStream(
         message: turn('creator-task', create, creator: true),
       ),
     );
@@ -570,16 +600,48 @@ Future<void> main() async {
       'creator must finish after validated save',
       created.text,
     );
-    final receipt = created.state?['created_skill'];
+    final durableReceipt = AgentSkillAuthoring(
+      store,
+    ).receiptForTask(owner, 'creator-task');
     expectThat(
-      receipt is Map &&
-          receipt['status'] == 'enabled' &&
-          receipt['task_id'] == 'creator-task' &&
-          receipt['display_name'] == makerTitle,
-      'created_skill should arrive in Genkit custom state',
-      receipt,
+      durableReceipt?['status'] == 'enabled' &&
+          durableReceipt?['task_id'] == 'creator-task' &&
+          durableReceipt?['display_name'] == makerTitle,
+      'creating the skill must persist a task-bound enabled receipt',
+      durableReceipt,
     );
-    final createdId = (receipt as Map)['id'];
+    final receipt = created.artifacts
+        .where((artifact) => artifact.metadata?['task_id'] == 'creator-task')
+        .map((artifact) => artifact.metadata?['created_skill'])
+        .whereType<Map>()
+        .singleOrNull;
+    expectThat(
+      receipt != null && jsonEncode(receipt) == jsonEncode(durableReceipt),
+      'the terminal Genkit response must carry the durable creation receipt',
+      {
+        'finish_reason': created.finishReason.toString(),
+        'snapshot_id': created.snapshotId,
+        'custom_state_keys': created.state?.keys.toList(),
+        'artifacts': [
+          for (final artifact in created.artifacts)
+            {
+              'name': artifact.name,
+              'metadata_keys': artifact.metadata?.keys.toList(),
+              'task_id': artifact.metadata?['task_id'],
+            },
+        ],
+        'terminal_receipt': receipt,
+        'durable_receipt': durableReceipt,
+      },
+    );
+    final streamedReceipt = created.state?['created_skill'];
+    expectThat(
+      streamedReceipt == null ||
+          jsonEncode(streamedReceipt) == jsonEncode(receipt),
+      'when delivered, streamed and terminal creation receipts must agree',
+      streamedReceipt,
+    );
+    final createdId = receipt!['id'];
     final newSkill = SelectedSkills(store, owner, [
       {'id': createdId, 'version_id': receipt['version_id']},
     ]);
@@ -592,6 +654,8 @@ Future<void> main() async {
     );
     print('CHAT_CAPABILITY_OK');
   } finally {
+    await creatorAgent.close();
+    coalescingClient.close();
     for (final agent in agents.values) {
       await agent.close();
     }

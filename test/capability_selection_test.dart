@@ -87,6 +87,19 @@ void main() {
     )!;
     expect(receipt.toMessageMetadata()['created_skill'], created);
     expect(
+      CreatedSkillReceipt.fromTaskArtifactMetadata([
+        {'task_id': 'other', 'created_skill': created},
+        {'task_id': 'creation-task', 'created_skill': created},
+      ], taskId: 'creation-task')?.id,
+      receipt.id,
+    );
+    expect(
+      CreatedSkillReceipt.fromTaskArtifactMetadata([
+        {'task_id': 'other', 'created_skill': created},
+      ], taskId: 'creation-task'),
+      isNull,
+    );
+    expect(
       receipt.visibleArtifacts([
         {'id': 'package-file'},
         {'id': 'user-file'},

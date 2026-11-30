@@ -2820,17 +2820,23 @@ class XiaoqiApi {
 
   List<Artifact> _remoteAgentArtifacts(String tenantId, String taskId) {
     final raw = store.get('task/$tenantId/$taskId')?.value['artifacts'];
-    if (raw is! List || raw.isEmpty) return const [];
-    final artifacts = raw
+    final artifacts = (raw is List ? raw : const [])
         .whereType<Map>()
         .map((item) => _publicArtifact(Map<String, dynamic>.from(item), taskId))
         .toList();
-    if (artifacts.isEmpty) return const [];
+    // Keep verified account effects on the final response as well as the
+    // streaming custom patch. Both projections come from the same task record.
+    final receipt = AgentSkillAuthoring(store).receiptForTask(tenantId, taskId);
+    if (artifacts.isEmpty && receipt == null) return const [];
     return [
       Artifact(
         name: 'xiaoqi-artifacts-$taskId',
         parts: const [],
-        metadata: {'task_id': taskId, 'artifacts': artifacts},
+        metadata: {
+          'task_id': taskId,
+          'artifacts': artifacts,
+          if (receipt != null) 'created_skill': receipt,
+        },
       ),
     ];
   }
