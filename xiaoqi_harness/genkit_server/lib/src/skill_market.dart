@@ -129,6 +129,92 @@ class SkillMarket {
   static String publicationId(String tenant, String capabilityId) =>
       sha256.convert(utf8.encode('$tenant/$capabilityId')).toString();
 
+  static const retiredOfficialPackages = {
+    'learning-notes-manager',
+    'original-reading-annotations',
+    'study-notes-studio',
+    'book-to-skill',
+  };
+  static final retiredPublications = {
+    for (final id in retiredOfficialPackages)
+      publicationId('_official-curated', id),
+  };
+
+  static bool isRetiredGithubPackage(Object? sourceUrl, Object? root) =>
+      sourceUrl is String &&
+      sourceUrl.toLowerCase() ==
+          'https://github.com/yseven004/xiaoqi-capabilities' &&
+      root is String &&
+      retiredOfficialPackages.contains(root.split('/').first);
+
+  static bool isRetiredInstallation(Map record) {
+    final source = record['source'];
+    if (source is! Map) return false;
+    return switch (record['origin']) {
+      'market' => retiredPublications.contains(source['publication_id']),
+      'github' => isRetiredGithubPackage(source['source_url'], source['root']),
+      _ => false,
+    };
+  }
+
+  /// Preserve a version already bound to this task. A new task can inherit
+  /// conversation context, but the context cannot restore a retired choice.
+  void applyRetirement(
+    String tenant,
+    Map request, {
+    Map? task,
+    bool dropInheritedSelections = false,
+  }) {
+    bool blocked(Object? selection) {
+      if (selection is! Map || selection['id'] is! String) return false;
+      final id = selection['id'] as String;
+      final record = store.get('cap/$tenant/$id');
+      final retired = record != null
+          ? isRetiredInstallation(record.value)
+          : id.startsWith('market-') &&
+                retiredPublications.contains(id.substring(7));
+      if (!retired) return false;
+      final binding = task?['selection_binding'];
+      final stored = binding is String
+          ? (jsonDecode(binding) as List? ?? const [])
+          : const [];
+      return !stored.whereType<Map>().any(
+        (item) =>
+            item['id'] == id &&
+            item['version_id'] == selection['version_id'] &&
+            item['component_id'] == selection['component_id'],
+      );
+    }
+
+    final selections = request['selected_capabilities'];
+    final tag = request['capability'];
+    final blockedTag =
+        tag is Map &&
+        const {'skill', 'plugin'}.contains(tag['type']) &&
+        !(selections is List &&
+            selections.whereType<Map>().any(
+              (item) => item['id'] == tag['id'] && !blocked(item),
+            )) &&
+        blocked(tag);
+    if (selections is List && selections.any(blocked) || blockedTag) {
+      if (!dropInheritedSelections) {
+        throw const FormatException('所选官方扩展已下架，请移除标签后继续');
+      }
+      if (selections is List) {
+        request['selected_capabilities'] = selections
+            .where((item) => !blocked(item))
+            .toList();
+      }
+      if (blockedTag) request.remove('capability');
+    }
+  }
+
+  Iterable<StoredDocument> get publications => store
+      .list('skill-market/', limit: 200 + retiredPublications.length)
+      .map((row) => row.$2)
+      .where((doc) => !retiredPublications.contains(doc.value['id']))
+      .take(200);
+
   StoredDocument publish(
     String tenant,
     String id,
@@ -231,6 +317,9 @@ class SkillMarket {
     bool detail = false,
   }) {
     final value = doc.value;
+    if (retiredPublications.contains(value['id'])) {
+      throw const FormatException('此官方扩展已下架');
+    }
     final record = Map<String, dynamic>.from(value['record'] as Map);
     final presentation = Map<String, dynamic>.from(
       record['presentation'] as Map,
@@ -279,7 +368,9 @@ class SkillMarket {
     int? expectedInstallationRevision,
   }) {
     final publication = store.get('skill-market/$id');
-    if (publication == null) throw const FormatException('技能未发布或已不可用');
+    if (publication == null || retiredPublications.contains(id)) {
+      throw const FormatException('技能未发布或已不可用');
+    }
     if (publication.revision != revision)
       throw const RevisionConflict('publication');
     final value = publication.value;

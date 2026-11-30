@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../data/capability_models.dart';
 import 'capability_inline_label.dart';
 import 'composer_quick_action.dart';
 
@@ -116,6 +117,7 @@ class CapabilityTagTextController extends TextEditingController {
     String prefix = '',
     String suffix = '',
   }) {
+    if (isRetiredCapabilityTag(metadata)) return false;
     var caret = selection.isValid ? selection.start : text.length;
     final end = selection.isValid ? selection.end : caret;
     var draft = text.replaceRange(caret, end, '');
@@ -170,7 +172,12 @@ class CapabilityTagTextController extends TextEditingController {
     Map<String, Object?>? metadata, {
     bool isExplicit = true,
   }) {
-    _tags = _restoreTags(message, metadata, isExplicit: isExplicit);
+    _tags = _restoreTags(
+      message,
+      metadata,
+      isExplicit: isExplicit,
+      forComposer: true,
+    );
     var draft = message;
     for (final tag in _tags) {
       // Earlier tags have already been inserted into the string.
@@ -190,6 +197,7 @@ class CapabilityTagTextController extends TextEditingController {
     String message,
     Map<String, Object?>? metadata, {
     bool isExplicit = true,
+    bool forComposer = false,
   }) {
     if (metadata == null) return [];
     int bounded(Object? value) =>
@@ -202,6 +210,7 @@ class CapabilityTagTextController extends TextEditingController {
             Map<String, Object?>.from(item),
     ];
     if (items.isEmpty) {
+      if (forComposer && isRetiredCapabilityTag(metadata)) return [];
       final data = Map.of(metadata)
         ..remove(_offset)
         ..remove(_positions);
@@ -238,6 +247,8 @@ class CapabilityTagTextController extends TextEditingController {
       }
     }
     // A stable tie-break matters for multiple adjacent tags.
+    if (forComposer)
+      ordered.removeWhere((tag) => isRetiredCapabilityTag(tag.data));
     final sorted = ordered.indexed.toList()
       ..sort(
         (a, b) => a.$2.offset == b.$2.offset
@@ -250,26 +261,33 @@ class CapabilityTagTextController extends TextEditingController {
     ];
   }
 
-  Map<String, Object?>? messageMetadata() {
-    if (_tags.isEmpty) return null;
-    if (_tags.length == 1) {
-      return {..._tags.first.data, _offset: _tags.first.offset};
+  Map<String, Object?>? messageMetadata() => _metadataForTags(_tags);
+
+  static Map<String, Object?>? availableMetadata(
+    String message,
+    Map<String, Object?>? metadata,
+  ) => _metadataForTags(_restoreTags(message, metadata, forComposer: true));
+
+  static Map<String, Object?>? _metadataForTags(List<CapabilityTextTag> tags) {
+    if (tags.isEmpty) return null;
+    if (tags.length == 1) {
+      return {...tags.first.data, _offset: tags.first.offset};
     }
-    final capabilities = _tags
+    final capabilities = tags
         .where((tag) => tag.data['type'] != 'mcp')
         .toList();
-    final connectors = _tags.where((tag) => tag.data['type'] == 'mcp').toList();
+    final connectors = tags.where((tag) => tag.data['type'] == 'mcp').toList();
     final grouped = [...capabilities, ...connectors];
     return {
-      ..._tags.last.data,
+      ...tags.last.data,
       'name': grouped.map((tag) => tag.data['name']).join('、'),
       if (capabilities.isNotEmpty)
         'selected_capabilities': [for (final tag in capabilities) tag.data],
       if (connectors.isNotEmpty)
         'selected_mcp_connections': [for (final tag in connectors) tag.data],
-      _offset: _tags.first.offset,
+      _offset: tags.first.offset,
       _positions: [
-        for (final (index, tag) in _tags.indexed)
+        for (final (index, tag) in tags.indexed)
           {'selection': grouped.indexOf(tag), 'offset': tag.offset - index},
       ],
     };

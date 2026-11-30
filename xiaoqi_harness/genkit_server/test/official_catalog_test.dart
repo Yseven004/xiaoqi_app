@@ -84,15 +84,14 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  test('official package index permits the staged first release', () {
+  test('retired releases in a cached publisher index are ignored', () {
     final catalog = {
       'schema_version': 1,
       'repository': 'Yseven004/xiaoqi-capabilities',
       'packages': [_release('study-notes-studio', '1.0.0')],
     };
     final rows = validateOfficialCatalogPayload(catalog);
-    expect(rows, hasLength(1));
-    expect(rows.single['id'], 'study-notes-studio');
+    expect(rows, isEmpty);
     expect(
       validateOfficialCatalogPayload({...catalog, 'packages': []}),
       isEmpty,
@@ -106,25 +105,101 @@ void main() {
     );
   });
 
+  test(
+    'retirement filters official identity and preserves exact old bindings',
+    () {
+      final market = SkillMarket(store);
+      const slug = 'study-notes-studio';
+      final publicId = SkillMarket.publicationId('_official-curated', slug);
+      final retiredId = 'market-$publicId';
+      final selection = {'id': retiredId, 'version_id': 'v1'};
+      final installed = {
+        'id': retiredId,
+        'name': slug,
+        'kind': 'skill',
+        'enabled': true,
+        'origin': 'market',
+        'source': {'publication_id': publicId},
+        'current_version_id': 'v1',
+        'versions': [
+          {'id': 'v1', 'artifact_key': 'probe/official'},
+        ],
+      };
+      store.putImmutable('probe/official', _packageFiles(slug, '1.0.0'));
+      store.put('cap/alice/$retiredId', installed, null);
+      store.put('cap/alice/private-copy', {
+        ...installed,
+        'id': 'private-copy',
+        'origin': 'local',
+      }, null);
+      final request = {
+        'selected_capabilities': [selection],
+      };
+      expect(
+        () => market.applyRetirement('alice', request),
+        throwsFormatException,
+      );
+      final inherited = <String, dynamic>{...request};
+      market.applyRetirement('alice', inherited, dropInheritedSelections: true);
+      expect(inherited['selected_capabilities'], isEmpty);
+      final task = {
+        'selection_binding': jsonEncode([selection]),
+      };
+      market.applyRetirement('alice', request, task: task);
+      expect(request['selected_capabilities'], [selection]);
+      expect(
+        () => market.applyRetirement('alice', {
+          'selected_capabilities': [
+            {...selection, 'version_id': 'v2'},
+          ],
+        }, task: task),
+        throwsFormatException,
+      );
+      final newTurn = SelectedSkills(store, 'alice', [], discover: true);
+      expect(newTurn.entries.values.map((entry) => entry['parent_id']), [
+        'private-copy',
+      ]);
+      final resumed = SelectedSkills(
+        store,
+        'alice',
+        request['selected_capabilities'],
+      );
+      expect(
+        resumed.files(resumed.entries.values.single)['SKILL.md'],
+        isNotEmpty,
+      );
+      expect(store.get('cap/alice/$retiredId')!.revision, 1);
+      expect(
+        () => installOfficialPackage(
+          store,
+          packageId: slug,
+          files: _packageFiles(slug, '1.0.0'),
+          release: _release(slug, '1.0.0'),
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
   test('verified package release is installed as a curated version', () {
-    final release = _release('study-notes-studio', '1.0.0');
-    final files = _packageFiles('study-notes-studio', '1.0.0');
+    final release = _release('test-study-tools', '1.0.0');
+    final files = _packageFiles('test-study-tools', '1.0.0');
     final change = installOfficialPackage(
       store,
-      packageId: 'study-notes-studio',
+      packageId: 'test-study-tools',
       files: files,
       release: release,
     );
     expect(change['updated'], isTrue);
     final publicId = SkillMarket.publicationId(
       '_official-curated',
-      'study-notes-studio',
+      'test-study-tools',
     );
     final publication = store.get('skill-market/$publicId')!;
     expect(publication.value['owner_tenant'], '_official-curated');
     expect(
       SkillMarket(store).listing(publication, 'alice')['curated_capability_id'],
-      'study-notes-studio',
+      'test-study-tools',
     );
     expect(
       (publication.value['record'] as Map)['current_version_id'],
@@ -133,7 +208,7 @@ void main() {
     expect(
       installOfficialPackage(
         store,
-        packageId: 'study-notes-studio',
+        packageId: 'test-study-tools',
         files: files,
         release: release,
       )['updated'],
@@ -143,7 +218,7 @@ void main() {
     final installed = SkillMarket(
       store,
     ).install('alice', publicId, publication.revision);
-    expect(installed.value['curated_capability_id'], 'study-notes-studio');
+    expect(installed.value['curated_capability_id'], 'test-study-tools');
     final selected = SelectedSkills(store, 'alice', [
       {
         'id': installed.value['id'],
@@ -271,13 +346,13 @@ void main() {
     () {
       installOfficialPackage(
         store,
-        packageId: 'study-notes-studio',
-        files: _packageFiles('study-notes-studio', '1.0.0'),
-        release: _release('study-notes-studio', '1.0.0'),
+        packageId: 'test-study-tools',
+        files: _packageFiles('test-study-tools', '1.0.0'),
+        release: _release('test-study-tools', '1.0.0'),
       );
       final id = SkillMarket.publicationId(
         '_official-curated',
-        'study-notes-studio',
+        'test-study-tools',
       );
       final firstPublication = store.get('skill-market/$id')!;
       final market = SkillMarket(store);
@@ -288,15 +363,15 @@ void main() {
         'show_in_menu': false,
       }, installed.revision);
 
-      final metadata = _release('study-notes-studio', '1.0.1');
+      final metadata = _release('test-study-tools', '1.0.1');
       final files = _packageFiles(
-        'study-notes-studio',
+        'test-study-tools',
         '1.0.1',
         content: '新版本内容',
       );
       installOfficialPackage(
         store,
-        packageId: 'study-notes-studio',
+        packageId: 'test-study-tools',
         files: files,
         release: metadata,
       );

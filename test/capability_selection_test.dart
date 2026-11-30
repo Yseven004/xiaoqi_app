@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -63,6 +66,32 @@ void main() {
     'name': id,
     'version_id': 'version-$id',
   };
+
+  test(
+    'new drafts drop official retired tags but retain private selections',
+    () {
+      final publication = sha256.convert(
+        utf8.encode('_official-curated/book-to-skill'),
+      );
+      final retired = selection('market-$publication');
+      final privateCopy = selection('book-to-skill');
+      final controller = CapabilityTagTextController();
+      addTearDown(controller.dispose);
+      controller.setMessage('请整理材料', {
+        ...retired,
+        'selected_capabilities': [retired, privateCopy],
+      });
+      expect(controller.messageText, '请整理材料');
+      expect(controller.messageMetadata()?['id'], privateCopy['id']);
+      expect(controller.messageMetadata()?['selected_capabilities'], isNull);
+      controller.insertCapability(retired);
+      expect(controller.messageMetadata()?['id'], privateCopy['id']);
+      expect(
+        CapabilityTagTextController.availableMetadata('', retired),
+        isNull,
+      );
+    },
+  );
 
   const created = {
     'task_id': 'creation-task',

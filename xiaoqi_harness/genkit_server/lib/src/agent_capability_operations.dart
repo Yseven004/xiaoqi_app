@@ -38,6 +38,7 @@ class AgentCapabilityOperations {
   StoredDocument owned(Object? rawId, {bool allowDeleted = false}) {
     final capability = store.get('cap/$tenant/${id(rawId)}');
     if (capability == null ||
+        SkillMarket.isRetiredInstallation(capability.value) ||
         (!allowDeleted && capability.value['deleted_at'] != null)) {
       throw const FormatException('个人扩展不存在，请先查询个人列表');
     }
@@ -48,7 +49,9 @@ class AgentCapabilityOperations {
     final word = query.trim().toLowerCase();
     return [
           for (final (_, doc) in store.list('cap/$tenant/', limit: 200))
-            if (doc.value['deleted_at'] == null) personalCapabilitySummary(doc),
+            if (doc.value['deleted_at'] == null &&
+                !SkillMarket.isRetiredInstallation(doc.value))
+              personalCapabilitySummary(doc),
         ]
         .where((item) {
           return word.isEmpty ||
@@ -65,7 +68,10 @@ class AgentCapabilityOperations {
   Map<String, dynamic> market(Object? rawId, Object? expectedRevision) {
     final publicationId = id(rawId);
     final row = store.get('skill-market/$publicationId');
-    if (row == null) throw const FormatException('市场条目不可用，请重新搜索');
+    if (row == null ||
+        SkillMarket.retiredPublications.contains(publicationId)) {
+      throw const FormatException('市场条目不可用，请重新搜索');
+    }
     if (expectedRevision != row.revision) throw RevisionConflict(publicationId);
     return marketCapabilityCandidate(store, tenant, row);
   }
@@ -214,8 +220,8 @@ class AgentCapabilityOperations {
       listPersonal(name).where((record) => record['name'] == name).length == 1;
 
   bool hasUniqueMarketName(Map<String, dynamic> candidate) =>
-      store.list('skill-market/', limit: 200).where((item) {
-        final record = item.$2.value['record'] as Map;
+      SkillMarket(store).publications.where((item) {
+        final record = item.value['record'] as Map;
         final title = (record['presentation'] as Map?)?['title']
             ?.toString()
             .trim();

@@ -2090,6 +2090,7 @@ class CapabilityCloudSync {
       );
       return (value['items'] as List? ?? [])
           .whereType<Map>()
+          .where((item) => !isRetiredOfficialPublication(item['id']))
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
     },

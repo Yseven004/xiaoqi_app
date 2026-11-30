@@ -1,10 +1,10 @@
 # 官方能力包
 
-小七负责界面、Agent、上下文、任务状态、通用工具、安装与授权，以及聊天、笔记和附件等用户数据。能力仓库存放专用说明、流程、脚本、模板、素材、依赖声明和发布记录。
+π 负责界面、Agent、上下文、任务状态、通用工具、安装与授权，以及聊天、笔记和附件等用户数据。能力仓库存放专用说明、流程、脚本、模板、素材、依赖声明和发布记录。
 
 ## 仓库和包
 
-源码与发布包由公开仓库 [`Yseven004/xiaoqi-capabilities`](https://github.com/Yseven004/xiaoqi-capabilities) 管理。每个目录是一个可独立版本化、独立发布的包：
+源码与发布包由公开仓库 [`Yseven004/xiaoqi-capabilities`](https://github.com/Yseven004/xiaoqi-capabilities) 管理。以下四个历史包于 2026-11-30 列入产品退役范围。
 
 | 包目录 | 展示名称 | 类型 |
 | --- | --- | --- |
@@ -13,7 +13,19 @@
 | `original-reading-annotations` | 原文批注 | plugin |
 | `learning-notes-manager` | 学习笔记管家 | plugin |
 
-`xiaoqi-capability.json` 声明稳定 ID、语义版本、宿主 API、所需工具、运行依赖和能力声明。`PROVENANCE.json` 与许可证随包发布。包发布校验源码提交、不可变版本标签、归档 SHA-256，并更新 `catalog.json`。发布一个包不会升级其他包或重建小七服务。
+`xiaoqi-capability.json` 声明稳定 ID、语义版本、宿主 API、所需工具、运行依赖和能力声明。`PROVENANCE.json` 与许可证随包发布。包发布校验源码提交、不可变版本标签、归档 SHA-256，并更新 `catalog.json`。
+
+## 退役边界和验收
+
+退役作用于官方发布身份。发布索引撤下四项，宿主对已缓存的市场记录和已有安装执行同一规则。用户保留原有笔记、批注、图片和聊天记录。同名的私人作品按各自的发布和安装身份处理。
+
+| 需求 | 复用的入口和状态归属 | 验收 |
+| --- | --- | --- |
+| 市场下架 | 发布仓维护当前索引，服务端 `SkillMarket` 管理官方发布身份和安装，市场 API 从同一规则读取。 | 缓存仍有旧发布时，列表、搜索、详情、安装和检查更新均不能重新提供四项。 |
+| 新任务移除四项 | Flutter 从安装记录生成菜单和待发送标签。服务端按本轮可用安装和版本生成 `SelectedSkills`，交给已锁定的 `genkit_middleware` 1.0.2 `SkillsMiddleware` 和 `use_skill`。 | 旧缓存、旧标签和自动发现均不能让新任务调用四项。其他能力仍可选择和调用。 |
+| 保留旧任务 | 宿主保存工作绑定与归档。沿用 `genkit` 1.0.2 的 `SessionRunner`、会话和快照恢复。 | 已绑定的旧工作可按原有权限继续使用原版本。新工作不能据此获得绑定。历史消息、资料与产物继续可读。 |
+
+版本来源为客户端及服务端 `pubspec.lock` 与 Pub 包 `genkit-1.0.2/lib/src/ai/agents/agent.dart`、`genkit_middleware-1.0.2/lib/src/skills_middleware.dart`。退役在市场、安装和候选构建时生效。版本索引记录显式撤回的包 ID，历史发布标签与校验值保留。服务端回滚沿用既有发布恢复点。[Genkit 1.0.2](https://pub.dev/packages/genkit/versions/1.0.2) · [Skills 中间件 1.0.2](https://pub.dev/packages/genkit_middleware/versions/1.0.2) · [官方发布目录](https://github.com/Yseven004/xiaoqi-capabilities/blob/8bf186ff067f9792e13b9d9bdcb063b363975566/catalog.json)
 
 ## 导入、更新和版本固定
 

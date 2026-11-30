@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:yaml/yaml.dart';
 
 import 'capability_import_service.dart';
+import 'skill_market.dart';
 import 'store.dart';
 
 /// A turn-local allow-list. A model-provided ID can only address this list,
@@ -48,6 +49,7 @@ class SelectedSkills {
         final id = record['id']?.toString() ?? '';
         if (record['enabled'] == false ||
             record['deleted_at'] != null ||
+            SkillMarket.isRetiredInstallation(record) ||
             excludedIds.contains(id) ||
             pinnedParents.contains(id) ||
             !const {'skill', 'plugin'}.contains(record['kind']))

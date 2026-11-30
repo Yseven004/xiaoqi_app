@@ -12,12 +12,7 @@ const _catalogUri =
     'https://raw.githubusercontent.com/Yseven004/xiaoqi-capabilities/main/catalog.json';
 const _catalogRepository = 'Yseven004/xiaoqi-capabilities';
 const _curatedTenant = '_official-curated';
-const _packageTitles = {
-  'study-notes-studio': 'Study Notes Studio · 学霸笔记图',
-  'book-to-skill': 'Book to Skill · 书籍转技能',
-  'original-reading-annotations': '原文批注笔记',
-  'learning-notes-manager': '学习笔记管家',
-};
+const _approvedPackages = <String>{};
 const _hostTools = {
   'read_skill_resource',
   'execute_skill_script',
@@ -39,6 +34,9 @@ Map<String, dynamic> installOfficialPackage(
   required Map<String, List<int>> files,
   required Map<String, dynamic> release,
 }) {
+  if (SkillMarket.retiredOfficialPackages.contains(packageId)) {
+    throw const FormatException('此官方扩展已下架');
+  }
   if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$').hasMatch(packageId) ||
       release['id'] != packageId) {
     throw const FormatException('精选包标识无效');
@@ -177,6 +175,9 @@ Future<Map<String, dynamic>> refreshOfficialCapability(
   CloudStore store,
   String publicationId,
 ) async {
+  if (SkillMarket.retiredPublications.contains(publicationId)) {
+    throw const FormatException('此官方扩展已下架');
+  }
   final publication = store.get('skill-market/$publicationId');
   if (publication == null ||
       publication.value['owner_tenant'] != _curatedTenant) {
@@ -195,6 +196,9 @@ Future<Map<String, dynamic>> refreshOfficialCapability(
 /// Refresh package publications from the maintainer feed. It updates only the
 /// server catalog; installations still require a user's explicit action.
 Future<Map<String, dynamic>> refreshOfficialCatalog(CloudStore store) async {
+  if (_approvedPackages.isEmpty) {
+    return {'updated_count': 0, 'failed_packages': <String>[]};
+  }
   final rows = await _fetchOfficialCatalog();
   var updated = 0;
   final failed = <String>[];
@@ -260,15 +264,19 @@ List<Map<String, dynamic>> validateOfficialCatalogPayload(Object? catalog) {
       ids.any(
         (id) =>
             id is! String ||
-            !_packageTitles.containsKey(id) ||
+            (!_approvedPackages.contains(id) &&
+                !SkillMarket.retiredOfficialPackages.contains(id)) ||
             !RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$').hasMatch(id),
       )) {
     throw const FormatException('官方能力索引包含重复或未批准的能力包');
   }
-  for (final row in rows) {
+  final activeRows = rows
+      .where((row) => _approvedPackages.contains(row['id']))
+      .toList();
+  for (final row in activeRows) {
     _validateReleaseRow(row);
   }
-  return rows;
+  return activeRows;
 }
 
 Map<String, dynamic> _validateReleaseRow(Map<String, dynamic> metadata) {

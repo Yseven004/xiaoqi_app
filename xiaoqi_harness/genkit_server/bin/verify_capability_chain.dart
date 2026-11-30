@@ -8,6 +8,8 @@ import 'package:genkit/genkit.dart';
 import '../lib/src/agent_runtime.dart';
 import '../lib/src/image_service.dart';
 import '../lib/src/release.dart';
+import '../lib/src/selected_skills.dart';
+import '../lib/src/skill_market.dart';
 import '../lib/src/store.dart';
 import '../lib/src/release_verification.dart';
 
@@ -52,6 +54,7 @@ Future<void> main(List<String> arguments) async {
     String artifact, {
     bool enabled = true,
     bool textOnly = false,
+    String? publicationId,
   }) {
     store.put('cap/$tenant/$id', {
       'id': id,
@@ -59,7 +62,8 @@ Future<void> main(List<String> arguments) async {
       'name': textOnly ? '纯文字编辑' : '科学学习卡',
       'description': textOnly ? '整理成简洁的纯文字段落，不需要图片或文件' : '把科学短文整理成带真实配图的学习卡',
       'enabled': enabled,
-      'origin': 'github',
+      'origin': publicationId == null ? 'github' : 'market',
+      if (publicationId != null) 'source': {'publication_id': publicationId},
       'current_version_id': 'v1',
       'versions': [
         {
@@ -81,6 +85,49 @@ Future<void> main(List<String> arguments) async {
   install('card-skill', 'skill', 'probe/skill');
   install('card-plugin', 'plugin', 'probe/plugin', enabled: false);
   try {
+    const retired = {
+      'learning-notes-manager': 'plugin',
+      'original-reading-annotations': 'plugin',
+      'study-notes-studio': 'skill',
+      'book-to-skill': 'skill',
+    };
+    for (final package in retired.entries) {
+      final publication = SkillMarket.publicationId(
+        '_official-curated',
+        package.key,
+      );
+      store.put('skill-market/$publication', {
+        'id': publication,
+        'owner_tenant': '_official-curated',
+        'capability_id': package.key,
+      }, null);
+      install(
+        'market-$publication',
+        package.value,
+        package.value == 'plugin' ? 'probe/plugin' : 'probe/skill',
+        publicationId: publication,
+      );
+    }
+    final discovered = SelectedSkills(
+      store,
+      tenant,
+      [],
+      discover: true,
+    ).entries.values.map((entry) => entry['parent_id']).toSet();
+    if (SkillMarket(store).publications.isNotEmpty ||
+        discovered.length != 1 ||
+        !discovered.contains('card-skill')) {
+      throw StateError(
+        'Retired official packages leaked into market or new task discovery',
+      );
+    }
+    stdout.writeln(
+      jsonEncode({
+        'check': 'retired-official-packages',
+        'verified': true,
+        'count': retired.length,
+      }),
+    );
     for (final scenario in profile.capabilityScenarios) {
       final textOnly = scenario == 'text-only-skill';
       final ordinaryAnswer = scenario == 'ordinary-answer';

@@ -98,12 +98,17 @@ class CapabilityStore {
     }
   }
 
-  Future<List<CapabilityRecord>> visibleInMenu() async => (await list())
-      .where((record) => record.showInMenu)
+  Future<List<CapabilityRecord>> listedCapabilities() async => (await list())
+      .where((record) => !record.isRetired)
       .toList(growable: false);
 
+  Future<List<CapabilityRecord>> visibleInMenu() async =>
+      (await listedCapabilities())
+          .where((record) => record.showInMenu)
+          .toList(growable: false);
+
   Future<List<CapabilityRecord>> listForOwner(String email) async =>
-      (await list())
+      (await listedCapabilities())
           .where((record) => record.localOwnerEmail == email)
           .toList(growable: false);
 

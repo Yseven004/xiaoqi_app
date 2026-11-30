@@ -3482,7 +3482,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final capabilityForMessage =
         selectedCapability ??
         (continuesWork
-            ? _activeSkillWorkflow ?? current.activeCapabilityMetadata
+            ? CapabilityTagTextController.availableMetadata(
+                rawText,
+                _activeSkillWorkflow ?? current.activeCapabilityMetadata,
+              )
             : null);
     final capabilityScopeOperation = hasExplicitCapability
         ? const {'skill', 'plugin', 'mcp'}.contains(selectedCapability['type'])
@@ -4360,9 +4363,15 @@ $materialIndex
   }
 
   Future<Map<String, Object?>?> _agentTaskCapability(
-    AiConversationMessage question,
-  ) async {
-    final metadata = question.capabilityMetadata;
+    AiConversationMessage question, {
+    bool resume = false,
+  }) async {
+    final metadata = resume
+        ? question.capabilityMetadata
+        : CapabilityTagTextController.availableMetadata(
+            question.text,
+            question.capabilityMetadata,
+          );
     if (metadata?['type'] == 'action' && metadata?['id'] == 'create-image') {
       return {'type': 'action', 'id': 'create-image'};
     }
@@ -4617,7 +4626,10 @@ $materialIndex
     }
     if (!isCurrent()) return null;
     final taskMessages = _agentTaskMessages(aiMessages, materials);
-    final capability = await _agentTaskCapability(question);
+    final capability = await _agentTaskCapability(
+      question,
+      resume: resumeTaskId != null,
+    );
     final isImageGeneration =
         capability?['type'] == 'action' && capability?['id'] == 'create-image';
     if (!_isCurrentRequest(generation, conversationId)) return null;
@@ -6060,14 +6072,6 @@ $oldContent
         '''[本轮已选择并要求执行这些扩展：${labels.join('、')}]
 严格使用本轮绑定的扩展版本处理用户请求。扩展正文和资源由服务端按 ID 与版本读取；不要依赖手机本地缓存，也不要自行换成其他版本。需要某项技能时，先调用 use_skill 读取该技能指令，并遵循其适用范围。若服务端报告该版本缺失、已卸载或不可用，清楚说明后停止，不要静默换版本。只有用户消息缺少完成任务所需信息时才追问；扩展不适用时简短说明原因。''',
       );
-      if (selected.any(
-        (item) => item['name']?.toString().toLowerCase() == 'book-to-skill',
-      )) {
-        instructions.add(
-          '''[book-to-skill 在小栖中的文档流程]
-将本轮附件作为书籍来源，通过 read_task_material 分段阅读；不要要求手机或服务器上的文件路径，也不要要求运行外部桌面客户端。先说明将读取的资料名称和大致篇幅；用户要求把书籍转成技能时，按章节整理可复用的框架、方法、原则与反例，输出 `## SKILL.md` 的 Markdown 代码块，并把较长章节材料以 `## references/<文件名>.md` 的代码块分开。给出一段代表性试用结果。生成内容仅供本轮预览，由用户确认后正式保存。''',
-        );
-      }
     }
     if (connectors.isNotEmpty) {
       final labels = connectors
@@ -6189,6 +6193,7 @@ $text''';
       if (skill == null ||
           skill.kind != CapabilityKind.skill ||
           skill.isDeleted ||
+          skill.isRetired ||
           !skill.enabled ||
           version == null ||
           version.isEmpty) {
@@ -6477,19 +6482,7 @@ $text''';
     final metadata = parent.capabilityMetadata;
     if (metadata?['type'] != 'action') return null;
     final actionId = metadata?['id']?.toString();
-    final selected = metadata?['selected_capabilities'] is List
-        ? (metadata!['selected_capabilities'] as List).whereType<Map>().toList()
-        : <Map>[];
-    final isBookToSkill =
-        (metadata?['type'] == 'skill' || metadata?['type'] == 'plugin') &&
-        (metadata?['name']?.toString().toLowerCase() == 'book-to-skill' ||
-            selected.any(
-              (item) =>
-                  item['name']?.toString().toLowerCase() == 'book-to-skill',
-            ));
-    if (actionId != 'create-skill' &&
-        actionId != 'revise-skill' &&
-        !isBookToSkill) {
+    if (actionId != 'create-skill' && actionId != 'revise-skill') {
       return null;
     }
     final content = skillDocument ?? _extractSkillDocument(response);

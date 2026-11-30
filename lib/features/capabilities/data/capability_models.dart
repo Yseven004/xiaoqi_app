@@ -1,3 +1,31 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+// SkillMarket assigns publication IDs from the publisher tenant and package ID.
+final _retiredOfficialPublicationIds = {
+  for (final id in _retiredOfficialPackageIds)
+    sha256.convert(utf8.encode('_official-curated/$id')).toString(),
+};
+const _retiredOfficialPackageIds = {
+  'book-to-skill',
+  'learning-notes-manager',
+  'original-reading-annotations',
+  'study-notes-studio',
+};
+
+bool isRetiredOfficialPublication(Object? id) =>
+    _retiredOfficialPublicationIds.contains(id);
+
+bool _isRetiredInstallationId(Object? id) =>
+    id is String &&
+    id.startsWith('market-') &&
+    isRetiredOfficialPublication(id.substring('market-'.length));
+
+bool isRetiredCapabilityTag(Map<String, Object?> tag) =>
+    (tag['type'] == 'skill' || tag['type'] == 'plugin') &&
+    _isRetiredInstallationId(tag['id']);
+
 enum CapabilityKind { skill, plugin }
 
 enum CapabilitySyncState { pending, synced, conflict, failed }
@@ -249,6 +277,18 @@ class CapabilityRecord {
       : name;
 
   bool get isDeleted => deletedAt != null;
+  bool get isRetired => switch (origin) {
+    'market' =>
+      isRetiredOfficialPublication(source['publication_id']) ||
+          _isRetiredInstallationId(id),
+    'github' =>
+      source['source_url']?.toString().toLowerCase() ==
+              'https://github.com/yseven004/xiaoqi-capabilities' &&
+          _retiredOfficialPackageIds.contains(
+            source['root']?.toString().split('/').first,
+          ),
+    _ => false,
+  };
   bool get isServerInstallation =>
       const {'github', 'upload', 'market'}.contains(origin);
   CapabilityVersion? get currentVersion {

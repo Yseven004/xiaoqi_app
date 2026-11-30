@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'capability_import_service.dart';
+import 'skill_market.dart';
 import 'store.dart';
 
 class SelectedPluginComponents {
@@ -29,6 +30,7 @@ class SelectedPluginComponents {
       for (final (_, document) in store.list('cap/$tenant/', limit: 500)) {
         final value = document.value;
         if (value['kind'] != 'plugin' ||
+            SkillMarket.isRetiredInstallation(value) ||
             selected.contains(value['id']) ||
             excludedIds.contains(value['id']) ||
             value['enabled'] == false ||

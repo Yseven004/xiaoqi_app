@@ -16,6 +16,7 @@ import 'isolated_mcp_spec.dart';
 import 'plugin_commands.dart';
 import 'plugin_agents.dart';
 import 'plugin_hook_catalog.dart';
+import 'skill_market.dart';
 
 typedef DependencyPreparer =
     Future<Map<String, List<int>>> Function(
@@ -303,7 +304,14 @@ class CapabilityImportService {
     CancellationToken? cancellation,
   }) {
     cancellation?.throwIfCancelled();
-    final candidates = discover(files, directory);
+    final candidates = discover(files, directory)
+        .where(
+          (candidate) => !SkillMarket.isRetiredGithubPackage(
+            source['source_url'],
+            candidate['root'],
+          ),
+        )
+        .toList();
     final licenses = files.keys
         .where(
           (p) =>
@@ -455,7 +463,8 @@ class CapabilityImportService {
     }
     final archived = _decodeZip(bytes, stripRepositoryRoot: false);
     final prefix = '$packageId/';
-    if (archived.isEmpty || archived.keys.any((path) => !path.startsWith(prefix))) {
+    if (archived.isEmpty ||
+        archived.keys.any((path) => !path.startsWith(prefix))) {
       throw const FormatException('发布包路径必须位于能力包目录内');
     }
     return {
@@ -996,7 +1005,19 @@ class CapabilityImportService {
       doc.value['expires_at'].toString(),
     ).isBefore(DateTime.now()))
       throw const FormatException('检查已过期，请重新导入');
-    return doc.value;
+    final source = doc.value;
+    return {
+      ...source,
+      'candidates': (source['candidates'] as List)
+          .whereType<Map>()
+          .where(
+            (candidate) => !SkillMarket.isRetiredGithubPackage(
+              source['source_url'],
+              candidate['root'],
+            ),
+          )
+          .toList(),
+    };
   }
 
   static Map<String, dynamic> publicInspection(Map<String, dynamic> value) =>

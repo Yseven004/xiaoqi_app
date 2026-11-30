@@ -1820,6 +1820,13 @@ class XiaoqiApi {
         if (readingDiscussion && readingVersion != null) readingVersion,
       };
       final materials = cleanConfig['materials'];
+      SkillMarket(store).applyRetirement(
+        tenantId,
+        cleanConfig,
+        task: store.get('task/$tenantId/$taskId')?.value,
+        dropInheritedSelections:
+            cleanConfig['capability_scope_operation'] == 'inherit',
+      );
       var hasAuthorizedReadingBook = false;
       if (materials is List &&
           materials.whereType<Map>().any(
@@ -3214,6 +3221,7 @@ class XiaoqiApi {
     try {
       final records = <Map<String, dynamic>>[];
       for (final (_, doc) in store.list('cap/${device.tenant}/', limit: 200)) {
+        if (SkillMarket.isRetiredInstallation(doc.value)) continue;
         records.add(_publicCapability(doc.value, doc.revision, true));
       }
       return _json({'items': records});
@@ -3348,6 +3356,9 @@ class XiaoqiApi {
       final current = store.get(key);
       if (current == null || current.value['deleted_at'] != null) {
         return _error('能力不存在', 404);
+      }
+      if (SkillMarket.isRetiredInstallation(current.value)) {
+        return _error('此官方扩展已下架', 410);
       }
       final curatedId = current.value['curated_capability_id']?.toString();
       final source = current.value['source'] as Map?;
@@ -3533,7 +3544,7 @@ class XiaoqiApi {
             .trim();
         return _json({
           'items': [
-            for (final (_, doc) in store.list('skill-market/', limit: 200))
+            for (final doc in market.publications)
               if (query.isEmpty ||
                   jsonEncode({
                     'name': (doc.value['record'] as Map)['name'],
@@ -3549,6 +3560,9 @@ class XiaoqiApi {
       final safeId = _safeId(id, '技能 ID');
       if (action == 'publish') {
         return _error('个人作品可保存到自己的列表，当前不开放公开发布', 403);
+      }
+      if (SkillMarket.retiredPublications.contains(safeId)) {
+        return _error('此官方扩展已下架', 410);
       }
       if (action == 'check-update') {
         final refreshed = await refreshOfficialCapability(store, safeId);
@@ -3693,6 +3707,7 @@ class XiaoqiApi {
           'deduplicated': true,
         });
       }
+      SkillMarket(store).applyRetirement(device.tenant, body);
       final now = _now();
       final task = <String, dynamic>{
         'task_id': taskId,

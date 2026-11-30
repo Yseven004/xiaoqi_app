@@ -606,7 +606,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       await store.retireLegacyDrafts(
         accountEmail: await _cloud.signedInEmail ?? '',
       );
-      final local = await store.list();
+      final local = await store.listedCapabilities();
       final drafts = await store.authoringDrafts(await _cloud.signedInEmail);
       if (!mounted || request != _recordsRequest) return;
       setState(() {
@@ -617,7 +617,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       if (localOnly) return;
       await _cloud.refreshCapabilityRecords();
       if (!mounted || request != _recordsRequest) return;
-      final current = await CapabilityStore.instance.list();
+      final current = await store.listedCapabilities();
       final currentDrafts = await store.authoringDrafts(
         await _cloud.signedInEmail,
       );
@@ -1495,13 +1495,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   'edit',
                 ),
               if (entry.connection != null)
-                 _menuItem(
-                   'settings',
-                   entry.usesBearerToken && !entry.connectionReady
-                       ? '设置访问令牌'
-                       : '连接设置',
-                   'gear',
-                 ),
+                _menuItem(
+                  'settings',
+                  entry.usesBearerToken && !entry.connectionReady
+                      ? '设置访问令牌'
+                      : '连接设置',
+                  'gear',
+                ),
               _menuItem(
                 'remove',
                 entry.connection == null ? '移除' : '移除连接',
@@ -1761,9 +1761,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     if (waiting) {
       return marketSkeleton();
     }
-    if (entries.isNotEmpty ||
-        _skillsError != null ||
-        catalogError != null) {
+    if (entries.isNotEmpty || _skillsError != null || catalogError != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -2233,10 +2231,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             )
           else
             marketHeading(_label, subtitle: _tabSubtitle),
-          if (_listTitle == null) ...[
-            _scopeTabs(),
-            const SizedBox(height: 18),
-          ],
+          if (_listTitle == null) ...[_scopeTabs(), const SizedBox(height: 18)],
           _searchField(),
           if (_listTitle == null && _tab == 0) ...[
             const SizedBox(height: 12),

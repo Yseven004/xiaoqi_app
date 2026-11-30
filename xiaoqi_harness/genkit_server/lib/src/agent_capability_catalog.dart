@@ -27,7 +27,7 @@ List<Map<String, dynamic>> searchCapabilityMarket(
   }
 
   final results = <(int, Map<String, dynamic>)>[];
-  for (final (_, doc) in store.list('skill-market/', limit: 200)) {
+  for (final doc in SkillMarket(store).publications) {
     final record = doc.value['record'];
     if (record is! Map ||
         !const {'skill', 'plugin'}.contains(record['kind']) ||
