@@ -1126,7 +1126,7 @@ class CapabilityCloudSync {
     });
   }
 
-  Future<void> refreshCapabilityRecords() async {
+  Future<List<CapabilityRecord>> refreshCapabilityRecords() async {
     final store = CapabilityStore.instance;
     final revision = _emailSessionRevision.value;
     final owner = await capabilityOwnerEmail;
@@ -1145,6 +1145,7 @@ class CapabilityCloudSync {
     }, ttl: const Duration(seconds: 30));
     _checkCapabilitySession(revision);
     await store.mergeRefreshedRecords(items, ownerEmail: owner);
+    return items;
   }
 
   Future<Map<String, dynamic>> createAgentTask({
@@ -1370,6 +1371,8 @@ class CapabilityCloudSync {
             'text': task['result'],
             'draft': task['draft'],
             'files': task['files'],
+            if (task['created_skill'] != null)
+              'created_skill': task['created_skill'],
             'artifacts': task['artifacts'] ?? const [],
           };
         } else if (status == 'failed' && !errorReceived) {

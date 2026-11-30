@@ -6,9 +6,11 @@ import 'package:genkit/genkit.dart' show CancellationToken;
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
+import 'package:xiaoqi_genkit_server/src/agent_skill_authoring.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
+import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/skill_market.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
@@ -137,8 +139,135 @@ void main() {
     };
   }
 
+  Map<String, dynamic> taskFile(String tenant, String id, List<int> bytes) {
+    final key = 'tenants/$tenant/tasks/create-task/artifacts/$id';
+    store.putTaskBlob(key, bytes);
+    return {
+      'id': id,
+      'object_key': key,
+      'size': bytes.length,
+      'sha256': sha256.convert(bytes).toString(),
+    };
+  }
+
+  Map<String, dynamic> saveTaskSkill({
+    String operation = 'create-operation',
+    String displayName = '论文精读',
+    bool enabled = true,
+    Map<String, String> files = const {'SKILL.md': 'skill-file'},
+  }) => AgentSkillAuthoring(store).save(
+    tenantId: 'alice',
+    taskId: 'create-task',
+    operationId: operation,
+    displayName: displayName,
+    description: '梳理论文证据',
+    promptExample: '帮我精读这篇论文。',
+    files: files,
+    enabled: enabled,
+  );
+
   test(
-    'authored plugin publishes real components and installs an isolated snapshot',
+    'private creation preserves real files and replays the same receipt',
+    () async {
+      const binary = [0, 255, 1, 128];
+      final skill = taskFile('alice', 'skill-file', utf8.encode(content));
+      final sample = taskFile('alice', 'sample-file', binary);
+      store.put('task/alice/create-task', {
+        'status': 'running',
+        'artifacts': [skill, sample],
+      }, null);
+      const files = {
+        'SKILL.md': 'skill-file',
+        'assets/sample.bin': 'sample-file',
+      };
+      final receipt = saveTaskSkill(files: files);
+      final id = receipt['id'] as String;
+      expect(receipt, containsPair('status', 'enabled'));
+      expect(receipt, containsPair('task_id', 'create-task'));
+      expect(
+        receipt['artifact_ids'],
+        unorderedEquals(['skill-file', 'sample-file']),
+      );
+      final (status, task) = await call('GET', '/v1/agent/tasks/create-task');
+      expect(status, 200);
+      expect(task['created_skill'], receipt);
+      expect(
+        (await call('GET', '/v1/agent/tasks/create-task', tenant: 'bob')).$1,
+        404,
+      );
+      expect(
+        (await call('GET', '/v1/capabilities', tenant: 'bob')).$2['items'],
+        isEmpty,
+      );
+
+      // Simulate the gap between installation and the task receipt write. A
+      // later retry recovers the original IDs even without the staging files.
+      final originalTask = store.get('task/alice/create-task')!;
+      store.put('task/alice/create-task', {
+        'status': 'running',
+      }, originalTask.revision);
+      store.deleteTaskBlob(skill['object_key'] as String);
+      store.deleteTaskBlob(sample['object_key'] as String);
+      expect(saveTaskSkill(files: files), receipt);
+      expect(store.get('cap/alice/$id')!.revision, 1);
+      expect(store.list('cap/alice/'), hasLength(1));
+      final selection = SelectedSkills(store, 'alice', [], discover: true);
+      final bound = selection.entries.values.single;
+      expect(bound['version_id'], receipt['version_id']);
+      expect(selection.files(bound)['assets/sample.bin'], binary);
+      expect(
+        () => saveTaskSkill(files: files, displayName: '其他技能'),
+        throwsStateError,
+      );
+      expect(store.list('skill-market/'), isEmpty);
+    },
+  );
+
+  test(
+    'missing, foreign and mismatched task file references cannot install a skill',
+    () {
+      final foreign = taskFile('bob', 'skill-file', utf8.encode(content));
+      final missingRef = taskFile(
+        'alice',
+        'linked-file',
+        utf8.encode('$content\n[参考](references/missing.md)'),
+      );
+      final corrupt = taskFile('alice', 'corrupt-file', utf8.encode(content))
+        ..['sha256'] = 'invalid-hash';
+      store.put('task/alice/create-task', {
+        'status': 'running',
+        'artifacts': [foreign, missingRef, corrupt],
+      }, null);
+      expect(() => saveTaskSkill(), throwsFormatException);
+      expect(
+        () => saveTaskSkill(files: {'SKILL.md': 'linked-file'}),
+        throwsFormatException,
+      );
+      expect(
+        () => saveTaskSkill(files: {'SKILL.md': 'corrupt-file'}),
+        throwsStateError,
+      );
+      expect(store.list('cap/alice/'), isEmpty);
+      expect(
+        store.get('task/alice/create-task')!.value['created_skill'],
+        isNull,
+      );
+    },
+  );
+
+  test('created skill with an unmet requirement remains out of discovery', () {
+    final skill = taskFile('alice', 'skill-file', utf8.encode(content));
+    store.put('task/alice/create-task', {
+      'status': 'running',
+      'artifacts': [skill],
+    }, null);
+    final receipt = saveTaskSkill(enabled: false);
+    expect(receipt, containsPair('status', 'saved_disabled'));
+    expect(SelectedSkills(store, 'alice', [], discover: true).entries, isEmpty);
+  });
+
+  test(
+    'previously published plugin installs an isolated snapshot with real components',
     () async {
       final saved = await call(
         'POST',
@@ -151,10 +280,10 @@ void main() {
         saved.$2['record']['versions'][0]['files'].keys,
         contains('plugin.json'),
       );
+      final historical = SkillMarket(store).publish('alice', 'plugin-a', 1, 0);
       final published = await call(
-        'POST',
-        '/v1/skill-market/plugin-a/publish',
-        body: {'expected_revision': 1, 'published_revision': 0},
+        'GET',
+        '/v1/skill-market/${historical.value['id']}',
       );
       expect(published.$1, 200, reason: '${published.$2}');
       expect(published.$2['publication']['kind'], 'plugin');
@@ -189,13 +318,13 @@ void main() {
           tenant: 'bob',
           body: {'expected_revision': 1, 'published_revision': 0},
         )).$1,
-        400,
+        403,
       );
     },
   );
 
   test(
-    'pure MCP plugin publishes and installs without sharing account connections',
+    'previously published pure MCP plugin installs without sharing account connections',
     () async {
       final plugin = pluginRecord();
       final version = plugin['versions'][0] as Map;
@@ -218,13 +347,8 @@ void main() {
         body: {'record': plugin, 'expected_revision': 0},
       );
       expect(saved.$1, 200, reason: '${saved.$2}');
-      final published = await call(
-        'POST',
-        '/v1/skill-market/plugin-a/publish',
-        body: {'expected_revision': 1, 'published_revision': 0},
-      );
-      expect(published.$1, 200, reason: '${published.$2}');
-      final publicId = published.$2['publication']['id'];
+      final historical = SkillMarket(store).publish('alice', 'plugin-a', 1, 0);
+      final publicId = historical.value['id'];
       final installed = await call(
         'POST',
         '/v1/skill-market/$publicId/install',
@@ -269,12 +393,8 @@ void main() {
           200,
         );
         expect(
-          (await call(
-            'POST',
-            '/v1/skill-market/plugin-a/publish',
-            body: {'expected_revision': 1, 'published_revision': 0},
-          )).$1,
-          400,
+          () => SkillMarket(store).publish('alice', 'plugin-a', 1, 0),
+          throwsFormatException,
         );
         expect(store.list('skill-market/'), isEmpty);
       },
@@ -345,12 +465,10 @@ void main() {
         body: {'record': plugin, 'expected_revision': 0},
       );
       expect(saved.$1, 200, reason: '${saved.$2}');
-      final published = await call(
-        'POST',
-        '/v1/skill-market/plugin-a/publish',
-        body: {'expected_revision': 1, 'published_revision': 0},
+      expect(
+        () => SkillMarket(store).publish('alice', 'plugin-a', 1, 0),
+        throwsFormatException,
       );
-      expect(published.$1, 400);
       expect(store.list('skill-market/'), isEmpty);
       expect(store.get('cap/alice/plugin-a'), isNotNull);
     },
@@ -492,7 +610,7 @@ void main() {
   );
 
   test(
-    'author publishes a snapshot; private edits stay private; installations are immutable',
+    'author release endpoint stays private and existing market snapshots stay installable',
     () async {
       final (saveStatus, saved) = await call(
         'POST',
@@ -501,22 +619,17 @@ void main() {
       );
       expect(saveStatus, 200, reason: '$saved');
       expect((saved['record'] as Map).containsKey('owner_tenant'), isFalse);
-      final (publishStatus, published) = await call(
+      final (publishStatus, _) = await call(
         'POST',
         '/v1/skill-market/skill-a/publish',
         body: {'expected_revision': 1, 'published_revision': 0},
       );
-      expect(publishStatus, 200, reason: '$published');
-      final publication = published['publication'] as Map;
-      final id = publication['id'];
-      expect(publication['is_owner'], isTrue);
-      final duplicate = await call(
-        'POST',
-        '/v1/skill-market/skill-a/publish',
-        body: {'expected_revision': 1, 'published_revision': 0},
-      );
-      expect(duplicate.$1, 200);
-      expect(duplicate.$2['publication']['publication_revision'], 1);
+      expect(publishStatus, 403);
+      expect(store.list('skill-market/'), isEmpty);
+      final historical = SkillMarket(store).publish('alice', 'skill-a', 1, 0);
+      final id = historical.value['id'];
+      final historicalListing = await call('GET', '/v1/skill-market/$id');
+      expect(historicalListing.$2['publication']['is_owner'], isTrue);
       expect(
         (await call('GET', '/v1/skill-market', tenant: 'bob')).$2['items'],
         hasLength(1),
@@ -556,7 +669,7 @@ void main() {
           tenant: 'bob',
           body: {'expected_revision': 2, 'published_revision': 1},
         )).$1,
-        400,
+        403,
       );
 
       final (installStatus, installed) = await call(
@@ -588,7 +701,7 @@ void main() {
           tenant: 'bob',
           body: {'expected_revision': 1, 'published_revision': 0},
         )).$1,
-        400,
+        403,
       );
       expect(
         (await call(
@@ -596,7 +709,7 @@ void main() {
           '/v1/skill-market/skill-a/publish',
           body: {'expected_revision': 2, 'published_revision': 0},
         )).$1,
-        409,
+        403,
       );
       expect(
         (await call(
@@ -611,14 +724,14 @@ void main() {
           '/v1/skill-market/skill-a/publish',
           body: {'expected_revision': 2, 'published_revision': 1},
         )).$1,
-        200,
+        403,
       );
       expect(
         (await call(
           'GET',
           '/v1/skill-market/$id',
         )).$2['publication']['presentation']['title'],
-        '未发布的修改',
+        '论文精读',
       );
       expect(
         store.get('cap/bob/market-$id')!.value['presentation']['title'],

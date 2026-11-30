@@ -119,7 +119,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   Widget _menuRow(String icon, String label) =>
       Row(children: [marketIcon(icon), const SizedBox(width: 12), Text(label)]);
   Future<void> _try([String prompt = '']) async {
-    if (!_entry.installed) {
+    if (!_entry.builtIn && !_entry.installed) {
       await _perform(widget.onInstall);
       if (!mounted || !_entry.installed || prompt.isEmpty) return;
     }
@@ -147,13 +147,19 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
           icon: 'gear',
           selected: true,
         ),
-        if (_entry.connection?.needsLogin == true)
+        if (_entry.usesBearerToken && !_entry.connectionReady)
+          marketButton(
+            '设置访问令牌',
+            _busy ? null : () => _perform(widget.onLogin),
+            primary: true,
+          )
+        else if (_entry.connection?.needsLogin == true)
           marketButton(
             '登录授权',
             _busy ? null : () => _perform(widget.onLogin),
             primary: true,
           )
-        else if (_entry.connection != null && !_entry.connection!.isReady)
+        else if (_entry.connection != null && !_entry.connectionReady)
           marketButton(
             '重新连接',
             _busy ? null : () => _perform(widget.onReconnect),
@@ -170,7 +176,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     ],
   );
   String get _status => switch (_entry.connection?.status) {
-    McpInstallationState.ready => '已连接',
+    McpInstallationState.ready when _entry.connectionReady => '已连接',
+    McpInstallationState.ready when _entry.usesBearerToken => '等待连接',
+    McpInstallationState.needsLogin when _entry.usesBearerToken => '需要访问令牌',
     McpInstallationState.needsLogin => '需要登录',
     McpInstallationState.installing => '正在安装',
     McpInstallationState.connecting => '正在连接',
@@ -505,7 +513,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
           ),
         ),
-        _more(),
+        if (_entry.builtIn) const SizedBox(width: 48) else _more(),
       ],
     ),
     LayoutBuilder(
@@ -545,7 +553,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      '${_entry.category} · ${_entry.developer} · ${_entry.version}',
+                      _entry.builtIn
+                          ? '${_entry.category} · ${_entry.developer}'
+                          : '${_entry.category} · ${_entry.developer} · ${_entry.version}',
                       style: TextStyle(
                         fontSize: small ? 12 : 14,
                         color: marketMuted,
@@ -561,22 +571,29 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       },
     ),
     const Divider(height: 1, color: marketLine),
-    marketSection('技能介绍'),
-    if (_introduction.isEmpty)
-      const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: Text(
-          '该技能介绍为空',
-          style: TextStyle(color: marketMuted, fontSize: 16),
+    if (_entry.builtIn) ...[
+      marketSection('使用示例'),
+      for (final prompt in _entry.examples)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Text(prompt, style: const TextStyle(fontSize: 16, height: 1.7)),
         ),
-      )
-    else ...[
-      SelectableText(
-        _introduction,
-        maxLines: _expanded ? null : 3,
-        style: const TextStyle(fontSize: 16, height: 1.8),
-      ),
-      if (_introduction.isNotEmpty)
+    ] else ...[
+      marketSection('技能介绍'),
+      if (_introduction.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 24),
+          child: Text(
+            '该技能介绍为空',
+            style: TextStyle(color: marketMuted, fontSize: 16),
+          ),
+        )
+      else ...[
+        SelectableText(
+          _introduction,
+          maxLines: _expanded ? null : 3,
+          style: const TextStyle(fontSize: 16, height: 1.8),
+        ),
         Center(
           child: Semantics(
             expanded: _expanded,
@@ -599,6 +616,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             ),
           ),
         ),
+      ],
     ],
   ];
   @override
@@ -620,6 +638,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
               child: marketButton(
                 _busy
                     ? '正在处理…'
+                    : _entry.builtIn
+                    ? '在聊天中使用'
                     : _entry.installed
                     ? '在聊天中试用'
                     : _entry.kind == ExtensionKind.plugin

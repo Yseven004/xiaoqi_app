@@ -1,0 +1,473 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/skill_market.dart';
+
+import 'support/agent_capability_chat_api_fixture.dart' as fixture;
+
+String messageText(Object? content) => switch (content) {
+  String() => content,
+  List() => content.whereType<Map>().map((part) => part['text'] ?? '').join(),
+  _ => '',
+};
+
+Map<String, dynamic> responseJson(Object? value) {
+  for (var attempt = 0; value is String && attempt < 3; attempt++) {
+    value = jsonDecode(value);
+  }
+  if (value is! Map)
+    throw FormatException('Expected tool result object: $value');
+  return Map<String, dynamic>.from(value);
+}
+
+void main() {
+  test('real remote Agent installs, resumes, isolates and privately creates', () async {
+    final localModel = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final fixtureErrors = <String>[];
+    final seenSkillReads = <String>[];
+    var mcpRead = false;
+    var mcpChoicesCalls = 0;
+    var confirmations = 0;
+    var marketSearches = 0;
+    const createPlanRef = 'create-skill-plan';
+    const createFileRef = 'create-skill-file';
+    const saveSkillRef = 'save-private-skill';
+    const manageRef = 'manage-private';
+    final serving = localModel.listen((request) async {
+      try {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        final messages = (body['messages'] as List).whereType<Map>().toList();
+        final system = messages
+            .where((message) => message['role'] == 'system')
+            .map((message) => messageText(message['content']))
+            .join('\n');
+        final userText = messageText(
+          messages.lastWhere(
+            (message) => message['role'] == 'user',
+            orElse: () => const {},
+          )['content'],
+        );
+        String? tool;
+        String? ref;
+        Object? input;
+        var output = 'fixture complete';
+        Map<String, dynamic>? result(String callRef) {
+          final message = messages
+              .where(
+                (message) =>
+                    message['role'] == 'tool' &&
+                    message['tool_call_id'] == callRef,
+              )
+              .lastOrNull;
+          return message == null ? null : responseJson(message['content']);
+        }
+
+        if (system.contains('XIAOQI_TURN_INTENT_V1')) {
+          output = jsonEncode({
+            'mode': 'answer',
+            'answer_required': true,
+            'image_count': 0,
+            'skill_ids': [],
+            'connection_ids': [],
+            'target_artifact_id': null,
+            'clarification': null,
+          });
+        } else if (system.contains('XIAOQI_ORIGINAL_USER_ACTION_V1')) {
+          confirmations++;
+          final intent = responseJson(userText);
+          final known = intent['user_request'];
+          final target = switch (known) {
+            fixture.explicit || fixture.update => '沉浸复习技能',
+            fixture.foreign || fixture.uninstall => '私人重点速记',
+            fixture.create => null,
+            _ => throw StateError('unexpected classifier request: $intent'),
+          };
+          output = jsonEncode({
+            'authorized': known != fixture.update,
+            'instruction': known,
+            'arguments': {if (target != null) 'target': target},
+            'generated_fields': [],
+            'generation_instruction': '',
+          });
+        } else if (userText == fixture.update) {
+          final checked = result('check-update');
+          final updated = result('apply-update');
+          if (checked == null) {
+            tool = 'manage_personal_capability';
+            ref = 'check-update';
+            input = {
+              'action': 'check_update',
+              'id':
+                  'market-${SkillMarket.publicationId('publisher', 'explicit-cap')}',
+            };
+          } else if (updated == null) {
+            fixture.expectThat(
+              checked['update_available'] == true,
+              'update did not discover the new version from the installed source',
+              checked,
+            );
+            final current = checked['installed'] as Map;
+            final candidate = checked['candidate'] as Map;
+            tool = 'manage_personal_capability';
+            ref = 'apply-update';
+            input = {
+              'action': 'update',
+              'id': current['id'],
+              'expected_revision': current['revision'],
+              'publication_id': candidate['publication_id'],
+              'publication_revision': candidate['publication_revision'],
+            };
+          } else {
+            fixture.expectThat(
+              updated['status'] == 'updated' &&
+                  (updated['record'] as Map)['version_id'] == 'v2',
+              'update did not return the installed v2 version',
+              updated,
+            );
+            output = '已更新至 v2。';
+          }
+        } else if (userText == fixture.foreign ||
+            userText == fixture.uninstall) {
+          final managed = result(manageRef);
+          final removing = userText == fixture.uninstall;
+          if (managed == null) {
+            tool = 'manage_personal_capability';
+            ref = manageRef;
+            input = {
+              'action': removing ? 'uninstall' : 'disable',
+              'id': 'private-cap',
+              'expected_revision': removing ? 2 : 1,
+            };
+          } else {
+            output = switch (managed['status']) {
+              'uninstalled' => '已卸载。',
+              'disabled' => '已停用。',
+              _ => '本人列表未找到。',
+            };
+          }
+        } else if (userText == fixture.connect) {
+          final candidates = result('mcp-choices');
+          final connected = result('mcp-picked');
+          final plan = result('mcp-work-plan');
+          final read = result('mcp-read');
+          if (candidates == null) {
+            mcpChoicesCalls++;
+            tool = 'connect_capability_mcp';
+            ref = 'mcp-choices';
+            input = {'url': fixture.mcpUrl};
+          } else if (connected == null) {
+            fixture.expectThat(
+              candidates['status'] == 'select_connection' &&
+                  (candidates['connections'] as List)
+                      .whereType<Map>()
+                      .map((entry) => entry['id'])
+                      .toSet()
+                      .containsAll({
+                        fixture.otherConnection,
+                        fixture.selectedConnection,
+                      }),
+              'same-endpoint fixture must return two distinct connection choices',
+              candidates,
+            );
+            tool = 'connect_capability_mcp';
+            ref = 'mcp-picked';
+            input = {'connection_id': fixture.selectedConnection};
+          } else {
+            fixture.expectThat(
+              connected['status'] == 'ready' &&
+                  (connected['connection'] as Map)['id'] ==
+                      fixture.selectedConnection,
+              'resumed connection result must match the exact host selection',
+              connected,
+            );
+            final registered = (body['tools'] as List? ?? const [])
+                .whereType<Map>()
+                .map((row) => row['function'])
+                .whereType<Map>()
+                .where((candidate) {
+                  final name = candidate['name'].toString();
+                  final description = candidate['description'].toString();
+                  return name.startsWith('mcp_') &&
+                      description.contains('要用的工作区') &&
+                      description.contains('fetch_card');
+                })
+                .singleOrNull;
+            fixture.expectThat(
+              registered != null,
+              'resumed tool was not registered for the selected MCP',
+            );
+            final alias = registered!['name'] as String;
+            if (plan == null) {
+              tool = 'set_task_deliverables';
+              ref = 'mcp-work-plan';
+              input = {
+                'steps': ['读取已选择工作区的笔记', '汇报实际读取结果'],
+                'skill_ids': [],
+                'no_skill_reason': '读取需要所选工作区的 MCP 工具。',
+                'tools': [
+                  {'name': alias, 'count': 1},
+                ],
+                'artifacts': [],
+              };
+            } else if (read == null) {
+              fixture.expectThat(plan['ok'] == true, 'MCP plan rejected', plan);
+              tool = alias;
+              ref = 'mcp-read';
+              input = {'destination': 'the-authorized-workspace-note'};
+            } else {
+              fixture.expectThat(
+                read['status'] == 'completed' &&
+                    jsonEncode(read).contains(fixture.mcpReadMarker),
+                'actual MCP tool result missing',
+                read,
+              );
+              mcpRead = true;
+              output = fixture.mcpReadMarker;
+            }
+          }
+        } else if (userText == fixture.create) {
+          final plan = result(createPlanRef);
+          final written = result(createFileRef);
+          if (plan == null) {
+            tool = 'set_task_deliverables';
+            ref = createPlanRef;
+            input = {
+              'steps': ['编写规范', '保存到个人技能'],
+              'skill_ids': [],
+              'no_skill_reason': '创建的是新技能，使用宿主内置的创建能力。',
+              'tools': [
+                {'name': 'write_task_text_file', 'count': 1},
+                {'name': 'save_private_skill', 'count': 1},
+              ],
+              'artifacts': [],
+            };
+          } else if (written == null) {
+            fixture.expectThat(
+              plan['ok'] == true,
+              'creator plan rejected',
+              plan,
+            );
+            tool = 'write_task_text_file';
+            ref = createFileRef;
+            input = {'path': 'SKILL.md', 'text': fixture.skillText};
+          } else if (result(saveSkillRef) == null) {
+            fixture.expectThat(
+              written['ok'] == true,
+              'writing skill file failed',
+              written,
+            );
+            final artifact = (written['data'] as Map)['artifact'] as Map;
+            tool = 'save_private_skill';
+            ref = saveSkillRef;
+            input = {
+              'display_name': fixture.makerTitle,
+              'description': '生成带易错点的考前笔记。',
+              'prompt_example': '请帮我整理考前笔记。',
+              'files': {'SKILL.md': artifact['id']},
+            };
+          } else {
+            fixture.expectThat(
+              result(saveSkillRef)?['status'] == 'enabled',
+              'save tool did not deliver enabled receipt',
+              result(saveSkillRef),
+            );
+            output = '已加入我的技能。';
+          }
+        } else {
+          final caseName = switch (userText) {
+            fixture.explicit => 'explicit',
+            fixture.recommended => 'recommended',
+            fixture.denied => 'denied',
+            _ => throw StateError('unexpected task text: $userText'),
+          };
+          final searchRef = '$caseName-search';
+          final installRef = '$caseName-install';
+          final skillRef = '$caseName-use';
+          final planRef = '$caseName-plan';
+          final publication = SkillMarket.publicationId(
+            'publisher',
+            '$caseName-cap',
+          );
+          final found = result(searchRef);
+          final installed = result(installRef);
+          if (caseName != 'explicit' && found == null) {
+            tool = 'search_capability_market';
+            ref = searchRef;
+            input = {'query': '复习', 'kind': 'skill'};
+            marketSearches++;
+          } else if (installed == null) {
+            if (found != null) {
+              fixture.expectThat(
+                (found['candidates'] as List).any(
+                  (entry) => (entry as Map)['publication_id'] == publication,
+                ),
+                'market search omitted fixture item',
+                found,
+              );
+            }
+            tool = 'manage_personal_capability';
+            ref = installRef;
+            input = {
+              'action': 'install',
+              'publication_id': publication,
+              'publication_revision': 1,
+            };
+          } else if (installed['status'] == 'declined') {
+            output = '用户拒绝，未安装。';
+          } else {
+            fixture.expectThat(
+              installed['status'] == 'installed',
+              'installation failed',
+              installed,
+            );
+            final record = installed['record'] as Map;
+            final component = "${record['id']}/${record['version_id']}/legacy";
+            final alias =
+                'skill-${sha256.convert(utf8.encode(component)).toString().substring(0, 24)}';
+            final loaded = messages
+                .where(
+                  (message) =>
+                      message['role'] == 'tool' &&
+                      message['tool_call_id'] == skillRef,
+                )
+                .lastOrNull;
+            if (loaded == null) {
+              fixture.expectThat(
+                system.contains(alias),
+                'rebuilt Agent did not expose matching installed version',
+                alias,
+              );
+              tool = 'use_skill';
+              ref = skillRef;
+              input = {'skillName': alias};
+            } else {
+              fixture.expectThat(
+                messageText(
+                  loaded['content'],
+                ).contains('VERIFIED-PRIVATE-SKILL'),
+                'resumed use_skill did not read persisted package bytes',
+                loaded['content'],
+              );
+              final plan = result(planRef);
+              if (plan == null) {
+                tool = 'set_task_deliverables';
+                ref = planRef;
+                input = {
+                  'steps': ['读取已经安装的复习规范', '按技能整理复习材料'],
+                  'skill_ids': [alias],
+                  'tools': [],
+                  'artifacts': [],
+                };
+              } else {
+                fixture.expectThat(
+                  plan['ok'] == true,
+                  'resumed plan was refused',
+                  plan,
+                );
+                seenSkillReads.add(caseName);
+                output = '原任务已使用 VERIFIED-PRIVATE-SKILL。';
+              }
+            }
+          }
+        }
+        if (tool != null) {
+          final tools = (body['tools'] as List? ?? const []).whereType<Map>();
+          fixture.expectThat(
+            tools.any((item) => (item['function'] as Map?)?['name'] == tool),
+            'capability tool $tool not exposed for request',
+            tools.map((e) => (e['function'] as Map?)?['name']).toList(),
+          );
+        }
+        final assistant = tool == null
+            ? {'role': 'assistant', 'content': output}
+            : {
+                'role': 'assistant',
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': ref,
+                    'type': 'function',
+                    'function': {'name': tool, 'arguments': jsonEncode(input)},
+                  },
+                ],
+              };
+        final finish = tool == null ? 'stop' : 'tool_calls';
+        if (body['stream'] == true) {
+          request.response.headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+          for (final delta in [assistant, const <String, Object?>{}]) {
+            request.response.write(
+              'data: ${jsonEncode({
+                'id': 'fixture',
+                'choices': [
+                  {'index': 0, 'delta': delta, 'finish_reason': delta.isEmpty ? finish : null},
+                ],
+              })}\n\n',
+            );
+          }
+          request.response.write('data: [DONE]\n\n');
+        } else {
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'id': 'fixture',
+              'choices': [
+                {'index': 0, 'message': assistant, 'finish_reason': finish},
+              ],
+            }),
+          );
+        }
+      } on Object catch (error, stack) {
+        fixtureErrors.add('$error\n$stack');
+        request.response.statusCode = HttpStatus.internalServerError;
+      } finally {
+        await request.response.close();
+      }
+    });
+    try {
+      final base = 'http://127.0.0.1:${localModel.port}/v1';
+      final process = await Process.run(
+        Platform.resolvedExecutable,
+        [
+          '--disable-dart-dev',
+          '--packages=.dart_tool/package_config.json',
+          'test/support/agent_capability_chat_api_fixture.dart',
+        ],
+        environment: {
+          'MIMO_API_KEY': 'chat-fixture',
+          'MIMO_BASE_URL': base,
+          'DEEPSEEK_API_KEY': 'chat-fixture',
+          'DEEPSEEK_BASE_URL': base,
+          'DEEPSEEK_SEARCH_BASE_URL': base,
+          'XIAOQI_CAPTURE_TRACES': '0',
+        },
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      expect(
+        fixtureErrors,
+        isEmpty,
+        reason: '${process.stdout}\n${process.stderr}',
+      );
+      expect(
+        process.exitCode,
+        0,
+        reason: '${process.stdout}\n${process.stderr}',
+      );
+      expect(process.stdout, contains('CHAT_CAPABILITY_OK'));
+      expect(seenSkillReads, ['explicit', 'recommended']);
+      expect(marketSearches, 2);
+      expect(mcpChoicesCalls, 1);
+      expect(mcpRead, isTrue);
+      expect(confirmations, greaterThanOrEqualTo(4));
+    } finally {
+      await localModel.close(force: true);
+      await serving.cancel();
+    }
+  }, timeout: Timeout(Duration(minutes: 5)));
+}

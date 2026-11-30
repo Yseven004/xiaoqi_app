@@ -22,6 +22,61 @@ void main() {
   });
 
   test(
+    'GitHub catalog stays unready until the exact connection has tools',
+    () async {
+      const tenant = 'tenant-a';
+      var hasTools = true;
+      var handshakes = 0;
+      final service = McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        discoverTools: (connection) async {
+          handshakes++;
+          expect(connection.bearerToken, 'fixture-token');
+          expect(connection.url.path, '/mcp/x/repos/readonly');
+          return hasTools
+              ? [
+                  {'name': 'get_file_contents'},
+                ]
+              : [];
+        },
+      );
+      final installed = await service.install(
+        tenant,
+        'github-repositories-readonly',
+      );
+      final id = installed['id'] as String;
+      expect(installed['status'], 'needs_login');
+      expect(installed['auth_mode'], 'bearer');
+      expect(handshakes, 0);
+      expect(
+        (await service.selectedForTask(tenant, [id])).connections,
+        isEmpty,
+      );
+      await service.save(tenant, {
+        'id': id,
+        'url': installed['url'],
+        'name': installed['name'],
+        'bearer_token': 'fixture-token',
+      });
+      final checked = await service.test(tenant, id);
+      expect(checked['tool_count'], 1);
+      expect(service.currentAuthorizationRevision(tenant, id), isNotNull);
+      expect(service.currentAuthorizationRevision('tenant-b', id), isNull);
+      expect(
+        jsonEncode(service.list(tenant)),
+        isNot(contains('fixture-token')),
+      );
+
+      hasTools = false;
+      await expectLater(service.test(tenant, id), throwsStateError);
+      expect(service.currentAuthorizationRevision(tenant, id), isNull);
+      expect(service.list(tenant).single['tool_count'], isNull);
+      expect(service.list(tenant).single['status'], 'failed');
+    },
+  );
+
+  test(
     'task selection keeps healthy components and tenant-safe failure details',
     () async {
       final healthy = await service.save('tenant-a', {

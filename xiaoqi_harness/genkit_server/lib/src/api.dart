@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'agent_skill_authoring.dart';
 import 'capability_import_service.dart';
+import 'capability_import_jobs.dart';
+import 'capability_installation_state.dart';
 import 'capability_keywords.dart';
 import 'capability_scope.dart';
 import 'artifact_context.dart';
@@ -11,7 +14,6 @@ import 'release.dart';
 import 'execution_limits.dart';
 import 'skill_market.dart';
 import 'companion_annotation_sync.dart';
-import 'package:yaml/yaml.dart';
 
 import 'package:crypto/crypto.dart';
 import 'package:genkit/experimental.dart'
@@ -342,20 +344,18 @@ class XiaoqiApi {
              deepSeekKey: _deepSeekApiKey,
              deepSeekBaseUrl: _deepSeekBaseUrl,
            ) {
-    imports = CapabilityImportService(
-      store,
-      prepareDependencies: DockerCodeExecutionService(
-        store,
-      ).prepareDependencies,
-    );
-    for (final (key, doc) in store.list('import-job/', limit: 1000)) {
-      if (doc.value['status'] == 'running')
-        store.put(key, {
-          ...doc.value,
-          'status': 'failed',
-          'message': '服务器重启中断了操作，请重新检查或安装；原安装版本未变。',
-        }, doc.revision);
-    }
+    importJobs = runtime is GenkitXiaoqiAgentRuntime
+        ? (runtime as GenkitXiaoqiAgentRuntime).capabilityImportJobs
+        : CapabilityImportJobs(
+            store,
+            CapabilityImportService(
+              store,
+              prepareDependencies: DockerCodeExecutionService(
+                store,
+              ).prepareDependencies,
+            ),
+          );
+    importJobs.recoverInterrupted();
     _agentRouter = GenkitRouter();
     final genkit = Genkit();
     _remoteAgent = genkit.defineCustomAgent<Map<String, dynamic>>(
@@ -449,8 +449,8 @@ class XiaoqiApi {
   _officialCatalogRefresher;
   AttachmentService get attachments =>
       _attachments ??= AttachmentService(store);
-  late final CapabilityImportService imports;
-  final _importCancellations = <String, CancellationController>{};
+  late final CapabilityImportJobs importJobs;
+  CapabilityImportService get imports => importJobs.imports;
   late final GenkitRouter _agentRouter;
   late final Agent<Map<String, dynamic>> _remoteAgent;
   final _controllers = <String, CancellationController>{};
@@ -497,14 +497,8 @@ class XiaoqiApi {
       ..post(
         '/v1/capabilities/import-jobs/<id>/cancel',
         (Request r, String id) => _authenticated(r, (d) async {
-          final key = 'import-job/${d.tenant}/${_safeId(id, '操作 ID')}';
-          final job = store.get(key);
-          if (job == null) return _error('操作不存在', 404);
-          _importCancellations[key]?.cancel();
-          return _json({
-            'status': job.value['status'],
-            'cancel_requested': true,
-          });
+          final result = importJobs.cancel(d.tenant, _safeId(id, '操作 ID'));
+          return result == null ? _error('操作不存在', 404) : _json(result);
         }),
       )
       ..get(
@@ -2012,13 +2006,20 @@ class XiaoqiApi {
       final hasResumeAction =
           input.resume?.respond?.isNotEmpty == true ||
           input.resume?.restart?.isNotEmpty == true;
+      final snapshotInterrupt = _interruptData(messages)?['type'];
+      final reopenCapabilityInterrupt =
+          _capabilityInterrupts.contains(snapshotInterrupt) &&
+          (input.message == null && settled['status'] == 'waiting_for_user' ||
+              resumeControl != null &&
+                  const {'paused', 'cancelled'}.contains(settled['status']));
       final isDuplicateAnnotationSubmission =
           isAnnotationBatch &&
           resumeControl == null &&
           cleanConfig['a2ui_action'] == null;
-      if ((input.message == null || isDuplicateAnnotationSubmission) &&
-          !hasResumeAction &&
-          replayableStatuses.contains(settled['status'])) {
+      if (!hasResumeAction &&
+          (reopenCapabilityInterrupt ||
+              (input.message == null || isDuplicateAnnotationSubmission) &&
+                  replayableStatuses.contains(settled['status']))) {
         if (readingDiscussion && settled['reading_evidence'] is List) {
           session.updateCustom(
             (current) => {
@@ -2030,8 +2031,13 @@ class XiaoqiApi {
           );
         }
         session.addArtifacts(_remoteAgentArtifacts(tenantId, taskId));
-        if (settled['status'] == 'waiting_for_user') {
-          final statusArtifact = _remoteAgentStatusArtifact(taskId, settled);
+        if (settled['status'] == 'waiting_for_user' ||
+            reopenCapabilityInterrupt) {
+          final statusArtifact = _remoteAgentStatusArtifact(
+            taskId,
+            settled,
+            interruptType: snapshotInterrupt?.toString(),
+          );
           session.addArtifacts([statusArtifact]);
           // Keep Genkit's interrupted model message in the session. Replacing
           // it with the task result loses the ToolRequestPart, so the client
@@ -2474,6 +2480,17 @@ class XiaoqiApi {
                       const [],
           },
         );
+        if (result.finishReason != AgentFinishReason.interrupted &&
+            result.finishReason != AgentFinishReason.aborted) {
+          final receipt = AgentSkillAuthoring(
+            store,
+          ).receiptForTask(tenantId, taskId);
+          if (receipt != null) {
+            session.updateCustom(
+              (current) => {...?current, 'created_skill': receipt},
+            );
+          }
+        }
         final artifacts = _remoteAgentArtifacts(tenantId, taskId);
         if (artifacts.isNotEmpty) {
           session.addArtifacts(artifacts);
@@ -2516,7 +2533,8 @@ class XiaoqiApi {
             : annotationVisionFailed
             ? 'failed'
             : result.finishReason == AgentFinishReason.interrupted
-            ? interruptType == 'user_questions'
+            ? interruptType == 'user_questions' ||
+                      _capabilityInterrupts.contains(interruptType)
                   ? 'waiting_for_user'
                   : 'awaiting_network_permission'
             : result.waitingForUser
@@ -2876,6 +2894,12 @@ class XiaoqiApi {
     });
   }
 
+  static const _capabilityInterrupts = {
+    'capability_approval',
+    'capability_refresh',
+    'capability_mcp_setup',
+  };
+
   static Map<String, dynamic>? _interruptData(List<Message> messages) {
     final last = messages.lastOrNull;
     if (last == null) return null;
@@ -3156,11 +3180,7 @@ class XiaoqiApi {
         request,
         install ? 8192 : CapabilityImportService.maxUploadBodyBytes,
       );
-      if (store
-              .list('import-job/${device.tenant}/', limit: 1000)
-              .where((entry) => entry.$2.value['status'] == 'running')
-              .length >=
-          2) {
+      if (importJobs.atCapacity(device.tenant)) {
         return _error('已有导入或安装进行中，请稍后重试', 429);
       }
       final uploaded =
@@ -3170,20 +3190,10 @@ class XiaoqiApi {
         throw const FormatException('GitHub 链接与上传文件不能同时提交');
       }
       final upload = uploaded ? CapabilityImportService.readUpload(body) : null;
-      final id = _uuid.v4();
-      final key = 'import-job/${device.tenant}/$id';
-      final cancellation = CancellationController();
-      _importCancellations[key] = cancellation;
-      store.put(key, {
-        'id': id,
-        'status': 'running',
-        'operation': install ? 'install' : 'inspect',
-        'created_at': DateTime.now().toUtc().toIso8601String(),
-      }, null);
-      unawaited(() async {
-        String? createdInspection;
-        try {
-          final Map<String, dynamic> result;
+      final job = importJobs.start(
+        device.tenant,
+        install: install,
+        work: (cancellation) async {
           if (install) {
             final saved = await imports.install(
               device.tenant,
@@ -3193,58 +3203,29 @@ class XiaoqiApi {
                   ? null
                   : _safeId(body['update_id'], '扩展 ID'),
               expectedRevision: _asInt(body['expected_revision']),
-              cancellation: cancellation.token,
+              cancellation: cancellation,
             );
-            result = {
+            return {
               'record': _publicCapability(saved.value, saved.revision, false),
             };
-          } else {
-            final inspection = upload == null
-                ? await imports.inspect(
-                    device.tenant,
-                    body['url']?.toString() ?? '',
-                    cancellation: cancellation.token,
-                  )
-                : await imports.inspectUpload(
-                    device.tenant,
-                    upload.fileName,
-                    upload.bytes,
-                    cancellation: cancellation.token,
-                  );
-            createdInspection = inspection['id']?.toString();
-            result = {'inspection': inspection};
           }
-          if (!install) cancellation.token.throwIfCancelled();
-          final current = store.get(key)!;
-          store.put(key, {
-            ...current.value,
-            'status': 'completed',
-            ...result,
-          }, current.revision);
-        } catch (e) {
-          if (createdInspection != null) {
-            imports.discardInspection(device.tenant, createdInspection);
-          }
-          final current = store.get(key)!;
-          final message = e is FormatException
-              ? e.message
-              : e is StateError
-              ? e.message
-              : e is HttpException
-              ? e.message
-              : '操作失败，请重试；原安装版本保留。';
-          store.put(key, {
-            ...current.value,
-            'status': cancellation.token.isCancelled ? 'cancelled' : 'failed',
-            'message': cancellation.token.isCancelled
-                ? '操作已取消，原安装版本保留。'
-                : message,
-          }, current.revision);
-        } finally {
-          _importCancellations.remove(key);
-        }
-      }());
-      return _json({'id': id, 'status': 'running'}, 202);
+          final inspection = upload == null
+              ? await imports.inspect(
+                  device.tenant,
+                  body['url']?.toString() ?? '',
+                  cancellation: cancellation,
+                )
+              : await imports.inspectUpload(
+                  device.tenant,
+                  upload.fileName,
+                  upload.bytes,
+                  cancellation: cancellation,
+                );
+          return {'inspection': inspection};
+        },
+      );
+      unawaited(job.result);
+      return _json({'id': job.id, 'status': 'running'}, 202);
     } on FormatException catch (e) {
       return _error(e.message, 400);
     }
@@ -3282,6 +3263,12 @@ class XiaoqiApi {
         }, 409);
       }
       record['cloud_revision'] = (current?.revision ?? 0) + 1;
+      if (current?.value['enabled'] is bool) {
+        record['enabled'] = current!.value['enabled'];
+      }
+      if (current?.value['_agent_creation'] is Map) {
+        record['_agent_creation'] = current!.value['_agent_creation'];
+      }
       final saved = store.put(key, record, current?.revision);
       return _json({
         'record': _publicCapability(saved.value, saved.revision, true),
@@ -3410,17 +3397,15 @@ class XiaoqiApi {
             'cloud_revision': current.revision,
           },
         }, 409);
-      final updated = {
-        ...current.value,
-        'show_in_menu': body['show_in_menu'] ?? current.value['show_in_menu'],
-        'enabled': body['enabled'] ?? current.value['enabled'] ?? true,
-        if (keywords != null) 'keywords': keywords,
-        if (keywords != null) 'keywords_edited': true,
-        'updated_at':
-            body['updated_at']?.toString() ?? DateTime.now().toIso8601String(),
-        'cloud_revision': current.revision + 1,
-      };
-      final saved = store.put(key, updated, current.revision);
+      final saved = CapabilityInstallationState(store).change(
+        device.tenant,
+        safeId,
+        current.revision,
+        enabled: body['enabled'] as bool?,
+        showInMenu: body['show_in_menu'] as bool?,
+        keywords: keywords,
+        updatedAt: body['updated_at']?.toString(),
+      );
       return _json({
         'record': _publicCapability(saved.value, saved.revision, false),
         'cloud_revision': saved.revision,
@@ -3457,13 +3442,9 @@ class XiaoqiApi {
             'cloud_revision': current.revision,
           },
         }, 409);
-      final now = DateTime.now().toIso8601String();
-      final saved = store.put(key, {
-        ...current.value,
-        'deleted_at': now,
-        'updated_at': now,
-        'cloud_revision': current.revision + 1,
-      }, current.revision);
+      final saved = CapabilityInstallationState(
+        store,
+      ).change(device.tenant, safeId, expected, uninstall: true);
       return _json({'ok': true, 'cloud_revision': saved.revision});
     } on Object {
       return _error('同步删除标记失败', 503);
@@ -3515,18 +3496,7 @@ class XiaoqiApi {
       }
       final safeId = _safeId(id, '技能 ID');
       if (action == 'publish') {
-        final body = await _body(request, 4096);
-        final saved = market.publish(
-          device.tenant,
-          safeId,
-          _asInt(body['expected_revision']) ?? -1,
-          _asInt(body['published_revision']) ?? -1,
-        );
-        final current = store.get('cap/${device.tenant}/$safeId')!;
-        return _json({
-          'publication': market.listing(saved, device.tenant, detail: true),
-          'record': _publicCapability(current.value, current.revision, true),
-        });
+        return _error('个人作品可保存到自己的列表，当前不开放公开发布', 403);
       }
       if (action == 'check-update') {
         final refreshed = await refreshOfficialCapability(store, safeId);
@@ -4179,6 +4149,8 @@ class XiaoqiApi {
         'remote_agent_turn': value['remote_agent_turn'] == true,
         'attempt': value['attempt'] ?? 1,
         'agent_snapshot_id': value['agent_snapshot_id'],
+        if (_capabilityInterrupts.contains(value['interrupt_type']))
+          'interrupt_type': value['interrupt_type'],
         if (value['device_id'] == device.value['device_id'])
           'book_search_reference': value['book_search_reference'],
         'error': value['error'],
@@ -4197,6 +4169,9 @@ class XiaoqiApi {
         'image_failure': value['image_failure'],
         'problem_attempt_limit': value['problem_attempt_limit'],
         'result': value['result'],
+        if (AgentSkillAuthoring(store).receiptForTask(device.tenant, taskId)
+            case final receipt?)
+          'created_skill': receipt,
         if (value['reading_evidence'] is List)
           'reading_evidence': readingBookEvidence({
             'matches': value['reading_evidence'],
@@ -5016,133 +4991,11 @@ class XiaoqiApi {
     Object? raw,
   ) async {
     if (raw is! Map) throw const FormatException('技能记录格式无效');
-    final id = _safeId(raw['id'], '能力 ID');
     final kind = raw['kind'] ?? 'skill';
     if (kind != 'skill' && kind != 'plugin')
       throw const FormatException('能力类型无效');
     if (kind == 'plugin') return _normalizeAuthoredPlugin(tenant, raw);
-    final name = raw['name']?.toString().trim() ?? '';
-    final description = raw['description']?.toString().trim() ?? '';
-    if (name.isEmpty || name.length > 128 || description.length > 2048)
-      throw const FormatException('技能名称或用途说明不符合长度限制');
-    final versions = raw['versions'];
-    if (versions is! List || versions.length > 100)
-      throw const FormatException('技能版本列表无效');
-    final normalized = <Map<String, dynamic>>[];
-    for (final rawVersion in versions) {
-      if (rawVersion is! Map) throw const FormatException('技能版本格式无效');
-      final versionId = _safeId(rawVersion['id'], '版本 ID');
-      final content = rawVersion['content']?.toString() ?? '';
-      final contentBytes = utf8.encode(content);
-      if (contentBytes.length > _maxCapabilityBytes)
-        throw const FormatException('技能版本超过 2 MB');
-      final fm = RegExp(
-        r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)',
-      ).firstMatch(content);
-      if (fm == null)
-        throw const FormatException('SKILL.md 必须以 YAML frontmatter 开始');
-      final header = loadYaml(fm.group(1)!);
-      final skillName = header is Map && header['name'] is String
-          ? header['name'] as String
-          : null;
-      var skillDescription = header is Map && header['description'] is String
-          ? (header['description'] as String).trim()
-          : null;
-      if (skillDescription != null &&
-          skillDescription.length >= 2 &&
-          ((skillDescription.startsWith('"') &&
-                  skillDescription.endsWith('"')) ||
-              (skillDescription.startsWith("'") &&
-                  skillDescription.endsWith("'")))) {
-        skillDescription = skillDescription
-            .substring(1, skillDescription.length - 1)
-            .trim();
-      }
-      if (skillName == null ||
-          skillName.length > 64 ||
-          !RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$').hasMatch(skillName))
-        throw const FormatException('技能 name 必须是 1-64 位小写字母、数字或连字符');
-      if (skillDescription == null ||
-          skillDescription.isEmpty ||
-          skillDescription.length > 1024)
-        throw const FormatException('SKILL.md 必须包含有效 description');
-      if (content.substring(fm.end).trim().isEmpty)
-        throw const FormatException('SKILL.md 必须包含 Markdown 技能指令');
-      final files = <String, List<int>>{'SKILL.md': contentBytes};
-      final extra = rawVersion['files'];
-      if (extra is Map) {
-        for (final entry in extra.entries) {
-          final path = entry.key.toString().replaceAll('\\', '/');
-          final parts = path.split('/');
-          if (path.startsWith('/') ||
-              parts.any(
-                (part) => part.isEmpty || part == '.' || part == '..',
-              ) ||
-              !RegExp(r'^[A-Za-z0-9._/-]{1,240}$').hasMatch(path) ||
-              !const {
-                'scripts',
-                'references',
-                'assets',
-              }.contains(parts.first)) {
-            throw const FormatException('技能资源路径无效');
-          }
-          try {
-            files[path] = base64Decode(entry.value.toString());
-          } on Object {
-            throw const FormatException('技能资源编码无效');
-          }
-        }
-      } else if (extra != null) {
-        throw const FormatException('技能资源格式无效');
-      }
-      if (files.values.fold<int>(0, (sum, file) => sum + file.length) >
-          _maxCapabilityBytes)
-        throw const FormatException('技能包超过 2 MB');
-      final digestInput = files.length == 1
-          ? utf8.encode(content)
-          : utf8.encode(
-              _canonical({
-                for (final path in files.keys) path: base64Encode(files[path]!),
-              }),
-            );
-      final digest = sha256.convert(digestInput).toString();
-      final suppliedHash = rawVersion['content_hash']?.toString() ?? '';
-      if (suppliedHash.isNotEmpty && suppliedHash != digest)
-        throw const FormatException('技能版本校验值不匹配');
-      final artifactKey =
-          'tenants/$tenant/capabilities/$id/versions/$versionId-$digest.zip';
-      store.putImmutable(artifactKey, files);
-      normalized.add({
-        'id': versionId,
-        'number': _asInt(rawVersion['number']) ?? normalized.length + 1,
-        'content_hash': digest,
-        'created_at': rawVersion['created_at']?.toString() ?? '',
-        'parent_version_id': rawVersion['parent_version_id'],
-        'artifact_key': artifactKey,
-      });
-    }
-    final currentVersionId = versions.isEmpty
-        ? ''
-        : _safeId(raw['current_version_id'], '当前版本 ID');
-    if (versions.isNotEmpty &&
-        !normalized.any((version) => version['id'] == currentVersionId))
-      throw const FormatException('当前版本不在技能版本列表中');
-    return {
-      'schema_version': 1,
-      'id': id,
-      'kind': kind,
-      'name': name,
-      'description': description,
-      'versions': normalized,
-      'current_version_id': currentVersionId,
-      'created_at': raw['created_at']?.toString() ?? '',
-      'updated_at': raw['updated_at']?.toString() ?? '',
-      'show_in_menu': raw['show_in_menu'] != false,
-      'deleted_at': raw['deleted_at'],
-      'origin': 'local',
-      'owner_tenant': tenant,
-      'presentation': normalizeSkillPresentation(raw['presentation']),
-    };
+    return normalizeAuthoredSkill(store, tenant, raw);
   }
 
   Map<String, dynamic> _publicCapability(
@@ -5151,6 +5004,7 @@ class XiaoqiApi {
     bool includeContent,
   ) {
     final result = {...document, 'cloud_revision': revision};
+    result.remove('_agent_creation');
     final owner = result.remove('owner_tenant')?.toString();
     if (owner != null) {
       final publication = store.get(

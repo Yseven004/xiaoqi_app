@@ -272,7 +272,12 @@ class SkillMarket {
     };
   }
 
-  StoredDocument install(String tenant, String id, int revision) {
+  StoredDocument install(
+    String tenant,
+    String id,
+    int revision, {
+    int? expectedInstallationRevision,
+  }) {
     final publication = store.get('skill-market/$id');
     if (publication == null) throw const FormatException('技能未发布或已不可用');
     if (publication.revision != revision)
@@ -282,6 +287,10 @@ class SkillMarket {
       final key = 'cap/$tenant/${value['capability_id']}';
       final own = store.get(key);
       if (own == null) throw const FormatException('作者记录不存在，请从草稿恢复');
+      if (expectedInstallationRevision != null &&
+          expectedInstallationRevision != own.revision) {
+        throw RevisionConflict(key);
+      }
       if (own.value['deleted_at'] == null && own.value['enabled'] != false)
         return own;
       return store.put(key, {
@@ -294,6 +303,10 @@ class SkillMarket {
     }
     final key = 'cap/$tenant/market-$id';
     final old = store.get(key);
+    if (expectedInstallationRevision != null &&
+        expectedInstallationRevision != old?.revision) {
+      throw RevisionConflict(key);
+    }
     if (old != null &&
         (old.value['origin'] != 'market' ||
             (old.value['source'] as Map?)?['publication_id'] != id)) {
@@ -301,6 +314,12 @@ class SkillMarket {
     }
     final record = Map<String, dynamic>.from(value['record'] as Map)
       ..remove('owner_tenant');
+    if (old != null &&
+        old.value['deleted_at'] == null &&
+        old.value['current_version_id'] == record['current_version_id'] &&
+        (old.value['source'] as Map?)?['publication_revision'] == revision) {
+      return old;
+    }
     // Updates retain versions referenced by unfinished work and user settings.
     final versions = <String, Map>{};
     for (final raw in [

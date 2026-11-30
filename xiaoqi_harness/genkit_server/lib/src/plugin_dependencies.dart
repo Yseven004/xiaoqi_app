@@ -82,8 +82,9 @@ class PluginDependencies {
   static PluginDependencies resolve(
     CloudStore store,
     String tenant,
-    Object? selections,
-  ) {
+    Object? selections, {
+    Iterable<String> preferredConnectionIds = const [],
+  }) {
     final result = PluginDependencies();
     for (final selection
         in (selections is List ? selections : const []).whereType<Map>()) {
@@ -181,14 +182,29 @@ class PluginDependencies {
           );
           continue;
         }
-        final owned = store
+        final matching = store
             .list('mcp/$tenant/', limit: 500)
             .where(
               (item) =>
                   item.$2.value['url'] == url.toString() &&
+                  item.$2.value['deleted_at'] == null &&
                   item.$2.value['enabled'] != false,
             )
-            .firstOrNull;
+            .toList();
+        final preferred = matching
+            .where(
+              (item) => preferredConnectionIds.contains(item.$2.value['id']),
+            )
+            .toList();
+        final choices = preferred.isNotEmpty ? preferred : matching;
+        if (choices.length > 1) {
+          addUnavailable(
+            '插件连接 ${entry.key} 对应多个账号，请选择准确的 MCP 连接',
+            component: entry.key,
+          );
+          continue;
+        }
+        final owned = choices.firstOrNull;
         if (owned == null) {
           addUnavailable('插件连接 ${entry.key} 尚未绑定账号连接', component: entry.key);
           result.messages.add(

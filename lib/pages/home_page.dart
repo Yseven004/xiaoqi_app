@@ -46,7 +46,9 @@ import '../features/capabilities/data/capability_store.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/skill_creator_adapter.dart';
+import '../features/capabilities/presentation/agent_capability_actions.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
+import '../features/capabilities/presentation/created_skill_reply.dart';
 import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
 import '../features/capabilities/presentation/mcp_app_card.dart';
 import '../models/book_library_item.dart';
@@ -3160,6 +3162,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           outputArtifacts: taskReply.artifacts,
           skillDocument: taskReply.skillDocument,
           skillFiles: taskReply.skillFiles,
+          createdSkill: taskReply.createdSkill,
           agentSessionId: taskReply.agentSessionId,
           agentSnapshotId: taskReply.agentSnapshotId,
           agentProcessSummary: taskReply.processSummary,
@@ -3617,8 +3620,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : Map<String, Object?>.from(capabilityForMessage),
       capabilityScopeOperation: capabilityScopeOperation,
     );
-    if (selectedCapability?['type'] == 'action' &&
-        (selectedCapability?['id'] == 'create-skill' ||
+    if (((selectedCapability?['type'] == 'action' ||
+                selectedCapability?['type'] == 'builtin_skill') &&
+            selectedCapability?['id'] == 'create-skill') ||
+        (selectedCapability?['type'] == 'action' &&
             selectedCapability?['id'] == 'revise-skill')) {
       _activeSkillWorkflow = Map<String, Object?>.from(selectedCapability!)
         ..remove('composer_text_offset');
@@ -3832,6 +3837,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         outputArtifacts: taskReply.artifacts,
         skillDocument: taskReply.skillDocument,
         skillFiles: taskReply.skillFiles,
+        createdSkill: taskReply.createdSkill,
         agentSessionId: taskReply.agentSessionId,
         agentSnapshotId: taskReply.agentSnapshotId,
         agentProcessSummary: taskReply.processSummary,
@@ -4360,9 +4366,13 @@ $materialIndex
     if (metadata?['type'] == 'action' && metadata?['id'] == 'create-image') {
       return {'type': 'action', 'id': 'create-image'};
     }
+    if (metadata?['type'] == 'action' && metadata?['id'] == 'create-skill') {
+      return {'type': 'action', 'id': 'create-skill'};
+    }
     if (metadata?['type'] == 'skill' ||
         metadata?['type'] == 'plugin' ||
-        metadata?['type'] == 'mcp') {
+        metadata?['type'] == 'mcp' ||
+        metadata?['type'] == 'builtin_skill') {
       return CapabilityTagTextController.executionMetadata(metadata!);
     }
     final targetId =
@@ -4459,6 +4469,7 @@ $materialIndex
       List<Map<String, Object?>> artifacts,
       String? skillDocument,
       Map<String, String>? skillFiles,
+      CreatedSkillReceipt? createdSkill,
       String? agentSessionId,
       String? agentSnapshotId,
       String processSummary,
@@ -4504,6 +4515,7 @@ $materialIndex
       throw const AiException('账号已变更，请打开原账号会话重试');
     }
     final cloud = CapabilityCloudSync.instance;
+    final accountRevision = cloud.emailSessionRevision.value;
     final readingDiscussion = conversation?.usesDedicatedCompanion == true;
     final authorization = hasAnnotationBatch || readingDiscussion
         ? (await cloud.authenticatedHeaders())['Authorization']!
@@ -4804,10 +4816,7 @@ $materialIndex
         '需要用户补充会影响结果的信息时，调用 ask_user。App 会把题目显示为 A2UI 追问卡。只问当前缺少的内容，用简短的日常语言，每题只问一件事。用 A2UI 展示任务结果时沿用原有结果样式。',
         if ((startSessionId != null || startSnapshotId != null) &&
             question.capabilityMetadata?['type'] == 'action' &&
-            const {
-              'create-skill',
-              'revise-skill',
-            }.contains(question.capabilityMetadata?['id']))
+            question.capabilityMetadata?['id'] == 'revise-skill')
           await _capabilityPromptFor(question),
       ].join('\n\n'),
       readingContext: [
@@ -5006,6 +5015,9 @@ $materialIndex
                 )
               : chat.sendStream());
       late genkit_client.AgentResponse<Map<String, dynamic>> response;
+      final autoRefreshedInterrupts = <Object?>{};
+      bool sameActionContext() =>
+          isCurrent() && cloud.emailSessionRevision.value == accountRevision;
       var replayStatus =
           restoredTurn == null && resumeTaskId != null && !continueAbortedTurn
           ? recoveryStatus
@@ -5144,13 +5156,22 @@ $materialIndex
           if (reference is String) bookSearchId = reference;
           final responseSources = response.state?['web_sources'];
           if (!_isCurrentRequest(generation, conversationId)) {
-            final backgroundText = mergeChatAssistantContinuation(
-              previousText,
-              _joinQuestionReply(questionPreamble, response.text),
-            ).trimRight();
             final backgroundTask = await CapabilityCloudSync.instance
                 .getTask(taskId)
                 .catchError((Object _) => <String, dynamic>{});
+            final createdSkill =
+                cloud.emailSessionRevision.value == accountRevision
+                ? CreatedSkillReceipt.fromPayload(
+                    backgroundTask[CreatedSkillReceipt.field],
+                    taskId: taskId,
+                  )
+                : null;
+            final backgroundText =
+                createdSkill?.messageText ??
+                mergeChatAssistantContinuation(
+                  previousText,
+                  _joinQuestionReply(questionPreamble, response.text),
+                ).trimRight();
             final readingEvidence = ReadingCompanionEvidence.fromPayload(
               response.state?['reading_evidence'] ??
                   backgroundTask['reading_evidence'],
@@ -5215,6 +5236,7 @@ $materialIndex
                       agentWebSources: finalBackgroundSources,
                       readingEvidence: readingEvidence,
                       bookSearchId: bookSearchId,
+                      capabilityMetadata: createdSkill?.toMessageMetadata(),
                       agentClarification:
                           _savedQuestionPresentation(storedQuestion, taskId) ??
                           incomplete?.agentClarification,
@@ -5238,6 +5260,9 @@ $materialIndex
                   updatedAt: DateTime.now(),
                 );
                 await _historyService.saveTransactional(finalized);
+                if (createdSkill != null) {
+                  unawaited(_refreshCreatedSkills());
+                }
                 if (const {
                   'succeeded',
                   'completed',
@@ -5280,6 +5305,69 @@ $materialIndex
             .metadata?['interrupt'];
         if (input is! Map) {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
+        }
+        if (input['type'] == 'capability_refresh') {
+          if (!sameActionContext()) return null;
+          if (!autoRefreshedInterrupts.add(interrupt.ref)) {
+            throw const AiException('新能力未能加载，请继续任务重试');
+          }
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(currentStep: '正在加载本次新增的能力');
+          turn = chat.resumeStream(
+            restart: [
+              interrupt.restart({'refresh': true}),
+            ],
+          );
+          continue;
+        }
+        if (input['type'] == 'capability_approval') {
+          if (!mounted || !sameActionContext()) return null;
+          final approvalHash = input['approval_hash'];
+          if (approvalHash is! String || approvalHash.isEmpty) {
+            throw const AiException('能力确认请求缺少身份信息，请重试当前任务');
+          }
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(currentStep: '等待你确认能力操作');
+          final approved = await showAgentCapabilityApproval(
+            context,
+            Map<String, dynamic>.from(input),
+          );
+          if (!sameActionContext()) return null;
+          turn = chat.resumeStream(
+            restart: [
+              interrupt.restart({
+                'approved': approved == true,
+                'approval_hash': approvalHash,
+              }),
+            ],
+          );
+          continue;
+        }
+        if (input['type'] == 'capability_mcp_setup') {
+          if (!mounted || !sameActionContext()) return null;
+          final connection = input['connection'];
+          if (connection is! Map) {
+            throw const AiException('连接设置请求内容无效，请重试当前任务');
+          }
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(currentStep: '等待连接设置完成');
+          final ready = await showAgentCapabilityMcpSetup(
+            context,
+            Map<String, dynamic>.from(connection),
+            cloud: cloud,
+            stillActive: sameActionContext,
+          );
+          if (!sameActionContext()) return null;
+          turn = chat.resumeStream(
+            restart: [
+              interrupt.restart(
+                ready == null
+                    ? {'setup_cancelled': true}
+                    : {'refresh': true, 'connection_id': ready.id},
+              ),
+            ],
+          );
+          continue;
         }
         if (input['type'] == 'user_questions') {
           _agentStreamPresentation.value = _agentStreamPresentation.value
@@ -5517,9 +5605,20 @@ $materialIndex
         );
       }
       notesService.finishWithoutUpdates(conversationId);
-      final finalText = questionPreamble.isEmpty
-          ? response.text.trimRight()
-          : _joinQuestionReply(questionPreamble, response.text);
+      final createdSkill =
+          CreatedSkillReceipt.fromPayload(
+            response.state?[CreatedSkillReceipt.field],
+            taskId: taskId,
+          ) ??
+          CreatedSkillReceipt.fromPayload(
+            recovery?[CreatedSkillReceipt.field],
+            taskId: taskId,
+          );
+      final finalText =
+          createdSkill?.messageText ??
+          (questionPreamble.isEmpty
+              ? response.text.trimRight()
+              : _joinQuestionReply(questionPreamble, response.text));
       if (finalText.isNotEmpty) {
         _streamingReplyBuffer
           ..clear()
@@ -5581,6 +5680,7 @@ $materialIndex
         artifacts: artifacts,
         skillDocument: null,
         skillFiles: null,
+        createdSkill: createdSkill,
         agentSessionId: response.sessionId ?? chat.sessionId,
         agentSnapshotId: response.snapshotId ?? chat.snapshotId,
         processSummary: processSummary,
@@ -5903,8 +6003,9 @@ $materialIndex
     if (!message.isUser || metadata == null) return '';
     final type = metadata['type']?.toString();
     final id = metadata['id']?.toString();
-    if (type == 'action' && id == 'create-skill') {
-      return SkillCreatorAdapter.creationPrompt();
+    if ((type == 'action' || type == 'builtin_skill') && id == 'create-skill') {
+      return '用户选用了 Create Skill。先辨明用户要了解用法、创建正式技能还是只要草稿。'
+          '需要创建时使用宿主的技能创作流程，在宿主返回保存并启用的回执后简要说明用途。';
     }
     if (type == 'action' && id == 'revise-skill') {
       final targetId = metadata['target_id']?.toString();
@@ -5981,10 +6082,16 @@ $oldContent
   ) {
     final metadata = message.capabilityMetadata;
     if (!message.isUser) return text;
-    if (metadata?['type'] == 'action' && metadata?['id'] == 'create-skill') {
+    if ((metadata?['type'] == 'action' ||
+            metadata?['type'] == 'builtin_skill') &&
+        metadata?['id'] == 'create-skill') {
       return '''【用户选择的入口：创建技能】
 这是帮助用户创建技能的入口。用户询问这个入口能做什么时，先解释创建能力并给出简短例子；不能因尚无草稿而要求用户提供已有技能名称。结合对话理解以下请求：
 $text''';
+    }
+    if (metadata?['type'] == 'builtin_skill') {
+      final name = metadata?['name']?.toString() ?? '内置技能';
+      return '【用户选择的入口：$name】\n$text';
     }
     if (metadata?['type'] == 'action' && metadata?['id'] == 'revise-skill') {
       final name = metadata?['name']?.toString() ?? '已选技能';
@@ -6005,7 +6112,7 @@ $text''';
     final type = metadata['type']?.toString();
     final id = metadata['id']?.toString();
     final name = metadata['name']?.toString() ?? '技能';
-    if (type == 'action' && id == 'create-skill') {
+    if ((type == 'action' || type == 'builtin_skill') && id == 'create-skill') {
       return '我选择了“创建技能”。请结合当前对话判断我想创建什么；信息不足时简短询问。';
     }
     if (type == 'action' && id == 'revise-skill') {
@@ -6017,7 +6124,9 @@ $text''';
     if (type == 'plugin') {
       return '我选择使用插件“$name”，请结合当前对话判断要完成的任务；信息不足时简短询问。';
     }
-    return type == 'action' ? '我选择了“$name”，请结合当前对话继续。' : '';
+    return type == 'action' || type == 'builtin_skill'
+        ? '我选择了“$name”，请结合当前对话继续。'
+        : '';
   }
 
   Future<void> _discardSkillPreview(CapabilityDraft draft) async {
@@ -6038,6 +6147,64 @@ $text''';
     }
     if (_composerExpanded) _setComposerExpanded(false);
     await showExtensionCreation(context, draft: draft);
+  }
+
+  Future<void> _refreshCreatedSkills() async {
+    final cloud = CapabilityCloudSync.instance;
+    cloud.invalidateMarketCache('capabilities');
+    try {
+      await cloud.refreshCapabilityRecords();
+    } catch (_) {
+      // The chat receipt is already durable. Retry when the label is used.
+    }
+  }
+
+  Future<void> _useCreatedSkill(CreatedSkillReceipt receipt) async {
+    final cloud = CapabilityCloudSync.instance;
+    final session = cloud.emailSessionRevision.value;
+    final conversationId = _conversation?.id;
+    final editingId = _editingQuestion?.id;
+    final space = _space;
+    final companionOpen = _readingCompanionOpen;
+    bool sameDraft() =>
+        mounted &&
+        cloud.emailSessionRevision.value == session &&
+        _conversation?.id == conversationId &&
+        _editingQuestion?.id == editingId &&
+        _space == space &&
+        _readingCompanionOpen == companionOpen;
+    _dismissComposerFocus();
+    try {
+      cloud.invalidateMarketCache('capabilities');
+      final records = await cloud.refreshCapabilityRecords();
+      if (!sameDraft()) return;
+      final skill = records
+          .where((record) => record.id == receipt.id)
+          .firstOrNull;
+      final version = skill?.currentVersionId;
+      if (skill == null ||
+          skill.kind != CapabilityKind.skill ||
+          skill.isDeleted ||
+          !skill.enabled ||
+          version == null ||
+          version.isEmpty) {
+        _showReplyError('这个技能当前不可用，请到「我的技能」查看');
+        return;
+      }
+      _activeSkillWorkflow = null;
+      if (!_composerController.appendCapabilityExample({
+        'type': 'skill',
+        'id': skill.id,
+        'name': skill.name,
+        'display_name': skill.displayName,
+        'description': skill.description,
+        'version_id': version,
+      }, receipt.promptExample)) {
+        _showReplyError('输入框已选用太多技能，请先移除一项');
+      }
+    } catch (_) {
+      if (sameDraft()) _showReplyError('暂时无法核对技能状态，请稍后重试');
+    }
   }
 
   void _dismissSkillDraftReview() {
@@ -7416,6 +7583,19 @@ $text''';
               node.isIncomplete,
         )
         .firstOrNull;
+    if (const {
+      'capability_approval',
+      'capability_refresh',
+      'capability_mcp_setup',
+    }.contains(task['interrupt_type'])) {
+      if (incompleteAnswer == null) {
+        setState(() {
+          _stoppedEmptyReplyConversationId = record.id;
+          _stoppedEmptyReplyParentId = message.id;
+        });
+      }
+      return;
+    }
     if (task['remote_agent_turn'] == true &&
         (message.agentClarification?['status'] == 'paused' ||
             (incompleteAnswer?.agentProcessStatus == 'stopped' &&
@@ -7500,6 +7680,7 @@ $text''';
     String? completedText;
     String? skillDocument;
     Map<String, String>? skillFiles;
+    CreatedSkillReceipt? createdSkill;
     var cancelled = false;
     var paused = false;
     var waitingForInput = false;
@@ -7544,6 +7725,10 @@ $text''';
             completedText = event['text']?.toString();
             skillDocument = event['draft']?.toString();
             skillFiles = _taskSkillFiles(event['files']);
+            createdSkill = CreatedSkillReceipt.fromPayload(
+              event[CreatedSkillReceipt.field],
+              taskId: taskId,
+            );
             artifacts = _taskArtifacts(event['artifacts']);
             _prefetchArtifactImages(artifacts);
             break;
@@ -7640,9 +7825,11 @@ $text''';
           state?['task_id'] == taskId && _submittedQuestions(state).isNotEmpty
           ? (state?['presentation_prefix'] as String? ?? '')
           : '';
-      final result = prefix.isEmpty
-          ? resultText
-          : _joinQuestionReply(prefix, resultText);
+      final result =
+          createdSkill?.messageText ??
+          (prefix.isEmpty
+              ? resultText
+              : _joinQuestionReply(prefix, resultText));
       if (readingEvidence.isEmpty &&
           _conversation?.usesDedicatedCompanion == true) {
         final task = await CapabilityCloudSync.instance
@@ -7687,6 +7874,7 @@ $text''';
           outputArtifacts: artifacts,
           skillDocument: skillDocument,
           skillFiles: skillFiles,
+          createdSkill: createdSkill,
           agentProcessSummary: _agentProcessSummary(),
           agentProcessStatus: 'completed',
           agentWebSources: _agentWebSources,
@@ -7699,6 +7887,7 @@ $text''';
           outputArtifacts: artifacts,
           skillDocument: skillDocument,
           skillFiles: skillFiles,
+          createdSkill: createdSkill,
           agentProcessSummary: _agentProcessSummary(),
           agentProcessStatus: 'completed',
           agentWebSources: _agentWebSources,
@@ -7802,6 +7991,7 @@ $text''';
     List<Map<String, Object?>> outputArtifacts = const [],
     String? skillDocument,
     Map<String, String>? skillFiles,
+    CreatedSkillReceipt? createdSkill,
     String? agentSessionId,
     String? agentSnapshotId,
     String? agentProcessSummary,
@@ -7811,7 +8001,8 @@ $text''';
     String? bookSearchId,
   }) async {
     if (!mounted) return false;
-    final content = reply.trimRight();
+    final savedSkill = isIncomplete ? null : createdSkill;
+    final content = savedSkill?.messageText ?? reply.trimRight();
     final durationMs = _finishAgentReasoningClock();
     final activeProcess = _agentStreamPresentation.value;
     final searchId = bookSearchId ?? activeProcess.bookSearchId;
@@ -7842,7 +8033,7 @@ $text''';
     final parent = current.nodeById(parentId);
     CapabilityDraft? skillDraft;
     try {
-      skillDraft = isIncomplete
+      skillDraft = isIncomplete || savedSkill != null
           ? null
           : await _skillDraftFromReply(
               current.nodeById(parentId),
@@ -7858,9 +8049,8 @@ $text''';
       _showReplyError('回复已完成，但技能预览未能读取；请重新生成。');
       skillDraft = null;
     }
-    final resolvedStatus = skillDraft != null
-        ? 'completed'
-        : agentProcessStatus;
+    final authoredSkill = savedSkill != null || skillDraft != null;
+    final resolvedStatus = authoredSkill ? 'completed' : agentProcessStatus;
     final now = DateTime.now();
     var updated = current
         .appendAnswerVersion(
@@ -7878,12 +8068,12 @@ $text''';
             agentTaskId: replyTaskId,
             agentSessionId: agentSessionId,
             agentSnapshotId: agentSnapshotId,
-            agentProcessSummary: skillDraft != null
+            agentProcessSummary: authoredSkill
                 ? '已完成'
                 : (hasProcess ? agentProcessSummary : null),
             agentProcessDetails: processDetails,
             agentProcessDurationMs: hasProcess ? durationMs : null,
-            agentProcessStatus: skillDraft != null || hasProcess
+            agentProcessStatus: authoredSkill || hasProcess
                 ? resolvedStatus ??
                       (activeProcess.completed
                           ? 'completed'
@@ -7895,15 +8085,19 @@ $text''';
             agentWebSources: agentWebSources,
             readingEvidence: readingEvidence,
             bookSearchId: searchId,
-            capabilityMetadata: skillDraft == null
-                ? null
-                : {
-                    'type': 'draft',
-                    'draft_id': skillDraft.id,
-                    'name': skillDraft.name,
-                    'kind': skillDraft.kind.name,
-                  },
-            outputArtifacts: outputArtifacts,
+            capabilityMetadata:
+                savedSkill?.toMessageMetadata() ??
+                (skillDraft == null
+                    ? null
+                    : {
+                        'type': 'draft',
+                        'draft_id': skillDraft.id,
+                        'name': skillDraft.name,
+                        'kind': skillDraft.kind.name,
+                      }),
+            outputArtifacts:
+                savedSkill?.visibleArtifacts(outputArtifacts) ??
+                outputArtifacts,
             agentClarification: _savedQuestionPresentation(
               parent,
               agentTaskId ?? parent?.agentTaskId,
@@ -7941,13 +8135,14 @@ $text''';
         _messages
           ..clear()
           ..addAll(updated.messages);
-        if (skillDraft != null) {
+        if (authoredSkill) {
           _pendingSkillDraftReview = null;
           _activeSkillWorkflow = null;
         }
         _clearStreamingReply();
       });
     }
+    if (savedSkill != null) unawaited(_refreshCreatedSkills());
     final bookId =
         updated.bookId ??
         (_selectedReadingTaskBookName.trim() == updated.bookName.trim()
@@ -7976,6 +8171,7 @@ $text''';
     List<Map<String, Object?>>? outputArtifacts,
     String? skillDocument,
     Map<String, String>? skillFiles,
+    CreatedSkillReceipt? createdSkill,
     String? agentSessionId,
     String? agentSnapshotId,
     String? agentProcessSummary,
@@ -7987,7 +8183,8 @@ $text''';
     if (!mounted) return false;
     final current = _conversation;
     final answer = current?.nodeById(messageId);
-    final content = text.trimRight();
+    final savedSkill = isIncomplete ? null : createdSkill;
+    final content = savedSkill?.messageText ?? text.trimRight();
     final durationMs = _finishAgentReasoningClock();
     final activeProcess = _agentStreamPresentation.value;
     final searchId = bookSearchId ?? activeProcess.bookSearchId;
@@ -8019,7 +8216,7 @@ $text''';
               answer.agentTaskId;
     final parent = current.nodeById(answer.parentMessageId ?? '');
     CapabilityDraft? skillDraft;
-    if (!isIncomplete) {
+    if (!isIncomplete && savedSkill == null) {
       skillDraft = await _skillDraftFromReply(
         current.nodeById(answer.parentMessageId ?? ''),
         content,
@@ -8035,9 +8232,8 @@ $text''';
         }
       }
     }
-    final resolvedStatus = skillDraft != null
-        ? 'completed'
-        : agentProcessStatus;
+    final authoredSkill = savedSkill != null || skillDraft != null;
+    final resolvedStatus = authoredSkill ? 'completed' : agentProcessStatus;
     final now = DateTime.now();
     var updated = current.copyWith(
       nodes: current.nodes
@@ -8049,7 +8245,7 @@ $text''';
                     agentTaskId: replyTaskId,
                     agentSessionId: agentSessionId ?? answer.agentSessionId,
                     agentSnapshotId: agentSnapshotId ?? answer.agentSnapshotId,
-                    agentProcessSummary: skillDraft != null
+                    agentProcessSummary: authoredSkill
                         ? '已完成'
                         : (agentProcessSummary ?? answer.agentProcessSummary),
                     agentProcessDetails: processDetails,
@@ -8070,19 +8266,26 @@ $text''';
                     agentWebSources: agentWebSources ?? answer.agentWebSources,
                     readingEvidence: readingEvidence ?? answer.readingEvidence,
                     bookSearchId: searchId,
-                    outputArtifacts: outputArtifacts ?? answer.outputArtifacts,
+                    outputArtifacts:
+                        savedSkill?.visibleArtifacts(
+                          outputArtifacts ?? answer.outputArtifacts,
+                        ) ??
+                        outputArtifacts ??
+                        answer.outputArtifacts,
                     agentClarification: _savedQuestionPresentation(
                       parent,
                       agentTaskId ?? parent?.agentTaskId ?? answer.agentTaskId,
                     ),
-                    capabilityMetadata: skillDraft == null
-                        ? answer.capabilityMetadata
-                        : {
-                            'type': 'draft',
-                            'draft_id': skillDraft.id,
-                            'name': skillDraft.name,
-                            'kind': skillDraft.kind.name,
-                          },
+                    capabilityMetadata:
+                        savedSkill?.toMessageMetadata() ??
+                        (skillDraft == null
+                            ? answer.capabilityMetadata
+                            : {
+                                'type': 'draft',
+                                'draft_id': skillDraft.id,
+                                'name': skillDraft.name,
+                                'kind': skillDraft.kind.name,
+                              }),
                   )
                 : node,
           )
@@ -8130,7 +8333,7 @@ $text''';
         unawaited(_sidebarStatus.recordCompleted(updated, completed));
       }
       _finishPendingAnnotationBatch(updated.id, answer.parentMessageId);
-      if (mounted && _conversation?.id == current.id && skillDraft != null) {
+      if (mounted && _conversation?.id == current.id && authoredSkill) {
         setState(() {
           _pendingSkillDraftReview = null;
           _activeSkillWorkflow = null;
@@ -8138,6 +8341,7 @@ $text''';
       }
       _maybeGenerateConversationTitle(updated, answer.parentMessageId, content);
     }
+    if (savedSkill != null) unawaited(_refreshCreatedSkills());
     return true;
   }
 
@@ -9457,6 +9661,7 @@ $text''';
         outputArtifacts: taskReply.artifacts,
         skillDocument: taskReply.skillDocument,
         skillFiles: taskReply.skillFiles,
+        createdSkill: taskReply.createdSkill,
         agentSessionId: taskReply.agentSessionId,
         agentSnapshotId: taskReply.agentSnapshotId,
         agentProcessSummary: taskReply.processSummary,
@@ -9655,6 +9860,7 @@ $text''';
           outputArtifacts: taskReply.artifacts,
           skillDocument: taskReply.skillDocument,
           skillFiles: taskReply.skillFiles,
+          createdSkill: taskReply.createdSkill,
           agentSessionId: taskReply.agentSessionId,
           agentSnapshotId: taskReply.agentSnapshotId,
           agentProcessSummary: taskReply.processSummary,
@@ -9671,6 +9877,7 @@ $text''';
           outputArtifacts: taskReply.artifacts,
           skillDocument: taskReply.skillDocument,
           skillFiles: taskReply.skillFiles,
+          createdSkill: taskReply.createdSkill,
           agentSessionId: taskReply.agentSessionId,
           agentSnapshotId: taskReply.agentSnapshotId,
           agentProcessSummary: taskReply.processSummary,
@@ -11548,6 +11755,8 @@ $text''';
                                                   _selectQuestionVersion,
                                               onOpenDraftReview:
                                                   _openSkillDraftReview,
+                                              onUseCreatedSkill:
+                                                  _useCreatedSkill,
                                             ),
                                             if (_showScrollToBottom &&
                                                 !_composerExpanded)
@@ -14849,6 +15058,7 @@ class _ConversationMessages extends StatefulWidget {
     required this.onSelectVersion,
     required this.onSelectQuestionVersion,
     required this.onOpenDraftReview,
+    required this.onUseCreatedSkill,
     this.annotations = const [],
     this.annotationEditorVisible = false,
     required this.onAnnotate,
@@ -14895,6 +15105,7 @@ class _ConversationMessages extends StatefulWidget {
   final Future<bool> Function(String) onSelectVersion;
   final Future<bool> Function(String) onSelectQuestionVersion;
   final ValueChanged<String> onOpenDraftReview;
+  final ValueChanged<CreatedSkillReceipt> onUseCreatedSkill;
   final List<ChatAnnotation> annotations;
   final bool annotationEditorVisible;
   final Future<void> Function(
@@ -16028,6 +16239,13 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                             final liveAnswers = isContinuing
                                 ? widget.liveQuestionSubmissions
                                 : const <Map<String, Object?>>[];
+                            final createdSkill =
+                                CreatedSkillReceipt.fromPayload(
+                                  row
+                                      .message
+                                      .capabilityMetadata?[CreatedSkillReceipt
+                                      .field],
+                                );
                             final replyBody = isContinuing
                                 ? ValueListenableBuilder<String>(
                                     valueListenable: widget.streamingReply,
@@ -16056,6 +16274,12 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                         ),
                                       );
                                     },
+                                  )
+                                : createdSkill != null
+                                ? CreatedSkillReply(
+                                    receipt: createdSkill,
+                                    onUse: () =>
+                                        widget.onUseCreatedSkill(createdSkill),
                                   )
                                 : savedAnswers.isNotEmpty
                                 ? _assistantBodyWithQuestions(
@@ -16149,7 +16373,8 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                           onTap: _showAgentSourcesSheet,
                                         ),
                                       if (row.message.capabilityMetadata !=
-                                          null)
+                                              null &&
+                                          createdSkill == null)
                                         Padding(
                                           padding: const EdgeInsets.only(
                                             top: 7,

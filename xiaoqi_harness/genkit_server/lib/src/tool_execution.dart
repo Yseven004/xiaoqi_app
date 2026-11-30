@@ -474,6 +474,34 @@ class ToolExecution {
     invoke: invoke,
   );
 
+  /// An account capability effect authorized by the host, in the existing
+  /// task journal. Its successful result can add a binding to this task.
+  Future<Map<String, dynamic>> capability({
+    required String slot,
+    required Map<String, dynamic> arguments,
+    required Future<Map<String, dynamic>> Function(String id) invoke,
+  }) => _operation(
+    effect: 'capability',
+    slot: slot,
+    arguments: arguments,
+    limit: limits.toolOperations,
+    invoke: invoke,
+  );
+
+  /// Confirms a capability operation from its already completed import job.
+  Map<String, dynamic>? reconcileCapabilityImport(
+    String id,
+    Map<String, dynamic> result,
+  ) {
+    check('capability');
+    final operation = (store.get(key)?.value['scope_operations'] as Map?)?[id];
+    if (operation is! Map ||
+        operation['effect'] != 'capability' ||
+        operation['request_identity'] != requestIdentity)
+      return null;
+    return _finish(id, 'succeeded', result) ?? result;
+  }
+
   /// Read attempts are fresh (polling must not reuse a stale successful read).
   /// They still share the task's operation budget and cancellation checks.
   Future<Map<String, dynamic>> query({

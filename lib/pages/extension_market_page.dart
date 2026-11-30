@@ -202,6 +202,31 @@ Future<CapabilityDraft?> showSkillContentImport(
   return result is CapabilityDraft ? result : null;
 }
 
+Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
+  BuildContext context, {
+  required CapabilityCloudSync cloud,
+  required String name,
+  required String url,
+  required bool Function() stillActive,
+  McpConnectionRecord? connection,
+}) => showDialog<McpConnectionRecord>(
+  context: context,
+  requestFocus: false,
+  barrierDismissible: false,
+  barrierColor: marketBarrier,
+  builder: (_) => Theme(
+    data: marketTheme(context),
+    child: _McpConnectionDialog(
+      cloud: cloud,
+      connection: connection,
+      initialName: name,
+      initialUrl: url,
+      stillActive: stillActive,
+      forAgentSetup: true,
+    ),
+  ),
+);
+
 class ExtensionChatRequest {
   const ExtensionChatRequest(this.selection, {this.prompt = ''});
   final Map<String, Object?> selection;
@@ -225,6 +250,7 @@ class _MarketEntry {
     this.keywords = const [],
     this.capabilities = const [],
     this.publication,
+    this.builtIn = false,
   });
   final String id, name, description, author, category;
   final ExtensionKind kind;
@@ -235,6 +261,7 @@ class _MarketEntry {
   final List<String> examples;
   final List<String> aliases, keywords, capabilities;
   final Map<String, dynamic>? publication;
+  final bool builtIn;
   String get defaultIcon => switch (kind) {
     ExtensionKind.skill => 'file-text',
     ExtensionKind.plugin => 'extension',
@@ -254,6 +281,12 @@ class _MarketEntry {
     capabilities: capabilities,
   );
   bool get installed => record != null || connection != null;
+  bool get usesBearerToken =>
+      (connection?.authMode ?? catalog?.authMode) == 'bearer';
+  bool get connectionReady =>
+      connection?.isReady == true &&
+      (!usesBearerToken ||
+          (connection!.hasBearerToken && (connection!.toolCount ?? 0) > 0));
   // Capability records currently come from manual import/creation. Market
   // installations are catalog-backed MCP connections, not package imports.
   static bool isPersonalRecord(CapabilityRecord record) =>
@@ -796,9 +829,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     Map<String, Object?> selected;
     if (entry == null) {
       selected = {'type': 'action', 'id': 'create-skill', 'name': '创建技能'};
+    } else if (entry.builtIn) {
+      selected = {'type': 'builtin_skill', 'id': entry.id, 'name': entry.name};
     } else if (entry.kind == ExtensionKind.mcp) {
       final c = entry.connection;
-      if (c == null || !c.isReady) {
+      if (c == null || !entry.connectionReady) {
         AppToast.show(context, '请先完成授权并连接服务器');
         return;
       }
@@ -834,6 +869,23 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Future<void> _mcpForm([McpConnectionRecord? connection]) async {
     FocusManager.instance.primaryFocus?.unfocus();
+    if (connection != null &&
+        connection.catalogId != null &&
+        connection.authMode == 'bearer') {
+      final revision = _cloud.emailSessionRevision.value;
+      bool stillActive() =>
+          mounted && _cloud.emailSessionRevision.value == revision;
+      await showAgentMcpConnectionSettings(
+        context,
+        cloud: _cloud,
+        name: connection.name,
+        url: connection.url,
+        connection: connection,
+        stillActive: stillActive,
+      );
+      if (stillActive()) await _reloadMcp();
+      return;
+    }
     await showDialog<bool>(
       context: context,
       requestFocus: false,
@@ -991,6 +1043,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Future<void> _login(_MarketEntry entry) async {
+    if (entry.usesBearerToken) {
+      await _mcpForm(entry.connection);
+      return;
+    }
     try {
       final uri = await _cloud.startMcpLogin(entry.connection!.id);
       if (uri == null ||
@@ -1012,6 +1068,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Future<void> _open(_MarketEntry entry) async {
+    _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
     if (entry.publication != null) {
       try {
         final detail = await _cloud.skillMarketDetail(entry.id);
@@ -1373,7 +1430,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                         ),
                         const SizedBox(height: 5),
                         Text(
-                          entry.description,
+                          entry.usesBearerToken && entry.connection != null
+                              ? '${entry.connectionReady ? '已连接' : '需要访问令牌'} · ${entry.description}'
+                              : entry.description,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -1401,13 +1460,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 : () => unawaited(_retryCapabilitySync(record)),
             child: Text(_busyIds.contains(record.id) ? '同步中…' : '重试同步'),
           ),
-        if (!entry.installed)
+        if (!entry.builtIn && !entry.installed)
           marketIconButton(
             'plus-light',
             '添加 ${entry.name}',
             _busyIds.contains(entry.id) ? null : () => _install(entry),
           )
-        else
+        else if (!entry.builtIn)
           PopupMenuButton<String>(
             position: PopupMenuPosition.under,
             offset: const Offset(0, 8),
@@ -1436,7 +1495,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   'edit',
                 ),
               if (entry.connection != null)
-                _menuItem('settings', '连接设置', 'gear'),
+                 _menuItem(
+                   'settings',
+                   entry.usesBearerToken && !entry.connectionReady
+                       ? '设置访问令牌'
+                       : '连接设置',
+                   'gear',
+                 ),
               _menuItem(
                 'remove',
                 entry.connection == null ? '移除' : '移除连接',
@@ -1473,6 +1538,42 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   bool get _showMyPlugins =>
       _kind == ExtensionKind.plugin && _tab == 2 && _listTitle == null;
+
+  static const _builtInSkills = [
+    _MarketEntry(
+      id: 'create-skill',
+      name: 'Create Skill',
+      description: '把对话里的工作做法保存为可复用的私人技能。',
+      kind: ExtensionKind.skill,
+      author: '小栖',
+      category: '内置技能',
+      aliases: ['创建技能', '生成技能'],
+      examples: ['把刚才整理讲义的方式做成技能。'],
+      builtIn: true,
+    ),
+    _MarketEntry(
+      id: 'find-skills',
+      name: 'Find Skills',
+      description: '查找能完成任务的技能、插件和 MCP。',
+      kind: ExtensionKind.skill,
+      author: '小栖',
+      category: '内置技能',
+      aliases: ['查找能力', '查找技能', '找技能', '搜索插件', '查找 MCP'],
+      examples: ['找一个能读取 Zotero 资料库的能力。'],
+      builtIn: true,
+    ),
+    _MarketEntry(
+      id: 'skill-installer',
+      name: 'Skill Installer',
+      description: '安装技能和插件，管理本人安装的能力。',
+      kind: ExtensionKind.skill,
+      author: '小栖',
+      category: '内置技能',
+      aliases: ['安装与管理', '安装技能', '安装插件', '管理技能', '管理插件'],
+      examples: ['查看我已安装的技能。'],
+      builtIn: true,
+    ),
+  ];
 
   static const _companionSearchDocument = MarketSearchDocument(
     name: '沉浸伴读',
@@ -1542,7 +1643,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     ),
   );
 
-  Widget _myPluginHeading(String label) => Semantics(
+  Widget _groupHeading(String label) => Semantics(
     header: true,
     child: Padding(
       padding: const EdgeInsets.only(top: 14, bottom: 6),
@@ -1588,13 +1689,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showCompanion || showBookSearch) ...[
-          _myPluginHeading('内置插件'),
+          _groupHeading('内置插件'),
           if (showCompanion) _builtInCompanionSetting(),
           if (showBookSearch) const OnlineBookSearchSetting(),
           if (showPersonal) const Divider(height: 18, color: marketLine),
         ],
         if (showPersonal) ...[
-          _myPluginHeading('我的插件'),
+          _groupHeading('我的插件'),
           ?personalStatus,
           if (hasPersonalResults) ...[
             if (entries.isNotEmpty) _list(entries),
@@ -1616,24 +1717,37 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Widget _personalContent() {
-    if (_loading || _kind == ExtensionKind.plugin && _loadingMcp) {
-      return marketSkeleton();
-    }
+    final builtIns = _matching(_builtInSkills);
     final entries = _matching(_personalEntries);
     final drafts = _matchingDrafts;
-    if (entries.isEmpty && drafts.isEmpty) {
-      if (_searchQuery.isNotEmpty) return _noMatch();
-      return marketEmptyState(
-        leading: _emptyTile(),
-        title: '还没有个人$_label',
-        message: '导入已有$_label，或从空白新建一个。个人$_label只在你自己的账号下生效。',
-      );
+    final hasPersonalResults = entries.isNotEmpty || drafts.isNotEmpty;
+    final showPersonal = _searchQuery.isEmpty || hasPersonalResults || _loading;
+    if (builtIns.isEmpty && !showPersonal) {
+      return _noMatch();
     }
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (entries.isNotEmpty) _list(entries),
-        if (drafts.isNotEmpty) _draftList(),
+        if (builtIns.isNotEmpty) ...[
+          _groupHeading('内置技能'),
+          _list(builtIns),
+          if (showPersonal) const Divider(height: 18, color: marketLine),
+        ],
+        if (showPersonal) ...[
+          _groupHeading('我的技能'),
+          if (_loading)
+            marketSkeleton()
+          else if (hasPersonalResults) ...[
+            if (entries.isNotEmpty) _list(entries),
+            if (drafts.isNotEmpty) _draftList(),
+          ] else
+            marketEmptyState(
+              leading: _emptyTile(),
+              title: '还没有个人技能',
+              message: '导入已有技能，或从空白新建一个。个人技能只在你自己的账号下生效。',
+              padding: const EdgeInsets.only(top: 16, bottom: 24),
+            ),
+        ],
       ],
     );
   }
@@ -1641,16 +1755,31 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Widget _publicContent() {
     final entries = _matching(_publicEntries);
     final showCatalog = _kind == ExtensionKind.plugin;
+    final builtIns = showCatalog
+        ? const <_MarketEntry>[]
+        : _matching(_builtInSkills);
     final catalogError = showCatalog ? _catalogError : null;
-    if (entries.isEmpty && (_loadingSkills || showCatalog && _loadingCatalog)) {
+    final waiting =
+        entries.isEmpty && (_loadingSkills || showCatalog && _loadingCatalog);
+    if (waiting && builtIns.isEmpty) {
       return marketSkeleton();
     }
-    if (entries.isNotEmpty || _skillsError != null || catalogError != null) {
+    if (builtIns.isNotEmpty ||
+        entries.isNotEmpty ||
+        _skillsError != null ||
+        catalogError != null) {
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (builtIns.isNotEmpty) ...[
+            _groupHeading('内置技能'),
+            _list(builtIns),
+            if (entries.isNotEmpty) const Divider(height: 18, color: marketLine),
+          ],
           if (_skillsError case final error?) marketError(error, _reloadSkills),
           if (catalogError != null) marketError(catalogError, _reloadCatalog),
           if (entries.isNotEmpty) _list(entries),
+          if (waiting) marketSkeleton(),
         ],
       );
     }

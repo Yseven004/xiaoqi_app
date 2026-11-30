@@ -119,7 +119,11 @@ void main() {
         },
         _ => {'items': []},
       };
-      return http.Response(jsonEncode(body), 200);
+      return http.Response(
+        jsonEncode(body),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
     });
     addTearDown(client.close);
     await tester.pumpWidget(
@@ -139,6 +143,107 @@ void main() {
     await tester.enterText(find.byType(TextField), '书目');
     await tester.pump(const Duration(milliseconds: 300));
     expect(connector, findsOneWidget);
+  });
+
+  testWidgets('market bearer MCP becomes usable after host settings and tool discovery', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(834, 1194));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': 'reader@example.com',
+    });
+    const endpoint = 'https://api.githubcopilot.com/mcp/x/repos/readonly';
+    const token = 'fixture-personal-token';
+    var installed = false;
+    var saved = false;
+    var ready = false;
+    Map<String, Object?> connection() => {
+      'id': 'github-connection',
+      'name': 'GitHub MCP',
+      'url': endpoint,
+      'catalog_id': 'github',
+      'auth_mode': 'bearer',
+      'status': ready ? 'ready' : 'needs_login',
+      'has_bearer_token': saved,
+      'tool_count': ready ? 1 : 0,
+    };
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      final Object body;
+      if (path == '/health') {
+        body = {
+          'release_id': releaseId,
+          'api_contract_version': apiContractVersion,
+        };
+      } else if (path.endsWith('/mcp/catalog')) {
+        body = {
+          'items': [
+            {
+              'id': 'github',
+              'name': 'GitHub MCP',
+              'description': '查询仓库和读取文件。',
+              'auth_mode': 'bearer',
+              'status': 'verified',
+            },
+          ],
+        };
+      } else if (path.endsWith('/mcp/installations')) {
+        installed = true;
+        body = {'connection': connection()};
+      } else if (path.endsWith('/mcp/connections/github-connection/test')) {
+        expect(saved, isTrue);
+        ready = true;
+        body = {'connection_id': 'github-connection', 'tool_count': 1};
+      } else if (path.endsWith('/mcp/connections') && request.method == 'POST') {
+        final data = jsonDecode(request.body) as Map;
+        expect(data['id'], 'github-connection');
+        expect(data['url'], endpoint);
+        expect(data['bearer_token'], token);
+        saved = true;
+        body = {'connection': connection()};
+      } else if (path.endsWith('/mcp/connections')) {
+        body = {'items': installed ? [connection()] : []};
+      } else {
+        body = {'items': []};
+      }
+      return http.Response(
+        jsonEncode(body),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    addTearDown(client.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ExtensionMarketPage(cloud: CapabilityCloudSync.forTesting(client)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('GitHub MCP'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装插件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('安装插件').last);
+    await tester.pumpAndSettle();
+    expect(installed, isTrue);
+    expect(find.text('在聊天中试用'), findsNothing);
+    await tester.tap(find.text('设置访问令牌'));
+    await tester.pumpAndSettle();
+    final address = tester.widget<TextField>(
+      find.widgetWithText(TextField, endpoint),
+    );
+    expect(address.readOnly, isTrue);
+    final tokenField = find.widgetWithText(TextField, '仅在服务器需要时填写');
+    expect(tester.widget<TextField>(tokenField).obscureText, isTrue);
+    await tester.enterText(tokenField, token);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(ready, isTrue);
+    expect(find.text('在聊天中试用'), findsOneWidget);
+    expect(find.text(token), findsNothing);
   });
 
   testWidgets('companion is a searchable built-in setting under My plugins', (
@@ -285,6 +390,73 @@ void main() {
       await tester.pumpAndSettle();
       expect(request?.selection['id'], 'create-skill');
       expect(request?.selection['type'], 'action');
+      expect(request?.prompt, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'built-in skills are searchable in Market and My Skills and use the same chat selection',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(834, 1194));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      ExtensionChatRequest? request;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  request = await Navigator.push<ExtensionChatRequest>(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ExtensionMarketPage(
+                        initialKind: ExtensionKind.skill,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('打开市场'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开市场'));
+      await tester.pumpAndSettle();
+      const names = ['Create Skill', 'Find Skills', 'Skill Installer'];
+      for (final name in names) {
+        expect(find.text(name), findsOneWidget);
+        expect(find.byTooltip('添加 $name'), findsNothing);
+        expect(find.byTooltip('管理 $name'), findsNothing);
+      }
+      await tester.tap(find.text('已安装'));
+      await tester.pumpAndSettle();
+      expect(find.text('内置技能'), findsNothing);
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      expect(find.text('内置技能'), findsOneWidget);
+      expect(find.text('我的技能'), findsOneWidget);
+      for (final name in names) {
+        expect(find.text(name), findsOneWidget);
+      }
+      await tester.enterText(find.byType(TextField), '查找能力');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Find Skills'), findsOneWidget);
+      expect(find.text('Create Skill'), findsNothing);
+      expect(find.text('Skill Installer'), findsNothing);
+      await tester.tap(find.text('Find Skills'));
+      await tester.pumpAndSettle();
+      expect(find.text('使用示例'), findsOneWidget);
+      expect(find.text('在聊天中使用'), findsOneWidget);
+      expect(find.byTooltip('更多 Find Skills 操作'), findsNothing);
+      expect(find.text('添加技能'), findsNothing);
+      await tester.tap(find.text('在聊天中使用'));
+      await tester.pumpAndSettle();
+      expect(request?.selection, {
+        'type': 'builtin_skill',
+        'id': 'find-skills',
+        'name': 'Find Skills',
+      });
       expect(request?.prompt, isEmpty);
     },
   );

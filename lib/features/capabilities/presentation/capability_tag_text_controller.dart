@@ -75,16 +75,57 @@ class CapabilityTagTextController extends TextEditingController {
   }
 
   void insertCapability(Map<String, Object?> metadata) {
-    final selection = value.selection;
+    _insertCapability(metadata, selection: value.selection);
+  }
+
+  /// Adds a skill and its editable example without replacing selected text.
+  bool appendCapabilityExample(Map<String, Object?> metadata, String example) {
+    final prompt = example.trim().replaceAll(objectMarker, '');
+    final existing = _tags.indexWhere(
+      (tag) =>
+          tag.data['id'] == metadata['id'] &&
+          tag.data['type'] == metadata['type'],
+    );
+    final containsExample = messageText.contains(prompt);
+    if (existing >= 0 && containsExample) {
+      final old = _tags[existing];
+      if (!old.isExplicit || old.data['version_id'] != metadata['version_id']) {
+        _tags[existing] = CapabilityTextTag(offset: old.offset, data: metadata);
+        notifyListeners();
+      }
+      return true;
+    }
+    final exampleOffset = containsExample ? text.indexOf(prompt) : -1;
+    if (exampleOffset >= 0) {
+      return _insertCapability(
+        metadata,
+        selection: TextSelection.collapsed(offset: exampleOffset),
+      );
+    }
+    return _insertCapability(
+      metadata,
+      selection: TextSelection.collapsed(offset: text.length),
+      prefix: messageText.trim().isEmpty ? '' : '\n\n',
+      suffix: containsExample ? '' : ' $prompt',
+    );
+  }
+
+  bool _insertCapability(
+    Map<String, Object?> metadata, {
+    required TextSelection selection,
+    String prefix = '',
+    String suffix = '',
+  }) {
     var caret = selection.isValid ? selection.start : text.length;
     final end = selection.isValid ? selection.end : caret;
     var draft = text.replaceRange(caret, end, '');
     var tags = _afterReplacement(_tags, caret, end, 0);
-    // Actions are exclusive. Reselecting an extension moves its one tag.
+    // Built-in actions are exclusive. Reselecting an extension moves its tag.
+    bool isAction(Object? type) => type == 'action' || type == 'builtin_skill';
     for (final tag in List.of(tags.reversed)) {
       final previous = tag.data;
-      if (previous['type'] == 'action' ||
-          metadata['type'] == 'action' ||
+      if (isAction(previous['type']) ||
+          isAction(metadata['type']) ||
           (previous['id'] == metadata['id'] &&
               previous['type'] == metadata['type'])) {
         draft = draft.replaceRange(tag.offset, tag.offset + 1, '');
@@ -96,17 +137,19 @@ class CapabilityTagTextController extends TextEditingController {
     final count = tags
         .where((tag) => (tag.data['type'] == 'mcp') == connector)
         .length;
-    if (count >= (connector ? 8 : 16)) return;
+    if (count >= (connector ? 8 : 16)) return false;
+    final insertion = '$prefix$objectMarker$suffix';
     _tags = [
-      ..._afterReplacement(tags, caret, caret, 1),
-      CapabilityTextTag(offset: caret, data: metadata),
+      ..._afterReplacement(tags, caret, caret, insertion.length),
+      CapabilityTextTag(offset: caret + prefix.length, data: metadata),
     ]..sort((a, b) => a.offset.compareTo(b.offset));
     _setTaggedValue(
       TextEditingValue(
-        text: draft.replaceRange(caret, caret, objectMarker),
-        selection: TextSelection.collapsed(offset: caret + 1),
+        text: draft.replaceRange(caret, caret, insertion),
+        selection: TextSelection.collapsed(offset: caret + insertion.length),
       ),
     );
+    return true;
   }
 
   static List<CapabilityTextTag> _afterReplacement(
@@ -447,12 +490,15 @@ class CapabilityInlineTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final name = data['name']?.toString() ?? '能力';
     final inheritedStyle = textStyle ?? DefaultTextStyle.of(context).style;
-    if (data['type'] == 'skill' || data['type'] == 'plugin') {
+    if (const {'skill', 'plugin', 'builtin_skill'}.contains(data['type'])) {
       return InstalledCapabilityInlineLabel(
         key: ValueKey((data['type'], data['id'], data['version_id'])),
-        selection: data,
+        selection: data['type'] == 'builtin_skill'
+            ? {...data, 'type': 'skill', 'display_name': name}
+            : data,
         style: inheritedStyle,
         inTextSpan: inTextSpan,
+        onTap: onTap,
       );
     }
     final quickAction = switch ((data['type'], data['id'])) {

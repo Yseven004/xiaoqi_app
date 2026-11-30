@@ -1,0 +1,414 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:yaml/yaml.dart';
+
+import 'capability_import_service.dart';
+import 'skill_market.dart';
+import 'store.dart';
+import 'tool_execution.dart';
+
+const _maxCapabilityBytes = 2 * 1024 * 1024;
+
+/// Saves one private skill for an authenticated task. The existing workspace
+/// operation supplies the identity and the model supplies exact file references.
+final class AgentSkillAuthoring {
+  AgentSkillAuthoring(this.store);
+
+  final CloudStore store;
+
+  Map<String, dynamic> save({
+    required String tenantId,
+    required String taskId,
+    required String operationId,
+    required String displayName,
+    required String description,
+    required String promptExample,
+    required Map<String, String> files,
+    bool enabled = true,
+  }) {
+    _safeId(tenantId, '账号');
+    _safeId(taskId, '任务 ID');
+    _safeId(operationId, '保存操作 ID');
+    displayName = displayName.trim();
+    description = description.trim();
+    promptExample = promptExample.trim();
+    if (displayName.isEmpty ||
+        displayName.length > 128 ||
+        description.isEmpty ||
+        description.length > 280 ||
+        promptExample.isEmpty ||
+        promptExample.length > 500) {
+      throw const FormatException('请提供简短的技能名称、用途和试用示例');
+    }
+    if (files.length > 128 || !files.containsKey('SKILL.md')) {
+      throw const FormatException('技能须包含 SKILL.md，最多 128 个文件');
+    }
+
+    final paths = <String>{};
+    for (final MapEntry(:key, :value) in files.entries) {
+      if (!paths.add(key.toLowerCase()) ||
+          (key != 'SKILL.md' &&
+              (_skillFilePath(key) != key || !key.contains('/')))) {
+        throw const FormatException('技能包文件路径重复或无效');
+      }
+      _safeId(value, '任务文件 ID');
+    }
+
+    final taskKey = 'task/$tenantId/$taskId';
+    final task = store.get(taskKey);
+    if (task == null) throw StateError('保存技能的原任务不存在');
+    final binding = sha256
+        .convert(
+          utf8.encode(
+            _canonical({
+              'operation': operationId,
+              'display_name': displayName,
+              'description': description,
+              'prompt_example': promptExample,
+              'files': files,
+              'enabled': enabled,
+            }),
+          ),
+        )
+        .toString();
+    final id = 'skill-agent-${ToolExecution.digest([tenantId, taskId])}';
+    const versionId = 'agent-v1';
+    final capabilityKey = 'cap/$tenantId/$id';
+    final receipt = <String, dynamic>{
+      'task_id': taskId,
+      'id': id,
+      'version_id': versionId,
+      'display_name': displayName,
+      'description': description,
+      'prompt_example': promptExample,
+      'artifact_ids': files.values.toSet().toList(),
+      'status': enabled ? 'enabled' : 'saved_disabled',
+    };
+
+    void checkReplay(StoredDocument existing) {
+      if (existing.value['owner_tenant'] != tenantId ||
+          existing.value['kind'] != 'skill' ||
+          (existing.value['_agent_creation'] as Map?)?['binding'] != binding ||
+          (existing.value['versions'] as List?)?.whereType<Map>().any(
+                (version) => version['id'] == versionId,
+              ) !=
+              true) {
+        throw StateError('这次任务的技能保存结果已存在，不能用不同内容覆盖');
+      }
+    }
+
+    void recordReceipt() {
+      for (var attempt = 0; attempt < 8; attempt++) {
+        final current = store.get(taskKey);
+        if (current == null) throw StateError('保存技能的原任务不存在');
+        if (current.value['_created_skill_binding'] == binding &&
+            current.value['created_skill'] is Map)
+          return;
+        if (current.value['created_skill'] != null) {
+          throw StateError('这次任务已有一个技能保存结果');
+        }
+        try {
+          store.put(taskKey, {
+            ...current.value,
+            '_created_skill_binding': binding,
+            'created_skill': receipt,
+          }, current.revision);
+          return;
+        } on RevisionConflict {
+          continue;
+        }
+      }
+      throw StateError('技能已写入个人列表，尚未确认聊天回执，请重试同一操作');
+    }
+
+    final existing = store.get(capabilityKey);
+    if (existing != null) {
+      checkReplay(existing);
+      recordReceipt();
+      return receiptForTask(tenantId, taskId)!;
+    }
+    if (task.value['created_skill'] != null) {
+      throw StateError('这次任务已有一个技能保存结果');
+    }
+    if (task.value['cancel_requested'] == true ||
+        const {
+          'cancelled',
+          'paused',
+          'pausing',
+        }.contains(task.value['status'])) {
+      throw StateError('原任务已暂停或取消，技能未保存');
+    }
+
+    final bytes = <String, List<int>>{};
+    final artifacts = (task.value['artifacts'] as List? ?? const [])
+        .whereType<Map>();
+    var total = 0;
+    for (final MapEntry(:key, :value) in files.entries) {
+      final artifact = artifacts
+          .where((item) => item['id'] == value)
+          .firstOrNull;
+      final objectKey = artifact?['object_key'];
+      final size = artifact?['size'];
+      final hash = artifact?['sha256'];
+      if (objectKey is! String ||
+          !objectKey.startsWith('tenants/$tenantId/tasks/$taskId/artifacts/') ||
+          size is! int ||
+          size < 0 ||
+          hash is! String) {
+        throw const FormatException('技能文件必须引用当前任务的实际文件');
+      }
+      total += size;
+      if (total > _maxCapabilityBytes)
+        throw const FormatException('技能包超过 2 MB');
+      try {
+        if (store.taskBlobFile(objectKey).lengthSync() != size) {
+          throw StateError('技能引用文件体积已变化');
+        }
+        final payload = store.getObject(objectKey);
+        if (payload.length != size ||
+            sha256.convert(payload).toString() != hash) {
+          throw StateError('技能引用文件未通过校验');
+        }
+        bytes[key] = payload;
+      } on FileSystemException {
+        throw StateError('技能引用文件已不可用');
+      }
+    }
+    final content = utf8.decode(bytes['SKILL.md']!);
+    for (final link in RegExp(
+      r'\]\((?:\./)?((?:scripts|references|assets)/[A-Za-z0-9._/-]+)(?:#[^\s)]*)?\)',
+    ).allMatches(content)) {
+      if (!bytes.containsKey(link.group(1))) {
+        throw FormatException('SKILL.md 引用了技能包里不存在的文件：${link.group(1)}');
+      }
+    }
+    final compatibility = CapabilityImportService.inspectSkill(bytes, '');
+    if (compatibility['status'] == 'unsupported') {
+      final issues = (compatibility['issues'] as List).join('，');
+      throw FormatException('技能包校验未通过：$issues');
+    }
+    final ready = enabled && compatibility['status'] == 'supported';
+    if (!ready) {
+      receipt['status'] = 'saved_disabled';
+      receipt['warnings'] = compatibility['warnings'];
+    }
+    final now = DateTime.now().toUtc().toIso8601String();
+    final normalized = normalizeAuthoredSkill(store, tenantId, {
+      'id': id,
+      'kind': 'skill',
+      'name': displayName,
+      'description': description,
+      'created_at': now,
+      'updated_at': now,
+      'current_version_id': versionId,
+      'versions': [
+        {
+          'id': versionId,
+          'number': 1,
+          'content': content,
+          'created_at': now,
+          'files': {
+            for (final MapEntry(:key, :value) in bytes.entries)
+              if (key != 'SKILL.md') key: base64Encode(value),
+          },
+        },
+      ],
+      'presentation': {
+        'title': displayName,
+        'introduction': description,
+        'icon_asset': 'file-text',
+      },
+    });
+    try {
+      store.put(capabilityKey, {
+        ...normalized,
+        'cloud_revision': 1,
+        'enabled': ready,
+        '_agent_creation': {'binding': binding},
+      }, null);
+    } on RevisionConflict {
+      final installed = store.get(capabilityKey);
+      if (installed == null) rethrow;
+      checkReplay(installed);
+    }
+    recordReceipt();
+    return receiptForTask(tenantId, taskId)!;
+  }
+
+  Map<String, dynamic>? receiptForTask(String tenantId, String taskId) {
+    final task = store.get('task/$tenantId/$taskId')?.value;
+    final receipt = task?['created_skill'];
+    final binding = task?['_created_skill_binding'];
+    if (receipt is! Map || receipt['task_id'] != taskId || binding is! String) {
+      return null;
+    }
+    final installed = store
+        .get('cap/$tenantId/${_safeId(receipt['id'], '能力 ID')}')
+        ?.value;
+    if (installed?['owner_tenant'] != tenantId ||
+        installed?['kind'] != 'skill' ||
+        (installed?['_agent_creation'] as Map?)?['binding'] != binding ||
+        (installed?['versions'] as List?)?.whereType<Map>().any(
+              (version) => version['id'] == receipt['version_id'],
+            ) !=
+            true) {
+      return null;
+    }
+    final active =
+        installed?['enabled'] != false && installed?['deleted_at'] == null;
+    return {
+      ...Map<String, dynamic>.from(receipt),
+      if (receipt['status'] == 'enabled' && !active) 'status': 'saved_disabled',
+    };
+  }
+}
+
+String _safeId(Object? value, String label) {
+  final id = value?.toString() ?? '';
+  if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$').hasMatch(id)) {
+    throw FormatException('$label无效');
+  }
+  return id;
+}
+
+int? _asInt(Object? value) =>
+    value is num ? value.toInt() : int.tryParse(value?.toString() ?? '');
+
+String _canonical(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((key) => key.toString()).toList()..sort();
+    return '{${keys.map((key) => '${jsonEncode(key)}:${_canonical(value[key])}').join(',')}}';
+  }
+  if (value is List) return '[${value.map(_canonical).join(',')}]';
+  return jsonEncode(value);
+}
+
+String _skillFilePath(String path) {
+  path = path.replaceAll('\\', '/');
+  final parts = path.split('/');
+  if (path.startsWith('/') ||
+      parts.any((part) => part.isEmpty || part == '.' || part == '..') ||
+      !RegExp(r'^[A-Za-z0-9._/-]{1,240}$').hasMatch(path) ||
+      !const {'scripts', 'references', 'assets'}.contains(parts.first)) {
+    throw const FormatException('技能资源路径无效');
+  }
+  return path;
+}
+
+Map<String, dynamic> normalizeAuthoredSkill(
+  CloudStore store,
+  String tenant,
+  Map raw,
+) {
+  final id = _safeId(raw['id'], '能力 ID');
+  final name = raw['name']?.toString().trim() ?? '';
+  final description = raw['description']?.toString().trim() ?? '';
+  if (name.isEmpty || name.length > 128 || description.length > 2048)
+    throw const FormatException('技能名称或用途说明不符合长度限制');
+  final versions = raw['versions'];
+  if (versions is! List || versions.length > 100)
+    throw const FormatException('技能版本列表无效');
+  final normalized = <Map<String, dynamic>>[];
+  for (final rawVersion in versions) {
+    if (rawVersion is! Map) throw const FormatException('技能版本格式无效');
+    final versionId = _safeId(rawVersion['id'], '版本 ID');
+    final content = rawVersion['content']?.toString() ?? '';
+    final contentBytes = utf8.encode(content);
+    if (contentBytes.length > _maxCapabilityBytes)
+      throw const FormatException('技能版本超过 2 MB');
+    final fm = RegExp(
+      r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)',
+    ).firstMatch(content);
+    if (fm == null)
+      throw const FormatException('SKILL.md 必须以 YAML frontmatter 开始');
+    final header = loadYaml(fm.group(1)!);
+    final skillName = header is Map && header['name'] is String
+        ? header['name'] as String
+        : null;
+    var skillDescription = header is Map && header['description'] is String
+        ? (header['description'] as String).trim()
+        : null;
+    if (skillDescription != null &&
+        skillDescription.length >= 2 &&
+        ((skillDescription.startsWith('"') && skillDescription.endsWith('"')) ||
+            (skillDescription.startsWith("'") &&
+                skillDescription.endsWith("'")))) {
+      skillDescription = skillDescription
+          .substring(1, skillDescription.length - 1)
+          .trim();
+    }
+    if (skillName == null ||
+        skillName.length > 64 ||
+        !RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$').hasMatch(skillName))
+      throw const FormatException('技能 name 必须是 1-64 位小写字母、数字或连字符');
+    if (skillDescription == null ||
+        skillDescription.isEmpty ||
+        skillDescription.length > 1024)
+      throw const FormatException('SKILL.md 必须包含有效 description');
+    if (content.substring(fm.end).trim().isEmpty)
+      throw const FormatException('SKILL.md 必须包含 Markdown 技能指令');
+    final files = <String, List<int>>{'SKILL.md': contentBytes};
+    final extra = rawVersion['files'];
+    if (extra is Map) {
+      for (final entry in extra.entries) {
+        final path = _skillFilePath(entry.key.toString());
+        try {
+          files[path] = base64Decode(entry.value.toString());
+        } on Object {
+          throw const FormatException('技能资源编码无效');
+        }
+      }
+    } else if (extra != null) {
+      throw const FormatException('技能资源格式无效');
+    }
+    if (files.values.fold<int>(0, (sum, file) => sum + file.length) >
+        _maxCapabilityBytes)
+      throw const FormatException('技能包超过 2 MB');
+    final digestInput = files.length == 1
+        ? utf8.encode(content)
+        : utf8.encode(
+            _canonical({
+              for (final path in files.keys) path: base64Encode(files[path]!),
+            }),
+          );
+    final digest = sha256.convert(digestInput).toString();
+    final suppliedHash = rawVersion['content_hash']?.toString() ?? '';
+    if (suppliedHash.isNotEmpty && suppliedHash != digest)
+      throw const FormatException('技能版本校验值不匹配');
+    final artifactKey =
+        'tenants/$tenant/capabilities/$id/versions/$versionId-$digest.zip';
+    store.putImmutable(artifactKey, files);
+    normalized.add({
+      'id': versionId,
+      'number': _asInt(rawVersion['number']) ?? normalized.length + 1,
+      'content_hash': digest,
+      'created_at': rawVersion['created_at']?.toString() ?? '',
+      'parent_version_id': rawVersion['parent_version_id'],
+      'artifact_key': artifactKey,
+    });
+  }
+  final currentVersionId = versions.isEmpty
+      ? ''
+      : _safeId(raw['current_version_id'], '当前版本 ID');
+  if (versions.isNotEmpty &&
+      !normalized.any((version) => version['id'] == currentVersionId))
+    throw const FormatException('当前版本不在技能版本列表中');
+  return {
+    'schema_version': 1,
+    'id': id,
+    'kind': 'skill',
+    'name': name,
+    'description': description,
+    'versions': normalized,
+    'current_version_id': currentVersionId,
+    'created_at': raw['created_at']?.toString() ?? '',
+    'updated_at': raw['updated_at']?.toString() ?? '',
+    'show_in_menu': raw['show_in_menu'] != false,
+    'deleted_at': raw['deleted_at'],
+    'origin': 'local',
+    'owner_tenant': tenant,
+    'presentation': normalizeSkillPresentation(raw['presentation']),
+  };
+}

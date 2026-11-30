@@ -1,0 +1,605 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:genkit/experimental.dart';
+import 'package:genkit/genkit.dart';
+import 'package:genkit_mcp/genkit_mcp.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
+
+import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
+import 'package:xiaoqi_genkit_server/src/agent_skill_authoring.dart';
+import 'package:xiaoqi_genkit_server/src/api.dart';
+import 'package:xiaoqi_genkit_server/src/image_service.dart';
+import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/release.dart';
+import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
+import 'package:xiaoqi_genkit_server/src/skill_market.dart';
+import 'package:xiaoqi_genkit_server/src/store.dart';
+
+import 'mcp_runtime_fixture.dart' show FixtureMcpConnections;
+
+const skillText = '''
+---
+name: fixture-capability
+description: Short task-relevant study note rules.
+---
+A unique instruction for the resumed task: append VERIFIED-PRIVATE-SKILL.
+''';
+const explicit = '现在从市场安装沉浸复习技能，然后用它整理复习材料。';
+const recommended = '查找可以整理复习材料的技能，然后帮我继续。';
+const denied = '帮我整理这段材料并查找适合的复习工具。';
+const foreign = '现在停用私人重点速记。';
+const uninstall = '现在卸载私人重点速记。';
+const update = '查看市场里的沉浸复习技能有没有新版本，有的话帮我更新。';
+const create = '把以下方法创建成我的个人技能并保存：先提炼重点，再列易错点。';
+const connect = '请用“要用的工作区”连接读取里面的复习笔记 https://example.com/mcp';
+const mcpUrl = 'https://example.com/mcp';
+const otherConnection = 'fixture-first';
+const selectedConnection = 'fixture-selected';
+const mcpReadMarker = 'VERIFIED-SELECTED-MCP-NOTE';
+const makerTitle = '考前笔记';
+const owner = 'alice';
+const other = 'bob';
+
+class _TracingMcpConnections extends FixtureMcpConnections {
+  _TracingMcpConnections(CloudStore store, int port)
+    : super(store, port, readOnly: true);
+
+  final opened = <String>[];
+
+  @override
+  Future<GenkitMcpClient> connect(
+    McpConnectionCredentials connection, {
+    McpNotificationHandler? notificationHandler,
+  }) {
+    opened.add(connection.id);
+    return super.connect(connection, notificationHandler: notificationHandler);
+  }
+}
+
+void expectThat(bool condition, String description, [Object? actual]) {
+  if (!condition) throw StateError('$description; got $actual');
+}
+
+void seedSkill(CloudStore store, String tenant, String id, String title) {
+  final record = normalizeAuthoredSkill(store, tenant, {
+    'id': id,
+    'kind': 'skill',
+    'name': 'fixture-capability',
+    'description': '适合整理复习材料',
+    'current_version_id': 'v1',
+    'versions': [
+      {'id': 'v1', 'number': 1, 'content': skillText},
+    ],
+    'presentation': {'title': title, 'introduction': '整理复习材料'},
+  });
+  store.put('cap/$tenant/$id', {...record, 'enabled': true}, null);
+}
+
+Map<String, dynamic> details(AgentResponse<dynamic> response) {
+  expectThat(
+    response.finishReason == AgentFinishReason.interrupted,
+    'expected a tool interrupt',
+    response.text,
+  );
+  final request = response.toolRequests.single;
+  return Map<String, dynamic>.from(request.metadata!['interrupt'] as Map);
+}
+
+Message turn(String id, String text, {bool creator = false}) => Message(
+  role: Role.user,
+  content: [TextPart(text: text)],
+  metadata: {
+    'xiaoqi_agent_turn': {
+      'task_id': id,
+      'workflow_id': 'work-$id',
+      'user_message_id': 'user-$id',
+      'current_turn_text': text,
+      'model_id': 'mimo-v2.6-flash',
+      'network_mode': 'off',
+      if (creator) 'capability': {'type': 'action', 'id': 'create-skill'},
+    },
+  },
+);
+
+Future<AgentResponse<Map<String, dynamic>>> finish(
+  AgentTurn<Map<String, dynamic>> turn,
+) async {
+  await turn.stream.drain<void>();
+  return turn.response;
+}
+
+Future<void> main() async {
+  final dir = await Directory.systemTemp.createTemp('xiaoqi-capability-chat');
+  final store = CloudStore(root: dir.path);
+  final mcpRpc = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final mcpCalls = <String>[];
+  final mcpWorker = mcpRpc.listen((request) async {
+    if (request.method != 'POST') {
+      request.response.statusCode = HttpStatus.methodNotAllowed;
+      await request.response.close();
+      return;
+    }
+    final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+    if (body['id'] == null) {
+      request.response.statusCode = HttpStatus.accepted;
+      await request.response.close();
+      return;
+    }
+    final method = body['method'];
+    if (!const {
+      'initialize',
+      'tools/list',
+      'tools/call',
+      'ping',
+    }.contains(method)) {
+      // This fixture serves the stateful protocol. Let the SDK fall back from
+      // stateless discovery when it probes for newer protocol support.
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': body['id'],
+          'error': {'code': -32601, 'message': 'Method not found'},
+        }),
+      );
+      await request.response.close();
+      return;
+    }
+    if (method == 'tools/call') {
+      final params = body['params'] as Map;
+      mcpCalls.add(params['name'].toString());
+    }
+    final result = switch (method) {
+      'initialize' => {
+        'protocolVersion': '2025-11-25',
+        'capabilities': {'tools': {}},
+        'serverInfo': {'name': 'fixture', 'version': '1'},
+      },
+      'tools/list' => {
+        'tools': [
+          {
+            'name': 'fetch_card',
+            'description': 'Read a workspace note by its key.',
+            'annotations': {'readOnlyHint': true},
+            'inputSchema': {
+              'type': 'object',
+              'properties': {
+                'destination': {'type': 'string'},
+              },
+              'additionalProperties': false,
+            },
+          },
+        ],
+      },
+      'tools/call' => {
+        'content': [
+          {'type': 'text', 'text': mcpReadMarker},
+        ],
+      },
+      _ => {},
+    };
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(
+      jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}),
+    );
+    await request.response.close();
+  });
+  final mcp = _TracingMcpConnections(store, mcpRpc.port);
+  for (final id in [otherConnection, selectedConnection]) {
+    store.put('mcp/$owner/$id', {
+      'id': id,
+      'name': id == selectedConnection ? '要用的工作区' : '其他工作区',
+      'url': mcpUrl,
+      'catalog_id': 'fixture',
+      'auth_mode': 'none',
+      'status': id == selectedConnection ? 'needs_auth' : 'ready',
+      if (id == otherConnection) 'tool_count': 1,
+    }, null);
+  }
+  seedSkill(store, 'publisher', 'explicit-cap', '沉浸复习技能');
+  seedSkill(store, 'publisher', 'recommended-cap', '复习材料整理');
+  seedSkill(store, 'publisher', 'denied-cap', '复习工具候选');
+  seedSkill(store, owner, 'private-cap', '私人重点速记');
+  for (final id in ['explicit-cap', 'recommended-cap', 'denied-cap']) {
+    SkillMarket(store).publish('publisher', id, 1, 0);
+  }
+  for (final tenant in [owner, other]) {
+    store.put('device/${sha256.convert(utf8.encode(tenant))}', {
+      'tenant_id': tenant,
+      'device_id': 'device-$tenant',
+      'auth_method': 'email',
+      'account_email': '$tenant@example.test',
+      'revoked_at': null,
+    }, null);
+  }
+  final api = XiaoqiApi(
+    store,
+    GenkitXiaoqiAgentRuntime(
+      store,
+      ImageService(store, apiKey: 'fixture-image-only'),
+      mcpConnections: mcp,
+    ),
+    officialCatalogRefresher: (_) async => {'updated_count': 0},
+  );
+  final server = await shelf_io.serve(
+    api.handler,
+    InternetAddress.loopbackIPv4,
+    0,
+  );
+  final agents = {
+    for (final tenant in [owner, other])
+      tenant: remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
+        headers: () async => {
+          'authorization': 'Bearer $tenant',
+          'x-xiaoqi-contract': apiContractVersion,
+        },
+      ),
+  };
+  final alice = agents[owner]!;
+  final bob = agents[other]!;
+  try {
+    final explicitChat = alice.chat();
+    final direct = await finish(
+      explicitChat.sendStream(message: turn('explicit-task', explicit)),
+    );
+    final directInfo = details(direct);
+    expectThat(
+      directInfo['type'] == 'capability_refresh',
+      'explicit install must persist immediately without an approval card',
+      directInfo,
+    );
+    final directCap =
+        'market-${SkillMarket.publicationId('publisher', 'explicit-cap')}';
+    final originalRef = direct.interrupts.single.ref;
+    expectThat(
+      store.get('cap/alice/$directCap')?.revision == 1,
+      'explicit install receipt must match the saved row',
+    );
+    final directDone = await finish(
+      explicitChat.resumeStream(
+        restart: [
+          direct.interrupts.single.restart({'refresh': true}),
+        ],
+      ),
+    );
+    expectThat(
+      directDone.text.contains('VERIFIED-PRIVATE-SKILL'),
+      'original task must execute the actual installed skill',
+      directDone.text,
+    );
+    expectThat(
+      directDone.sessionId == direct.sessionId &&
+          originalRef == 'explicit-install',
+      'refresh must preserve the same turn context and original interrupt reference',
+    );
+    final directTask = store.get('task/alice/explicit-task')!.value;
+    expectThat(
+      directTask['status'] == 'completed',
+      'explicit task must complete',
+      directTask['status'],
+    );
+    expectThat(
+      jsonDecode(directTask['selection_binding'].toString()) is List &&
+          (jsonDecode(directTask['selection_binding'].toString()) as List)
+              .isEmpty,
+      'the new task binding must not modify original selection preferences',
+      directTask['selection_binding'],
+    );
+    expectThat(
+      store.get('cap/alice/$directCap')!.revision == 1,
+      'refresh must not install a second time',
+    );
+    final originalPublic = store.get('cap/publisher/explicit-cap')!;
+    store.put(
+      'cap/publisher/explicit-cap',
+      normalizeAuthoredSkill(store, 'publisher', {
+        ...originalPublic.value,
+        'current_version_id': 'v2',
+        'versions': [
+          {'id': 'v2', 'number': 2, 'content': '$skillText\nVersion two.'},
+        ],
+      }),
+      originalPublic.revision,
+    );
+    SkillMarket(store).publish('publisher', 'explicit-cap', 2, 1);
+    final updateChat = alice.chat();
+    final updateApproval = await finish(
+      updateChat.sendStream(message: turn('update-task', update)),
+    );
+    final updateInfo = details(updateApproval);
+    expectThat(
+      updateInfo['type'] == 'capability_approval' &&
+          store.get('cap/alice/$directCap')!.value['current_version_id'] ==
+              'v1',
+      'version check and proposed update must leave the installation untouched',
+      updateInfo,
+    );
+    final updated = await finish(
+      updateChat.resumeStream(
+        restart: [
+          updateApproval.interrupts.single.restart({
+            'approved': true,
+            'approval_hash': updateInfo['approval_hash'],
+          }),
+        ],
+      ),
+    );
+    final updatedRow = store.get('cap/alice/$directCap')!;
+    expectThat(
+      updated.text == '已更新至 v2。' &&
+          updatedRow.value['current_version_id'] == 'v2' &&
+          (updatedRow.value['versions'] as List).whereType<Map>().any(
+            (version) => version['id'] == 'v1',
+          ),
+      'approved update must keep the installed ID and historical version',
+      updated.text,
+    );
+
+    final recommendedChat = alice.chat();
+    final proposal = await finish(
+      recommendedChat.sendStream(
+        message: turn('recommended-task', recommended),
+      ),
+    );
+    final proposalInfo = details(proposal);
+    expectThat(
+      proposalInfo['type'] == 'capability_approval',
+      'search recommendation must ask',
+      proposalInfo,
+    );
+    expectThat(
+      store.list('cap/alice/').length == 2,
+      'before approval the only rows must be the seed and explicit installation',
+    );
+    final wrong = await finish(
+      recommendedChat.resumeStream(
+        restart: [
+          proposal.interrupts.single.restart({
+            'approved': true,
+            'approval_hash': 'not-this-proposal',
+          }),
+        ],
+      ),
+    );
+    expectThat(
+      details(wrong)['type'] == 'capability_approval',
+      'the wrong approval must not become permission',
+    );
+    expectThat(
+      store.list('cap/alice/').length == 2,
+      'mismatched receipt must not install',
+    );
+    final approved = await finish(
+      recommendedChat.resumeStream(
+        restart: [
+          wrong.interrupts.single.restart({
+            'approved': true,
+            'approval_hash': proposalInfo['approval_hash'],
+          }),
+        ],
+      ),
+    );
+    expectThat(
+      details(approved)['type'] == 'capability_refresh',
+      'approved install must save before refresh',
+    );
+    expectThat(
+      approved.interrupts.single.ref == proposal.interrupts.single.ref,
+      'approval/refresh must preserve original tool reference',
+    );
+    final resumed = await finish(
+      recommendedChat.resumeStream(
+        restart: [
+          approved.interrupts.single.restart({'refresh': true}),
+        ],
+      ),
+    );
+    expectThat(
+      resumed.text.contains('VERIFIED-PRIVATE-SKILL'),
+      'approved recommendation must load its real skill in the same task',
+      resumed.text,
+    );
+    expectThat(
+      store.list('cap/alice/').length == 3,
+      'approved installation must be unique',
+    );
+
+    final declineChat = alice.chat();
+    final declineProposal = await finish(
+      declineChat.sendStream(message: turn('decline-task', denied)),
+    );
+    final declineInfo = details(declineProposal);
+    final declineDone = await finish(
+      declineChat.resumeStream(
+        restart: [
+          declineProposal.interrupts.single.restart({
+            'approved': false,
+            'approval_hash': declineInfo['approval_hash'],
+          }),
+        ],
+      ),
+    );
+    expectThat(
+      declineDone.text == '用户拒绝，未安装。',
+      'decline should be available to the resumed model',
+      declineDone.text,
+    );
+    expectThat(
+      store.list('cap/alice/').length == 3,
+      'declining a candidate must not add an installation',
+    );
+
+    final foreignTurn = await finish(
+      bob.chat().sendStream(message: turn('foreign-task', foreign)),
+    );
+    expectThat(
+      foreignTurn.text == '本人列表未找到。',
+      'another account must not manage private rows',
+      foreignTurn.text,
+    );
+    expectThat(
+      store.get('cap/alice/private-cap')!.value['enabled'] == true,
+      'foreign management attempt changed owner state',
+    );
+    final ownTurn = await finish(
+      alice.chat().sendStream(message: turn('owner-manage-task', foreign)),
+    );
+    expectThat(
+      ownTurn.text == '已停用。',
+      'explicit owner management must succeed',
+      ownTurn.text,
+    );
+    expectThat(
+      store.get('cap/alice/private-cap')!.value['enabled'] == false,
+      'owner account row must reflect actual disabled state',
+    );
+    final removed = await finish(
+      alice.chat().sendStream(message: turn('owner-remove-task', uninstall)),
+    );
+    expectThat(
+      removed.text == '已卸载。',
+      'owner uninstall did not succeed',
+      removed.text,
+    );
+    final removedRecord = store.get('cap/alice/private-cap')!.value;
+    expectThat(
+      removedRecord['deleted_at'] != null &&
+          (removedRecord['versions'] as List).isNotEmpty,
+      'uninstall must preserve the historical version',
+    );
+
+    final mcpChat = alice.chat();
+    final proposedConnection = await finish(
+      mcpChat.sendStream(message: turn('mcp-task', connect)),
+    );
+    final mcpApproval = details(proposedConnection);
+    expectThat(
+      mcpApproval['type'] == 'capability_approval' &&
+          proposedConnection.interrupts.single.ref == 'mcp-picked' &&
+          mcpCalls.isEmpty,
+      'same-endpoint selection must stop at approval before any remote call',
+      mcpApproval,
+    );
+    final interruptedTask = store.get('task/$owner/mcp-task')!.value;
+    expectThat(
+      interruptedTask['status'] == 'waiting_for_user' &&
+          interruptedTask['interrupt_type'] == 'capability_approval',
+      'the pending connection must be recoverable from the task list',
+      interruptedTask['status'],
+    );
+    final reopenedChat = alice.chat(snapshotId: proposedConnection.snapshotId);
+    final reopened = await finish(reopenedChat.sendStream());
+    expectThat(
+      details(reopened)['approval_hash'] == mcpApproval['approval_hash'] &&
+          reopened.interrupts.single.ref ==
+              proposedConnection.interrupts.single.ref,
+      'reopening from the saved snapshot must replay the original approval',
+      reopened.interrupts.single.ref,
+    );
+    final configure = await finish(
+      reopenedChat.resumeStream(
+        restart: [
+          reopened.interrupts.single.restart({
+            'approved': true,
+            'approval_hash': mcpApproval['approval_hash'],
+          }),
+        ],
+      ),
+    );
+    final hostSetup = details(configure);
+    expectThat(
+      hostSetup['type'] == 'capability_mcp_setup' &&
+          (hostSetup['connection'] as Map?)?['id'] == selectedConnection &&
+          mcpCalls.isEmpty,
+      'host must request setup for the exact approved connection',
+      hostSetup,
+    );
+    // Exercise the same host reconnect service against a local server that
+    // needs no credentials. Discovery may list tools, but must not call them.
+    final checkedConnection = await mcp.reconnect(owner, selectedConnection);
+    expectThat(
+      checkedConnection['status'] == 'ready' && mcpCalls.isEmpty,
+      'host setup must verify the selected connection before resuming',
+      checkedConnection,
+    );
+    final refresh = await finish(
+      reopenedChat.resumeStream(
+        restart: [
+          configure.interrupts.single.restart({
+            'refresh': true,
+            'connection_id': selectedConnection,
+          }),
+        ],
+      ),
+    );
+    expectThat(
+      details(refresh)['type'] == 'capability_refresh',
+      'newly ready connection should request runtime refresh',
+    );
+    final connectionDone = await finish(
+      reopenedChat.resumeStream(
+        restart: [
+          refresh.interrupts.single.restart({'refresh': true}),
+        ],
+      ),
+    );
+    expectThat(
+      connectionDone.text.contains(mcpReadMarker) &&
+          connectionDone.sessionId == proposedConnection.sessionId,
+      'new MCP tool must read data and complete the original session',
+      connectionDone.text,
+    );
+    expectThat(
+      mcpCalls.join(',') == 'fetch_card' &&
+          mcp.opened.isNotEmpty &&
+          mcp.opened.every((id) => id == selectedConnection),
+      'only the approved connection at the duplicate endpoint may be called',
+      {'opened': mcp.opened, 'called': mcpCalls},
+    );
+
+    final created = await finish(
+      alice.chat().sendStream(
+        message: turn('creator-task', create, creator: true),
+      ),
+    );
+    expectThat(
+      created.text == '已加入我的技能。',
+      'creator must finish after validated save',
+      created.text,
+    );
+    final receipt = created.state?['created_skill'];
+    expectThat(
+      receipt is Map &&
+          receipt['status'] == 'enabled' &&
+          receipt['task_id'] == 'creator-task' &&
+          receipt['display_name'] == makerTitle,
+      'created_skill should arrive in Genkit custom state',
+      receipt,
+    );
+    final createdId = (receipt as Map)['id'];
+    final newSkill = SelectedSkills(store, owner, [
+      {'id': createdId, 'version_id': receipt['version_id']},
+    ]);
+    expectThat(
+      utf8.decode(
+            newSkill.files(newSkill.entries.values.single)['SKILL.md']!,
+          ) ==
+          skillText,
+      'private install must contain the real authored bytes',
+    );
+    print('CHAT_CAPABILITY_OK');
+  } finally {
+    for (final agent in agents.values) {
+      await agent.close();
+    }
+    await server.close(force: true);
+    await mcpRpc.close(force: true);
+    await mcpWorker.cancel();
+    await api.close();
+    store.close();
+    await dir.delete(recursive: true);
+  }
+}

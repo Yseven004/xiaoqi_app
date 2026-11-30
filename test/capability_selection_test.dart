@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_inline_label.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/created_skill_reply.dart';
 
 void main() {
   test('old local capability records retain their enabled default', () {
@@ -62,6 +63,78 @@ void main() {
     'name': id,
     'version_id': 'version-$id',
   };
+
+  const created = {
+    'task_id': 'creation-task',
+    'id': 'exam-skill',
+    'version_id': 'v1',
+    'display_name': '考前笔记',
+    'description': '从讲义中提取考点、易错点和自测题。',
+    'prompt_example': '把这份讲义整理成考前笔记。',
+    'artifact_ids': ['package-file'],
+    'status': 'enabled',
+  };
+
+  test('a saved skill receipt is task-bound and hides only package files', () {
+    expect(CreatedSkillReceipt.fromPayload(created, taskId: 'other'), isNull);
+    expect(
+      CreatedSkillReceipt.fromPayload({...created, 'status': 'draft'}),
+      isNull,
+    );
+    final receipt = CreatedSkillReceipt.fromPayload(
+      created,
+      taskId: 'creation-task',
+    )!;
+    expect(receipt.toMessageMetadata()['created_skill'], created);
+    expect(
+      receipt.visibleArtifacts([
+        {'id': 'package-file'},
+        {'id': 'user-file'},
+      ]),
+      [
+        {'id': 'user-file'},
+      ],
+    );
+  });
+
+  testWidgets('created skill label is clickable in the ordinary reply', (
+    tester,
+  ) async {
+    final receipt = CreatedSkillReceipt.fromPayload(created)!;
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CreatedSkillReply(receipt: receipt, onUse: () => taps++),
+        ),
+      ),
+    );
+    expect(find.byType(Card), findsNothing);
+    await tester.tap(find.byType(InstalledCapabilityInlineLabel));
+    expect(taps, 1);
+  });
+
+  test('skill examples preserve selected draft text and earlier tags', () {
+    final controller = CapabilityTagTextController()..text = '原草稿';
+    addTearDown(controller.dispose);
+    controller.insertCapability(selection('reader'));
+    controller.selection = const TextSelection(baseOffset: 1, extentOffset: 3);
+    const prompt = '把这份讲义整理成考前笔记。';
+    expect(
+      controller.appendCapabilityExample(selection('exam'), prompt),
+      isTrue,
+    );
+    expect(controller.messageText, '原草稿\n\n $prompt');
+    expect(controller.messageMetadata()!['selected_capabilities'], [
+      selection('reader'),
+      selection('exam'),
+    ]);
+    expect(
+      controller.appendCapabilityExample(selection('exam'), prompt),
+      isTrue,
+    );
+    expect(controller.messageText, '原草稿\n\n $prompt');
+  });
 
   test('skill and plugin selections retain their pinned versions', () {
     final controller = CapabilityTagTextController()..text = '请处理材料';

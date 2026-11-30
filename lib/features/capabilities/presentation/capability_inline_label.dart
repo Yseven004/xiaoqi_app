@@ -82,11 +82,13 @@ class InstalledCapabilityInlineLabel extends StatefulWidget {
     required this.selection,
     required this.style,
     this.inTextSpan = true,
+    this.onTap,
     super.key,
   });
   final Map<String, Object?> selection;
   final TextStyle style;
   final bool inTextSpan;
+  final VoidCallback? onTap;
 
   @override
   State<InstalledCapabilityInlineLabel> createState() =>
@@ -217,6 +219,7 @@ class _InstalledCapabilityInlineLabelState
       style: widget.style,
       color: color,
       inTextSpan: widget.inTextSpan,
+      onTap: widget.onTap,
       iconBuilder: (size) => _icon(name, size, color),
     );
   }

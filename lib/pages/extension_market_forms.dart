@@ -826,15 +826,20 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
 
 class _McpConnectionDialog extends StatefulWidget {
   const _McpConnectionDialog({
+    this.cloud,
     this.connection,
     this.initialUrl,
     this.initialName,
+    this.stillActive,
     this.forEditor = false,
+    this.forAgentSetup = false,
     super.key,
   });
+  final CapabilityCloudSync? cloud;
   final McpConnectionRecord? connection;
   final String? initialUrl, initialName;
-  final bool forEditor;
+  final bool Function()? stillActive;
+  final bool forEditor, forAgentSetup;
   @override
   State<_McpConnectionDialog> createState() => _McpConnectionDialogState();
 }
@@ -846,6 +851,9 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
   String? _error, _result;
   bool _busy = false;
   Map<String, dynamic> _icon = {'icon_asset': 'mcp', 'icon_data': ''};
+  McpConnectionRecord? _saved;
+  McpConnectionRecord? get _connection => _saved ?? widget.connection;
+
   @override
   void initState() {
     super.initState();
@@ -930,6 +938,10 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
   );
 
   Future<void> _submit({required bool test}) async {
+    if (widget.stillActive?.call() == false) {
+      Navigator.pop(context);
+      return;
+    }
     final uri = Uri.tryParse(_url.text.trim());
     if (_name.text.trim().isEmpty ||
         uri == null ||
@@ -948,28 +960,37 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
     try {
       // Null preserves an existing stored token; a newly typed token stays in this form only.
       final token = _token.text.trim().isEmpty ? null : _token.text.trim();
+      final cloud = widget.cloud ?? CapabilityCloudSync.instance;
       if (test) {
-        final result = await CapabilityCloudSync.instance
-            .testMcpConnectionDraft(
-              id: widget.connection?.id,
-              name: _name.text.trim(),
-              url: uri.toString(),
-              bearerToken: token,
-            );
-        if (mounted)
-          setState(
-            () => _result =
-                '连接成功 · ${result['tool_count'] ?? result['tools_count'] ?? '已取得'} 个工具（尚未保存）',
-          );
+        final result = await cloud.testMcpConnectionDraft(
+          id: _connection?.id,
+          name: _name.text.trim(),
+          url: uri.toString(),
+          bearerToken: token,
+        );
+        if (!mounted) return;
+        if (widget.stillActive?.call() == false) {
+          Navigator.pop(context);
+          return;
+        }
+        setState(
+          () => _result =
+              '连接成功 · ${result['tool_count'] ?? result['tools_count'] ?? '已取得'} 个工具（尚未保存）',
+        );
       } else {
-        final saved = await CapabilityCloudSync.instance.saveMcpConnection(
-          id: widget.connection?.id,
+        final previous = _connection;
+        final saved = await cloud.saveMcpConnection(
+          id: previous?.id,
           name: _name.text.trim(),
           url: uri.toString(),
           bearerToken: token,
           icon: widget.connection?.catalogId == null ? _icon : null,
         );
         if (!mounted) return;
+        if (widget.stillActive?.call() == false) {
+          Navigator.pop(context);
+          return;
+        }
         FocusManager.instance.primaryFocus?.unfocus();
         if (widget.forEditor) {
           Navigator.pop(
@@ -984,12 +1005,50 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
               updatedAt: DateTime.now(),
             ),
           );
+        } else if (widget.forAgentSetup) {
+          if (saved.id.isEmpty ||
+              saved.url != uri.toString() ||
+              (previous != null && saved.id != previous.id)) {
+            throw StateError('MCP 连接与当前任务不匹配');
+          }
+          _saved = saved;
+          await cloud.testMcpConnection(saved.id);
+          if (!mounted) return;
+          if (widget.stillActive?.call() == false) {
+            Navigator.pop(context);
+            return;
+          }
+          cloud.invalidateMarketCache('connections');
+          final checked = (await cloud.listMcpConnections())
+              .where(
+                (record) =>
+                    record.id == saved.id &&
+                    record.url == saved.url &&
+                    record.isReady &&
+                    (record.authMode != 'bearer' || record.hasBearerToken) &&
+                    (record.toolCount ?? 0) > 0,
+              )
+              .firstOrNull;
+          if (!mounted) return;
+          if (widget.stillActive?.call() == false) {
+            Navigator.pop(context);
+          } else if (checked != null) {
+            Navigator.pop(context, checked);
+          } else {
+            setState(() => _error = '连接未发现可用工具，请检查服务器后重试。');
+          }
         } else {
           Navigator.pop(context, true);
         }
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '${test ? '测试' : '保存'}失败：$error');
+      if (mounted) {
+        setState(
+          () => _error = widget.forAgentSetup
+              ? '连接尚未就绪，请检查服务器地址和访问令牌后重试。'
+              : '${test ? '测试' : '保存'}失败：$error',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1020,7 +1079,8 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
                 50.0,
                 double.infinity,
               );
-          final canEditIcon = widget.connection?.catalogId == null;
+          final canEditIcon =
+              !widget.forAgentSetup && widget.connection?.catalogId == null;
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -1082,6 +1142,7 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
       TextField(
         controller: _url,
         enabled: !_busy,
+        readOnly: widget.forAgentSetup,
         onChanged: _changed,
         keyboardType: TextInputType.url,
         decoration: _inputDecoration('使用 HTTPS 连接远程服务器'),
@@ -1096,7 +1157,7 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
         enableSuggestions: false,
         autocorrect: false,
         decoration: _inputDecoration(
-          widget.connection?.hasBearerToken == true
+          _connection?.hasBearerToken == true
               ? '留空保留已保存的令牌'
               : '仅在服务器需要时填写',
         ),
@@ -1131,7 +1192,7 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
         width: 112,
       ),
       _actionButton(
-        widget.connection == null ? '添加' : '保存',
+        _connection == null ? '添加' : '保存',
         _busy ? null : () => _submit(test: false),
         width: 128,
         primary: true,

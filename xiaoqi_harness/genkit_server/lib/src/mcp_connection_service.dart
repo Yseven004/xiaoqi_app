@@ -158,6 +158,7 @@ class McpCatalogEntry {
   final Map<String, UserActionRule> userActions;
 
   bool get requiresLogin => authMode == 'oauth';
+  bool get requiresBearer => authMode == 'bearer';
 
   static McpCatalogEntry? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -253,6 +254,25 @@ class McpConnectionService {
   discoverTools;
   static const _uuid = Uuid();
   static final _cipher = AesGcm.with256bits();
+  static final _githubRepositories = McpCatalogEntry(
+    id: 'github-repositories-readonly',
+    name: 'GitHub MCP',
+    description: '搜索仓库及读取文件、分支和提交。需要在连接设置填写 GitHub 访问令牌。',
+    url: Uri.parse('https://api.githubcopilot.com/mcp/x/repos/readonly'),
+    version: '2026-11-30',
+    runtime: 'remote_https',
+    authMode: 'bearer',
+    status: 'verified',
+    repository: 'https://github.com/github/github-mcp-server',
+    keywords: const ['GitHub', 'repository', '仓库', '代码'],
+    toolEffects: const {
+      'get_file_contents': ToolEffect.read,
+      'list_branches': ToolEffect.read,
+      'list_commits': ToolEffect.read,
+      'search_repositories': ToolEffect.read,
+      'search_code': ToolEffect.read,
+    },
+  );
 
   McpCatalogEntry? _policyEntry(McpConnectionCredentials connection) =>
       catalog()
@@ -346,6 +366,16 @@ class McpConnectionService {
         connection.authorizationRevision == _authorizationRevision(value);
   }
 
+  String? currentAuthorizationRevision(String tenantId, String id) {
+    final value = store.get(_key(tenantId, _safeId(id)))?.value;
+    return value != null &&
+            value['enabled'] != false &&
+            value['deleted_at'] == null &&
+            value['status'] == 'ready'
+        ? _authorizationRevision(value)
+        : null;
+  }
+
   String _authorizationRevision(Map<String, dynamic> value) {
     final encrypted = value['encrypted_bearer_token'] as Map?;
     // Health checks and presentation changes are not authorization changes.
@@ -374,17 +404,22 @@ class McpConnectionService {
   }
 
   List<McpCatalogEntry> catalog() {
+    final entries = <McpCatalogEntry>[_githubRepositories];
     final raw = Platform.environment['XIAOQI_MCP_CATALOG_JSON'] ?? '[]';
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      return decoded
-          .map(McpCatalogEntry.fromJson)
-          .whereType<McpCatalogEntry>()
-          .toList(growable: false);
-    } on Object {
-      return const [];
+      if (decoded is List) {
+        entries.addAll(
+          decoded
+              .map(McpCatalogEntry.fromJson)
+              .whereType<McpCatalogEntry>()
+              .where((entry) => entry.id != _githubRepositories.id),
+        );
+      }
+    } on FormatException {
+      /* Keep the shipped entries when local config is absent. */
     }
+    return entries;
   }
 
   List<Map<String, Object?>> list(String tenantId) => store
@@ -425,12 +460,14 @@ class McpConnectionService {
       'version': entry.version,
       'runtime': entry.runtime,
       'auth_mode': entry.authMode,
-      'status': entry.requiresLogin ? 'needs_login' : 'connecting',
+      'status': entry.requiresLogin || entry.requiresBearer
+          ? 'needs_login'
+          : 'connecting',
       'created_at': now,
       'updated_at': now,
     };
     store.put(_key(tenantId, id), value, null);
-    if (!entry.requiresLogin) {
+    if (!entry.requiresLogin && !entry.requiresBearer) {
       try {
         final result = await _discoverTools(
           McpConnectionCredentials(
@@ -441,6 +478,7 @@ class McpConnectionService {
             catalogId: entry.id,
           ),
         );
+        _requireDiscoveredTools(result);
         value['status'] = 'ready';
         value['tool_count'] = result.length;
       } on Object catch (error) {
@@ -457,7 +495,7 @@ class McpConnectionService {
   }
 
   Future<Map<String, Object?>> startLogin(String tenantId, String id) async {
-    final connection = await _read(tenantId, _safeId(id));
+    final connection = await _read(tenantId, _safeId(id), allowUnready: true);
     final entry = catalog()
         .where((item) => item.id == connection.catalogId)
         .firstOrNull;
@@ -480,6 +518,7 @@ class McpConnectionService {
       'connection_id': connection.id,
       'catalog_id': entry.id,
       'verifier': verifier,
+      'authorization_revision': connection.authorizationRevision,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     }, null);
     final redirectUri = _oauthRedirectUri();
@@ -499,14 +538,16 @@ class McpConnectionService {
   }
 
   Future<Map<String, Object?>> reconnect(String tenantId, String id) async {
-    final connection = await _read(tenantId, _safeId(id));
+    final connection = await _read(tenantId, _safeId(id), allowUnready: true);
     try {
       final tools = await _discoverTools(connection);
+      _requireDiscoveredTools(tools);
       return await _setStatus(
         tenantId,
         connection.id,
         'ready',
         toolCount: tools.length,
+        authorizationRevision: connection.authorizationRevision,
       );
     } on Object catch (error) {
       return await _setStatus(
@@ -514,6 +555,7 @@ class McpConnectionService {
         connection.id,
         'failed',
         error: _safeError(error),
+        authorizationRevision: connection.authorizationRevision,
       );
     }
   }
@@ -532,6 +574,12 @@ class McpConnectionService {
         : _uuid.v4();
     final key = _key(tenantId, id);
     final previous = store.get(key);
+    final priorEndpoint = Uri.tryParse(
+      previous?.value['url']?.toString() ?? '',
+    );
+    if (previous?.value['catalog_id'] != null && priorEndpoint != url) {
+      throw const FormatException('市场连接的服务器地址由目录维护');
+    }
     final keywords = input.containsKey('keywords')
         ? parseCapabilityKeywords(input['keywords'])
         : previous?.value['keywords'] ?? const <String>[];
@@ -546,6 +594,11 @@ class McpConnectionService {
       'icon_data': rawIcon['icon_data'] ?? '',
     });
     final suppliedToken = _validatedToken(input['bearer_token']);
+    if (suppliedToken == null &&
+        previous?.value['encrypted_bearer_token'] != null &&
+        priorEndpoint?.origin != url.origin) {
+      throw const FormatException('服务器域名已改变，请重新填写访问令牌');
+    }
     final encrypted = suppliedToken == null || suppliedToken.isEmpty
         ? previous?.value['encrypted_bearer_token']
         : await _encrypt(suppliedToken);
@@ -564,6 +617,11 @@ class McpConnectionService {
       'created_at': previous?.value['created_at'] ?? now,
       'updated_at': now,
     };
+    if (priorEndpoint != url || suppliedToken != null) {
+      value.remove('tool_count');
+      value.remove('error');
+      if (previous?.value['status'] != null) value['status'] = 'connecting';
+    }
     store.put(key, value, previous?.revision);
     return _public(value);
   }
@@ -581,9 +639,28 @@ class McpConnectionService {
   }
 
   Future<Map<String, Object?>> test(String tenantId, String id) async {
-    final connection = await _read(tenantId, _safeId(id));
-    final tools = await _discoverTools(connection);
-    await _setStatus(tenantId, connection.id, 'ready', toolCount: tools.length);
+    final connection = await _read(tenantId, _safeId(id), allowUnready: true);
+    late final List<Map<String, dynamic>> tools;
+    try {
+      tools = await _discoverTools(connection);
+      _requireDiscoveredTools(tools);
+    } on Object {
+      await _setStatus(
+        tenantId,
+        connection.id,
+        'failed',
+        error: 'MCP 连接测试失败，请检查地址、访问令牌和服务状态',
+        authorizationRevision: connection.authorizationRevision,
+      );
+      throw StateError('MCP 连接测试失败，请检查地址、访问令牌和服务状态');
+    }
+    await _setStatus(
+      tenantId,
+      connection.id,
+      'ready',
+      toolCount: tools.length,
+      authorizationRevision: connection.authorizationRevision,
+    );
     return {
       'connection_id': connection.id,
       'name': connection.name,
@@ -620,7 +697,11 @@ class McpConnectionService {
     final url = parseRemoteUrl(input['url']?.toString() ?? '');
     var token = _validatedToken(input['bearer_token']);
     if (input['id'] != null) {
-      final previous = await _read(tenantId, _safeId(input['id']));
+      final previous = await _read(
+        tenantId,
+        _safeId(input['id']),
+        allowUnready: true,
+      );
       if (token == null && previous.bearerToken != null) {
         if (url.origin != previous.url.origin) {
           throw const FormatException('服务器域名已改变，请重新填写访问令牌后测试');
@@ -725,19 +806,31 @@ class McpConnectionService {
     final key = _key(tenantId, connectionId);
     final document = store.get(key);
     if (document == null) return _oauthPage('连接器不存在', '请回到小栖重新安装。');
+    if (document.value['catalog_id'] != entry.id ||
+        document.value['enabled'] == false ||
+        document.value['url'] != entry.url.toString() ||
+        _authorizationRevision(document.value) !=
+            pendingValue['authorization_revision']) {
+      return _oauthPage('连接已变化', '请回到小栖重新授权当前连接。');
+    }
     final value = Map<String, dynamic>.from(document.value)
       ..['encrypted_bearer_token'] = await _encrypt(accessToken)
       ..['status'] = 'connecting'
       ..['error'] = null
+      ..remove('tool_count')
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
     store.put(key, value, document.revision);
     try {
-      final tools = await _discoverTools(await _read(tenantId, connectionId));
+      final tools = await _discoverTools(
+        await _read(tenantId, connectionId, allowUnready: true),
+      );
+      _requireDiscoveredTools(tools);
       await _setStatus(
         tenantId,
         connectionId,
         'ready',
         toolCount: tools.length,
+        authorizationRevision: _authorizationRevision(value),
       );
       return _oauthPage('登录成功', '已回到小栖，你可以关闭此页面。');
     } on Object catch (error) {
@@ -746,6 +839,7 @@ class McpConnectionService {
         connectionId,
         'failed',
         error: _safeError(error),
+        authorizationRevision: _authorizationRevision(value),
       );
       return _oauthPage('连接失败', '登录成功，但工具暂时无法连接。请回到小栖重试。');
     }
@@ -754,16 +848,25 @@ class McpConnectionService {
   Future<List<Map<String, dynamic>>> _discoverTools(
     McpConnectionCredentials connection,
   ) async {
-    if (discoverTools != null) return discoverTools!(connection);
-    final client = await connect(connection);
-    try {
-      await client.ready().timeout(const Duration(seconds: 20));
-      return await listAllMcpTools(
-        (cursor) => client.listTools(cursor: cursor),
-      );
-    } finally {
-      await client.close();
+    late final List<Map<String, dynamic>> tools;
+    if (discoverTools != null) {
+      tools = await discoverTools!(connection);
+    } else {
+      final client = await connect(connection);
+      try {
+        await client.ready().timeout(const Duration(seconds: 20));
+        tools = await listAllMcpTools(
+          (cursor) => client.listTools(cursor: cursor),
+        );
+      } finally {
+        await client.close();
+      }
     }
+    return tools;
+  }
+
+  static void _requireDiscoveredTools(List<Map<String, dynamic>> tools) {
+    if (tools.isEmpty) throw StateError('连接后没有发现可用的 MCP 工具');
   }
 
   Future<Map<String, Object?>> _setStatus(
@@ -772,14 +875,20 @@ class McpConnectionService {
     String status, {
     int? toolCount,
     String? error,
+    String? authorizationRevision,
   }) async {
     final key = _key(tenantId, id);
     final previous = store.get(key);
     if (previous == null) throw StateError('MCP 连接器不存在，请刷新后重新选择');
+    if (authorizationRevision != null &&
+        authorizationRevision != _authorizationRevision(previous.value)) {
+      throw StateError('MCP 连接授权已变化，请重新检查');
+    }
     final value = Map<String, dynamic>.from(previous.value)
       ..['status'] = status
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
     if (toolCount != null) value['tool_count'] = toolCount;
+    if (status != 'ready') value.remove('tool_count');
     if (error != null) {
       value['error'] = error;
     } else {
@@ -901,10 +1010,21 @@ class McpConnectionService {
     Iterable<String> excludedIds = const [],
   }) async {
     final result = <McpConnectionCredentials>[];
-    for (final (_, document) in store.list('mcp/$tenantId/', limit: 500)) {
-      final value = document.value;
+    final ownConnections = store
+        .list('mcp/$tenantId/', limit: 500)
+        .map((entry) => entry.$2.value)
+        .where(
+          (value) => value['enabled'] != false && value['deleted_at'] == null,
+        )
+        .toList();
+    final endpointCounts = <Object?, int>{};
+    for (final value in ownConnections) {
+      final key = value['url'];
+      endpointCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
+    }
+    for (final value in ownConnections) {
       final id = value['id']?.toString() ?? '';
-      if (value['enabled'] == false ||
+      if (endpointCounts[value['url']] != 1 ||
           excludedIds.contains(id) ||
           (value['status'] != null && value['status'] != 'ready'))
         continue;
@@ -918,12 +1038,17 @@ class McpConnectionService {
     return result;
   }
 
-  Future<McpConnectionCredentials> _read(String tenantId, String id) async {
+  Future<McpConnectionCredentials> _read(
+    String tenantId,
+    String id, {
+    bool allowUnready = false,
+  }) async {
     final document = store.get(_key(tenantId, id));
     if (document == null) throw StateError('MCP 连接器不存在，请刷新后重新选择');
     if (document.value['enabled'] == false ||
         document.value['deleted_at'] != null ||
-        (document.value['status'] != null &&
+        (!allowUnready &&
+            document.value['status'] != null &&
             document.value['status'] != 'ready')) {
       throw StateError('MCP 连接器已停用或尚未就绪，请刷新连接状态');
     }
