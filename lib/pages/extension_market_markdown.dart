@@ -45,8 +45,8 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
         type: FileType.custom,
         allowedExtensions: _mimes.keys.toList(),
       );
-      if (!mounted || picked == null) return;
-      final file = picked.files.single;
+      if (!mounted || picked.isEmpty) return;
+      final file = picked.first;
       final extension = file.extension?.toLowerCase();
       final mime = _mimes[extension];
       final path = file.path;
