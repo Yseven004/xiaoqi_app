@@ -15025,8 +15025,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   final Set<String> _downloadingArtifactKeys = {};
   final Set<String> _openingArtifactKeys = {};
   final Map<String, Future<Uint8List>> _artifactPreviewFutures = {};
-  final Map<String, String> _artifactNotices = {};
-  final Map<String, Future<bool>> _artifactDownloads = {};
+  final Map<String, String> _artifactPreviewErrors = {};
+  final Map<String, String> _artifactDownloadErrors = {};
+  final Map<String, Future<bool>> _artifactSavedChecks = {};
   late final ValueListenable<int> _artifactSessionRevision;
   late Future<String?> _artifactDownloadOwner;
   final GlobalKey _messageViewportKey = GlobalKey(
@@ -15065,8 +15066,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _artifactDownloads.isNotEmpty) {
-      setState(_artifactDownloads.clear);
+    if (state == AppLifecycleState.resumed && _artifactSavedChecks.isNotEmpty) {
+      setState(_artifactSavedChecks.clear);
     }
   }
 
@@ -15075,8 +15076,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.record.id != widget.record.id) {
       _artifactPreviewFutures.clear();
-      _artifactNotices.clear();
-      _artifactDownloads.clear();
+      _artifactPreviewErrors.clear();
+      _artifactDownloadErrors.clear();
+      _artifactSavedChecks.clear();
       _lastReportedReplyOverflow = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onReplyBodyOverflowChanged(false);
@@ -15550,21 +15552,24 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       padding: const EdgeInsets.only(top: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final artifact in artifacts)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _assistantArtifactCard(artifact, imageGroup: images),
-                  if (_artifactNotices[_artifactKey(artifact)]
-                      case final notice?)
-                    AgentReplyNotice(notice),
-                ],
-              ),
+        children: artifacts.map((artifact) {
+          final key = _artifactKey(artifact);
+          final downloadError = _artifactDownloadErrors[key];
+          final previewError = _artifactPreviewErrors[key];
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _assistantArtifactCard(artifact, imageGroup: images),
+                if (downloadError != null)
+                  AgentReplyNotice(downloadError, isError: true),
+                if (previewError != null && previewError != downloadError)
+                  AgentReplyNotice(previewError),
+              ],
             ),
-        ],
+          );
+        }).toList(),
       ),
     );
   }
@@ -15576,8 +15581,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     setState(() {
       _artifactDownloadOwner = CapabilityCloudSync.instance.capabilityOwnerEmail
           .catchError((Object _) => null);
-      _artifactDownloads.clear();
-      _artifactNotices.clear();
+      _artifactSavedChecks.clear();
+      _artifactDownloadErrors.clear();
+      _artifactPreviewErrors.clear();
     });
   }
 
@@ -15595,7 +15601,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     );
   }
 
-  Future<bool> _checkArtifactDownloaded(Map<String, Object?> artifact) async {
+  Future<bool> _checkArtifactSaved(Map<String, Object?> artifact) async {
     final key = await _artifactReceiptKey(
       artifact['task_id']?.toString().trim() ?? '',
       artifact['id']?.toString().trim() ?? '',
@@ -15614,39 +15620,45 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   }) {
     final key = _artifactKey(artifact);
     final downloading = _downloadingArtifactKeys.contains(key);
+    final failed = _artifactDownloadErrors.containsKey(key);
     return FutureBuilder<bool>(
       key: ValueKey((widget.record.id, _artifactSessionRevision.value, key)),
-      future: _artifactDownloads.putIfAbsent(
-        key,
-        () => _checkArtifactDownloaded(artifact),
-      ),
+      future: downloading || failed
+          ? null
+          : _artifactSavedChecks.putIfAbsent(
+              key,
+              () => _checkArtifactSaved(artifact),
+            ),
       builder: (context, snapshot) {
-        final downloaded = snapshot.data == true && !downloading;
+        final saved =
+            !downloading &&
+            !failed &&
+            snapshot.connectionState == ConnectionState.done &&
+            snapshot.data == true;
         final color = Theme.of(context).colorScheme.onSurfaceVariant;
-        return TextButton.icon(
-          onPressed:
-              downloading || downloaded || _openingArtifactKeys.contains(key)
+        return TextButton(
+          onPressed: downloading || saved || _openingArtifactKeys.contains(key)
               ? null
               : () => unawaited(_downloadArtifact(artifact)),
-          style: downloaded
+          style: saved
               ? TextButton.styleFrom(disabledForegroundColor: color)
               : null,
-          icon: downloading
-              ? SizedBox.square(
-                  dimension: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.7,
-                    color: color,
-                  ),
+          child: downloading
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox.square(
+                      dimension: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.7,
+                        color: color,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('下载中'),
+                  ],
                 )
-              : const Icon(Icons.download_outlined, size: 16),
-          label: Text(
-            downloading
-                ? '下载中'
-                : downloaded
-                ? '已下载'
-                : label,
-          ),
+              : Text(saved ? '已保存' : (failed ? '重试' : label)),
         );
       },
     );
@@ -15918,6 +15930,13 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
+  String? _missingArtifactNotice(Object error) => switch (error) {
+    StateError(message: '任务不存在' || '产物不存在') => '找不到这份文件，可以请 Agent 重新生成。',
+    StateError(:final message) when message.contains('文件已过期') =>
+      '文件已过期，可以请 Agent 重新生成。',
+    _ => null,
+  };
+
   Future<void> _previewDocumentArtifact(
     Map<String, Object?> artifact, {
     required bool isPdf,
@@ -15949,7 +15968,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         );
 
     setState(() {
-      _artifactNotices.remove(key);
+      _artifactPreviewErrors.remove(key);
       _openingArtifactKeys.add(key);
     });
     try {
@@ -15969,11 +15988,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       );
     } catch (error) {
       if (isCurrent()) {
-        final message = error is StateError ? error.message.toString() : '';
         setState(() {
-          _artifactNotices[key] = message.contains('文件已过期')
-              ? '文件已过期，可以请 Agent 重新生成。'
-              : '这份文件暂时打不开，可以重试或下载原文件。';
+          _artifactPreviewErrors[key] =
+              _missingArtifactNotice(error) ?? '这份文件暂时打不开，可以重试或下载原文件。';
         });
       }
     } finally {
@@ -15986,7 +16003,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     final artifactId = artifact['id']?.toString().trim() ?? '';
     final key = '$taskId:$artifactId';
     if (taskId.isEmpty || artifactId.isEmpty) {
-      setState(() => _artifactNotices[key] = '这份文件缺少下载信息，可以请 Agent 重新生成。');
+      setState(() {
+        _artifactDownloadErrors[key] = '这份文件缺少下载信息，可以请 Agent 重新生成。';
+      });
       return;
     }
 
@@ -16003,7 +16022,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         revision == cloud.emailSessionRevision.value;
     var saving = false;
     setState(() {
-      _artifactNotices.remove(key);
+      _artifactPreviewErrors.remove(key);
+      _artifactDownloadErrors.remove(key);
       _downloadingArtifactKeys.add(key);
     });
     try {
@@ -16015,7 +16035,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       ).catchError((Object _) => false);
       if (!isCurrent()) return;
       if (alreadySaved) {
-        setState(() => _artifactDownloads[key] = Future.value(true));
+        setState(() => _artifactSavedChecks[key] = Future.value(true));
         return;
       }
       final bytes = await cloud.downloadTaskArtifact(
@@ -16033,19 +16053,20 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         expectedSha256: artifact['sha256']?.toString(),
       );
       if (isCurrent()) {
-        setState(() => _artifactDownloads[key] = Future.value(true));
+        setState(() => _artifactSavedChecks[key] = Future.value(true));
       }
     } catch (error) {
       if (isCurrent()) {
-        final message = error is StateError ? error.message.toString() : '';
         setState(() {
-          _artifactNotices[key] = saving
-              ? '没能保存到本地。请检查设备空间后重试。'
-              : message.contains('文件已过期')
-              ? '文件已过期，可以请 Agent 重新生成。'
-              : message.contains('请先登录')
-              ? '请登录后再下载文件。'
-              : '这份文件暂时下载不了，请稍后再试。';
+          _artifactSavedChecks.remove(key);
+          _artifactDownloadErrors[key] = switch (error) {
+            MissingPluginException() when saving => '当前版本无法保存文件，请更新后重试。',
+            FormatException() when saving => '文件不完整，没能保存。请重试。',
+            _ when saving => '没能保存到本地，请重试。',
+            StateError(:final message) when message.contains('请先登录') =>
+              '请登录后再下载文件。',
+            _ => _missingArtifactNotice(error) ?? '这份文件暂时下载不了，请稍后再试。',
+          };
         });
       }
     } finally {
