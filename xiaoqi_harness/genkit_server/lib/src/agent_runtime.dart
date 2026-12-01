@@ -149,9 +149,6 @@ final _clarificationCatalog = A2uiCatalog(
       'Column',
       'Card',
       'Divider',
-      'Button',
-      'TextField',
-      'CheckBox',
     }.contains(component.name),
   ),
   functions: basicCatalog.functions.values,
@@ -3893,7 +3890,7 @@ class GenkitXiaoqiAgentRuntime
     ai.defineTool<Map<String, dynamic>, String>(
       name: 'ask_user',
       description:
-          '任务已开始，且缺少会实质改变结果的用户决定时暂停提问。只发送能力标签、询问用法或缺少最初材料时，在回复中简短说明所需输入并结束本轮。一次提出 1–3 个相关问题；账号凭据和敏感操作授权走专用入口。',
+          '用户明确要求提问弹窗，或任务需要用户作出会实质改变结果的决定时使用。底部问答面板一次显示 1–3 题，支持选项及自填，提交后继续原任务。账号凭据和敏感操作授权走专用入口。',
       inputSchema: _objectToolSchema(
         const {
           'questions': {
@@ -6183,7 +6180,16 @@ class GenkitXiaoqiAgentRuntime
             });
             return ToolResult.response(
               modalBookSearchId == null
-                  ? jsonEncode(output)
+                  ? jsonEncode({
+                      ...output,
+                      'sources': [
+                        for (final source in sources)
+                          {
+                            ...source,
+                            'inline_citation': _inlineWebCitation(source),
+                          },
+                      ],
+                    })
                   : {
                       ...output,
                       'sources': [
@@ -8573,6 +8579,21 @@ class GenkitXiaoqiAgentRuntime
       return entry['name'] ?? id;
     }
     throw StateError('该技能未包含在本轮可用技能目录中。');
+  }
+
+  static String _inlineWebCitation(Map<String, Object?> source) {
+    final url = source['url'].toString();
+    final uri = Uri.parse(url);
+    final parts = uri.pathSegments;
+    final title =
+        uri.host == 'github.com' &&
+            parts.length == 2 &&
+            parts.every((part) => part.isNotEmpty)
+        ? '${parts.first}/${parts.last.replaceFirst(RegExp(r'\.git$'), '')}'
+        : (source['title'] ?? uri.host).toString();
+    final safeTitle = title.replaceAll(RegExp(r'[\[\]\r\n]'), ' ').trim();
+    final label = String.fromCharCodes(safeTitle.runes.take(48));
+    return '[${label.isEmpty ? uri.host : label}]($url)';
   }
 
   void _recordWebSources(

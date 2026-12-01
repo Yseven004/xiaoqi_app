@@ -8955,11 +8955,12 @@ class _CompanionHistory extends StatelessWidget {
     AiConversationMessage? question,
   }) {
     if (text.trim().isEmpty) return const SizedBox.shrink();
+    final sources = metadata?.agentWebSources ?? const [];
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: GptMarkdown(
         markAgentActivityMentions(
-          text,
+          linkKnownRepositories(text, sources),
           metadata?.agentProcessDetails ?? const [],
         ),
         inlinePatterns: agentCapabilityPatterns(
@@ -8967,9 +8968,27 @@ class _CompanionHistory extends StatelessWidget {
         ),
         inlineLinkBuilder: (link) => agentSourceSpan(
           link,
-          metadata?.agentWebSources ?? const [],
+          sources,
           metadata?.materialEvidence ?? const [],
+          linkedBookId: conversation?.bookId,
         ),
+        inlineSourceTagBuilder: (tag) => agentNumberedSourceSpan(tag, sources),
+        onSourceTagTap: (content) async {
+          final index = int.tryParse(content);
+          if (index == null || index < 1 || index > sources.length) return;
+          final uri = Uri.tryParse(sources[index - 1].url);
+          if (uri == null ||
+              !const {'https', 'http'}.contains(uri.scheme) ||
+              uri.host.isEmpty)
+            return;
+          try {
+            if (await launchUrl(uri, mode: LaunchMode.externalApplication))
+              return;
+          } on Exception {
+            // The system may have no external handler.
+          }
+          if (context.mounted) AppToast.show(context, '暂时无法打开这个网页');
+        },
         onLinkTap: (url, _) async {
           final uri = Uri.tryParse(url);
           if (uri?.scheme == 'pi-source') {

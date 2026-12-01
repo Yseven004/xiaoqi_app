@@ -1,4 +1,4 @@
-const releaseId = '2026-11-30-pi-agent-chat';
+const releaseId = '2026-12-01-pi-chat-feedback';
 const apiContractVersion = '50';
 String contractMismatch(String? client) =>
     '客户端接口版本 ${client ?? "未提供"} 与服务端 $apiContractVersion 不一致（$releaseId），请重新构建客户端或部署匹配的服务端。';

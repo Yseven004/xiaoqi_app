@@ -8,10 +8,86 @@ import '../models/agent_material_evidence.dart';
 
 const _linkInk = Color(0xFF2467C9);
 
+String _shortLabel(String value, {int limit = 28}) {
+  final label = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return label.runes.length <= limit
+      ? label
+      : '${String.fromCharCodes(label.runes.take(limit - 1))}…';
+}
+
+String agentMaterialCitationLabel(AgentMaterialEvidence source, int? bookId) {
+  final page = source.page;
+  final location = page != null
+      ? '第 $page 页'
+      : _shortLabel(source.locator, limit: 16);
+  // Both progressive book preparation and original reading-task imports use
+  // this namespace. A separately attached PDF keeps its name for disambiguation.
+  final isBook =
+      bookId != null && source.materialId.startsWith('reading-book-');
+  if (isBook) {
+    if (location.isNotEmpty) return location;
+    return source.chapterId == null ? '原文' : '本章';
+  }
+  final name = _shortLabel(
+    source.title.replaceAll('\\', '/').split('/').last,
+    limit: location.isEmpty ? 24 : 14,
+  );
+  return [
+    name.isEmpty ? '文件' : name,
+    if (location.isNotEmpty) location,
+  ].join(' · ');
+}
+
 const _callMarker = '\uE002';
 final _protectedMarkdown = RegExp(
   r'`{3}[\s\S]*?(?:`{3}|$)|~{3}[\s\S]*?(?:~{3}|$)|`[^`\n]*`|!?\[[^\]\n]*\]\([^\n]*?\)|https?://\S+',
 );
+
+String? _githubRepositorySlug(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !const {'http', 'https'}.contains(uri.scheme) ||
+      uri.host != 'github.com' ||
+      uri.userInfo.isNotEmpty ||
+      uri.pathSegments.length != 2) {
+    return null;
+  }
+  final owner = uri.pathSegments[0];
+  final repo = uri.pathSegments[1].replaceFirst(RegExp(r'\.git$'), '');
+  if (!RegExp(r'^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$').hasMatch('$owner/$repo') ||
+      const {
+        'topics',
+        'orgs',
+        'users',
+        'collections',
+        'sponsors',
+      }.contains(owner)) {
+    return null;
+  }
+  return '$owner/$repo';
+}
+
+/// Restores links in older replies that name an exact, recorded repository.
+String linkKnownRepositories(String text, List<AiChatWebSource> sources) {
+  if (sources.isEmpty) return text;
+  final bySlug = <String, String>{};
+  for (final source in sources) {
+    final slug = _githubRepositorySlug(source.url);
+    if (slug != null) bySlug.putIfAbsent(slug.toLowerCase(), () => source.url);
+  }
+  if (bySlug.isEmpty) return text;
+  return text.splitMapJoin(
+    _protectedMarkdown,
+    onMatch: (match) {
+      final span = match[0]!;
+      if (!span.startsWith('`') || span.startsWith('``')) return span;
+      final slug = span.substring(1, span.length - 1);
+      final url = bySlug[slug.toLowerCase()];
+      if (url == null || text.contains(']($url)')) return span;
+      return '[$slug]($url)';
+    },
+  );
+}
 
 bool _explicitUse(String text, String name) => RegExp(
   '(?:调用|选用|使用|采用|我会用|我用|再用|通过)[「『《“\\s]*${RegExp.escape(name)}',
@@ -25,7 +101,6 @@ String _activityText(Map<String, Object?> row, String name) {
 String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
   // Mark after question offsets are resolved. A source URL or code sample
   // stays literal, including when it happens to contain a capability name.
-  text = text.replaceAll(_callMarker, '');
   final protected = _protectedMarkdown.allMatches(text).toList();
   final insertions = <int>{};
   final commentary = rows
@@ -56,7 +131,8 @@ String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
     ).firstMatch(text);
     if (direct != null) {
       final index = direct.end - name.length;
-      if (!protected.any((span) => span.start <= index && index < span.end))
+      if ((index == 0 || text[index - 1] != _callMarker) &&
+          !protected.any((span) => span.start <= index && index < span.end))
         insertions.add(index);
     }
   }
@@ -88,13 +164,15 @@ String presentedAgentReply(String answer, List<Map<String, Object?>> rows) {
       continue;
     }
     final name = row['capability_name'];
-    if (name is! String || name.isEmpty || row['capability_kind'] == null)
+    if (name is! String ||
+        name.isEmpty ||
+        !const {'skill', 'plugin', 'mcp'}.contains(row['capability_kind']))
       continue;
     if (_explicitUse(answer, name) ||
         commentary.any((block) => block.contains(name)))
       continue;
-    // An unmatched activity remains at the place where it occurred.
-    blocks.add(_activityText(row, name));
+    // Show the capability at its call position without a result row.
+    if (!blocks.contains('$_callMarker$name')) blocks.add('$_callMarker$name');
   }
   if (blocks.isEmpty) return answer;
   return [...blocks, if (remainder.isNotEmpty) remainder].join('\n\n');
@@ -162,13 +240,61 @@ List<InlinePattern> agentCapabilityPatterns(List<Map<String, Object?>> rows) {
   ];
 }
 
-bool hasInlineWebSources(String text, List<AiChatWebSource> sources) =>
-    sources.indexed.any(
-      (entry) =>
-          text.contains('](${entry.$2.url})') ||
-          text.contains('<${entry.$2.url}>') ||
-          text.contains('[${entry.$1 + 1}]'),
+Widget _siteIcon(Uri uri, AiChatWebSource? source, double size) {
+  if (uri.host == 'github.com') {
+    return SvgPicture.asset(
+      'assets/icons/extension_market/github.svg',
+      width: size,
+      height: size,
     );
+  }
+  final globe = SvgPicture.asset(
+    'assets/icons/capabilities/web_search.svg',
+    width: size,
+    height: size,
+    colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
+  );
+  final icon = Uri.tryParse(source?.siteIcon ?? '');
+  if (icon == null ||
+      icon.scheme != 'https' ||
+      icon.host != uri.host ||
+      icon.userInfo.isNotEmpty ||
+      icon.port != 443) {
+    return globe;
+  }
+  return Image.network(
+    icon.toString(),
+    width: size,
+    height: size,
+    fit: BoxFit.contain,
+    frameBuilder: (_, child, frame, synchronous) =>
+        synchronous || frame != null ? child : globe,
+    errorBuilder: (_, _, _) => globe,
+  );
+}
+
+Uri? _webUri(String target) {
+  final uri = Uri.tryParse(target);
+  return uri != null &&
+          const {'http', 'https'}.contains(uri.scheme) &&
+          uri.host.isNotEmpty &&
+          uri.userInfo.isEmpty
+      ? uri
+      : null;
+}
+
+String _webLabel(Uri uri, AiChatWebSource? source, String suppliedLabel) {
+  final slug = _githubRepositorySlug(uri.toString());
+  if (slug != null) return _shortLabel('GitHub · ${slug.split('/').last}');
+  final label = suppliedLabel.trim();
+  if (label.isNotEmpty && _webUri(label) == null) return _shortLabel(label);
+  final title = source?.title.trim() ?? '';
+  if (title.isNotEmpty && _webUri(title) == null && title != '网页来源') {
+    return _shortLabel(title);
+  }
+  final site = source?.siteName.trim() ?? '';
+  return _shortLabel(site.isEmpty ? uri.host : site);
+}
 
 InlineSpan agentNumberedSourceSpan(
   SourceTagBuildDetails tag,
@@ -178,6 +304,9 @@ InlineSpan agentNumberedSourceSpan(
   if (number == null || number < 1 || number > sources.length)
     return TextSpan(text: '[${tag.id}]');
   final source = sources[number - 1];
+  final uri = _webUri(source.url);
+  if (uri == null) return TextSpan(text: '[${tag.id}]');
+  final label = _webLabel(uri, source, '');
   return tag.asWidgetSpan(
     Semantics(
       link: true,
@@ -188,14 +317,9 @@ InlineSpan agentNumberedSourceSpan(
           children: [
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
-              child: SvgPicture.asset(
-                'assets/icons/extension_market/detail/external.svg',
-                width: tag.style.fontSize ?? 16,
-                height: tag.style.fontSize ?? 16,
-                colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
-              ),
+              child: _siteIcon(uri, source, tag.style.fontSize ?? 16),
             ),
-            TextSpan(text: ' ${source.title}'),
+            TextSpan(text: ' $label'),
           ],
         ),
         style: tag.style.copyWith(
@@ -211,11 +335,13 @@ InlineSpan agentSourceSpan(
   LinkBuildDetails link,
   List<AiChatWebSource> web,
   List<AgentMaterialEvidence> materials, {
+  int? linkedBookId,
   InlineSpan Function(LinkBuildDetails)? fallback,
 }) {
   final material = materials.where((m) => m.url == link.url).firstOrNull;
   final source = web.where((s) => s.url == link.url).firstOrNull;
-  if (material == null && source == null) {
+  final uri = _webUri(link.url);
+  if (material == null && uri == null) {
     if (link.url.startsWith('pi-source:')) {
       return WidgetSpan(
         alignment: PlaceholderAlignment.baseline,
@@ -231,21 +357,33 @@ InlineSpan agentSourceSpan(
     }
     return fallback?.call(link) ?? link.defaultSpan();
   }
-  final title = material?.label ?? source!.title;
+  final title = material != null
+      ? agentMaterialCitationLabel(material, linkedBookId)
+      : _webLabel(
+          uri!,
+          source,
+          link.isAutolink || source != null && source.title.length <= 28
+              ? ''
+              : link.label,
+        );
+  final iconSize = (link.style.fontSize ?? 16) * .85;
   return link.defaultSpan(
     style: link.style.copyWith(decoration: TextDecoration.none),
     children: [
       WidgetSpan(
         alignment: PlaceholderAlignment.middle,
         child: ExcludeSemantics(
-          child: SvgPicture.asset(
-            material != null
-                ? 'assets/icons/extension_market/detail/file-text.svg'
-                : 'assets/icons/extension_market/detail/external.svg',
-            width: link.style.fontSize ?? 16,
-            height: link.style.fontSize ?? 16,
-            colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
-          ),
+          child: material == null
+              ? _siteIcon(uri!, source, iconSize)
+              : SvgPicture.asset(
+                  'assets/icons/extension_market/detail/file-text.svg',
+                  width: iconSize,
+                  height: iconSize,
+                  colorFilter: const ColorFilter.mode(
+                    _linkInk,
+                    BlendMode.srcIn,
+                  ),
+                ),
         ),
       ),
       TextSpan(

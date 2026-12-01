@@ -64,6 +64,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.onStatusRecordsChanged,
     this.companionMode = false,
     this.initiallyExpandedHistoryBookId,
+    this.currentBookId,
+    this.currentBookTitle = '',
   });
 
   final VoidCallback onNewConversation;
@@ -86,6 +88,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final void Function(Iterable<AiConversationRecord>)? onStatusRecordsChanged;
   final bool companionMode;
   final int? initiallyExpandedHistoryBookId;
+  final int? currentBookId;
+  final String currentBookTitle;
 
   @override
   State<ReadingSpaceSidebar> createState() => _ReadingSpaceSidebarState();
@@ -955,7 +959,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         else ...[
           if (_books.any((item) => item.isPinned)) _buildPinnedSection(),
           _buildReadingSection(),
-          if (_independentConversations.isNotEmpty) _buildIndependentSection(),
+          _buildCurrentConversationSection(),
         ],
       ],
     );
@@ -1040,18 +1044,35 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildIndependentSection() {
+  Widget _buildCurrentConversationSection() {
+    final bookId = widget.currentBookId;
+    final bookName = (_bookNamesById[bookId] ?? widget.currentBookTitle)
+        .trim()
+        .replaceFirst(RegExp(r'^《'), '')
+        .replaceFirst(RegExp(r'》$'), '');
+    final title = bookId == null
+        ? '独立会话'
+        : bookName.isEmpty
+        ? '当前书籍'
+        : '《$bookName》';
+    final records = bookId == null
+        ? _independentConversations
+        : _bookConversations[bookId] ?? const <AiConversationRecord>[];
+    final selecting = _isSelectingConversationGroup(bookId);
     return _buildSection(
-      title: '独立会话',
+      title: title,
       dividerBefore: true,
       children: [
-        if (_isSelectingConversationGroup(null)) _buildSelectionHeader(),
-        ..._buildDatedConversationRows(
-          _independentConversations,
-          groupTitle: '独立会话',
-        ),
-        if (_isSelectingConversationGroup(null))
-          _buildConversationSelectionActions(_selectionRecords),
+        if (selecting) _buildSelectionHeader(),
+        if (records.isEmpty)
+          const _ChildTextRow(text: '暂无对话记录')
+        else
+          ..._buildDatedConversationRows(
+            records,
+            bookId: bookId,
+            groupTitle: title,
+          ),
+        if (selecting) _buildConversationSelectionActions(records),
       ],
     );
   }
@@ -1169,6 +1190,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                     padding: const EdgeInsets.only(left: 9),
                     child: Text(
                       title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: _mutedInk,
                         fontFamily: 'NotoSansCJKSC',

@@ -10,6 +10,70 @@ import 'package:xiaoqi_app/services/reading_task_context.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 
 void main() {
+  testWidgets('the conversation section follows the current reading task', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final history = AiConversationHistoryService(
+      preferences: await SharedPreferences.getInstance(),
+    );
+    final date = DateTime(2026, 12, 1);
+    for (final (id, title, bookId) in [
+      ('book', '这本书的会话', 1),
+      ('free', '未关联书籍的会话', null),
+    ]) {
+      await history.save(
+        AiConversationRecord(
+          id: id,
+          title: title,
+          bookId: bookId,
+          createdAt: date,
+          updatedAt: date,
+          messages: [
+            AiConversationMessage(isUser: true, text: '问题', createdAt: date),
+          ],
+        ),
+      );
+    }
+    final currentBook = ValueNotifier<int?>(1);
+    addTearDown(currentBook.dispose);
+    await tester.binding.setSurfaceSize(const Size(390, 950));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: currentBook,
+            builder: (context, bookId, _) => ReadingSpaceSidebar(
+              currentBookId: bookId,
+              historyService: history,
+              bookLibraryService: _Library(),
+              statusForConversation: (record) => record.id == 'book'
+                  ? SidebarConversationStatus.waitingForAnswer
+                  : null,
+              onNewConversation: () {},
+              onOpenBook: (_) {},
+              onOpenConversation: (_) {},
+              onOpenLibrary: () {},
+              onOpenExtensionMarket: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('《测试书》'), findsOneWidget);
+    expect(find.text('这本书的会话'), findsOneWidget);
+    expect(find.text('待回答'), findsOneWidget);
+    expect(find.text('独立会话'), findsNothing);
+    expect(find.text('未关联书籍的会话'), findsNothing);
+    currentBook.value = null;
+    await tester.pumpAndSettle();
+    expect(find.text('独立会话'), findsOneWidget);
+    expect(find.text('未关联书籍的会话'), findsOneWidget);
+    expect(find.text('这本书的会话'), findsNothing);
+  });
+
   testWidgets(
     'book and independent titles show the live status on the same line',
     (tester) async {

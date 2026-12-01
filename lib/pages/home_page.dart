@@ -399,35 +399,6 @@ String _agentToolLabel(String name) => switch (name) {
   _ => name,
 };
 
-String _agentProcessEventLabel(Map<String, Object?> event) {
-  final publicText = event['text']?.toString().trim();
-  if (publicText != null && publicText.isNotEmpty) return publicText;
-  if (event['type'] == 'extension_execution_unverified') return '技能脚本尚无成功执行记录';
-  if (event['type'] == 'mcp_connection_started') {
-    return '连接 MCP · ${event['connection_name'] ?? '连接器'}';
-  }
-  if (event['type'] == 'mcp_tool_approval_required') return '等待 MCP 操作确认';
-  if (event['tool'] == 'web_search') {
-    if (event['type'] == 'tool_succeeded') {
-      final count = event['source_count'];
-      return count is num ? '搜索到 $count 个网页' : '联网搜索已完成';
-    }
-    if (event['type'] == 'tool_started') return '正在搜索';
-  }
-  final tool = event['temporary_network'] == true
-      ? '为${event['capability_name'] ?? '技能'}临时联网'
-      : _agentToolLabel(event['tool']?.toString() ?? '工具');
-  final status = switch (event['type']) {
-    'tool_succeeded' => '已完成',
-    'tool_failed' => '遇到问题',
-    'tool_skipped' => '已跳过',
-    'image_generation_started' => '开始生成',
-    _ => '进行中',
-  };
-  final name = event['capability_name']?.toString();
-  return '${name == null ? tool : "$name · $tool"} · $status';
-}
-
 String? _safeAgentTaskDetails(Object error) {
   final details = error
       .toString()
@@ -4814,10 +4785,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         taskId: taskId,
         waitingForOperation: true,
       );
+      _lockAgentQuestionLayout();
       final result = pendingA2uiAction ?? await actionCompleter.future;
       clarificationAction = null;
       pendingA2uiAction = null;
       if (result == null || !isCurrent()) return null;
+      FocusManager.instance.primaryFocus?.unfocus();
+      _unlockAgentQuestionLayout();
       _agentClarification.value = _AgentClarification(
         processor: surfaceProcessor,
         surfaceIds: const [],
@@ -4985,7 +4959,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final surfaceIds = surfaceProcessor.model.allSurfaces
                   .map((surface) => surface.id)
                   .toList(growable: false);
-              if (surfaceIds.isNotEmpty) {
+              if (hasInteractiveA2ui &&
+                  identical(
+                    _agentClarification.value?.processor,
+                    surfaceProcessor,
+                  )) {
+                // An older generated form can arrive over several envelopes.
+                // Wait until it can be shown at the bottom as a single panel.
+                _agentClarification.value = null;
+              } else if (surfaceIds.isNotEmpty && !hasInteractiveA2ui) {
                 _agentClarification.value = _AgentClarification(
                   processor: surfaceProcessor,
                   surfaceIds: surfaceIds,
@@ -6595,13 +6577,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     }
     return tools.isEmpty ? '回复已完成' : '已使用${tools.take(3).join('、')}';
-  }
-
-  void _toggleAgentProcessExpansion() {
-    final current = _agentStreamPresentation.value;
-    _agentStreamPresentation.value = current.copyWith(
-      expanded: !current.expanded,
-    );
   }
 
   Future<bool> _savePartialAgentReply({
@@ -10333,7 +10308,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       liveAgentProcess: chat != null && _isGenerating
           ? _liveAgentProcess(
               presentation: _agentStreamPresentation,
-              onToggle: _toggleAgentProcessExpansion,
               showWaitingStatus: _continuingReplyId == null,
             )
           : null,
@@ -10918,10 +10892,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               onStatusRecordsChanged: (records) =>
                   unawaited(_sidebarStatus.refresh(records)),
               companionMode: _readingCompanionOpen,
-              initiallyExpandedHistoryBookId: _companionChatOpen
-                  ? (_companionTarget?.source.bookId ??
-                        _selectedReadingTaskBookId)
-                  : null,
+              currentBookId: _readingCompanionOpen
+                  ? _companionTarget?.source.bookId ??
+                        _selectedReadingTaskBookId
+                  : _selectedReadingTaskBookId ?? _conversation?.bookId,
+              currentBookTitle: _selectedReadingTaskBookName.isNotEmpty
+                  ? _selectedReadingTaskBookName
+                  : _conversation?.bookName ?? '',
               onNewConversation: () {
                 _startNewConversationForCurrentBookContext();
                 Navigator.of(dialogContext).pop();
@@ -11386,6 +11363,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final windowContext = context;
     final companionMenuWasOpen = _companionMenuOpen;
     final bottomSafeArea = MediaQuery.viewPaddingOf(context).bottom;
     final keepComposerFixed =
@@ -11570,8 +11548,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                   _retryAttachment,
                                               agentStreamPresentation:
                                                   _agentStreamPresentation,
-                                              onToggleAgentProcess:
-                                                  _toggleAgentProcessExpansion,
                                               imageGenerationInProgress:
                                                   _imageGenerationInProgress,
                                               onScrollNotification:
@@ -11883,7 +11859,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       ],
                       if (!_composerExpanded && !_readingCompanionOpen)
                         _buildTopBar(showNewConversation: _messages.isNotEmpty),
-                      _buildAgentQuestionOverlay(constraints, bottomSafeArea),
+                      _buildAgentQuestionOverlay(
+                        windowContext,
+                        constraints,
+                        bottomSafeArea,
+                      ),
                     ],
                   ),
                 );
@@ -11896,17 +11876,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildAgentQuestionOverlay(
+    BuildContext windowContext,
     BoxConstraints constraints,
     double bottomSafeArea,
   ) => ValueListenableBuilder<_AgentClarification?>(
     valueListenable: _agentClarification,
     builder: (context, clarification, _) {
       if (clarification == null ||
-          !_showsAgentQuestion(clarification) ||
+          (!clarification.questionPanel &&
+              !clarification.waitingForOperation) ||
+          clarification.conversationId != _conversation?.id ||
+          (_readingCompanionOpen && !_companionChatOpen) ||
           clarification.surfaceIds.isEmpty) {
         return const SizedBox.shrink();
       }
-      final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+      final keyboardInset = MediaQuery.viewInsetsOf(windowContext).bottom;
       final companion = _readingCompanionOpen && _companionChatOpen;
       final anchorBottom = companion
           ? readingCompanionDiscussionBottomInset
@@ -11926,9 +11910,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ? (_companionDark ? Brightness.dark : Brightness.light)
             : null,
       );
-      final surfaceId = clarification.surfaceIds.first;
-      final surface = clarification.processor.model.getSurface(surfaceId);
-      if (surface == null) return const SizedBox.shrink();
+      final surfaces = clarification.surfaceIds
+          .map(clarification.processor.model.getSurface)
+          .nonNulls
+          .toList(growable: false);
+      if (surfaces.isEmpty) return const SizedBox.shrink();
+      final content = clarification.questionPanel
+          ? a2ui_flutter.A2uiSurface(
+              key: ObjectKey(surfaces.first),
+              surface: surfaces.first,
+            )
+          : SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final surface in surfaces)
+                    a2ui_flutter.A2uiSurface(
+                      key: ObjectKey(surface),
+                      surface: surface,
+                    ),
+                ],
+              ),
+            );
       return Positioned.fill(
         child: Stack(
           children: [
@@ -11966,9 +11969,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         ignoring: clarification.submitting,
                         child: ExcludeFocus(
                           excluding: clarification.submitting,
-                          child: a2ui_flutter.A2uiSurface(
-                            key: ObjectKey(surface),
-                            surface: surface,
+                          child: MediaQuery.removeViewInsets(
+                            context: context,
+                            removeBottom: true,
+                            child: content,
                           ),
                         ),
                       ),
@@ -13669,18 +13673,10 @@ class _SendButton extends StatelessWidget {
   }
 }
 
-// Shared with stopped/empty states: this is the original stopped-status UI.
 class _AgentStatusHeader extends StatelessWidget {
-  const _AgentStatusHeader({
-    required this.text,
-    this.expanded = false,
-    this.onToggle,
-    this.animated = false,
-  });
+  const _AgentStatusHeader({required this.text, this.animated = false});
 
   final String text;
-  final bool expanded;
-  final VoidCallback? onToggle;
   final bool animated;
 
   static const textStyle = TextStyle(
@@ -13694,137 +13690,46 @@ class _AgentStatusHeader extends StatelessWidget {
     height: 34,
     child: Align(
       alignment: Alignment.centerLeft,
-      child: Semantics(
-        button: onToggle != null,
-        expanded: onToggle == null ? null : expanded,
-        label: onToggle == null ? text : '$text，${expanded ? '收起' : '展开'}活动记录',
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(6),
-            splashFactory: NoSplash.splashFactory,
-            splashColor: Colors.transparent,
-            highlightColor: Colors.transparent,
-            hoverColor: Colors.transparent,
-            focusColor: Colors.transparent,
-            overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-            onTap: onToggle,
-            child: Padding(
-              padding: EdgeInsets.zero,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SvgPicture.asset(
-                    'assets/images/deepseek_think_outline_16.svg',
-                    width: 16,
-                    height: 16,
-                    colorFilter: ColorFilter.mode(
-                      text == '已停止'
-                          ? const Color(0xFF9A9EA5)
-                          : const Color(0xFF4D6BFE),
-                      BlendMode.srcIn,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: animated
-                        ? _ThinkingStatusText(text: text, style: textStyle)
-                        : Text(
-                            text,
-                            style: textStyle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                  ),
-                  if (onToggle != null) ...[
-                    const SizedBox(width: 6),
-                    SvgPicture.asset(
-                      expanded
-                          ? 'assets/icons/extension_market/detail/caret-down.svg'
-                          : 'assets/icons/extension_market/detail/caret-right.svg',
-                      width: 14,
-                      height: 14,
-                      excludeFromSemantics: true,
-                      colorFilter: const ColorFilter.mode(
-                        Color(0xFF8A8D91),
-                        BlendMode.srcIn,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SvgPicture.asset(
+            'assets/images/deepseek_think_outline_16.svg',
+            width: 16,
+            height: 16,
+            excludeFromSemantics: true,
+            colorFilter: ColorFilter.mode(
+              text == '已停止' ? const Color(0xFF9A9EA5) : const Color(0xFF4D6BFE),
+              BlendMode.srcIn,
             ),
           ),
-        ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: animated
+                ? _ThinkingStatusText(text: text, style: textStyle)
+                : Text(
+                    text,
+                    style: textStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+          ),
+        ],
       ),
     ),
   );
 }
 
-class _AgentProcessPanel extends StatefulWidget {
-  const _AgentProcessPanel({
-    required this.presentation,
-    required this.onToggle,
-  });
+class _AgentProcessPanel extends StatelessWidget {
+  const _AgentProcessPanel({super.key, required this.presentation});
 
   final _AgentStreamPresentation presentation;
-  final VoidCallback onToggle;
-
-  @override
-  State<_AgentProcessPanel> createState() => _AgentProcessPanelState();
-}
-
-class _AgentProcessPanelState extends State<_AgentProcessPanel> {
-  final _detailsScrollController = ScrollController();
-  bool _followLatestDetail = true;
 
   bool get _isWorking =>
-      widget.presentation.processStatus == 'thinking' &&
-      !widget.presentation.completed;
-
-  bool get _isStreaming => _isWorking;
-
-  @override
-  void initState() {
-    super.initState();
-    _detailsScrollController.addListener(_updateFollowState);
-  }
-
-  @override
-  void didUpdateWidget(covariant _AgentProcessPanel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.presentation.expanded &&
-        _isStreaming &&
-        _followLatestDetail &&
-        (widget.presentation.detailsRevision !=
-                oldWidget.presentation.detailsRevision ||
-            widget.presentation.events.length !=
-                oldWidget.presentation.events.length)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_detailsScrollController.hasClients && _followLatestDetail) {
-          _detailsScrollController.jumpTo(
-            _detailsScrollController.position.maxScrollExtent,
-          );
-        }
-      });
-    }
-  }
-
-  void _updateFollowState() {
-    if (!_detailsScrollController.hasClients) return;
-    _followLatestDetail = _detailsScrollController.position.extentAfter <= 12;
-  }
-
-  @override
-  void dispose() {
-    _detailsScrollController
-      ..removeListener(_updateFollowState)
-      ..dispose();
-    super.dispose();
-  }
+      presentation.processStatus == 'thinking' && !presentation.completed;
 
   String _title() {
-    final process = widget.presentation;
+    final process = presentation;
     if (process.processStatus == 'stopped') {
       return '已停止';
     }
@@ -13857,149 +13762,16 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
     return remainder == 0 ? '$minutes 分钟' : '$minutes 分钟 $remainder 秒';
   }
 
-  Widget _eventIcon(Map<String, Object?> event, ColorScheme colors) {
-    if (event['status'] == 'failed' || event['status'] == 'incomplete') {
-      return Icon(Icons.error_outline, size: 16, color: colors.error);
-    }
-    final asset = switch (event['capability_kind']) {
-      'skill' => 'assets/icons/capabilities/skill_plugin_capsule.svg',
-      'plugin' => 'assets/icons/capabilities/capability_plugin_document.svg',
-      'mcp' => 'assets/icons/capabilities/mcp_connector.svg',
-      _ => null,
-    };
-    if (asset != null)
-      return SvgPicture.asset(
-        asset,
-        width: 16,
-        height: 16,
-        colorFilter: ColorFilter.mode(colors.onSurfaceVariant, BlendMode.srcIn),
-        excludeFromSemantics: true,
-      );
-    final tool = event['tool']?.toString() ?? '';
-    if (event['temporary_network'] == true ||
-        tool.toLowerCase().contains('search')) {
-      return SvgPicture.asset(
-        'assets/images/reading_sidebar_search.svg',
-        width: 16,
-        height: 16,
-        colorFilter: ColorFilter.mode(colors.onSurfaceVariant, BlendMode.srcIn),
-      );
-    }
-    if (event['status'] == 'completed') {
-      return Icon(Icons.check, size: 16, color: colors.onSurfaceVariant);
-    }
-    return Icon(
-      Icons.circle_outlined,
-      size: 15,
-      color: colors.onSurfaceVariant,
-    );
-  }
-
-  Widget _details(ColorScheme colors) {
-    final process = widget.presentation;
-    final details = process.details
-        .where(
-          (row) => row['kind'] != 'commentary' && row['kind'] != 'reasoning',
-        )
-        .toList();
-    if (details.isEmpty) return const SizedBox.shrink();
-    final textColor = colors.onSurfaceVariant.withValues(alpha: 0.78);
-    final content = Container(
-      margin: const EdgeInsets.only(left: 3),
-      padding: const EdgeInsets.only(left: 22),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.5)),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final detail in details)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _eventIcon(detail, colors),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      _agentProcessEventLabel(detail),
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: 13,
-                        height: 1.55,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-
-    if (!_isStreaming) return content;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 180),
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (bounds) => const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Colors.transparent,
-            Colors.black,
-            Colors.black,
-            Colors.transparent,
-          ],
-          stops: [0, 0.12, 0.88, 1],
-        ).createShader(bounds),
-        child: SingleChildScrollView(
-          controller: _detailsScrollController,
-          child: content,
-        ),
-      ),
-    );
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final process = widget.presentation;
-    final title = _title();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _AgentStatusHeader(
-            text: title,
-            expanded: process.expanded,
-            animated:
-                _isWorking &&
-                (!process.answerStarted || process.phase != 'answer'),
-            onToggle: process.details.any((row) => row['kind'] != 'commentary')
-                ? widget.onToggle
-                : null,
-          ),
-          AnimatedSize(
-            duration: MediaQuery.of(context).disableAnimations
-                ? Duration.zero
-                : const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
-            alignment: Alignment.topCenter,
-            child: process.expanded
-                ? _details(colorScheme)
-                : const SizedBox(width: double.infinity),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: _AgentStatusHeader(
+      text: _title(),
+      animated:
+          _isWorking &&
+          (!presentation.answerStarted || presentation.phase != 'answer'),
+    ),
+  );
 }
 
 class _ThinkingStatusText extends StatefulWidget {
@@ -14373,136 +14145,146 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
                   ),
                 ),
                 Flexible(
-                  child: SingleChildScrollView(
-                    key: ValueKey(id),
-                    primary: false,
-                    child: Column(
+                  child: LayoutBuilder(
+                    builder: (context, body) => Column(
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        for (final option in options)
-                          _answerOption(colors, id, option, multiple),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            key: ValueKey(id),
+                            primary: false,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final option in options)
+                                  _answerOption(colors, id, option, multiple),
+                              ],
+                            ),
+                          ),
+                        ),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: min(140.0, body.maxHeight),
+                          ),
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _textControllers[id],
+                                  focusNode: _focusNode,
+                                  enabled: !_paused,
+                                  minLines: 1,
+                                  maxLines: 3,
+                                  textInputAction: TextInputAction.newline,
+                                  keyboardType: TextInputType.multiline,
+                                  decoration: InputDecoration(
+                                    hintText: options.isEmpty
+                                        ? '自定义回答'
+                                        : '自定义补充',
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: colors.surface,
+                                    enabledBorder: fieldBorder,
+                                    disabledBorder: fieldBorder,
+                                    focusedBorder: fieldBorder.copyWith(
+                                      borderSide: BorderSide(
+                                        color: colors.onSurface,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 14,
+                                    ),
+                                  ),
+                                  onChanged: (_) {
+                                    setState(() => _error = null);
+                                    _emit('question_draft');
+                                  },
+                                ),
+                                if (_error case final error?)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Semantics(
+                                      liveRegion: true,
+                                      child: Text(
+                                        error,
+                                        style: TextStyle(
+                                          color: colors.onSurface,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: min(height * .65, height - headerHeight),
-                  ),
-                  child: SingleChildScrollView(
-                    primary: false,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: _textControllers[id],
-                          focusNode: _focusNode,
-                          enabled: !_paused,
-                          minLines: 1,
-                          maxLines: 3,
-                          textInputAction: TextInputAction.newline,
-                          keyboardType: TextInputType.multiline,
-                          decoration: InputDecoration(
-                            hintText: options.isEmpty ? '自定义回答' : '自定义补充',
-                            isDense: true,
-                            filled: true,
-                            fillColor: colors.surface,
-                            enabledBorder: fieldBorder,
-                            disabledBorder: fieldBorder,
-                            focusedBorder: fieldBorder.copyWith(
-                              borderSide: BorderSide(
-                                color: colors.onSurface,
-                                width: 1.5,
-                              ),
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 14,
-                            ),
-                          ),
-                          onChanged: (_) {
-                            setState(() => _error = null);
-                            _emit('question_draft');
-                          },
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (!_paused)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.onSurfaceVariant,
+                          minimumSize: const Size(48, 48),
                         ),
-                        if (_error case final error?)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Semantics(
-                              liveRegion: true,
-                              child: Text(
-                                error,
-                                style: TextStyle(
-                                  color: colors.onSurface,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
+                        onPressed: () {
+                          _focusNode.unfocus();
+                          _emit('question_pause');
+                        },
+                        icon: SvgPicture.asset(
+                          'assets/icons/note_format/pause.svg',
+                          width: 16,
+                          height: 16,
+                          colorFilter: ColorFilter.mode(
+                            colors.onSurfaceVariant,
+                            BlendMode.srcIn,
                           ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            if (!_paused)
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  foregroundColor: colors.onSurfaceVariant,
-                                  minimumSize: const Size(48, 48),
-                                ),
-                                onPressed: () {
-                                  _focusNode.unfocus();
-                                  _emit('question_pause');
-                                },
-                                icon: SvgPicture.asset(
-                                  'assets/icons/note_format/pause.svg',
-                                  width: 16,
-                                  height: 16,
-                                  colorFilter: ColorFilter.mode(
-                                    colors.onSurfaceVariant,
-                                    BlendMode.srcIn,
-                                  ),
-                                ),
-                                label: const Text('暂停'),
-                              ),
-                            Expanded(
-                              child: Wrap(
-                                alignment: WrapAlignment.end,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  if (!_paused && _index > 0)
-                                    TextButton(
-                                      onPressed: () => _navigate(-1),
-                                      child: const Text('上一题'),
-                                    ),
-                                  if (_paused)
-                                    FilledButton(
-                                      onPressed: () => _dispatchAction(
-                                        'question_continue_task',
-                                        {
-                                          'draft': _currentDraft(),
-                                          'current_index': _index,
-                                        },
-                                      ),
-                                      child: const Text('继续任务'),
-                                    )
-                                  else if (_index < _questions.length - 1)
-                                    FilledButton(
-                                      onPressed: () => _navigate(1),
-                                      child: const Text('下一题'),
-                                    )
-                                  else
-                                    FilledButton(
-                                      onPressed: _submit,
-                                      child: const Text('提交并继续'),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
                         ),
-                      ],
+                        label: const Text('暂停'),
+                      ),
+                    Expanded(
+                      child: Wrap(
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (!_paused && _index > 0)
+                            TextButton(
+                              onPressed: () => _navigate(-1),
+                              child: const Text('上一题'),
+                            ),
+                          if (_paused)
+                            FilledButton(
+                              onPressed: () =>
+                                  _dispatchAction('question_continue_task', {
+                                    'draft': _currentDraft(),
+                                    'current_index': _index,
+                                  }),
+                              child: const Text('继续任务'),
+                            )
+                          else if (_index < _questions.length - 1)
+                            FilledButton(
+                              onPressed: () => _navigate(1),
+                              child: const Text('下一题'),
+                            )
+                          else
+                            FilledButton(
+                              onPressed: _submit,
+                              child: const Text('提交并继续'),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
@@ -14632,13 +14414,12 @@ class _AgentClarificationCard extends StatelessWidget {
 
 Widget _liveAgentProcess({
   required ValueListenable<_AgentStreamPresentation> presentation,
-  required VoidCallback onToggle,
   bool showWaitingStatus = false,
 }) => ValueListenableBuilder<_AgentStreamPresentation>(
   valueListenable: presentation,
   builder: (context, process, _) {
     if (process.hasProcess) {
-      return _AgentProcessPanel(presentation: process, onToggle: onToggle);
+      return _AgentProcessPanel(presentation: process);
     }
     return showWaitingStatus
         ? const _AgentStatusHeader(text: '正在思考', animated: true)
@@ -14648,62 +14429,23 @@ Widget _liveAgentProcess({
 
 Widget? savedAgentProcessSummary(AiConversationMessage message) {
   if (message.hasAgentProcess) {
-    return _SavedAgentProcessSummary(
+    final status =
+        savedChatProcessStatus(
+          message.agentProcessStatus,
+          isIncomplete: message.isIncomplete,
+        ) ??
+        'completed';
+    return _AgentProcessPanel(
       key: ValueKey('process:${message.id}'),
-      summary: message.agentProcessSummary ?? '已完成',
-      details: message.agentProcessDetails,
-      durationMs: message.agentProcessDurationMs,
-      status: savedChatProcessStatus(
-        message.agentProcessStatus,
-        isIncomplete: message.isIncomplete,
+      presentation: _AgentStreamPresentation(
+        currentStep: message.agentProcessSummary ?? '',
+        durationMs: message.agentProcessDurationMs ?? 0,
+        processStatus: status,
+        completed: status == 'completed',
       ),
-      initialExpanded: message.agentProcessExpanded,
     );
   }
   return message.isIncomplete ? const _AgentStatusHeader(text: '已停止') : null;
-}
-
-class _SavedAgentProcessSummary extends StatefulWidget {
-  const _SavedAgentProcessSummary({
-    super.key,
-    required this.summary,
-    required this.details,
-    required this.durationMs,
-    required this.status,
-    this.initialExpanded = false,
-  });
-
-  final String summary;
-  final List<Map<String, Object?>> details;
-  final int? durationMs;
-  final String? status;
-  final bool initialExpanded;
-
-  @override
-  State<_SavedAgentProcessSummary> createState() =>
-      _SavedAgentProcessSummaryState();
-}
-
-class _SavedAgentProcessSummaryState extends State<_SavedAgentProcessSummary> {
-  late bool _expanded = widget.initialExpanded;
-
-  @override
-  Widget build(BuildContext context) {
-    return _AgentProcessPanel(
-      presentation: _AgentStreamPresentation(
-        currentStep: widget.summary,
-        details: settleChatProcessDetails(
-          widget.details,
-          status: widget.status ?? 'completed',
-        ),
-        durationMs: widget.durationMs ?? 0,
-        processStatus: widget.status ?? 'completed',
-        expanded: _expanded,
-        completed: widget.status == 'completed' || widget.status == null,
-      ),
-      onToggle: () => setState(() => _expanded = !_expanded),
-    );
-  }
 }
 
 class _ScrollToBottomButton extends StatefulWidget {
@@ -14895,7 +14637,6 @@ class _ConversationMessages extends StatefulWidget {
     required this.streamingReply,
     required this.agentClarification,
     required this.agentStreamPresentation,
-    required this.onToggleAgentProcess,
     required this.imageGenerationInProgress,
     required this.onScrollNotification,
     required this.onReplyBodyOverflowChanged,
@@ -14943,7 +14684,6 @@ class _ConversationMessages extends StatefulWidget {
   attachmentPreparationStates;
   final ValueChanged<HomeChatAttachment> onRetryAttachment;
   final ValueListenable<_AgentStreamPresentation> agentStreamPresentation;
-  final VoidCallback onToggleAgentProcess;
   final ValueListenable<bool> imageGenerationInProgress;
   final bool Function(ScrollNotification) onScrollNotification;
   final ValueChanged<bool> onReplyBodyOverflowChanged;
@@ -15114,6 +14854,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   _AgentClarification? _currentClarification(_AgentClarification? value) {
     if (value == null ||
         value.questionPanel ||
+        value.waitingForOperation ||
         value.conversationId != widget.record.id) {
       return null;
     }
@@ -16006,8 +15747,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                                       if (hasProcess)
                                                         _AgentProcessPanel(
                                                           presentation: process,
-                                                          onToggle: widget
-                                                              .onToggleAgentProcess,
                                                         ),
                                                       if (reply.isNotEmpty ||
                                                           answers.isNotEmpty ||
@@ -16192,7 +15931,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                         _liveAgentProcess(
                                           presentation:
                                               widget.agentStreamPresentation,
-                                          onToggle: widget.onToggleAgentProcess,
                                         )
                                       else if (savedAgentProcessSummary(
                                             row.message,
@@ -16224,18 +15962,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                       else if (row.message.bookSearchId
                                           case final id?)
                                         _bookSearchResults(id),
-                                      if (row
-                                              .message
-                                              .agentWebSources
-                                              .isNotEmpty &&
-                                          !hasInlineWebSources(
-                                            row.text!,
-                                            row.message.agentWebSources,
-                                          ))
-                                        _AgentSourcesCapsule(
-                                          sources: row.message.agentWebSources,
-                                          onTap: _showAgentSourcesSheet,
-                                        ),
                                       if (row.message.capabilityMetadata !=
                                               null &&
                                           createdSkill == null)
@@ -16621,62 +16347,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     child: OnlineBookSearchResults(key: ValueKey(id), searchId: id),
   );
 
-  void _showAgentSourcesSheet(
-    List<AiChatWebSource> sources, {
-    String? selectedId,
-  }) {
-    if (sources.isEmpty) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => DraggableScrollableSheet(
-        initialChildSize: .62,
-        minChildSize: .35,
-        maxChildSize: .9,
-        expand: false,
-        builder: (context, controller) => Material(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          child: ListView(
-            controller: controller,
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.black26,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                '搜索结果',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              for (var index = 0; index < sources.length; index++)
-                _AgentSourceListTile(
-                  index: index + 1,
-                  source: sources[index],
-                  highlighted: selectedId == '${index + 1}',
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    unawaited(_openAgentUrl(sources[index].url));
-                  },
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _assistantMarkdown(
     BuildContext context,
     String text, {
@@ -16698,7 +16368,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       isStreaming: isStreaming,
     );
     text = markAgentActivityMentions(
-      text,
+      linkKnownRepositories(text, sources),
       metadata?.agentProcessDetails ?? const [],
     );
     final markdownText = showStreamingDots
@@ -16721,6 +16391,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
               link,
               sources,
               materials,
+              linkedBookId: widget.record.bookId,
               fallback: chatAnnotationLinkSpan,
             ),
             inlinePatterns: [
@@ -16779,57 +16450,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
             inlineSourceTagBuilder: (tag) =>
                 agentNumberedSourceSpan(tag, sources),
             useDollarSignsForLatex: false,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AgentSourcesCapsule extends StatelessWidget {
-  const _AgentSourcesCapsule({required this.sources, required this.onTap});
-
-  final List<AiChatWebSource> sources;
-  final void Function(List<AiChatWebSource>) onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final visible = sources.take(3).toList(growable: false);
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () => onTap(sources),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: const Color(0xFFE1E3E7)),
-            borderRadius: BorderRadius.circular(100),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final source in visible)
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: _AgentSourceIcon(source: source, size: 18),
-                ),
-              Text(
-                '${sources.length} 个网页',
-                style: const TextStyle(
-                  color: Color(0xFF30343A),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(width: 3),
-              const Icon(
-                Icons.chevron_right,
-                size: 16,
-                color: Color(0xFF8A8F98),
-              ),
-            ],
           ),
         ),
       ),
@@ -17020,119 +16640,6 @@ class _ChatShareAction extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10),
       ),
     ),
-  );
-}
-
-class _AgentSourceListTile extends StatelessWidget {
-  const _AgentSourceListTile({
-    required this.index,
-    required this.source,
-    required this.highlighted,
-    required this.onTap,
-  });
-
-  final int index;
-  final AiChatWebSource source;
-  final bool highlighted;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _AgentSourceIcon(source: source, size: 26),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '[$index] ${source.title}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: highlighted
-                          ? Theme.of(context).colorScheme.primary
-                          : const Color(0xFF202124),
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    source.siteName.isNotEmpty ? source.siteName : source.url,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF777C84),
-                      fontSize: 12,
-                    ),
-                  ),
-                  if (source.summary.isNotEmpty || source.snippet.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(
-                        source.summary.isNotEmpty
-                            ? source.summary
-                            : source.snippet,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFF62666D),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const Icon(Icons.open_in_new, size: 16, color: Color(0xFF9AA0A6)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _AgentSourceIcon extends StatelessWidget {
-  const _AgentSourceIcon({required this.source, required this.size});
-
-  final AiChatWebSource source;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = Uri.tryParse(source.siteIcon);
-    final valid =
-        icon != null &&
-        const {'http', 'https'}.contains(icon.scheme.toLowerCase()) &&
-        icon.host.isNotEmpty;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(size * .22),
-      child: valid
-          ? Image.network(
-              source.siteIcon,
-              width: size,
-              height: size,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _fallback(context),
-            )
-          : _fallback(context),
-    );
-  }
-
-  Widget _fallback(BuildContext context) => Container(
-    width: size,
-    height: size,
-    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-    alignment: Alignment.center,
-    child: Icon(Icons.public, size: size * .65, color: const Color(0xFF747A83)),
   );
 }
 

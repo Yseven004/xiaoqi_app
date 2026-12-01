@@ -132,6 +132,8 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     tester.view.viewInsets = const FakeViewPadding(bottom: 250);
     await tester.pumpAndSettle();
+    expect(find.text('暂停').hitTestable(), findsOneWidget);
+    expect(find.text('下一题').hitTestable(), findsOneWidget);
     await tester.tap(find.text('列表'));
     await tester.pumpAndSettle();
     expect(find.text('要补充什么？'), findsOneWidget);

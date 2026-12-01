@@ -80,6 +80,21 @@
 - 自定义输入高度有上限，长文本内部滚动；不能无限挤压选项。触控目标至少 48dp，焦点、选中状态不只依赖颜色表达。
 - 平板面板对齐聊天输入区域并限制阅读宽度，不拉伸到整屏。分屏与浮动键盘按实际遮挡处理，不将“输入焦点存在”简单等同于底部键盘一定可见。
 
+## 2026-12-01 真机反馈修正
+
+录屏中键盘过渡期间出现卡片底部短暂遮挡。已确认的主聊天和伴读底部浮层按宿主窗口键盘遮挡计算一次位置，并将面板底部操作固定在滚动内容之外。阅读任务关联书籍时，侧栏底部的会话区标题显示书名，只列该书的会话，状态沿用行尾样式。未关联书籍时显示「独立会话」。
+
+2026-12-01 用户确认的三张图分别冻结正文引用与状态、键盘开合以及有书和无书的侧栏状态。状态区保持原图标和单行文字。关联书籍的行内链接只显示文档图标和页码或章节，点击仍定位原资料。其他文件使用短文件名。网页链接以站点小图标和短标题为主，图标不可用时显示通用网页图标，真实地址保持在点击目标里。
+
+| 需求 | 锁定版本与 API | 现有接入和处理 | 状态归属 |
+| --- | --- | --- | --- |
+| 全部新问答走底部选项面板 | Genkit Dart 1.0.2 的 `ToolResult.interrupt`、`resumeStream(respond: …)`；`genkit_a2ui` 0.5.0 的 v0.9 catalog | 复用 `ask_user`、快照和原位提交记录。模型生成的普通 A2UI catalog 只公开展示组件；已保存的旧 A2UI surface 继续通过官方协议处理 | Genkit 保存中断与快照，Flutter 保存问答草稿和位置 |
+| 键盘让位与切题 | `a2ui_core` 0.7.0 `MessageProcessor`、`a2ui_flutter` 0.3.0 `A2uiSurface` 与 Flutter `MediaQuery.viewInsets` | 原有自定义 catalog 组件复用官方 action 分发。面板按一次 inset 定位，题目内容可滚动，操作区独立于滚动内容 | Flutter 窗口、输入焦点、面板组件 |
+| 网页出处随正文 | Genkit Dart 1.0.2 的 `defineTool` / `ToolResult.response` | 复用网页工具回执和随会话保存的来源。工具附可直接复制的行内链接。旧回复只有在正文写了确切的 GitHub 仓库名且与已保存的来源唯一匹配时恢复链接。去掉消息底部的搜索结果总表 | 网页工具记录证据，模型提供引用位置，Flutter 渲染 |
+| 简化工具状态展示 | Genkit Dart 1.0.2 的 Agent 流与现有公开事件 | 保留单行实时状态和能力图标；移除工具执行结果的展开列表 | 原任务与事件维持实际执行状态，Flutter 控制展示 |
+
+参考：[OpenAI 网页引用约定](https://developers.openai.com/api/docs/guides/tools-web-search)、[A2UI v0.9.1 规范](https://a2ui.org/specification/v0.9.1-a2ui/)、[Flutter 键盘遮挡尺寸](https://api.flutter.dev/flutter/widgets/MediaQueryData/viewInsets.html)。SDK 文档中的旧 `genui` 示例以本地已解析的模块化包源码为准。
+
 ## 框架边界与验收
 
 - 本文定义的是 Flutter 宿主面板的外观、键盘避让与焦点规则。A2UI 的数据绑定、Surface 生命周期及 action 事件继续走经版本核验的官方能力；真实工具提问通过官方中断恢复入口，不能把两种机制混为一个自造状态机。

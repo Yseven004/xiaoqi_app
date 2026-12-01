@@ -39,10 +39,9 @@ void main() {
         '$explanation\n\n最后一段',
       );
       expect(presentedAgentReply('最后一段', rows), '$explanation\n\n最后一段');
-      expect(
-        presentedAgentReply('最后一段', rows.skip(1).toList()),
-        '已加载站会整理\n\n最后一段',
-      );
+      final toolOnly = presentedAgentReply('最后一段', rows.skip(1).toList());
+      expect(toolOnly, endsWith('站会整理\n\n最后一段'));
+      expect(toolOnly, isNot(contains('已加载')));
     },
   );
   testWidgets('only actual calls become inline capability labels', (
@@ -98,10 +97,6 @@ void main() {
           ),
         ),
       );
-      expect(
-        hasInlineWebSources(restored.text, restored.agentWebSources),
-        isTrue,
-      );
       Future<void> tapText(String needle) async {
         final found = find
             .byWidgetPredicate(
@@ -126,117 +121,154 @@ void main() {
       expect(urls, ['pi-source:f', 'https://example.com/docs']);
     },
   );
-  testWidgets(
-    'completed and expanded activity with submitted pairs fit a narrow reply',
-    (tester) async {
-      const capture = bool.fromEnvironment('CAPTURE_PI_REPLY');
-      final captureKey = GlobalKey();
-      await tester.binding.setSurfaceSize(const Size(390, 750));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      if (capture) {
-        final loader = FontLoader('PiPreview')
-          ..addFont(rootBundle.load('assets/fonts/NotoSansCJKsc-Regular.otf'));
-        await loader.load();
-      }
-      final message = AiConversationMessage(
-        text: '小林在等测试账号。',
-        isUser: false,
-        createdAt: DateTime(2026),
-        agentProcessDetails: rows,
-        agentProcessDurationMs: 18000,
-        agentProcessStatus: 'completed',
-      );
-      final body = markAgentActivityMentions(explanation, rows);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(fontFamily: capture ? 'PiPreview' : null),
-          home: Scaffold(
-            body: Align(
-              alignment: Alignment.topLeft,
-              child: RepaintBoundary(
-                key: captureKey,
-                child: ColoredBox(
-                  color: Colors.white,
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        savedAgentProcessSummary(message)!,
-                        GptMarkdown(
-                          body,
-                          inlinePatterns: agentCapabilityPatterns(rows),
+  test('book citations keep only their verified locator', () {
+    const title = 'backup_埃隆·马斯克传 (作者和译者).pdf';
+    expect(
+      agentMaterialCitationLabel(
+        const AgentMaterialEvidence(
+          id: 'p',
+          materialId: 'reading-book-edition',
+          title: title,
+          page: 277,
+          locator: 'PDF 第 277 页',
+        ),
+        1,
+      ),
+      '第 277 页',
+    );
+    expect(
+      agentMaterialCitationLabel(
+        const AgentMaterialEvidence(
+          id: 'c',
+          materialId: 'reading-book-edition',
+          title: title,
+          chapterId: 'ch5',
+          locator: '第 5 章',
+        ),
+        1,
+      ),
+      '第 5 章',
+    );
+    expect(
+      linkKnownRepositories('候选是 `owner/book-to-skill`。', const [
+        AiChatWebSource(
+          title: 'Book to Skill',
+          url: 'https://github.com/owner/book-to-skill.git',
+        ),
+      ]),
+      '候选是 [owner/book-to-skill](https://github.com/owner/book-to-skill.git)。',
+    );
+  });
+  testWidgets('compact status and submitted pairs fit a narrow reply', (
+    tester,
+  ) async {
+    const capture = bool.fromEnvironment('CAPTURE_PI_REPLY');
+    final captureKey = GlobalKey();
+    await tester.binding.setSurfaceSize(const Size(390, 750));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    if (capture) {
+      final loader = FontLoader('PiPreview')
+        ..addFont(rootBundle.load('assets/fonts/NotoSansCJKsc-Regular.otf'));
+      await loader.load();
+    }
+    final message = AiConversationMessage(
+      text: '小林在等测试账号。',
+      isUser: false,
+      createdAt: DateTime(2026),
+      agentProcessDetails: rows,
+      agentProcessDurationMs: 18000,
+      agentProcessStatus: 'completed',
+      agentProcessExpanded: true,
+    );
+    final body = markAgentActivityMentions(explanation, rows);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(fontFamily: capture ? 'PiPreview' : null),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: RepaintBoundary(
+              key: captureKey,
+              child: ColoredBox(
+                color: Colors.white,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      savedAgentProcessSummary(message)!,
+                      GptMarkdown(
+                        body,
+                        inlinePatterns: agentCapabilityPatterns(rows),
+                      ),
+                      const AgentQuestionSummary(
+                        value: {
+                          'questions': [
+                            {'id': 'q1', 'question': '这份结果给谁看？'},
+                            {'id': 'q2', 'question': '要保留日期吗？'},
+                            {'id': 'q3', 'question': '有其他要求吗？'},
+                          ],
+                          'answers': {'q1': '项目组', 'q2': '保留', 'q3': '无'},
+                        },
+                      ),
+                      GptMarkdown(
+                        '小林在等测试账号。 [站会转写](pi-source:f)\n\n上线前需要升级到 2.4。 [版本说明](https://example.com/docs)',
+                        inlineLinkBuilder: (link) => agentSourceSpan(
+                          link,
+                          const [
+                            AiChatWebSource(
+                              title: '版本说明',
+                              url: 'https://example.com/docs',
+                            ),
+                          ],
+                          const [
+                            AgentMaterialEvidence(
+                              id: 'f',
+                              materialId: 'doc',
+                              title: '站会转写',
+                              page: 2,
+                            ),
+                          ],
                         ),
-                        const AgentQuestionSummary(
-                          value: {
-                            'questions': [
-                              {'id': 'q1', 'question': '这份结果给谁看？'},
-                              {'id': 'q2', 'question': '要保留日期吗？'},
-                              {'id': 'q3', 'question': '有其他要求吗？'},
-                            ],
-                            'answers': {'q1': '项目组', 'q2': '保留', 'q3': '无'},
-                          },
-                        ),
-                        GptMarkdown(
-                          '小林在等测试账号。 [站会转写](pi-source:f)\n\n上线前需要升级到 2.4。 [版本说明](https://example.com/docs)',
-                          inlineLinkBuilder: (link) => agentSourceSpan(
-                            link,
-                            const [
-                              AiChatWebSource(
-                                title: '版本说明',
-                                url: 'https://example.com/docs',
-                              ),
-                            ],
-                            const [
-                              AgentMaterialEvidence(
-                                id: 'f',
-                                materialId: 'doc',
-                                title: '站会转写',
-                                page: 2,
-                              ),
-                            ],
-                          ),
-                          onLinkTap: (_, _) {},
-                        ),
-                      ],
-                    ),
+                        onLinkTap: (_, _) {},
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      Future<void> snapshot(String name) async {
-        if (!capture) return;
-        final boundary =
-            captureKey.currentContext!.findRenderObject()!
-                as RenderRepaintBoundary;
-        await tester.runAsync(() async {
-          final image = await boundary.toImage(pixelRatio: 2);
-          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          final directory = Directory('.codex-artifacts/pi-agent-reply')
-            ..createSync(recursive: true);
-          File(
-            '${directory.path}/$name.png',
-          ).writeAsBytesSync(bytes!.buffer.asUint8List());
-          image.dispose();
-        });
-      }
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> snapshot(String name) async {
+      if (!capture) return;
+      final boundary =
+          captureKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 2);
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        final directory = Directory('.codex-artifacts/pi-agent-reply')
+          ..createSync(recursive: true);
+        File(
+          '${directory.path}/$name.png',
+        ).writeAsBytesSync(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
 
-      expect(find.text('用时 18 秒'), findsOneWidget);
-      await snapshot('completed-390dp');
-      await tester.tap(find.text('用时 18 秒'));
-      await tester.pumpAndSettle();
-      expect(find.text('已加载站会整理'), findsOneWidget);
-      await snapshot('expanded-390dp');
-      await tester.binding.setSurfaceSize(const Size(292, 720));
-      await tester.pumpAndSettle();
-      expect(find.text('这份结果给谁看？'), findsOneWidget);
-      await snapshot('expanded-292dp');
-      expect(tester.takeException(), isNull);
-    },
-  );
+    expect(find.text('用时 18 秒'), findsOneWidget);
+    await snapshot('completed-390dp');
+    await tester.tap(find.text('用时 18 秒'));
+    await tester.pumpAndSettle();
+    expect(find.text('已加载站会整理'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(292, 720));
+    await tester.pumpAndSettle();
+    expect(find.text('这份结果给谁看？'), findsOneWidget);
+    await snapshot('completed-292dp');
+    expect(tester.takeException(), isNull);
+  });
 }
