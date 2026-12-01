@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:app_links/app_links.dart';
 import 'package:file_picker/file_picker.dart';
@@ -10,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:yaml/yaml.dart';
 
 import '../config/book_flow_theme.dart';
+import '../config/release.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
@@ -18,12 +20,17 @@ import '../features/capabilities/presentation/market_search.dart';
 import '../features/capabilities/presentation/market_skill_editor.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../services/reading_companion_preferences.dart';
+import '../services/book_library_service.dart';
+import '../services/online_book_search.dart';
 import '../widgets/app_toast.dart';
-import '../widgets/online_book_search_setting.dart';
-import '../widgets/xiaoqi_switch_tile.dart';
+import '../widgets/online_book_search_dialog.dart';
+import '../widgets/reading_task_book_creation.dart';
+import 'book_learning_shell_page.dart';
 
 part 'extension_market_details.dart';
 part 'extension_market_forms.dart';
+part 'extension_market_builtins.dart';
+part 'extension_market_markdown.dart';
 
 enum ExtensionKind { skill, plugin, mcp }
 
@@ -227,10 +234,17 @@ Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
   ),
 );
 
+enum ExtensionNativeAction { drawing, notes }
+
 class ExtensionChatRequest {
-  const ExtensionChatRequest(this.selection, {this.prompt = ''});
+  const ExtensionChatRequest(
+    this.selection, {
+    this.prompt = '',
+    this.nativeAction,
+  });
   final Map<String, Object?> selection;
   final String prompt;
+  final ExtensionNativeAction? nativeAction;
 }
 
 class _MarketEntry {
@@ -481,12 +495,6 @@ class ExtensionMarketPage extends StatefulWidget {
 class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'extension market search');
-  final _companionPreferences = ReadingCompanionPreferences.instance;
-  final _pendingCompanionEnabled = ValueNotifier<bool?>(null);
-  late final _companionSettingChanges = Listenable.merge([
-    _companionPreferences.enabled,
-    _pendingCompanionEnabled,
-  ]);
   late final _cloud = widget.cloud ?? CapabilityCloudSync.instance;
   List<CapabilityRecord> _records = [];
   List<McpConnectionRecord> _connections = [];
@@ -538,7 +546,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     // Submit the market's loading frame before starting storage and sync work.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_companionPreferences.load());
       unawaited(_reload());
       if (_kind == ExtensionKind.plugin) {
         if (_mcpRequest == 0) unawaited(_reloadMcp());
@@ -581,7 +588,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _search.removeListener(_searchChanged);
     _search.dispose();
     _searchFocus.dispose();
-    _pendingCompanionEnabled.dispose();
     super.dispose();
   }
 
@@ -1069,6 +1075,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Future<void> _open(_MarketEntry entry) async {
     _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
+    if ((entry.builtIn ? _builtinById[entry.id] : null) case final item?) {
+      final request = await _pushBuiltinDetail(context, item, _cloud);
+      if (request != null && mounted) Navigator.pop(context, request);
+      return;
+    }
     if (entry.publication != null) {
       try {
         final detail = await _cloud.skillMarketDetail(entry.id);
@@ -1409,11 +1420,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Row(
                 children: [
-                  SkillPresentationIcon(
-                    entry.presentation,
-                    size: 40,
-                    defaultAsset: entry.defaultIcon,
-                  ),
+                  if (entry.builtIn && _builtinById[entry.id] != null)
+                    _builtinIcon(_builtinById[entry.id]!, 40)
+                  else
+                    SkillPresentationIcon(
+                      entry.presentation,
+                      size: 40,
+                      defaultAsset: entry.defaultIcon,
+                    ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -1460,7 +1474,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 : () => unawaited(_retryCapabilitySync(record)),
             child: Text(_busyIds.contains(record.id) ? '同步中…' : '重试同步'),
           ),
-        if (!entry.builtIn && !entry.installed)
+        if ((entry.builtIn ? _builtinById[entry.id] : null) case final item?
+            when item.setting != null)
+          _BuiltinListSwitch(key: ValueKey(item.id), item: item, cloud: _cloud)
+        else if (!entry.builtIn && !entry.installed)
           marketIconButton(
             'plus-light',
             '添加 ${entry.name}',
@@ -1539,49 +1556,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   bool get _showMyPlugins =>
       _kind == ExtensionKind.plugin && _tab == 2 && _listTitle == null;
 
-  static const _builtInSkills = [
-    _MarketEntry(
-      id: 'create-skill',
-      name: 'Create Skill',
-      description: '把对话里的工作做法保存为可复用的私人技能。',
-      kind: ExtensionKind.skill,
-      author: 'π',
-      category: '内置技能',
-      aliases: ['创建技能', '生成技能'],
-      examples: ['把刚才整理讲义的方式做成技能。'],
-      builtIn: true,
-    ),
-    _MarketEntry(
-      id: 'find-skills',
-      name: 'Find Skills',
-      description: '查找能完成任务的技能、插件和 MCP。',
-      kind: ExtensionKind.skill,
-      author: 'π',
-      category: '内置技能',
-      aliases: ['查找能力', '查找技能', '找技能', '搜索插件', '查找 MCP'],
-      examples: ['找一个能读取 Zotero 资料库的能力。'],
-      builtIn: true,
-    ),
-    _MarketEntry(
-      id: 'skill-installer',
-      name: 'Skill Installer',
-      description: '安装技能和插件，管理本人安装的能力。',
-      kind: ExtensionKind.skill,
-      author: 'π',
-      category: '内置技能',
-      aliases: ['安装与管理', '安装技能', '安装插件', '管理技能', '管理插件'],
-      examples: ['查看我已安装的技能。'],
-      builtIn: true,
-    ),
-  ];
-
-  static const _companionSearchDocument = MarketSearchDocument(
-    name: '沉浸伴读',
-    description: '在阅读空间看原文、做注释和选段问答',
-    author: '',
-    keywords: ['内置插件', '读书', 'AI'],
-  );
-
   String get _tabSubtitle => switch (_tab) {
     1 => '管理从市场安装的$_label',
     2 when _showMyPlugins => '管理内置插件和个人插件',
@@ -1616,33 +1590,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     return _list(entries);
   }
 
-  Future<void> _setCompanionEnabled(bool enabled) async {
-    if (_pendingCompanionEnabled.value != null) return;
-    _searchFocus.unfocus();
-    _pendingCompanionEnabled.value = enabled;
-    try {
-      await _companionPreferences.setEnabled(enabled);
-    } catch (_) {
-      if (mounted) AppToast.show(context, '伴读设置保存失败，请重试');
-    } finally {
-      if (mounted) _pendingCompanionEnabled.value = null;
-    }
-  }
-
-  Widget _builtInCompanionSetting() => ListenableBuilder(
-    listenable: _companionSettingChanges,
-    builder: (context, _) => XiaoqiSwitchTile(
-      title: _companionSearchDocument.name,
-      subtitle: _companionSearchDocument.description,
-      iconAsset: BookFlowTheme.companionIconAsset,
-      value:
-          _pendingCompanionEnabled.value ?? _companionPreferences.enabled.value,
-      onChanged: _pendingCompanionEnabled.value == null
-          ? _setCompanionEnabled
-          : null,
-    ),
-  );
-
   Widget _groupHeading(String label) => Semantics(
     header: true,
     child: Padding(
@@ -1656,21 +1603,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Widget _myPluginsContent() {
     final searching = _searchQuery.isNotEmpty;
-    final showCompanion = _companionSearchDocument.score(_searchQuery) != null;
-    final showBookSearch =
-        const MarketSearchDocument(
-          name: '网上找书',
-          description: '查找并导入电子书',
-          author: '',
-          keywords: ['搜索', '内置插件', '电子书'],
-        ).score(_searchQuery) !=
-        null;
+    final builtIns = _matching(_builtinPlugins.map((item) => item.entry));
     final entries = _matching(_personalEntries);
     final drafts = _matchingDrafts;
     final loading = _loading || _loadingMcp;
     final hasPersonalResults = entries.isNotEmpty || drafts.isNotEmpty;
     final showPersonal = !searching || hasPersonalResults || loading;
-    if (!showCompanion && !showBookSearch && !showPersonal) return _noMatch();
+    if (builtIns.isEmpty && !showPersonal) return _noMatch();
 
     bool requiresLogin(Object? error) =>
         error is StateError && error.message == '请先登录个人账号';
@@ -1688,10 +1627,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showCompanion || showBookSearch) ...[
+        if (builtIns.isNotEmpty) ...[
           _groupHeading('内置插件'),
-          if (showCompanion) _builtInCompanionSetting(),
-          if (showBookSearch) const OnlineBookSearchSetting(),
+          _list(builtIns),
           if (showPersonal) const Divider(height: 18, color: marketLine),
         ],
         if (showPersonal) ...[
@@ -1717,7 +1655,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Widget _personalContent() {
-    final builtIns = _matching(_builtInSkills);
+    final builtIns = _matching(_builtinSkills.map((item) => item.entry));
     final entries = _matching(_personalEntries);
     final drafts = _matchingDrafts;
     final hasPersonalResults = entries.isNotEmpty || drafts.isNotEmpty;

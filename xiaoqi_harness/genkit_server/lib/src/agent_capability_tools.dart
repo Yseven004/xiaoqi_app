@@ -22,6 +22,7 @@ class AgentCapabilityTools {
     required this.cancellation,
     required this.authorizeOriginal,
     required this.networkAllowed,
+    required this.isEnabled,
     required this.scriptsAvailable,
     required this.onEvent,
   });
@@ -31,16 +32,17 @@ class AgentCapabilityTools {
   final CancellationToken cancellation;
   final AuthorizeCapabilityIntent authorizeOriginal;
   final bool Function() networkAllowed;
+  final bool Function(String toolName) isEnabled;
   final bool scriptsAvailable;
   final void Function(Map<String, Object?>) onEvent;
 
-  static const names = [
-    'save_private_skill',
-    'search_capability_market',
-    'inspect_github_capability',
-    'manage_personal_capability',
-    'connect_capability_mcp',
-  ];
+  static const skillByTool = {
+    'save_private_skill': 'create-skill',
+    'search_capability_market': 'find-skills',
+    'inspect_github_capability': 'find-skills',
+    'manage_personal_capability': 'skill-installer',
+    'connect_capability_mcp': 'skill-installer',
+  };
 
   void register(Genkit ai) {
     _define(
@@ -174,6 +176,7 @@ class AgentCapabilityTools {
       fn: (input, context) async {
         try {
           cancellation.throwIfCancelled();
+          if (!isEnabled(name)) throw StateError('对应的内置技能已停用');
           execution().check('read');
           if (context.context?['xiaoqi_plugin_agent_read_only'] == true ||
               context.context?['xiaoqi_plugin_agent_invocation'] != null) {

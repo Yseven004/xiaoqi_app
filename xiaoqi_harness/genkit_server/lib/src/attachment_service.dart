@@ -447,6 +447,48 @@ class AttachmentService {
     return _json(await _snapshot(key));
   });
 
+  Future<Response> exportMarkdown(String tenant, String id) =>
+      _respond(() async {
+        await _initialization;
+        final record = store.get(_existingKey(tenant, id))!.value;
+        if (record['parser_profile'] != documentMarkItDownProfile) {
+          throw const AttachmentFailure(
+            '该附件未使用文档转 Markdown',
+            code: 'invalid_profile',
+            statusCode: 400,
+          );
+        }
+        if (record['status'] != 'ready' || record['coverage'] != 'full') {
+          throw const AttachmentFailure(
+            '文档转换尚未完成',
+            code: 'attachment_not_ready',
+            statusCode: 409,
+            retryable: true,
+          );
+        }
+        final count = record['page_count'] as int;
+        final segments = await _segments(
+          record,
+          List.generate(count, (index) => index + 1),
+          maxCharacters: maxTextBytes,
+        );
+        if (segments.length != count ||
+            segments.any((unit) => unit['truncated'] == true)) {
+          throw const AttachmentFailure(
+            '无法完整导出，文件内容缺失或过长',
+            code: 'incomplete_markdown',
+            statusCode: 422,
+          );
+        }
+        return _json({
+          'markdown': segments
+              .map((unit) => unit['text'] as String)
+              .where((text) => text.trim().isNotEmpty)
+              .join('\n\n'),
+          'skipped_pdf_pages': record['skipped_pdf_pages'],
+        });
+      });
+
   /// Resolve only the requested pages; unrelated OCR requests never block this waiter.
   Future<Map<String, dynamic>> material(
     String tenant,

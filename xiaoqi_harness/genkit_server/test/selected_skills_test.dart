@@ -2,12 +2,37 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 void main() {
   late Directory root;
   late CloudStore store;
+
+  test('disabled built-ins are not staged for Genkit discovery', () async {
+    final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
+    settings.setEnabled('find-skills', false);
+    final staged = await stageBuiltinCapabilitySkills(
+      root,
+      enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
+    );
+    final skillNames = Directory(staged).listSync().whereType<Directory>().map(
+      (folder) => folder.uri.pathSegments.where((part) => part.isNotEmpty).last,
+    );
+    expect(
+      skillNames,
+      unorderedEquals([
+        'create-skill',
+        'skill-installer',
+        'organize-reading-notes',
+      ]),
+    );
+    expect(
+      File('$staged/organize-reading-notes/SKILL.md').readAsStringSync(),
+      contains('write_task_text_file'),
+    );
+  });
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('xiaoqi-selected-skills-');

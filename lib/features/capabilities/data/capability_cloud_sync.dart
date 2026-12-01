@@ -256,7 +256,76 @@ class CapabilityCloudSync {
   final Map<String, Object> _marketValues = {};
   final Map<String, DateTime> _marketReadAt = {};
   final Map<String, Future<Object>> _marketRequests = {};
+  final _builtinSkillSettings = ValueNotifier<Map<String, bool>?>(null);
+  ValueListenable<Map<String, bool>?> get builtinSkillSettings =>
+      _builtinSkillSettings;
+  (int, Future<void>)? _builtinSkillSettingsRead;
+  (int, Future<void>)? _builtinSkillSettingsQueue;
   String? _marketToken;
+
+  Future<void> loadBuiltinSkillSettings() {
+    final session = _emailSessionRevision.value;
+    final loading = _builtinSkillSettingsRead;
+    if (loading != null && loading.$1 == session) return loading.$2;
+    final read = _queueBuiltinSkillSettings().whenComplete(() {
+      if (_builtinSkillSettingsRead?.$1 == session) {
+        _builtinSkillSettingsRead = null;
+      }
+    });
+    _builtinSkillSettingsRead = (session, read);
+    return read;
+  }
+
+  Future<void> setBuiltinSkillEnabled(String id, bool enabled) =>
+      _queueBuiltinSkillSettings(change: {'id': id, 'enabled': enabled});
+
+  Future<void> _queueBuiltinSkillSettings({Map<String, Object>? change}) {
+    final session = _emailSessionRevision.value;
+    final queued = _builtinSkillSettingsQueue;
+    final previous = queued != null && queued.$1 == session
+        ? queued.$2
+        : Future<void>.value();
+    final operation = previous.then(
+      (_) => _readBuiltinSkillSettings(session, change),
+    );
+    _builtinSkillSettingsQueue = (session, operation.catchError((Object _) {}));
+    return operation;
+  }
+
+  Future<void> _readBuiltinSkillSettings(
+    int session,
+    Map<String, Object>? change,
+  ) async {
+    if (session != _emailSessionRevision.value) {
+      throw StateError('账号已切换，请重新打开详情');
+    }
+    final token = await _requireToken();
+    if (session != _emailSessionRevision.value) {
+      throw StateError('账号已切换，请重新打开详情');
+    }
+    final uri = Uri.parse('$_baseUrl/builtin-skill-settings');
+    final result = _checked(
+      await (change == null
+              ? _client.get(uri, headers: _headers(token))
+              : _client.put(
+                  uri,
+                  headers: _headers(token),
+                  body: jsonEncode(change),
+                ))
+          .timeout(const Duration(seconds: 15)),
+    );
+    if (session != _emailSessionRevision.value) {
+      throw StateError('账号已切换，请重新打开详情');
+    }
+    final raw = result['settings'];
+    if (raw is! Map ||
+        raw.entries.any((e) => e.key is! String || e.value is! bool)) {
+      throw const FormatException('内置技能设置回复无效');
+    }
+    _builtinSkillSettings.value = Map<String, bool>.unmodifiable(
+      Map<String, bool>.from(raw),
+    );
+  }
 
   void invalidateMarketCache([String? collection]) {
     if (collection == null) {
@@ -566,6 +635,17 @@ class CapabilityCloudSync {
     expectedAuthorization: expectedAuthorization,
   );
 
+  Future<Map<String, dynamic>> exportAttachmentMarkdown(
+    String id, {
+    Future<void>? abortTrigger,
+    String? expectedAuthorization,
+  }) => _attachmentRequest(
+    'GET',
+    '$id/markdown',
+    abortTrigger: abortTrigger,
+    expectedAuthorization: expectedAuthorization,
+  );
+
   /// Cancellation stops active work; completed pages remain in the server's
   /// 24-hour resource cache. Never call this on success or a polling failure.
   Future<void> cancelAttachment(
@@ -840,6 +920,7 @@ class CapabilityCloudSync {
       );
     } finally {
       _changingEmailSession = false;
+      _builtinSkillSettings.value = null;
       _emailSessionRevision.value++;
     }
 
@@ -905,6 +986,7 @@ class CapabilityCloudSync {
       await _secureStorage.delete(key: _emailKey);
     } finally {
       _changingEmailSession = false;
+      _builtinSkillSettings.value = null;
       _emailSessionRevision.value++;
     }
   }

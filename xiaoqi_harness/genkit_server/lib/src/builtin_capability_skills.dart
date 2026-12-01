@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'store.dart';
+
 const builtinCapabilitySkills = <String, ({String name, String guide})>{
   'create-skill': (
     name: 'Create Skill',
@@ -34,13 +36,47 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 安装或启用成功后等待宿主把可用能力加入原任务。部分支持或待连接时据回执说明。
 ''',
   ),
+  'organize-reading-notes': (
+    name: '整理读书笔记',
+    guide: '''
+根据用户提供的原文、划线、当前对话或附件整理读书笔记草稿。需要读取附件时使用 read_task_material。
+按用户指定的主题归纳要点。将能核对的书名、页码或章节放在相应的内容附近。缺少出处时说明可用材料范围，禁止补造引文或出处。
+当用户需要文件时用 write_task_text_file 生成 Markdown 草稿并交付实际文件。草稿和任务文件都不是已经写入笔记库的记录。
+''',
+  ),
 };
 
 const _builtinDescriptions = {
   'create-skill': '用户明确想把可重复的工作流程做成个人 Skill，或需要可试用的技能草稿时使用。',
   'find-skills': '用户在找技能、插件或 MCP 连接，或任务确实缺少对应能力时，查找适用候选并解释选择依据。',
   'skill-installer': '用户要安装或管理个人技能或插件时，用于查询安装、启停、检查更新、更新或卸载。',
+  'organize-reading-notes': '用户要把原文、附件、读书划线或对话整理为保留出处的读书笔记草稿时使用。',
 };
+
+class BuiltinSkillPreferences {
+  const BuiltinSkillPreferences(this.store, this.tenant, this.account);
+
+  final CloudStore store;
+  final String tenant;
+  final String? account;
+
+  String get _key => 'builtin-skill-preferences/$tenant/$account';
+
+  bool enabled(String id) =>
+      account == null || store.get(_key)?.value[id] != false;
+
+  Map<String, bool> read() => {
+    for (final id in builtinCapabilitySkills.keys) id: enabled(id),
+  };
+
+  void setEnabled(String id, bool enabled) {
+    if (account == null || !builtinCapabilitySkills.containsKey(id)) {
+      throw const FormatException('内置技能标识无效');
+    }
+    final previous = store.get(_key);
+    store.put(_key, {...?previous?.value, id: enabled}, previous?.revision);
+  }
+}
 
 String? selectedBuiltinCapability(Object? selection) {
   if (selection is! Map) return null;
@@ -53,14 +89,18 @@ String? selectedBuiltinCapability(Object? selection) {
   return selection['type'] == 'action' && id == 'create-skill' ? id : null;
 }
 
-Future<String> stageBuiltinCapabilitySkills(Directory workspace) async {
+Future<String> stageBuiltinCapabilitySkills(
+  Directory workspace, {
+  Iterable<String>? enabledIds,
+}) async {
   final root = Directory(p.join(workspace.path, '.builtin-capabilities'));
-  for (final entry in builtinCapabilitySkills.entries) {
-    final directory = Directory(p.join(root.path, entry.key));
+  for (final id in enabledIds ?? builtinCapabilitySkills.keys) {
+    final entry = builtinCapabilitySkills[id]!;
+    final directory = Directory(p.join(root.path, id));
     await directory.create(recursive: true);
     await File(p.join(directory.path, 'SKILL.md')).writeAsString(
-      '---\nname: ${entry.key}\ndescription: ${_builtinDescriptions[entry.key]}\n---\n'
-      '# ${entry.value.name}\n${entry.value.guide}',
+      '---\nname: $id\ndescription: ${_builtinDescriptions[id]}\n---\n'
+      '# ${entry.name}\n${entry.guide}',
     );
   }
   return root.path;

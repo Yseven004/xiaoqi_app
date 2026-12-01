@@ -2032,6 +2032,17 @@ class GenkitXiaoqiAgentRuntime
     };
     final rawCapability = request['capability'];
     final selectedBuiltin = selectedBuiltinCapability(rawCapability);
+    final builtinPreferences = BuiltinSkillPreferences(
+      store,
+      tenantId,
+      store.get('task/$tenantId/$taskId')?.value['_request_account'] as String?,
+    );
+    if (selectedBuiltin != null &&
+        !builtinPreferences.enabled(selectedBuiltin)) {
+      throw StateError('所选内置技能已停用，请重新启用或移除技能标签');
+    }
+    bool builtinToolEnabled(String tool) =>
+        builtinPreferences.enabled(AgentCapabilityTools.skillByTool[tool]!);
     var legacyMessages = _legacyMessagesFor(messages);
     final taskMaterials = _materials(request['materials']);
     for (final material in taskMaterials) {
@@ -3055,13 +3066,20 @@ class GenkitXiaoqiAgentRuntime
       );
     }
     final stagedSkills = await _stageSkills(selectedSkills);
+    final enabledBuiltins = builtinCapabilitySkills.keys
+        .where(builtinPreferences.enabled)
+        .toList(growable: false);
     final builtinSkillsAllowed =
         !readingDiscussion &&
         modalBookSearchId == null &&
         appInvocation == null &&
-        turnContract.permitsWorkspace;
+        turnContract.permitsWorkspace &&
+        enabledBuiltins.isNotEmpty;
     final builtinSkillsPath = builtinSkillsAllowed
-        ? await stageBuiltinCapabilitySkills(stagedSkills.directory)
+        ? await stageBuiltinCapabilitySkills(
+            stagedSkills.directory,
+            enabledIds: enabledBuiltins,
+          )
         : null;
     final loadedSkills = <String>{};
     final scopedSkillHooks = ScopedSkillHooks(store, tenantId, taskId);
@@ -6701,6 +6719,7 @@ class GenkitXiaoqiAgentRuntime
           caseSensitive: false,
         ).hasMatch(execution.requestText ?? ''),
         scriptsAvailable: codeExecutor.isConfigured,
+        isEnabled: builtinToolEnabled,
         onEvent: onProcessEvent,
       ).register(ai);
     }
@@ -6730,7 +6749,9 @@ class GenkitXiaoqiAgentRuntime
                 if (bookSearchAllowed) bookSearchTool,
                 if (builtinSkillsAllowed) ...[
                   'use_skill',
-                  ...AgentCapabilityTools.names,
+                  ...AgentCapabilityTools.skillByTool.keys.where(
+                    builtinToolEnabled,
+                  ),
                 ],
                 ...mcpToolNames,
                 if (nativeNotesEnabled) 'append_learning_notes',
@@ -7142,7 +7163,7 @@ class GenkitXiaoqiAgentRuntime
                 scopeRequirements.required(turnContract, id)),
         skillIds: [
           ...stagedSkills.entries.map((entry) => entry['id']!),
-          if (builtinSkillsAllowed) ...builtinCapabilitySkills.keys,
+          if (builtinSkillsAllowed) ...enabledBuiltins,
           if (bookSearchAllowed) bookSearchSkillName,
         ],
         onLoaded: (id, context) {
@@ -7163,7 +7184,12 @@ class GenkitXiaoqiAgentRuntime
             execution.check('read');
             return {'capability_name': '网上找书', 'capability_id': id};
           }
-          if (builtinSkillsAllowed && builtinCapabilitySkills.containsKey(id)) {
+          if (builtinCapabilitySkills.containsKey(id)) {
+            if (!builtinSkillsAllowed ||
+                !enabledBuiltins.contains(id) ||
+                !builtinPreferences.enabled(id)) {
+              throw StateError('内置技能已停用或不在当前任务范围内');
+            }
             execution.check('read');
             return {
               'capability_name': builtinCapabilitySkills[id]!.name,

@@ -31,7 +31,7 @@ Future<BookLibraryItem?> createBookForReadingTask(
 
   final int? bookId;
   if (action == BookAddAction.scan) {
-    bookId = await _scanAndSaveBook(context, library);
+    bookId = await scanAndSaveReadingBook(context, library);
   } else if (action == BookAddAction.findOnline) {
     bookId = (await showOnlineBookSearch(
       context,
@@ -49,7 +49,7 @@ Future<BookLibraryItem?> createBookForReadingTask(
   return library.getBookLibraryItem(bookId);
 }
 
-Future<int?> _scanAndSaveBook(
+Future<int?> scanAndSaveReadingBook(
   BuildContext context,
   BookLibraryService library,
 ) async {

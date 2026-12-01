@@ -282,6 +282,67 @@ void main() {
   });
 
   test(
+    'built-in skill switches are validated and isolated by account',
+    () async {
+      const sameAccountToken = 'streaming-owner-second-device';
+      const otherAccountToken = 'streaming-other-account-token';
+      addDevice(sameAccountToken, 'personal', 'owner-device');
+      addDevice(otherAccountToken, 'personal', 'another-user');
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      final uri = Uri.parse(
+        'http://127.0.0.1:${server.port}/v1/builtin-skill-settings',
+      );
+      Future<(int, Map)> call(String token, [Map? body]) async {
+        final request = await http.openUrl(body == null ? 'GET' : 'PUT', uri);
+        request.headers
+          ..set('authorization', 'Bearer $token')
+          ..set('x-xiaoqi-contract', apiContractVersion)
+          ..contentType = ContentType.json;
+        if (body != null) request.write(jsonEncode(body));
+        final response = await request.close();
+        return (
+          response.statusCode,
+          jsonDecode(await utf8.decoder.bind(response).join()) as Map,
+        );
+      }
+
+      expect((await call(ownerToken)).$2['settings']['find-skills'], isTrue);
+      expect(
+        (await call(ownerToken, {'id': 'find-skills', 'enabled': false})).$1,
+        200,
+      );
+      expect(
+        (await call(sameAccountToken)).$2['settings']['find-skills'],
+        isFalse,
+      );
+      expect(
+        (await call(otherAccountToken)).$2['settings']['find-skills'],
+        isTrue,
+      );
+      expect(
+        (await call(otherTenantToken)).$2['settings']['find-skills'],
+        isTrue,
+      );
+      expect(
+        (await call(ownerToken, {'id': 'foreign-skill', 'enabled': false})).$1,
+        400,
+      );
+      expect(
+        (await call(ownerToken, {'id': 'find-skills', 'enabled': 'false'})).$1,
+        400,
+      );
+      expect(
+        (await call(ownerToken, {
+          'id': 'find-skills',
+          'enabled': true,
+        })).$2['settings']['find-skills'],
+        isTrue,
+      );
+    },
+  );
+
+  test(
     'only current file versions reach chat, snapshot and task summary',
     () async {
       const taskId = 'versioned-downloads';

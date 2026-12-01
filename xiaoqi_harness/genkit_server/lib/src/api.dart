@@ -60,6 +60,7 @@ import 'package:uuid/uuid.dart';
 import 'agent_runtime.dart';
 import 'book_search_plugin.dart';
 import 'book_search_service.dart';
+import 'builtin_capability_skills.dart';
 import 'reading_discussion_summaries.dart';
 import 'reading_book_evidence.dart';
 import 'public_agent_process.dart';
@@ -642,6 +643,13 @@ class XiaoqiApi {
           (device) => attachments.read(request, device.tenant, id),
         ),
       )
+      ..get(
+        '/v1/attachments/<id>/markdown',
+        (Request request, String id) => _authenticated(
+          request,
+          (device) => attachments.exportMarkdown(device.tenant, id),
+        ),
+      )
       ..delete(
         '/v1/attachments/<id>',
         (Request request, String id) => _authenticated(
@@ -981,6 +989,20 @@ class XiaoqiApi {
       ..post(
         '/v1/web/fetch',
         (request) => _authenticated(request, (_) => _fetchWebPage(request)),
+      )
+      ..get(
+        '/v1/builtin-skill-settings',
+        (request) => _authenticated(
+          request,
+          (device) => _builtinSkillSettings(request, device),
+        ),
+      )
+      ..put(
+        '/v1/builtin-skill-settings',
+        (request) => _authenticated(
+          request,
+          (device) => _builtinSkillSettings(request, device),
+        ),
       )
       ..get(
         '/v1/book-search-settings',
@@ -3857,6 +3879,8 @@ class XiaoqiApi {
         'request_hash': requestHash,
         'tenant_id': device.tenant,
         'device_id': device.value['device_id'],
+        if (device.annotationAccount case final account?)
+          '_request_account': account,
         'status': 'queued',
         'attempt': 1,
         'events': [
@@ -4832,6 +4856,31 @@ class XiaoqiApi {
       }
     }
     return action(device);
+  }
+
+  Future<Response> _builtinSkillSettings(
+    Request request,
+    _Device device,
+  ) async {
+    final account = device.annotationAccount;
+    if (account == null) return _error('请先登录个人账号', 403);
+    final settings = BuiltinSkillPreferences(store, device.tenant, account);
+    try {
+      if (request.method == 'PUT') {
+        final body = await _body(request, 1024);
+        final id = body['id'];
+        final enabled = body['enabled'];
+        if (id is! String || enabled is! bool) {
+          throw const FormatException('缺少内置技能标识或状态');
+        }
+        settings.setEnabled(id, enabled);
+      }
+      return _json({'settings': settings.read()});
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on RevisionConflict {
+      return _error('内置技能设置已更新，请重试', 409);
+    }
   }
 
   Future<Response> _bookSearchCall(

@@ -3398,6 +3398,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final batch = _pendingAnnotationBatch;
     final isAnnotationBatch = annotationsForMessage.isNotEmpty || batch != null;
     final selectedCapability = _composerController.messageMetadata();
+    if ((selectedCapability?['type'] == 'builtin_skill' ||
+            selectedCapability?['id'] == 'create-skill') &&
+        CapabilityCloudSync
+                .instance
+                .builtinSkillSettings
+                .value?[selectedCapability?['id']] ==
+            false) {
+      _showReplyError('所选内置技能已停用，请重新启用或移除技能标签');
+      return;
+    }
     final hasExplicitCapability =
         _composerController.hasExplicitCapability && selectedCapability != null;
     final current =
@@ -10431,11 +10441,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         request == null) {
       return;
     }
+    await _applyMarketRequest(request);
+  }
+
+  Future<void> _applyMarketRequest(ExtensionChatRequest request) async {
+    switch (request.nativeAction) {
+      case ExtensionNativeAction.drawing:
+        if (_conversation == null) await _startNewConversation();
+        if (mounted) await _openDrawingBoard();
+        return;
+      case ExtensionNativeAction.notes:
+        await _openNotesPanel();
+        return;
+      case null:
+        break;
+    }
     _activeSkillWorkflow = null;
-    if (_composerController.messageText.isEmpty && request.prompt.isNotEmpty) {
-      _composerController.setMessage(request.prompt, request.selection);
-    } else {
+    if (request.selection.isNotEmpty && request.prompt.isNotEmpty) {
+      _composerController.appendCapabilityExample(
+        request.selection,
+        request.prompt,
+      );
+      return;
+    }
+    if (request.selection.isNotEmpty) {
+      final selection = _composerController.selection;
+      if (selection.isValid && !selection.isCollapsed) {
+        _composerController.selection = TextSelection.collapsed(
+          offset: selection.extentOffset,
+        );
+      }
       _composerController.insertCapability(request.selection);
+      return;
+    }
+    if (request.prompt.isEmpty) return;
+    final text = _composerController.text;
+    if (!_composerController.messageText.contains(request.prompt)) {
+      final next = text.isEmpty ? request.prompt : '$text\n\n${request.prompt}';
+      _composerController.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
     }
   }
 
@@ -10688,18 +10734,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (request == null || !sameDraft() || session.value != marketSession)
       return;
 
-    _activeSkillWorkflow = null;
-    if (_composerController.text.isEmpty && request.prompt.isNotEmpty) {
-      _composerController.setMessage(request.prompt, request.selection);
-    } else {
-      final selection = _composerController.selection;
-      if (selection.isValid && !selection.isCollapsed) {
-        _composerController.selection = TextSelection.collapsed(
-          offset: selection.extentOffset,
-        );
-      }
-      _composerController.insertCapability(request.selection);
-    }
+    await _applyMarketRequest(request);
   }
 
   Future<void> _openExtensionMarket({
@@ -10721,6 +10756,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             route,
           );
     if (request == null || !mounted) return;
+    if (request.nativeAction == ExtensionNativeAction.notes) {
+      await _applyMarketRequest(request);
+      return;
+    }
     if (_space != _HomeSpace.reading) {
       setState(() => _space = _HomeSpace.reading);
     }
@@ -10731,9 +10770,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _startNewConversation();
     }
     if (!mounted) return;
-    _composerController.setMessage(request.prompt, request.selection);
-    (_readingCompanionOpen ? _companionFocusNode : _composerFocusNode)
-        .requestFocus();
+    await _applyMarketRequest(request);
   }
 
   void _rememberReadingTask(int? bookId, AiConversationRecord record) {

@@ -43,7 +43,7 @@ class SkillPresentationIcon extends StatelessWidget {
     final asset = switch (defaultAsset) {
       'mcp' => 'assets/icons/capabilities/mcp_connector.svg',
       'extension' => 'assets/icons/capabilities/extension.svg',
-      _ => '${marketAssets}detail/file-text.svg',
+      _ => 'assets/icons/capabilities/extension.svg',
     };
     return SizedBox(
       width: size,
@@ -53,7 +53,9 @@ class SkillPresentationIcon extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            SvgPicture.asset('${marketAssets}detail/presentation-icon-frame.svg'),
+            SvgPicture.asset(
+              '${marketAssets}detail/presentation-icon-frame.svg',
+            ),
             if (data.isNotEmpty)
               skillDataImage(data, fit: BoxFit.cover)
             else

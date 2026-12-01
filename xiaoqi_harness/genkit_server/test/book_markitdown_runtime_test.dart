@@ -155,6 +155,20 @@ void main() {
         expect(status['coverage'], 'full');
         expect(status['parser_profile'], profile);
         expect((await attachments.status('other', id)).statusCode, 404);
+        final exported = await attachments.exportMarkdown('owner', id);
+        if (readingBook) {
+          expect(exported.statusCode, 400);
+        } else {
+          expect(exported.statusCode, 200);
+          final markdown = (await _json(exported))['markdown'] as String;
+          expect(markdown, contains('# The final chapter'));
+          expect(markdown, contains(_answer));
+          expect(markdown, isNot(contains('<h1>')));
+          expect(
+            (await attachments.exportMarkdown('other', id)).statusCode,
+            404,
+          );
+        }
 
         final runtime = GenkitXiaoqiAgentRuntime(
           store,
