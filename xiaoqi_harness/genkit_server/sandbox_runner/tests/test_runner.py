@@ -14,6 +14,22 @@ from stdio_channel import StdioChannel
 
 
 class RunnerValidationTests(unittest.TestCase):
+    def test_artifacts_keep_distinct_paths_with_the_same_filename(self):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w') as archive:
+            for path in ('draft/notes.docx', 'final/notes.docx', '../outside.docx'):
+                entry = tarfile.TarInfo('output/' + path)
+                entry.size = 1
+                archive.addfile(entry, io.BytesIO(b'x'))
+        container = Mock()
+        container.get_archive.return_value = ([stream.getvalue()], {})
+
+        files = server._safe_artifacts(container)
+        self.assertEqual([item['name'] for item in files], ['notes.docx', 'notes.docx'])
+        self.assertEqual(
+            [item['relative_path'] for item in files], ['draft/notes.docx', 'final/notes.docx'],
+        )
+
     def test_installer_export_profile_is_carried_across_container_restart(self):
         client, container, volume = Mock(), Mock(), Mock()
         volume.name = 'installer-export-profile'

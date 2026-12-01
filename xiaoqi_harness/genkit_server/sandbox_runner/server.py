@@ -493,10 +493,11 @@ def _safe_artifacts(container: Any, *, dependency_build: bool = False) -> list[d
         for entry in archive.getmembers():
             if not entry.isfile():
                 continue
-            relative = entry.name.removeprefix("output/").lstrip("/")
-            if not relative or relative.startswith("../") or "/../" in relative:
+            relative = PurePosixPath(entry.name.removeprefix("output/").lstrip("/"))
+            if not relative.parts or ".." in relative.parts:
                 continue
-            maximum = MAX_ARTIFACT_TOTAL_BYTES if dependency_build and relative == 'dependencies.zip' else MAX_ARTIFACT_BYTES
+            relative_path = relative.as_posix()
+            maximum = MAX_ARTIFACT_TOTAL_BYTES if dependency_build and relative_path == 'dependencies.zip' else MAX_ARTIFACT_BYTES
             if entry.size > maximum:
                 raise RequestError(f"单个任务产物超过 {maximum // (1024 * 1024)} MB")
             source = archive.extractfile(entry)
@@ -509,8 +510,9 @@ def _safe_artifacts(container: Any, *, dependency_build: bool = False) -> list[d
             if total > MAX_ARTIFACT_TOTAL_BYTES:
                 raise RequestError("任务产物总大小超过 20 MB")
             candidates.append({
-                "name": _safe_filename(PurePosixPath(relative).name, "artifact"),
-                "media_type": mimetypes.guess_type(relative)[0] or "application/octet-stream",
+                "name": _safe_filename(relative.name, "artifact"),
+                "relative_path": relative_path,
+                "media_type": mimetypes.guess_type(relative_path)[0] or "application/octet-stream",
                 "base64": base64.b64encode(data).decode("ascii"),
             })
             if len(candidates) > MAX_ARTIFACTS:

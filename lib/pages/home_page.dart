@@ -64,7 +64,10 @@ import '../models/reader_pagination.dart';
 import '../models/reading_companion_evidence.dart';
 import '../models/agent_material_evidence.dart';
 import '../models/agent_result_card.dart';
+import '../services/agent_task_failure_notice.dart';
+import '../services/task_artifact_downloads.dart';
 import '../widgets/agent_reply_markdown.dart';
+import '../widgets/agent_reply_notice.dart';
 import '../widgets/agent_result_card.dart';
 import '../widgets/agent_material_navigation.dart';
 import '../services/ai_service.dart';
@@ -111,18 +114,29 @@ import 'extension_market_page.dart';
 class _AgentTaskFailure extends AiException {
   const _AgentTaskFailure(
     super.message, {
-    required this.taskId,
     required this.isImageGeneration,
     this.errorCode,
     this.details,
     this.restoreQuestionSubmission = false,
   });
 
-  final String taskId;
   final bool isImageGeneration;
   final String? errorCode;
   final String? details;
   final bool restoreQuestionSubmission;
+}
+
+List<Map<String, Object?>> _distinctTaskArtifacts(
+  Iterable<Map<String, Object?>> items,
+) {
+  final ids = <(Object?, String)>{};
+  return [
+    for (final item in items)
+      if (item['internal'] != true &&
+          (item['id'] is! String ||
+              ids.add((item['task_id'], item['id'] as String))))
+        item,
+  ];
 }
 
 class _AgentStreamPresentation implements AgentReplyMetadata {
@@ -344,65 +358,6 @@ final _agentClarificationCatalog = a2ui_flutter.CatalogImplementation(
   instructions: _agentClarificationBaseCatalog.instructions,
   definitions: _agentClarificationBaseCatalog.definitions,
 );
-
-String _agentTaskFailureMessage(
-  Object error, {
-  required bool isImageGeneration,
-}) {
-  final details = error.toString();
-  final normalized = details.toLowerCase();
-  if (isImageGeneration && normalized.contains('ark_api_key')) {
-    return '图片生成失败：图像服务暂时不可用，请稍后重试。';
-  }
-  if (isImageGeneration &&
-      (normalized.contains('create-image') ||
-          normalized.contains('所选技能') ||
-          normalized.contains('技能不存在') ||
-          normalized.contains('技能 id 无效'))) {
-    return '图片生成失败：创建图像能力暂时不可用，请稍后重试。';
-  }
-  if (normalized.contains('timeout') || normalized.contains('超时')) {
-    return isImageGeneration
-        ? '图片生成请求超时，请稍后重试。'
-        : '任务等待超时。请先确认服务端任务状态，再决定是否重试。';
-  }
-  if (normalized.contains('socketexception') ||
-      normalized.contains('clientexception') ||
-      normalized.contains('failed host lookup')) {
-    return isImageGeneration
-        ? '图片生成失败：图像服务暂时无法连接，请稍后重试。'
-        : '任务无法连接服务端，请检查网络连接。';
-  }
-  final status = RegExp(
-    r'(?:http|返回错误)\s*[\(: ]\s*(\d{3})',
-    caseSensitive: false,
-  ).firstMatch(details)?.group(1);
-  if (isImageGeneration && status != null) {
-    final statusCode = int.tryParse(status);
-    if (statusCode == 401 || statusCode == 403) {
-      return '图片生成失败：图像服务拒绝了请求（HTTP $status），请稍后重试。';
-    }
-    if (statusCode == 429) {
-      return '图片生成失败：Seedream 当前限流或额度不足（HTTP 429），请查看 Ark 配额。';
-    }
-    if (statusCode == 400) {
-      return '图片生成失败：Seedream 拒绝了请求（HTTP 400）。请查看下方诊断信息。';
-    }
-  }
-  final clean = details
-      .replaceFirst(RegExp(r'^(Bad state: |Exception: |HttpException: )'), '')
-      .replaceAll(
-        RegExp(
-          r'(api[_ -]?key|access[_ -]?key|secret|token|密码|凭据|环境变量|服务端配置|服务器配置|/workspace\S*|/opt/xiaoqi\S*)',
-          caseSensitive: false,
-        ),
-        '[受保护信息]',
-      )
-      .trim();
-  return isImageGeneration
-      ? '图片生成任务失败：${clean.isEmpty ? '服务端没有返回具体原因。' : clean}'
-      : '任务执行失败：${clean.isEmpty ? '服务端没有返回具体原因。' : clean}';
-}
 
 String _agentToolLabel(String name) => switch (name) {
   'web_search' => '联网搜索',
@@ -3129,14 +3084,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       late final List<Map<String, Object?>> aiMessages;
       try {
         aiMessages = await _buildAiMessages(updated.messages);
-      } catch (error) {
+      } catch (_) {
         if (_isCurrentRequest(requestGeneration, conversationId)) {
           setState(() {
             _isGenerating = false;
             _clearStreamingReply();
           });
           _pendingReplyParentId = null;
-          _showReplyError('准备发送附件失败：$error');
+          await _recordAgentReplyNotice(
+            requestGeneration,
+            conversationId,
+            editedQuestion.id,
+            '附件没有准备好，检查文件后可以重新发送。',
+          );
         }
         return;
       }
@@ -3179,7 +3139,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             parentMessageId: editedQuestion.id,
           );
           _clearStreamingReply();
-          _showReplyError('回复超时，请稍后重试');
+          await _recordAgentReplyNotice(
+            requestGeneration,
+            conversationId,
+            editedQuestion.id,
+            '等了太久还没收到结果。稍后重新打开会话看看。',
+          );
         }
       } on AiException catch (error) {
         if (_isCurrentRequest(requestGeneration, conversationId)) {
@@ -3195,11 +3160,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 conversationId,
                 editedQuestion.id,
               );
-          if (restoredQuestion) {
-            _showReplyError('补充信息暂未提交，已保留答案。点击“继续任务”重试');
-          } else {
-            _showAgentTaskError(error);
-          }
+          await _recordAgentReplyNotice(
+            requestGeneration,
+            conversationId,
+            editedQuestion.id,
+            restoredQuestion
+                ? '回答已保留，暂时没有提交成功。点击“继续任务”再试。'
+                : _agentReplyNoticeFor(error),
+          );
         }
       } catch (_) {
         if (_isCurrentRequest(requestGeneration, conversationId)) {
@@ -3208,7 +3176,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             parentMessageId: editedQuestion.id,
           );
           _clearStreamingReply();
-          _showReplyError('回复失败，请稍后重试');
+          await _recordAgentReplyNotice(
+            requestGeneration,
+            conversationId,
+            editedQuestion.id,
+            '这次任务没有完成，请稍后再试。',
+          );
         }
       } finally {
         if (mounted && requestGeneration == _requestGeneration) {
@@ -3790,19 +3763,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
       aiMessages = await _buildAiMessages(withUserMessage.messages);
-    } catch (error) {
+    } catch (_) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
         setState(() {
           _isGenerating = false;
           _clearStreamingReply();
         });
-        _showReplyError(
-          error is FormatException ? error.message : '准备消息失败：$error',
-        );
         restoreAnnotationDraft();
         _stoppedEmptyReplyConversationId = conversationId;
         _stoppedEmptyReplyParentId = userMessage.id;
         _pendingReplyParentId = null;
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          userMessage.id,
+          '这条消息没能发出。请检查附件后再试。',
+        );
       }
       return;
     }
@@ -3848,7 +3824,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             parentMessageId: userMessage.id,
           );
         _clearStreamingReply();
-        _showReplyError('回复超时，请稍后重试');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          userMessage.id,
+          '等了太久还没收到结果。稍后重新打开会话看看。',
+        );
         if (!isAnnotationBatch) restoreAnnotationDraft();
       }
     } on AiException catch (error) {
@@ -3866,11 +3847,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               conversationId,
               userMessage.id,
             );
-        if (restoredQuestion) {
-          _showReplyError('补充信息暂未提交，已保留答案。点击“继续任务”重试');
-        } else {
-          _showAgentTaskError(error);
-        }
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          userMessage.id,
+          restoredQuestion
+              ? '回答已保留，暂时没有提交成功。点击“继续任务”再试。'
+              : _agentReplyNoticeFor(error),
+        );
         if (!isAnnotationBatch) restoreAnnotationDraft();
       }
     } catch (_) {
@@ -3881,7 +3865,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             parentMessageId: userMessage.id,
           );
         _clearStreamingReply();
-        _showReplyError('回复失败，请稍后重试');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          userMessage.id,
+          '这次任务没有完成，请稍后再试。',
+        );
         if (!isAnnotationBatch) restoreAnnotationDraft();
       }
     } finally {
@@ -5616,13 +5605,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !readingEvidence.any((source) => source.showsAsA2ui)) {
         throw const AiException('AI没有返回可用内容，请重试');
       }
-      final artifacts = <Map<String, Object?>>[];
+      final reportedArtifacts = <Map<String, Object?>>[];
       for (final artifact in response.artifacts) {
         final metadata = artifact.metadata;
         if (metadata?['task_id'] == taskId && metadata?['artifacts'] is List) {
-          artifacts.addAll(_taskArtifacts(metadata!['artifacts']));
+          reportedArtifacts.addAll(_taskArtifacts(metadata!['artifacts']));
         }
       }
+      final artifacts = _distinctTaskArtifacts(reportedArtifacts);
       _prefetchArtifactImages(artifacts);
       final processStatus = switch (turnTaskStatus) {
         'waiting_for_user' ||
@@ -5690,8 +5680,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _abortActiveAgentTurn = null;
       }
       throw _AgentTaskFailure(
-        _agentTaskFailureMessage(error, isImageGeneration: isImageGeneration),
-        taskId: taskId,
+        '任务未完成',
         isImageGeneration: isImageGeneration,
         details: _safeAgentTaskDetails(error),
         restoreQuestionSubmission: failedQuestionSubmission != null,
@@ -5816,8 +5805,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } on Object catch (error) {
       await _clearCapabilityTaskId(conversationId, question.id, taskId);
       throw _AgentTaskFailure(
-        _agentTaskFailureMessage(error, isImageGeneration: isImageGeneration),
-        taskId: taskId,
+        '任务未完成',
         isImageGeneration: isImageGeneration,
         details: _safeAgentTaskDetails(error),
       );
@@ -5907,7 +5895,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final errorCode = event['error_code']?.toString();
             throw _AgentTaskFailure(
               event['message']?.toString() ?? '服务端未提供任务失败原因。',
-              taskId: taskId,
               isImageGeneration:
                   isImageGeneration ||
                   errorCode?.startsWith('ark_') == true ||
@@ -5951,8 +5938,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         await _clearCapabilityTaskId(conversationId, question.id, taskId);
       }
       throw _AgentTaskFailure(
-        _agentTaskFailureMessage(error, isImageGeneration: isImageGeneration),
-        taskId: taskId,
+        '任务未完成',
         isImageGeneration: isImageGeneration,
         details: _safeAgentTaskDetails(error),
       );
@@ -7504,6 +7490,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _stoppedEmptyReplyParentId = message.id;
         });
       }
+      if (task['status'] == 'failed' &&
+          _conversation?.nodeById(message.id)?.agentReplyNotice.isEmpty ==
+              true) {
+        await _recordAgentReplyNotice(
+          _requestGeneration,
+          record.id,
+          message.id,
+          agentTaskFailureNotice(
+            details: [
+              task['error'],
+              task['error_details'],
+            ].whereType<String>().join('\n'),
+            code: task['error_code']?.toString(),
+            isImageGeneration:
+                message.capabilityMetadata?['id'] == 'create-image',
+          ),
+        );
+      }
       return;
     }
     if (task['remote_agent_turn'] == true &&
@@ -7662,7 +7666,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 .copyWith(currentStep: '连接中', processStatus: 'thinking');
             break;
           case 'error':
-            throw AiException(event['message']?.toString() ?? '技能任务失败');
+            throw _AgentTaskFailure(
+              event['message']?.toString() ?? '任务未完成',
+              isImageGeneration: imageGeneration,
+              errorCode: event['error_code']?.toString(),
+              details: event['details']?.toString(),
+            );
           default:
             if (event['step_id'] != null) {
               final previous = _agentStreamPresentation.value;
@@ -7831,18 +7840,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } on TimeoutException catch (error) {
       if (isCurrent()) {
-        _showReplyError(error.message ?? '任务仍在云端执行，稍后重新打开会话即可接回');
+        await _recordAgentReplyNotice(
+          generation,
+          conversationId,
+          messageId,
+          _agentReplyNoticeFor(error),
+        );
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(generation, conversationId)) {
+        if (continuationMessageId == null) {
+          await _savePartialAgentReply(
+            conversationId: conversationId,
+            parentMessageId: messageId,
+          );
+        }
+        if (!isCurrent()) return;
         _clearStreamingReply();
-        _showReplyError(error.message);
+        await _recordAgentReplyNotice(
+          generation,
+          conversationId,
+          messageId,
+          _agentReplyNoticeFor(error),
+        );
       }
       await _clearCapabilityTaskId(conversationId, messageId, taskId);
-    } catch (error) {
+    } catch (_) {
       if (_isCurrentRequest(generation, conversationId)) {
         _clearStreamingReply();
-        _showReplyError('恢复云端任务失败：$error');
+        await _recordAgentReplyNotice(
+          generation,
+          conversationId,
+          messageId,
+          '暂时没能接回这次任务。稍后重新打开会话看看。',
+        );
       }
     } finally {
       if (mounted && generation == _requestGeneration) {
@@ -7868,11 +7899,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   List<Map<String, Object?>> _taskArtifacts(Object? value) => value is List
-      ? value
-            .whereType<Map>()
-            .where((item) => item['internal'] != true)
-            .map((item) => Map<String, Object?>.from(item))
-            .toList(growable: false)
+      ? _distinctTaskArtifacts(
+          value.whereType<Map>().map(Map<String, Object?>.from),
+        )
       : const [];
 
   void _prefetchArtifactImages(List<Map<String, Object?>> artifacts) {
@@ -8053,6 +8082,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ? node.copyWith(
                       clearAgentTaskId: true,
                       agentTaskPending: false,
+                      agentReplyNotice: resolvedStatus == 'failed'
+                          ? '这次任务没有完成，请稍后再试。'
+                          : '',
                     )
                   : node,
             )
@@ -8250,6 +8282,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ? node.copyWith(
                       clearAgentTaskId: true,
                       agentTaskPending: false,
+                      agentReplyNotice: resolvedStatus == 'failed'
+                          ? '这次任务没有完成，请稍后再试。'
+                          : '',
                     )
                   : node,
             )
@@ -8369,50 +8404,52 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AppToast.show(context, message);
   }
 
-  void _showAgentTaskError(AiException error) {
-    if (error is! _AgentTaskFailure) {
-      _showReplyError(error.message);
+  String _agentReplyNoticeFor(Object error) {
+    if (error is _AgentTaskFailure) {
+      return agentTaskFailureNotice(
+        details: [error.message, error.details ?? ''].join('\n'),
+        code: error.errorCode,
+        isImageGeneration: error.isImageGeneration,
+      );
+    }
+    return agentTaskFailureNotice(details: error.toString());
+  }
+
+  Future<void> _recordAgentReplyNotice(
+    int generation,
+    String conversationId,
+    String questionId,
+    String message,
+  ) async {
+    if (!_isCurrentRequest(generation, conversationId)) return;
+    final current = _conversation!;
+    final question = current.nodeById(questionId);
+    if (question == null ||
+        question.isDeletedMarker ||
+        question.agentReplyNotice == message) {
       return;
     }
-    if (!mounted) return;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(error.isImageGeneration ? '图片生成失败' : '任务执行失败'),
-        content: SizedBox(
-          width: 420,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(error.message),
-                if (error.details?.isNotEmpty == true) ...[
-                  const SizedBox(height: 16),
-                  const Text('诊断信息'),
-                  const SizedBox(height: 4),
-                  SelectableText(error.details!),
-                ],
-                const SizedBox(height: 16),
-                SelectableText(
-                  [
-                    if (error.errorCode?.isNotEmpty == true)
-                      '错误代码：${error.errorCode}',
-                    '任务编号：${error.taskId}',
-                  ].join('\n'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
+    final updatedQuestion = question.copyWith(agentReplyNotice: message);
+    final updated = current.copyWith(
+      nodes: [
+        for (final node in current.nodes)
+          if (node.id == questionId) updatedQuestion else node,
+      ],
     );
+    setState(() {
+      _conversation = updated;
+      final index = _messages.indexWhere((message) => message.id == questionId);
+      if (index >= 0) _messages[index] = updatedQuestion;
+    });
+    try {
+      await _historyService.saveTransactional(updated);
+      if (_isCurrentRequest(generation, conversationId) &&
+          identical(_conversation, updated)) {
+        _rememberReadingTask(updated.bookId, updated);
+      }
+    } on Object {
+      // Keep the message visible in the current conversation if storage fails.
+    }
   }
 
   void _stopReply() {
@@ -9619,7 +9656,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } on TimeoutException {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
         _clearStreamingReply();
-        _showReplyError('回复超时，请稍后重试');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          '等了太久还没收到结果。稍后重新打开会话看看。',
+        );
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
@@ -9631,16 +9673,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               conversationId,
               question.id,
             );
-        if (restoredQuestion) {
-          _showReplyError('补充信息暂未提交，已保留答案。点击“继续任务”重试');
-        } else {
-          _showAgentTaskError(error);
-        }
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          restoredQuestion
+              ? '回答已保留，暂时没有提交成功。点击“继续任务”再试。'
+              : _agentReplyNoticeFor(error),
+        );
       }
     } catch (error) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
         _clearStreamingReply();
-        _showReplyError('重新生成失败：$error');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          _agentReplyNoticeFor(error),
+        );
       }
     } finally {
       if (mounted && requestGeneration == _requestGeneration) {
@@ -9837,7 +9887,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
         final answerWasSaved = await retainPartialAfterFailure();
         restoreEmptyStoppedHint(answerWasSaved: answerWasSaved);
-        _showReplyError('回复超时，请稍后重试');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          '等了太久还没收到结果。稍后重新打开会话看看。',
+        );
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
@@ -9850,17 +9905,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               conversationId,
               question.id,
             );
-        if (restoredQuestion) {
-          _showReplyError('补充信息暂未提交，已保留答案。点击“继续任务”重试');
-        } else {
-          _showAgentTaskError(error);
-        }
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          restoredQuestion
+              ? '回答已保留，暂时没有提交成功。点击“继续任务”再试。'
+              : _agentReplyNoticeFor(error),
+        );
       }
     } catch (error) {
       if (_isCurrentRequest(requestGeneration, conversationId)) {
         final answerWasSaved = await retainPartialAfterFailure();
         restoreEmptyStoppedHint(answerWasSaved: answerWasSaved);
-        _showReplyError('继续生成失败：$error');
+        await _recordAgentReplyNotice(
+          requestGeneration,
+          conversationId,
+          question.id,
+          _agentReplyNoticeFor(error),
+        );
       }
     } finally {
       if (mounted && requestGeneration == _requestGeneration) {
@@ -14823,7 +14886,8 @@ class _ConversationMessagePadding extends StatelessWidget {
   }
 }
 
-class _ConversationMessagesState extends State<_ConversationMessages> {
+class _ConversationMessagesState extends State<_ConversationMessages>
+    with WidgetsBindingObserver {
   final Map<String, ChatMessagePresentation> _presentations = {};
   final Map<String, double> _messageRowHeights = {};
   ChatAnnotation? _annotationHighlight;
@@ -14832,6 +14896,8 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
 
   @override
   void dispose() {
+    _artifactSessionRevision.removeListener(_artifactAccountChanged);
+    WidgetsBinding.instance.removeObserver(this);
     _annotationNavigationEpoch++;
     _annotationHighlightTimer?.cancel();
     super.dispose();
@@ -14959,6 +15025,10 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   final Set<String> _downloadingArtifactKeys = {};
   final Set<String> _openingArtifactKeys = {};
   final Map<String, Future<Uint8List>> _artifactPreviewFutures = {};
+  final Map<String, String> _artifactNotices = {};
+  final Map<String, Future<bool>> _artifactDownloads = {};
+  late final ValueListenable<int> _artifactSessionRevision;
+  late Future<String?> _artifactDownloadOwner;
   final GlobalKey _messageViewportKey = GlobalKey(
     debugLabel: 'conversation-message-viewport',
   );
@@ -14974,6 +15044,13 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   @override
   void initState() {
     super.initState();
+    final cloud = CapabilityCloudSync.instance;
+    _artifactSessionRevision = cloud.emailSessionRevision;
+    _artifactDownloadOwner = cloud.capabilityOwnerEmail.catchError(
+      (Object _) => null,
+    );
+    _artifactSessionRevision.addListener(_artifactAccountChanged);
+    WidgetsBinding.instance.addObserver(this);
     _rebuildMessageRows();
     _scheduleMessageFocus();
   }
@@ -14987,10 +15064,19 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _artifactDownloads.isNotEmpty) {
+      setState(_artifactDownloads.clear);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant _ConversationMessages oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.record.id != widget.record.id) {
       _artifactPreviewFutures.clear();
+      _artifactNotices.clear();
+      _artifactDownloads.clear();
       _lastReportedReplyOverflow = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onReplyBodyOverflowChanged(false);
@@ -15448,14 +15534,17 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   );
 
   Widget _assistantArtifactCards(AiConversationMessage message) {
-    final artifacts = message.outputArtifacts
-        .where(
-          (artifact) =>
-              artifact['id']?.toString().trim().isNotEmpty == true &&
-              artifact['name']?.toString().trim().isNotEmpty == true,
-        )
-        .toList(growable: false);
+    final artifacts = _distinctTaskArtifacts(
+      message.outputArtifacts.where(
+        (artifact) =>
+            artifact['id']?.toString().trim().isNotEmpty == true &&
+            artifact['name']?.toString().trim().isNotEmpty == true,
+      ),
+    );
     if (artifacts.isEmpty) return const SizedBox.shrink();
+    final images = artifacts
+        .where((a) => a['media_type']?.toString().startsWith('image/') == true)
+        .toList(growable: false);
 
     return Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -15465,19 +15554,101 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
           for (final artifact in artifacts)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: _assistantArtifactCard(
-                artifact,
-                imageGroup: artifacts
-                    .where(
-                      (a) =>
-                          a['media_type']?.toString().startsWith('image/') ==
-                          true,
-                    )
-                    .toList(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _assistantArtifactCard(artifact, imageGroup: images),
+                  if (_artifactNotices[_artifactKey(artifact)]
+                      case final notice?)
+                    AgentReplyNotice(notice),
+                ],
               ),
             ),
         ],
       ),
+    );
+  }
+
+  String _artifactKey(Map<String, Object?> artifact) =>
+      '${artifact['task_id']?.toString().trim() ?? ''}:${artifact['id']?.toString().trim() ?? ''}';
+
+  void _artifactAccountChanged() {
+    setState(() {
+      _artifactDownloadOwner = CapabilityCloudSync.instance.capabilityOwnerEmail
+          .catchError((Object _) => null);
+      _artifactDownloads.clear();
+      _artifactNotices.clear();
+    });
+  }
+
+  Future<String?> _artifactReceiptKey(String taskId, String artifactId) async {
+    if (taskId.isEmpty || artifactId.isEmpty) return null;
+    final revision = _artifactSessionRevision.value;
+    final owner = await _artifactDownloadOwner;
+    if (owner == null || revision != _artifactSessionRevision.value)
+      return null;
+    return taskArtifactDownloadKey(
+      server: CapabilityCloudSync.instance.capabilityEndpoint(''),
+      owner: owner,
+      taskId: taskId,
+      artifactId: artifactId,
+    );
+  }
+
+  Future<bool> _checkArtifactDownloaded(Map<String, Object?> artifact) async {
+    final key = await _artifactReceiptKey(
+      artifact['task_id']?.toString().trim() ?? '',
+      artifact['id']?.toString().trim() ?? '',
+    );
+    if (key == null) return false;
+    try {
+      return await isTaskArtifactSaved(key);
+    } on Object {
+      return false;
+    }
+  }
+
+  Widget _artifactDownloadButton(
+    Map<String, Object?> artifact, {
+    String label = '下载文件',
+  }) {
+    final key = _artifactKey(artifact);
+    final downloading = _downloadingArtifactKeys.contains(key);
+    return FutureBuilder<bool>(
+      key: ValueKey((widget.record.id, _artifactSessionRevision.value, key)),
+      future: _artifactDownloads.putIfAbsent(
+        key,
+        () => _checkArtifactDownloaded(artifact),
+      ),
+      builder: (context, snapshot) {
+        final downloaded = snapshot.data == true && !downloading;
+        final color = Theme.of(context).colorScheme.onSurfaceVariant;
+        return TextButton.icon(
+          onPressed:
+              downloading || downloaded || _openingArtifactKeys.contains(key)
+              ? null
+              : () => unawaited(_downloadArtifact(artifact)),
+          style: downloaded
+              ? TextButton.styleFrom(disabledForegroundColor: color)
+              : null,
+          icon: downloading
+              ? SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.7,
+                    color: color,
+                  ),
+                )
+              : const Icon(Icons.download_outlined, size: 16),
+          label: Text(
+            downloading
+                ? '下载中'
+                : downloaded
+                ? '已下载'
+                : label,
+          ),
+        );
+      },
     );
   }
 
@@ -15547,7 +15718,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
         : isDocx
         ? 'DOCX'
         : extension?.toUpperCase() ?? '文件';
-    final key = '${taskId.trim()}:${artifactId.trim()}';
+    final key = _artifactKey(artifact);
     final isDownloading = _downloadingArtifactKeys.contains(key);
     final isOpening = _openingArtifactKeys.contains(key);
     final busy = isOpening || isDownloading;
@@ -15599,11 +15770,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
             icon: const Icon(Icons.visibility_outlined, size: 16),
             label: Text(isOpening ? '正在打开' : '预览文件'),
           ),
-        TextButton.icon(
-          onPressed: busy ? null : () => unawaited(_downloadArtifact(artifact)),
-          icon: const Icon(Icons.download_outlined, size: 16),
-          label: Text(isDownloading ? '保存中' : '下载文件'),
-        ),
+        _artifactDownloadButton(artifact),
       ],
     );
     return Theme(
@@ -15652,10 +15819,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text('图片预览加载失败'),
-              TextButton(
-                onPressed: () => unawaited(_downloadArtifact(artifact)),
-                child: const Text('下载原图'),
-              ),
+              _artifactDownloadButton(artifact, label: '下载原图'),
             ],
           );
         }
@@ -15784,7 +15948,10 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
           ),
         );
 
-    setState(() => _openingArtifactKeys.add(key));
+    setState(() {
+      _artifactNotices.remove(key);
+      _openingArtifactKeys.add(key);
+    });
     try {
       final bytes = await cloud.downloadTaskArtifact(taskId, artifactId);
       if (!isCurrent()) return;
@@ -15801,12 +15968,13 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
         ),
       );
     } catch (error) {
-      if (mounted && isCurrent()) {
+      if (isCurrent()) {
         final message = error is StateError ? error.message.toString() : '';
-        AppToast.show(
-          context,
-          message.contains('文件已过期') ? message : '文件预览失败，请重试',
-        );
+        setState(() {
+          _artifactNotices[key] = message.contains('文件已过期')
+              ? '文件已过期，可以请 Agent 重新生成。'
+              : '这份文件暂时打不开，可以重试或下载原文件。';
+        });
       }
     } finally {
       if (mounted) setState(() => _openingArtifactKeys.remove(key));
@@ -15816,54 +15984,69 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   Future<void> _downloadArtifact(Map<String, Object?> artifact) async {
     final taskId = artifact['task_id']?.toString().trim() ?? '';
     final artifactId = artifact['id']?.toString().trim() ?? '';
+    final key = '$taskId:$artifactId';
     if (taskId.isEmpty || artifactId.isEmpty) {
-      AppToast.show(context, '文件信息不完整，暂时无法下载');
+      setState(() => _artifactNotices[key] = '这份文件缺少下载信息，可以请 Agent 重新生成。');
       return;
     }
 
-    final key = '$taskId:$artifactId';
     if (_downloadingArtifactKeys.contains(key) ||
         _openingArtifactKeys.contains(key)) {
       return;
     }
     final cloud = CapabilityCloudSync.instance;
     final revision = cloud.emailSessionRevision.value;
+    final conversationId = widget.record.id;
+    bool isCurrent() =>
+        mounted &&
+        widget.record.id == conversationId &&
+        revision == cloud.emailSessionRevision.value;
     var saving = false;
-    setState(() => _downloadingArtifactKeys.add(key));
+    setState(() {
+      _artifactNotices.remove(key);
+      _downloadingArtifactKeys.add(key);
+    });
     try {
+      final receiptKey = await _artifactReceiptKey(taskId, artifactId);
+      if (!isCurrent()) return;
+      if (receiptKey == null) throw StateError('请先登录后下载文件');
+      final alreadySaved = await isTaskArtifactSaved(
+        receiptKey,
+      ).catchError((Object _) => false);
+      if (!isCurrent()) return;
+      if (alreadySaved) {
+        setState(() => _artifactDownloads[key] = Future.value(true));
+        return;
+      }
       final bytes = await cloud.downloadTaskArtifact(
         taskId,
         artifactId,
         cacheImage:
             artifact['media_type']?.toString().startsWith('image/') == true,
       );
-      if (!mounted || revision != cloud.emailSessionRevision.value) return;
-      final originalName = artifact['name']?.toString() ?? '生成文件';
-      final fileName = originalName
-          .replaceAll(RegExp(r'[\\/:*?"<>|\u0000-\u001F]'), '_')
-          .trim();
+      if (!isCurrent()) return;
       saving = true;
-      final savedPath = await FilePicker.saveFile(
-        dialogTitle: '保存文件',
-        fileName: fileName.isEmpty ? '生成文件' : fileName,
+      await saveTaskArtifactToDownloads(
+        key: receiptKey,
+        displayName: artifact['name']?.toString() ?? '生成文件',
         bytes: bytes,
+        expectedSha256: artifact['sha256']?.toString(),
       );
-      if (savedPath != null &&
-          mounted &&
-          revision == cloud.emailSessionRevision.value) {
-        AppToast.show(context, '文件已保存');
+      if (isCurrent()) {
+        setState(() => _artifactDownloads[key] = Future.value(true));
       }
     } catch (error) {
-      if (mounted && revision == cloud.emailSessionRevision.value) {
+      if (isCurrent()) {
         final message = error is StateError ? error.message.toString() : '';
-        AppToast.show(
-          context,
-          saving
-              ? '文件保存失败，请重试或选择其他保存位置'
+        setState(() {
+          _artifactNotices[key] = saving
+              ? '没能保存到本地。请检查设备空间后重试。'
               : message.contains('文件已过期')
-              ? message
-              : '文件下载失败，请重试',
-        );
+              ? '文件已过期，可以请 Agent 重新生成。'
+              : message.contains('请先登录')
+              ? '请登录后再下载文件。'
+              : '这份文件暂时下载不了，请稍后再试。';
+        });
       }
     } finally {
       if (mounted) setState(() => _downloadingArtifactKeys.remove(key));
@@ -15925,6 +16108,20 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                   (widget.isGenerating && widget.continuingReplyId == null) ||
                   _currentClarification(widget.agentClarification.value) !=
                       null;
+              final answeredQuestions = {
+                for (final row in _messageRows)
+                  if (row.text != null) row.message.parentMessageId,
+              };
+              final latest = widget.messages.lastOrNull;
+              final activeQuestionId = widget.isGenerating && latest != null
+                  ? latest.isUser
+                        ? latest.id
+                        : latest.parentMessageId
+                  : null;
+              String noticeFor(String? questionId) =>
+                  questionId == null || questionId == activeQuestionId
+                  ? ''
+                  : widget.record.nodeById(questionId)?.agentReplyNotice ?? '';
               final itemKeys = <Key>[const ValueKey<String>('ai-disclaimer')];
               for (final row in _messageRows) {
                 itemKeys.add(
@@ -16095,15 +16292,35 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                             }
                             final row = _messageRows[rowIndex];
                             if (row.text == null) {
+                              final notice =
+                                  answeredQuestions.contains(row.message.id)
+                                  ? ''
+                                  : noticeFor(row.message.id);
+                              final userMessage = _userMessage(
+                                context,
+                                row.message,
+                              );
                               return KeyedSubtree(
                                 key: itemKeys[index],
                                 child: KeyedSubtree(
                                   key: _messageAnchorKey(row.message.id),
-                                  child: _userMessage(context, row.message),
+                                  child: notice.isEmpty
+                                      ? userMessage
+                                      : Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            userMessage,
+                                            AgentReplyNotice(notice),
+                                          ],
+                                        ),
                                 ),
                               );
                             }
                             final segments = row.segments!;
+                            final notice = noticeFor(
+                              row.message.parentMessageId,
+                            );
                             final isContinuing =
                                 widget.isGenerating &&
                                 widget.continuingReplyId == row.message.id;
@@ -16316,6 +16533,8 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                           .outputArtifacts
                                           .isNotEmpty)
                                         _assistantArtifactCards(row.message),
+                                      if (notice.isNotEmpty)
+                                        AgentReplyNotice(notice),
                                       if (isStopped && !questionCancelled)
                                         _continueReplyButton(
                                           () => unawaited(

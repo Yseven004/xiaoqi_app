@@ -44,6 +44,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     this.outputArtifacts = const [],
     this.agentTaskId,
     this.agentTaskPending = false,
+    this.agentReplyNotice = '',
     this.agentSessionId,
     this.agentSnapshotId,
     this.agentProcessSummary,
@@ -88,6 +89,9 @@ class AiConversationMessage implements AgentReplyMetadata {
   final List<Map<String, Object?>> outputArtifacts;
   final String? agentTaskId;
   final bool agentTaskPending;
+
+  /// User-facing status for this question, stored separately from model text.
+  final String agentReplyNotice;
   final String? agentSessionId;
   final String? agentSnapshotId;
   final String? agentProcessSummary;
@@ -142,6 +146,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     String? agentTaskId,
     bool clearAgentTaskId = false,
     bool? agentTaskPending,
+    String? agentReplyNotice,
     String? agentSessionId,
     bool clearAgentSessionId = false,
     String? agentSnapshotId,
@@ -187,6 +192,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     outputArtifacts: outputArtifacts ?? this.outputArtifacts,
     agentTaskId: clearAgentTaskId ? null : agentTaskId ?? this.agentTaskId,
     agentTaskPending: agentTaskPending ?? this.agentTaskPending,
+    agentReplyNotice: agentReplyNotice ?? this.agentReplyNotice,
     agentSessionId: clearAgentSessionId
         ? null
         : agentSessionId ?? this.agentSessionId,
@@ -243,6 +249,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     if (outputArtifacts.isNotEmpty) 'output_artifacts': outputArtifacts,
     if (agentTaskId != null) 'agent_task_id': agentTaskId,
     if (agentTaskPending) 'agent_task_pending': true,
+    if (agentReplyNotice.isNotEmpty) 'agent_reply_notice': agentReplyNotice,
     if (agentSessionId != null) 'agent_session_id': agentSessionId,
     if (agentSnapshotId != null) 'agent_snapshot_id': agentSnapshotId,
     if (agentProcessSummary != null)
@@ -325,6 +332,7 @@ class AiConversationMessage implements AgentReplyMetadata {
           : const [],
       agentTaskId: raw['agent_task_id']?.toString(),
       agentTaskPending: raw['agent_task_pending'] == true,
+      agentReplyNotice: raw['agent_reply_notice']?.toString() ?? '',
       agentSessionId: raw['agent_session_id']?.toString(),
       agentSnapshotId: raw['agent_snapshot_id']?.toString(),
       agentProcessSummary: raw['agent_process_summary']?.toString(),

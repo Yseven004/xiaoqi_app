@@ -33,6 +33,7 @@ import 'reading_book_evidence.dart';
 import 'selected_skills.dart';
 import 'learning_notes.dart';
 import 'task_delivery.dart';
+import 'task_delivery_artifacts.dart';
 import 'mcp_connection_service.dart';
 import 'mcp_tool_result.dart';
 import 'mcp_tool_directory.dart';
@@ -8153,24 +8154,23 @@ class GenkitXiaoqiAgentRuntime
       }
       List<String> missingDelivery() {
         final artifacts =
-            (store.get('task/$tenantId/$taskId')?.value['artifacts'] as List? ??
-                    const [])
-                .whereType<Map>()
-                .where((artifact) {
-                  try {
-                    final key = artifact['object_key']?.toString() ?? '';
-                    if (!key.startsWith(
-                      'tenants/$tenantId/tasks/$taskId/artifacts/',
-                    ))
-                      return false;
-                    final bytes = store.getObject(key);
-                    return bytes.isNotEmpty &&
-                        bytes.length == artifact['size'] &&
-                        sha256.convert(bytes).toString() == artifact['sha256'];
-                  } on Object {
-                    return false;
-                  }
-                });
+            latestTaskDeliveryArtifacts(
+              store.get('task/$tenantId/$taskId')?.value['artifacts'],
+            ).where((artifact) {
+              try {
+                final key = artifact['object_key']?.toString() ?? '';
+                if (!key.startsWith(
+                  'tenants/$tenantId/tasks/$taskId/artifacts/',
+                ))
+                  return false;
+                final bytes = store.getObject(key);
+                return bytes.isNotEmpty &&
+                    bytes.length == artifact['size'] &&
+                    sha256.convert(bytes).toString() == artifact['sha256'];
+              } on Object {
+                return false;
+              }
+            });
         final missing = delivery.missing(
           planRequired: false,
           loadedSkills: loadedSkills,

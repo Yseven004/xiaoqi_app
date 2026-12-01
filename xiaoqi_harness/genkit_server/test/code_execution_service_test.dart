@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/code_execution_service.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+import 'package:xiaoqi_genkit_server/src/task_delivery_artifacts.dart';
 import 'package:xiaoqi_genkit_server/src/tool_execution.dart';
 import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
 import 'package:xiaoqi_genkit_server/src/network_call_authorization.dart';
@@ -896,6 +897,50 @@ else:
       expect(task['sandbox_cleanup_pending'], false);
       final file = (task['artifacts'] as List).single as Map;
       expect(utf8.decode(store.getObject(file['object_key'])), 'saved');
+    },
+  );
+
+  test(
+    'code publishes one latest version per output path and keeps original bytes',
+    () async {
+      worker.writeAsStringSync('''
+import base64,json,sys
+request=json.loads(sys.stdin.readline())
+payload=base64.b64encode(request['code'].encode()).decode()
+paths=['report.txt','appendix/report.txt'] if request['code']=='draft' else ['report.txt']
+artifacts=[{'name':'report.txt','relative_path':path,'media_type':'text/plain','base64':payload} for path in paths]
+print(json.dumps({'type':'result','ok':True,'stdout':'ready','artifacts':artifacts}), flush=True)
+''');
+      final service = DockerCodeExecutionService(
+        store,
+        workerPath: worker.path,
+        pythonExecutable: pythonExecutable(),
+      );
+      for (final content in ['draft', 'revised', 'final']) {
+        await service.execute(
+          tenantId: 'personal',
+          taskId: 'task-code',
+          language: 'python',
+          code: content,
+          authorizedDomains: [],
+          materials: [],
+          skillFiles: {},
+          cancellation: CancellationController().token,
+        );
+      }
+      final raw =
+          store.get('task/personal/task-code')!.value['artifacts'] as List;
+      expect(raw, hasLength(4));
+      expect(raw.map((file) => file['id']).toSet(), hasLength(4));
+      final delivered = latestTaskDeliveryArtifacts(raw);
+      final contents = {
+        for (final file in delivered)
+          file['sandbox_output_path']: utf8.decode(
+            store.getObject(file['object_key']),
+          ),
+      };
+      expect(contents, {'report.txt': 'final', 'appendix/report.txt': 'draft'});
+      expect(utf8.decode(store.getObject(raw.first['object_key'])), 'draft');
     },
   );
 

@@ -1170,6 +1170,7 @@ class DockerCodeExecutionService {
         taskId,
         profile.readOnly ? const [] : result['artifacts'],
         operationId: executionId,
+        operationIssuedAt: issuedAt,
         dependencyBuild: profile == SandboxExecutionProfile.dependencyBuild,
       );
       _storeExecutionOutput(
@@ -1612,6 +1613,7 @@ class DockerCodeExecutionService {
             ? const []
             : result['artifacts'],
         operationId: entry.key as String,
+        operationIssuedAt: issuedAt,
         dependencyBuild:
             operation['execution_profile'] ==
             SandboxExecutionProfile.dependencyBuild.wireName,
@@ -1780,7 +1782,8 @@ class DockerCodeExecutionService {
     String tenantId,
     String taskId,
     Object? rawArtifacts, {
-    String? operationId,
+    required String operationId,
+    int? operationIssuedAt,
     bool dependencyBuild = false,
   }) async {
     if (rawArtifacts is! List || rawArtifacts.isEmpty) return const [];
@@ -1790,6 +1793,22 @@ class DockerCodeExecutionService {
     for (final raw in rawArtifacts.whereType<Map>()) {
       final rawName = raw['name']?.toString() ?? '';
       final name = _safeArtifactName(rawName);
+      final candidatePath = raw['relative_path'];
+      final outputPath =
+          candidatePath is String &&
+              candidatePath.isNotEmpty &&
+              !candidatePath.contains('\u0000') &&
+              !candidatePath
+                  .split('/')
+                  .any(
+                    (component) =>
+                        component.isEmpty ||
+                        component == '.' ||
+                        component == '..',
+                  )
+          ? candidatePath
+          : null;
+      final fileIdentity = outputPath ?? name;
       final nativeAnnotation =
           store.get('task/$tenantId/$taskId')?.value['native_annotation'] ==
           true;
@@ -1811,19 +1830,11 @@ class DockerCodeExecutionService {
       }
       // Annotation scans/renders can return the unchanged output directory
       // again. One unchanged file is one artifact across script operations.
-      final id = nativeAnnotation
-          ? sha256
-                .convert(
-                  utf8.encode('annotation/$name/${sha256.convert(bytes)}'),
-                )
-                .toString()
-          : operationId == null
-          ? _uuid.v4().replaceAll('-', '')
-          : sha256
-                .convert(
-                  utf8.encode('$operationId/$name/${sha256.convert(bytes)}'),
-                )
-                .toString();
+      final digest = sha256.convert(bytes).toString();
+      final operationScope = nativeAnnotation ? 'annotation' : operationId;
+      final id = sha256
+          .convert(utf8.encode('$operationScope/$fileIdentity/$digest'))
+          .toString();
       final objectKey = 'tenants/$tenantId/tasks/$taskId/artifacts/$id';
       store.putTaskBlob(objectKey, bytes);
       pending.add({
@@ -1832,8 +1843,13 @@ class DockerCodeExecutionService {
         'media_type':
             raw['media_type']?.toString() ?? 'application/octet-stream',
         'size': bytes.length,
-        'sha256': sha256.convert(bytes).toString(),
+        'sha256': digest,
         'object_key': objectKey,
+        if (outputPath != null) 'sandbox_output_path': outputPath,
+        if (outputPath != null && operationId.startsWith('mcp:'))
+          'sandbox_output_scope': operationId,
+        if (outputPath != null && operationIssuedAt != null)
+          'sandbox_output_issued_at': operationIssuedAt,
         if (internal) 'internal': true,
       });
     }

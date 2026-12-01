@@ -24,6 +24,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/agent_material_evidence.dart';
 import 'agent_reply_markdown.dart';
+import 'agent_reply_notice.dart';
 import 'agent_material_navigation.dart';
 
 import '../config/agent_surface_theme.dart';
@@ -8741,6 +8742,17 @@ class _CompanionHistory extends StatelessWidget {
           (liveAgentProcess != null ||
               streamed.isNotEmpty ||
               liveQuestionSubmissions.isNotEmpty);
+      final answeredQuestions = {
+        for (final turn in turns)
+          if (!turn.isUser) turn.parentMessageId,
+      };
+      final latest = turns.lastOrNull;
+      final activeQuestionId =
+          (showLiveTurn || hasContinuingReply) && latest != null
+          ? latest.isUser
+                ? latest.id
+                : latest.parentMessageId
+          : null;
       return ChatMessageScrollView(
         controller: controller,
         slivers: [
@@ -8770,18 +8782,33 @@ class _CompanionHistory extends StatelessWidget {
                 final reverseIndex = index - (showLiveTurn ? 1 : 0);
                 final turn = turns[turns.length - 1 - reverseIndex];
                 final text = turn.displayText ?? turn.text;
+                final questionId = turn.isUser ? turn.id : turn.parentMessageId;
+                final notice =
+                    questionId == null ||
+                        questionId == activeQuestionId ||
+                        (turn.isUser && answeredQuestions.contains(questionId))
+                    ? ''
+                    : conversation?.nodeById(questionId)?.agentReplyNotice ??
+                          '';
+                final message = turn.isUser
+                    ? _question(context, turn, text)
+                    : _assistantTurn(
+                        context,
+                        turn,
+                        text,
+                        continuation: turn.id == continuingReplyId
+                            ? streamed
+                            : null,
+                      );
                 return KeyedSubtree(
                   key: messageKeys.putIfAbsent(turn.id, () => GlobalKey()),
-                  child: turn.isUser
-                      ? _question(context, turn, text)
-                      : _assistantTurn(
-                          context,
-                          turn,
-                          text,
-                          continuation: turn.id == continuingReplyId
-                              ? streamed
-                              : null,
-                        ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      message,
+                      if (notice.isNotEmpty) AgentReplyNotice(notice),
+                    ],
+                  ),
                 );
               },
             ),

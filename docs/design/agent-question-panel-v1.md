@@ -128,6 +128,20 @@
 
 参考：[RFC 6266 下载文件名](https://www.rfc-editor.org/rfc/rfc6266.html#section-4.3) · [RFC 8187 UTF-8 参数编码](https://www.rfc-editor.org/rfc/rfc8187.html#section-3.2.1)。
 
+### 2026-12-01 真机反馈
+
+录屏的上一条回复显示三行同名 DOCX，文件大小分别为 43.3、43.3、43.2 KB。Agent 在下一轮查询了当前任务的清单，这份清单无法核实上一轮的附件。验证区分同一个产物 ID 重复出现、同一输出路径多次导出，以及不同路径的同名文件。
+
+| 需求 | 锁定版本与来源 | 复用、缺口与状态归属 |
+| --- | --- | --- |
+| 每个逻辑文件交付最新版本 | Genkit Dart 1.0.2 `AgentResponse.artifacts`、`AgentSnapshot.artifacts` 和现有 `addArtifacts` 入口，两端锁文件及解析源码 `lib/src/ai/agents/agent_core.dart` | 现有任务工作区持有内部路径及版本，交付列表按来源路径选择最新公开产物。保留历史 ID 与授权下载，沿用 SDK 的结果、恢复和分支。客户端对旧回复中重复的同一产物 ID 仅显示一次。 |
+| 对交付文件作准确说明 | 同版本 Agent 模型回复和工具回执，现有 π 指令 | 交付规则由实际产物投影决定。用户询问上一轮文件时，回复说明已核实的范围和可用文件，避免依据当前清单猜测上一轮。 |
+| 不跳转直接下载 | Android 10+ `MediaStore.Downloads`、Dart `File.create(exclusive: true)`、项目已有共享下载目录及本地存储 | Android 复用系统「下载/小栖」，桌面使用系统下载目录，受限平台使用 App 自有下载目录。按账号与产物记录本机落盘结果，回到会话时核对文件是否仍在。按钮内转圈，成功后变灰，失败在同一文件旁说明。 |
+
+服务端验收覆盖重复导出、不同路径同名和原始 ID 下载。客户端验收覆盖直存、多文件同名、失败重试和重新打开会话后的下载状态。客户端与服务端沿用当前 API 契约。回滚界面可恢复旧保存流程，已存到设备的原件仍可使用。生产回滚可恢复旧投影，现有产物存储保留原始字节和历史版本。
+
+参考：[Genkit 1.0.2](https://pub.dev/packages/genkit/versions/1.0.2) · [Android 共享下载和权限](https://developer.android.com/training/data-storage/shared/media#own-files) · [Dart 独占创建文件](https://api.dart.dev/dart-io/File/create.html)。
+
 ## 视觉依据
 
 - 用户选择的第一张：`C:/Users/20833/.codex/generated_images/01a1d788-fe0d-7470-a203-ab34d4a2d0c5/exec-8fffd3b6-8971-4686-8a34-d5f7446b5960.png`。

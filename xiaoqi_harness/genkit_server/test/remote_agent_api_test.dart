@@ -41,6 +41,7 @@ class _StreamingRuntime
   Map<String, dynamic>? lastRequest;
   List<Message>? lastMessages;
   Completer<void>? pauseBeforeReturn;
+  void Function(String tenantId, String taskId)? beforeReturn;
   Completer<void>? turnStarted;
   final disabledNetworkTasks = <String>[];
   final disabledNetworkRevisions = <int>[];
@@ -209,6 +210,7 @@ class _StreamingRuntime
       cancellation.throwIfCancelled();
     }
     await pauseBeforeReturn?.future;
+    beforeReturn?.call(tenantId, taskId);
     return XiaoqiAgentTurnResult(
       text: '你好',
       messages: [
@@ -278,6 +280,113 @@ void main() {
     store.close();
     directory.deleteSync(recursive: true);
   });
+
+  test(
+    'only current file versions reach chat, snapshot and task summary',
+    () async {
+      const taskId = 'versioned-downloads';
+      late String oldArtifactKey;
+      runtime.beforeReturn = (tenant, task) {
+        expect(task, taskId);
+        final key = 'task/$tenant/$task';
+        final record = store.get(key)!;
+        final artifacts = <Map<String, dynamic>>[];
+        void add(String id, {String? path, int? issuedAt, String? scope}) {
+          final objectKey = 'tenants/$tenant/tasks/$task/artifacts/$id';
+          final bytes = utf8.encode(id);
+          store.putTaskBlob(objectKey, bytes);
+          if (id == 'draft') oldArtifactKey = objectKey;
+          artifacts.add({
+            'id': id,
+            'name': '研究笔记.docx',
+            'media_type':
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'size': bytes.length,
+            'sha256': sha256.convert(bytes).toString(),
+            'object_key': objectKey,
+            if (path != null) 'sandbox_output_path': path,
+            if (issuedAt != null) 'sandbox_output_issued_at': issuedAt,
+            if (scope != null) 'sandbox_output_scope': scope,
+          });
+        }
+
+        add('draft', path: '研究笔记.docx', issuedAt: 20);
+        add('final', path: '研究笔记.docx', issuedAt: 30);
+        add('late-draft', path: '研究笔记.docx', issuedAt: 10);
+        add('appendix', path: '附录/研究笔记.docx', issuedAt: 31);
+        add('connector', path: '研究笔记.docx', scope: 'mcp:separate-lease');
+        add('untracked-path');
+        store.put(key, {
+          ...record.value,
+          'artifacts': artifacts,
+        }, record.revision);
+      };
+
+      final turn = ownerAgent.chat().sendStream(
+        message: Message(
+          role: Role.user,
+          content: [TextPart(text: '整理一份 Word 笔记')],
+          metadata: {
+            'xiaoqi_agent_turn': {'task_id': taskId, 'model': 'test-model'},
+          },
+        ),
+      );
+      final streamed = <Artifact>[];
+      await for (final chunk in turn.stream) {
+        if (chunk.artifact case final artifact?
+            when artifact.metadata?['artifacts'] is List) {
+          streamed.add(artifact);
+        }
+      }
+      final response = await turn.response;
+      final expected = ['final', 'appendix', 'connector', 'untracked-path'];
+      void check(Object? raw) {
+        final files = (raw as List).cast<Map>();
+        expect(files.map((file) => file['id']), expected);
+        for (final file in files) {
+          expect(file.keys, isNot(contains('object_key')));
+          expect(file.keys, isNot(contains('sandbox_output_path')));
+          expect(file['task_id'], taskId);
+        }
+      }
+
+      check(streamed.last.metadata!['artifacts']);
+      check(response.artifacts.single.metadata!['artifacts']);
+      final snapshot = await ownerAgent.getSnapshot(
+        snapshotId: response.snapshotId!,
+      );
+      check(snapshot!.artifacts.single.metadata!['artifacts']);
+
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      Future<HttpClientResponse> get(String path, String token) async {
+        final request = await http.getUrl(
+          Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/agent/tasks/$taskId$path',
+          ),
+        );
+        request.headers.set('authorization', 'Bearer $token');
+        request.headers.set('x-xiaoqi-contract', apiContractVersion);
+        return request.close();
+      }
+
+      final task = await get('', ownerToken);
+      expect(task.statusCode, 200);
+      check(
+        (jsonDecode(await task.transform(utf8.decoder).join())
+            as Map)['artifacts'],
+      );
+      final old = await get('/artifacts/draft', ownerToken);
+      expect(old.statusCode, 200);
+      expect(
+        await old.expand((bytes) => bytes).toList(),
+        store.getObject(oldArtifactKey),
+      );
+      final denied = await get('/artifacts/draft', otherTenantToken);
+      expect(denied.statusCode, 404);
+      await denied.drain<void>();
+    },
+  );
 
   test(
     'book revocation invalidates outstanding uploads before the first POST',

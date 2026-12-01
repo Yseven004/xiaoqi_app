@@ -74,6 +74,7 @@ import 'mcp_connection_service.dart';
 import 'mcp_app_surface.dart';
 import 'tool_execution.dart';
 import 'store.dart';
+import 'task_delivery_artifacts.dart';
 import 'official_catalog.dart';
 
 const _remoteAgentTurnMetadataKey = 'xiaoqi_agent_turn';
@@ -2927,10 +2928,7 @@ class XiaoqiApi {
 
   List<Artifact> _remoteAgentArtifacts(String tenantId, String taskId) {
     final raw = store.get('task/$tenantId/$taskId')?.value['artifacts'];
-    final artifacts = (raw is List ? raw : const [])
-        .whereType<Map>()
-        .map((item) => _publicArtifact(Map<String, dynamic>.from(item), taskId))
-        .toList();
+    final artifacts = _publicTaskArtifacts(raw, taskId);
     // Keep verified account effects on the final response as well as the
     // streaming custom patch. Both projections come from the same task record.
     final receipt = AgentSkillAuthoring(store).receiptForTask(tenantId, taskId);
@@ -3952,10 +3950,10 @@ class XiaoqiApi {
           'duration_ms': DateTime.now().difference(startedAt).inMilliseconds,
         });
       } else {
-        final artifacts = (current.value['artifacts'] as List? ?? const [])
-            .whereType<Map>()
-            .map((item) => Map<String, dynamic>.from(item))
-            .toList();
+        final artifacts = _publicTaskArtifacts(
+          current.value['artifacts'],
+          taskId,
+        );
         final scope = current.value['turn_scope'];
         final partial =
             scope is Map &&
@@ -3979,9 +3977,6 @@ class XiaoqiApi {
             'updated_at': _now(),
           },
         );
-        final publicArtifacts = artifacts
-            .map((item) => _publicArtifact(item, taskId))
-            .toList();
         _appendEvent(key, {
           'type': 'completed',
           'status': partial ? 'partially_completed' : 'completed',
@@ -3990,7 +3985,7 @@ class XiaoqiApi {
             'partial_reason': partialReason ?? 'requested_image_missing',
           'draft': null,
           'files': {},
-          'artifacts': publicArtifacts,
+          'artifacts': artifacts,
         });
         _logTaskEvent('finished', taskId, {
           'status': partial ? 'partially_completed' : 'completed',
@@ -4399,11 +4394,7 @@ class XiaoqiApi {
             : const [],
         'draft': files['SKILL.md'],
         'files': encoded,
-        'artifacts': [
-          for (final item in (value['artifacts'] as List? ?? const []))
-            if (item is Map)
-              _publicArtifact(Map<String, dynamic>.from(item), taskId),
-        ],
+        'artifacts': _publicTaskArtifacts(value['artifacts'], taskId),
         'requested_network_domains': value['requested_network_domains'] ?? [],
         'network_purpose': value['network_purpose'],
         'network_details': value['network_details'],
@@ -5351,6 +5342,12 @@ class XiaoqiApi {
     _appendEvent(key, {'type': 'status', 'status': status});
     return recovered;
   }
+
+  List<Map<String, dynamic>> _publicTaskArtifacts(Object? raw, String taskId) =>
+      [
+        for (final artifact in latestTaskDeliveryArtifacts(raw))
+          _publicArtifact(artifact, taskId),
+      ];
 
   Map<String, dynamic> _publicArtifact(
     Map<String, dynamic> item,

@@ -77,8 +77,12 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "xiaoqi_app/book_downloads",
         ).setMethodCallHandler { call, result ->
-            if (call.method == "saveVerifiedBook") bookDownloads.save(call, result)
-            else result.notImplemented()
+            when (call.method) {
+                "saveVerifiedBook" -> bookDownloads.save(call, result)
+                "saveTaskArtifact" -> bookDownloads.saveTaskArtifact(call, result)
+                "isTaskArtifactSaved" -> bookDownloads.isTaskArtifactSaved(call, result)
+                else -> result.notImplemented()
+            }
         }
 
         MethodChannel(

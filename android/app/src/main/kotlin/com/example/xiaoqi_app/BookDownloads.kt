@@ -8,13 +8,16 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 
-/** Publishes only verified book files; work stays off the platform UI thread. */
+/** Publishes verified books and generated attachments off the platform UI thread. */
 class BookDownloads(private val context: Context) {
     fun save(call: MethodCall, result: MethodChannel.Result) {
         val sourcePath = call.argument<String>("sourcePath")
@@ -38,6 +41,41 @@ class BookDownloads(private val context: Context) {
             } catch (error: Exception) {
                 main.post { result.error("save_download_failed", "保存到系统下载目录失败，请重试", null) }
             }
+        }
+    }
+
+    fun saveTaskArtifact(call: MethodCall, result: MethodChannel.Result) {
+        val key = call.argument<String>("downloadKey")
+        val name = call.argument<String>("displayName")
+        val bytes = call.argument<ByteArray>("bytes")
+        if (key == null || !downloadKey.matches(key) || name == null ||
+            name.isBlank() || name == "." || name == ".." ||
+            name.endsWith('.') || name != name.trim() || unsafeName.containsMatchIn(name) ||
+            name.toByteArray(Charsets.UTF_8).size > 240 || bytes == null ||
+            bytes.size > 256 * 1024 * 1024
+        ) {
+            result.error("invalid_artifact", "下载文件信息无效", null)
+            return
+        }
+        worker.execute {
+            try {
+                val receipt = knownTaskArtifact(key) ?: publishTaskArtifact(key, name, bytes)
+                main.post { result.success(receipt.toString()) }
+            } catch (_: Exception) {
+                main.post { result.error("save_download_failed", "保存到本地失败，请重试", null) }
+            }
+        }
+    }
+
+    fun isTaskArtifactSaved(call: MethodCall, result: MethodChannel.Result) {
+        val key = call.argument<String>("downloadKey")
+        if (key == null || !downloadKey.matches(key)) {
+            result.success(false)
+            return
+        }
+        worker.execute {
+            val exists = runCatching { knownTaskArtifact(key) != null }.getOrDefault(false)
+            main.post { result.success(exists) }
         }
     }
 
@@ -79,10 +117,114 @@ class BookDownloads(private val context: Context) {
             saved.edit().remove(key).apply()
         }
         val name = safeName(displayName, format)
+        val mimeType = if (format == "pdf") "application/pdf" else "application/epub+zip"
+        val uri = publishInDownloads(name, mimeType) { output ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var size = input.read(buffer)
+                while (size >= 0) {
+                    copied += size
+                    check(copied <= expectedLength)
+                    digest.update(buffer, 0, size)
+                    output.write(buffer, 0, size)
+                    size = input.read(buffer)
+                }
+            }
+            check(copied == expectedLength && digest.digest().hex() == hash)
+        }
+        saved.edit().putString(key, uri.toString()).commit()
+        return uri
+    }
+
+    private fun publishTaskArtifact(key: String, name: String, bytes: ByteArray): Uri {
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+                ?: "application/octet-stream"
+            publishInDownloads(name, mime) { output -> output.write(bytes) }
+        } else {
+            Uri.fromFile(publishInAppDownloads(name, bytes))
+        }
+        if (!taskArtifactReceipts.edit().putString(key, uri.toString()).commit()) {
+            // The durable receipt is required for a subsequent reopen to reflect the save.
+            runCatching {
+                if (uri.scheme == "content") context.contentResolver.delete(uri, null, null)
+                else uri.path?.let { File(it).delete() }
+            }
+            error("Could not record saved attachment")
+        }
+        return uri
+    }
+
+    private val taskArtifactReceipts
+        get() = context.getSharedPreferences("task_artifact_downloads", Context.MODE_PRIVATE)
+
+    private fun knownTaskArtifact(key: String): Uri? {
+        val saved = taskArtifactReceipts
+        val receipt = saved.getString(key, null) ?: return null
+        val uri = Uri.parse(receipt)
+        val accessible = try {
+            when (uri.scheme) {
+                "content" -> Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    isInPublicDownloads(uri) &&
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
+                "file" -> uri.path?.let {
+                    val file = File(it).canonicalFile
+                    file.parentFile == appDownloads().canonicalFile && file.isFile && file.canRead()
+                } == true
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (accessible) return uri
+        saved.edit().remove(key).apply()
+        return null
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private fun isInPublicDownloads(uri: Uri): Boolean = uri.authority == MediaStore.AUTHORITY &&
+        context.contentResolver.query(uri, arrayOf(MediaStore.Downloads.RELATIVE_PATH), null, null, null)
+            ?.use { cursor -> cursor.moveToFirst() && cursor.getString(0)?.trimEnd('/') == downloadsPath } == true
+
+    private fun appDownloads(): File = File(
+        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS),
+        "小栖",
+    )
+
+    private fun publishInAppDownloads(name: String, bytes: ByteArray): File {
+        val directory = appDownloads()
+        check(directory.isDirectory || directory.mkdirs())
+        val staging = File.createTempFile(".xiaoqi-download-", ".tmp", directory)
+        try {
+            staging.outputStream().use { output ->
+                output.write(bytes)
+                output.fd.sync()
+            }
+            val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+            val stem = name.substring(0, dot)
+            val extension = name.substring(dot)
+            var target = File(directory, name)
+            var suffix = 1
+            // The directory is app-owned and every publication uses the same worker.
+            while (target.exists()) target = File(directory, "$stem (${suffix++})$extension")
+            check(staging.renameTo(target))
+            return target
+        } finally {
+            staging.delete()
+        }
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.Q)
+    private fun publishInDownloads(name: String, mimeType: String, write: (OutputStream) -> Unit): Uri {
+        val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, if (format == "pdf") "application/pdf" else "application/epub+zip")
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/小栖")
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, downloadsPath)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = checkNotNull(resolver.insert(
@@ -90,28 +232,14 @@ class BookDownloads(private val context: Context) {
         ))
         var published = false
         try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            var copied = 0L
             checkNotNull(resolver.openOutputStream(uri, "w")).use { output ->
-                file.inputStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    var size = input.read(buffer)
-                    while (size >= 0) {
-                        copied += size
-                        check(copied <= expectedLength)
-                        digest.update(buffer, 0, size)
-                        output.write(buffer, 0, size)
-                        size = input.read(buffer)
-                    }
-                }
+                write(output)
                 output.flush()
             }
-            check(copied == expectedLength && digest.digest().hex() == hash)
             check(resolver.update(uri, ContentValues().apply {
                 put(MediaStore.Downloads.IS_PENDING, 0)
             }, null, null) == 1)
             published = true
-            saved.edit().putString(key, uri.toString()).commit()
             return uri
         } finally {
             if (!published) resolver.delete(uri, null, null)
@@ -121,7 +249,7 @@ class BookDownloads(private val context: Context) {
     private fun safeName(name: String, format: String): String {
         var stem = name.trim()
         if (stem.endsWith(".$format", ignoreCase = true)) stem = stem.dropLast(format.length + 1)
-        stem = stem.replace(Regex("[\\x00-\\x1f\\x7f/\\\\:*?\"<>|]"), "_").trim('.', ' ')
+        stem = stem.replace(unsafeName, "_").trim('.', ' ')
         val limited = StringBuilder()
         var bytes = 0
         val points = stem.codePoints().iterator()
@@ -139,6 +267,9 @@ class BookDownloads(private val context: Context) {
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     companion object {
+        private val downloadsPath = "${Environment.DIRECTORY_DOWNLOADS}/小栖"
+        private val downloadKey = Regex("[a-f0-9]{64}")
+        private val unsafeName = Regex("[\\x00-\\x1f\\x7f/\\\\:*?\"<>|]")
         private val worker = Executors.newSingleThreadExecutor()
         private val main = Handler(Looper.getMainLooper())
     }
