@@ -70,7 +70,6 @@ class DockerCodeExecutionService {
   final String? _workerPath;
   final Uri? _runnerUrl;
   final String? _runnerToken;
-  final _uuid = const Uuid();
   static final _dependencyPreparations = <String>{};
   static final _taskDependencyPreparations = <String>{};
 
