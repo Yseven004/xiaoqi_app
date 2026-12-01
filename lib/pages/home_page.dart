@@ -15534,11 +15534,19 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
         .toLowerCase();
     final isPdf =
         mediaType == 'application/pdf' || name.toLowerCase().endsWith('.pdf');
+    final isDocx =
+        mediaType ==
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+        name.toLowerCase().endsWith('.docx');
     final extension = RegExp(
       r'\.([a-z0-9]{1,8})$',
       caseSensitive: false,
     ).firstMatch(name)?.group(1);
-    final format = isPdf ? 'PDF' : extension?.toUpperCase() ?? '文件';
+    final format = isPdf
+        ? 'PDF'
+        : isDocx
+        ? 'DOCX'
+        : extension?.toUpperCase() ?? '文件';
     final key = '${taskId.trim()}:${artifactId.trim()}';
     final isDownloading = _downloadingArtifactKeys.contains(key);
     final isOpening = _openingArtifactKeys.contains(key);
@@ -15581,11 +15589,13 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     final actions = Wrap(
       alignment: WrapAlignment.end,
       children: [
-        if (isPdf && taskId.trim().isNotEmpty)
+        if ((isPdf || isDocx) && taskId.trim().isNotEmpty)
           TextButton.icon(
             onPressed: busy
                 ? null
-                : () => unawaited(_previewPdfArtifact(artifact)),
+                : () => unawaited(
+                    _previewDocumentArtifact(artifact, isPdf: isPdf),
+                  ),
             icon: const Icon(Icons.visibility_outlined, size: 16),
             label: Text(isOpening ? '正在打开' : '预览文件'),
           ),
@@ -15744,7 +15754,10 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
-  Future<void> _previewPdfArtifact(Map<String, Object?> artifact) async {
+  Future<void> _previewDocumentArtifact(
+    Map<String, Object?> artifact, {
+    required bool isPdf,
+  }) async {
     final taskId = artifact['task_id']?.toString().trim() ?? '';
     final artifactId = artifact['id']?.toString().trim() ?? '';
     if (taskId.isEmpty || artifactId.isEmpty) return;
@@ -15775,13 +15788,16 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     try {
       final bytes = await cloud.downloadTaskArtifact(taskId, artifactId);
       if (!isCurrent()) return;
+      final name = artifact['name']?.toString() ?? '生成文件';
       await navigator.push<void>(
         MaterialPageRoute(
-          builder: (_) => PdfSourceReaderPage.attachment(
-            bytes: bytes,
-            sourceName: 'chat-artifact:$sessionRevision:$key',
-            title: artifact['name']?.toString() ?? 'PDF 文件',
-          ),
+          builder: (_) => isPdf
+              ? PdfSourceReaderPage.attachment(
+                  bytes: bytes,
+                  sourceName: 'chat-artifact:$sessionRevision:$key',
+                  title: name,
+                )
+              : DocxAttachmentReaderPage(bytes: bytes, title: name),
         ),
       );
     } catch (error) {
@@ -15812,6 +15828,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     }
     final cloud = CapabilityCloudSync.instance;
     final revision = cloud.emailSessionRevision.value;
+    var saving = false;
     setState(() => _downloadingArtifactKeys.add(key));
     try {
       final bytes = await cloud.downloadTaskArtifact(
@@ -15825,12 +15842,15 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       final fileName = originalName
           .replaceAll(RegExp(r'[\\/:*?"<>|\u0000-\u001F]'), '_')
           .trim();
+      saving = true;
       final savedPath = await FilePicker.saveFile(
         dialogTitle: '保存文件',
         fileName: fileName.isEmpty ? '生成文件' : fileName,
         bytes: bytes,
       );
-      if (savedPath != null && mounted) {
+      if (savedPath != null &&
+          mounted &&
+          revision == cloud.emailSessionRevision.value) {
         AppToast.show(context, '文件已保存');
       }
     } catch (error) {
@@ -15838,7 +15858,11 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
         final message = error is StateError ? error.message.toString() : '';
         AppToast.show(
           context,
-          message.contains('文件已过期') ? message : '文件下载失败，请重试',
+          saving
+              ? '文件保存失败，请重试或选择其他保存位置'
+              : message.contains('文件已过期')
+              ? message
+              : '文件下载失败，请重试',
         );
       }
     } finally {

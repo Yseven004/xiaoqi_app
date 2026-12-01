@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -11,11 +12,13 @@ import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
 import '../models/xiaoqi_document.dart';
 import '../services/book_library_service.dart';
+import '../services/docx_document_service.dart';
 import '../services/reading_book_preparation.dart';
 import '../services/source_document_loader.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/book_editor_dialog.dart';
 import '../widgets/book_source_import.dart';
+import '../widgets/xiaoqi_document_block_view.dart';
 
 enum _SourceAction { setPrimary, move, share, remove, deleteFile }
 
@@ -1091,6 +1094,107 @@ class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class DocxAttachmentReaderPage extends StatefulWidget {
+  const DocxAttachmentReaderPage({
+    super.key,
+    required this.bytes,
+    required this.title,
+  });
+
+  final Uint8List bytes;
+  final String title;
+
+  @override
+  State<DocxAttachmentReaderPage> createState() =>
+      _DocxAttachmentReaderPageState();
+}
+
+class _DocxAttachmentReaderPageState extends State<DocxAttachmentReaderPage> {
+  late final Future<XiaoqiDocument> _documentFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _documentFuture = compute(
+      const DocxDocumentService().parseBytes,
+      widget.bytes,
+      debugLabel: 'read DOCX attachment',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: BookFlowTheme.detailCanvas,
+    body: SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+            child: Row(
+              children: [
+                _SourcesIconButton(
+                  tooltip: '返回对话',
+                  icon: Icons.chevron_left_rounded,
+                  onTap: () => Navigator.of(context).pop(),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: BookFlowTheme.heading,
+                  ),
+                ),
+                const _SourceFormatBadge(format: 'docx'),
+              ],
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<XiaoqiDocument>(
+              future: _documentFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const _ReaderPlaceholder(text: '正在打开文档');
+                }
+                final document = snapshot.data;
+                if (document == null) {
+                  return const _ReaderError(
+                    format: 'docx',
+                    error: '无法预览文档，请下载原文件后打开。',
+                  );
+                }
+                final blocks = [
+                  for (final chapter in document.chapters)
+                    for (final block in chapter.blocks)
+                      if (block.kind != 'page_break') block,
+                ];
+                if (blocks.isEmpty) {
+                  return const _ReaderPlaceholder(text: '此文件没有可预览的正文');
+                }
+                final assets = {
+                  for (final asset in document.assets) asset.id: asset,
+                };
+                return ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                  itemCount: blocks.length,
+                  itemBuilder: (context, index) {
+                    final block = blocks[index];
+                    return XiaoqiDocumentBlockView(
+                      block: block,
+                      asset: assets[block.assetId],
+                    );
+                  },
+                );
+              },
             ),
           ),
         ],

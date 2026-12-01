@@ -4772,13 +4772,18 @@ class XiaoqiApi {
           .firstOrNull;
       if (artifact == null) return _error('产物不存在', 404);
       final bytes = store.getObject(artifact['object_key'].toString());
+      final name = artifact['name']?.toString() ?? 'artifact';
+      final fallbackName = name.replaceAll(RegExp(r'[^A-Za-z0-9 ._-]'), '_');
+      // RFC 8187 uses percent-encoded UTF-8, including spaces.
+      final encodedName = Uri.encodeQueryComponent(name).replaceAll('+', '%20');
       return Response.ok(
         bytes,
         headers: {
           HttpHeaders.contentTypeHeader:
               artifact['media_type'] ?? 'application/octet-stream',
           HttpHeaders.contentLengthHeader: '${bytes.length}',
-          'content-disposition': 'attachment; filename="${artifact['name']}"',
+          'content-disposition':
+              'attachment; filename="$fallbackName"; filename*=UTF-8\'\'$encodedName',
           'Cache-Control': 'private, no-store',
         },
       );

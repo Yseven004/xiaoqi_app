@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:genkit/genkit.dart' show CancellationToken;
 import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
@@ -143,6 +144,78 @@ void main() {
   test('requires owner device authentication', () async {
     final response = await call('GET', '/v1/capabilities', auth: false);
     expect(response.statusCode, 401);
+  });
+
+  test('downloads original artifact bytes with ASCII and UTF-8 names', () async {
+    const task = 'artifact-download';
+    const mediaType =
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const bytes = [80, 75, 3, 4, 255];
+    const names = {
+      'ascii': 'study-notes.docx',
+      'unicode': "学习笔记 (1)' + 100%.docx",
+    };
+    final artifacts = <Map<String, Object>>[];
+    for (final entry in names.entries) {
+      final key = 'tenants/personal/tasks/$task/artifacts/${entry.key}';
+      store.putTaskBlob(key, bytes);
+      artifacts.add({
+        'id': entry.key,
+        'name': entry.value,
+        'object_key': key,
+        'media_type': mediaType,
+        'size': bytes.length,
+      });
+    }
+    store.put('task/personal/$task', {'artifacts': artifacts}, null);
+
+    final server = await shelf_io.serve(
+      api.handler,
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    final client = HttpClient();
+    addTearDown(() async {
+      client.close(force: true);
+      await server.close(force: true);
+    });
+
+    for (final entry in names.entries) {
+      final request = await client.getUrl(
+        Uri.http(
+          '127.0.0.1:${server.port}',
+          '/v1/agent/tasks/$task/artifacts/${entry.key}',
+        ),
+      );
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token')
+        ..set('x-xiaoqi-contract', apiContractVersion);
+      final response = await request.close().timeout(
+        const Duration(seconds: 3),
+      );
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.headers.contentType?.mimeType, mediaType);
+      expect(response.contentLength, bytes.length);
+      expect(await response.expand((chunk) => chunk).toList(), bytes);
+
+      final disposition = response.headers.value('content-disposition')!;
+      expect(
+        disposition,
+        matches(
+          RegExp(
+            r'^attachment; filename="[A-Za-z0-9 ._-]+\.docx"; filename\*=UTF-8\x27\x27',
+          ),
+        ),
+      );
+      final encoded = disposition.split("filename*=UTF-8''").last;
+      expect(encoded, matches(RegExp(r'^[A-Za-z0-9_.%~-]+$')));
+      expect(Uri.decodeComponent(encoded), entry.value);
+      if (entry.key == 'ascii') {
+        expect(disposition, contains('filename="study-notes.docx"'));
+      } else {
+        expect(encoded, endsWith('%20%281%29%27%20%2B%20100%25.docx'));
+      }
+    }
   });
 
   test(
