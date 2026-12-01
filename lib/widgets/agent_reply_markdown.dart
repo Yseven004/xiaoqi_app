@@ -5,6 +5,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/capabilities/presentation/capability_inline_label.dart';
 import '../models/agent_material_evidence.dart';
+import 'site_favicon.dart';
 
 const _linkInk = Color(0xFF2467C9);
 
@@ -248,28 +249,16 @@ Widget _siteIcon(Uri uri, AiChatWebSource? source, double size) {
       height: size,
     );
   }
-  final globe = SvgPicture.asset(
-    'assets/icons/capabilities/web_search.svg',
-    width: size,
-    height: size,
-    colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
-  );
-  final icon = Uri.tryParse(source?.siteIcon ?? '');
-  if (icon == null ||
-      icon.scheme != 'https' ||
-      icon.host != uri.host ||
-      icon.userInfo.isNotEmpty ||
-      icon.port != 443) {
-    return globe;
-  }
-  return Image.network(
-    icon.toString(),
-    width: size,
-    height: size,
-    fit: BoxFit.contain,
-    frameBuilder: (_, child, frame, synchronous) =>
-        synchronous || frame != null ? child : globe,
-    errorBuilder: (_, _, _) => globe,
+  return SiteFavicon(
+    page: uri,
+    declaredIcon: source?.siteIcon ?? '',
+    size: size,
+    fallback: SvgPicture.asset(
+      'assets/icons/capabilities/web_search.svg',
+      width: size,
+      height: size,
+      colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
+    ),
   );
 }
 
@@ -317,9 +306,9 @@ InlineSpan agentNumberedSourceSpan(
           children: [
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
-              child: _siteIcon(uri, source, tag.style.fontSize ?? 16),
+              child: _siteIcon(uri, source, (tag.style.fontSize ?? 16) * .85),
             ),
-            TextSpan(text: ' $label'),
+            TextSpan(text: '\u00a0$label'),
           ],
         ),
         style: tag.style.copyWith(
@@ -387,7 +376,7 @@ InlineSpan agentSourceSpan(
         ),
       ),
       TextSpan(
-        text: ' $title',
+        text: '\u00a0$title',
         style: link.style.copyWith(
           color: _linkInk,
           decoration: TextDecoration.none,

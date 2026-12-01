@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -983,12 +984,27 @@ class _SourcesIconButton extends StatelessWidget {
 class PdfSourceReaderPage extends StatefulWidget {
   const PdfSourceReaderPage({
     super.key,
-    required this.path,
+    required String this.path,
     required this.title,
     this.initialPage = 1,
-  });
-  final String path, title;
+  }) : _attachmentBytes = null,
+       _attachmentSourceName = null;
+
+  const PdfSourceReaderPage.attachment({
+    super.key,
+    required Uint8List bytes,
+    required String sourceName,
+    required this.title,
+  }) : path = null,
+       initialPage = 1,
+       _attachmentBytes = bytes,
+       _attachmentSourceName = sourceName;
+
+  final String? path;
+  final String title;
   final int initialPage;
+  final Uint8List? _attachmentBytes;
+  final String? _attachmentSourceName;
   @override
   State<PdfSourceReaderPage> createState() => _PdfSourceReaderPageState();
 }
@@ -996,7 +1012,6 @@ class PdfSourceReaderPage extends StatefulWidget {
 class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
   late final PdfViewerController _controller;
   late int _page = widget.initialPage;
-  Object? _error;
 
   @override
   void initState() {
@@ -1007,6 +1022,32 @@ class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
   @override
   void dispose() {
     super.dispose();
+  }
+
+  Widget _buildViewer() {
+    final params = PdfViewerParams(
+      onPageChanged: (page) {
+        if (page != null && mounted) setState(() => _page = page);
+      },
+      loadingBannerBuilder: (_, _, _) =>
+          const _ReaderPlaceholder(text: '资料正在打开'),
+      errorBannerBuilder: (_, error, _, _) => _ReaderError(error: error),
+    );
+    final bytes = widget._attachmentBytes;
+    if (bytes != null) {
+      return PdfViewer.data(
+        bytes,
+        sourceName: widget._attachmentSourceName!,
+        controller: _controller,
+        params: params,
+      );
+    }
+    return PdfViewer.file(
+      widget.path!,
+      initialPageNumber: widget.initialPage,
+      controller: _controller,
+      params: params,
+    );
   }
 
   @override
@@ -1020,7 +1061,7 @@ class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
             child: Row(
               children: [
                 _SourcesIconButton(
-                  tooltip: '返回本书资料',
+                  tooltip: widget._attachmentBytes == null ? '返回本书资料' : '返回对话',
                   icon: Icons.chevron_left_rounded,
                   onTap: () => Navigator.of(context).pop(),
                 ),
@@ -1037,26 +1078,7 @@ class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
               ],
             ),
           ),
-          Expanded(
-            child: _error == null
-                ? PdfViewer.file(
-                    widget.path,
-                    initialPageNumber: widget.initialPage,
-                    controller: _controller,
-                    params: PdfViewerParams(
-                      onPageChanged: (page) {
-                        if (page != null && mounted) {
-                          setState(() => _page = page);
-                        }
-                      },
-                      loadingBannerBuilder: (_, _, _) =>
-                          const _ReaderPlaceholder(text: '资料正在打开'),
-                      errorBannerBuilder: (_, error, _, _) =>
-                          _ReaderError(error: error),
-                    ),
-                  )
-                : _ReaderError(error: _error!),
-          ),
+          Expanded(child: _buildViewer()),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
             child: Row(
@@ -1064,7 +1086,9 @@ class _PdfSourceReaderPageState extends State<PdfSourceReaderPage> {
                 const Spacer(),
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('回到书籍详情'),
+                  child: Text(
+                    widget._attachmentBytes == null ? '回到书籍详情' : '返回对话',
+                  ),
                 ),
               ],
             ),

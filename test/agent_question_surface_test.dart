@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/config/agent_surface_theme.dart';
 import 'package:xiaoqi_app/pages/home_page.dart'
-    show agentQuestionCatalogForTesting;
+    show agentQuestionCatalogForTesting, buildAgentQuestionOverlayLayout;
 
 void main() {
   testWidgets('only the final question submits the original answers', (
@@ -15,8 +15,12 @@ void main() {
     expect(find.text('下一题'), findsOneWidget);
     await tester.tap(find.text('下一题'));
     await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    await tester.showKeyboard(input);
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
     await tester.tap(find.text('提交并继续'));
     await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isFalse);
     expect(find.text('请回答这道必答题'), findsOneWidget);
     expect(find.text('用哪种形式？'), findsOneWidget);
     expect(
@@ -107,26 +111,46 @@ void main() {
   testWidgets('closing a visible keyboard blurs without losing the answer', (
     tester,
   ) async {
-    await _showQuestions(tester);
+    await _showQuestions(tester, overlay: true);
     final input = find.byType(TextField);
-    final focus = tester.widget<TextField>(input).focusNode!;
+    final originalField = tester.widget<TextField>(input);
+    final focus = originalField.focusNode!;
+    final controller = originalField.controller!;
+    final card = find.byType(A2uiSurface);
+    final barrier = find.byKey(
+      const ValueKey('agent-question-keyboard-barrier'),
+    );
+    final originalBottom = tester.getBottomLeft(card).dy;
+    expect(barrier, findsNothing);
     expect(focus.hasFocus, isFalse);
     await tester.enterText(input, '保留日期');
     expect(focus.hasFocus, isTrue);
     addTearDown(tester.view.resetViewInsets);
     tester.view.viewInsets = const FakeViewPadding(bottom: 250);
     await tester.pumpAndSettle();
+    expect(barrier, findsOneWidget);
+    expect(tester.widget<TextField>(input).focusNode, same(focus));
+    expect(tester.widget<TextField>(input).controller, same(controller));
+    final ratio = tester.view.devicePixelRatio;
+    final keyboardTop =
+        (tester.view.physicalSize.height - tester.view.viewInsets.bottom) /
+        ratio;
+    expect(tester.getBottomLeft(card).dy, closeTo(keyboardTop - 10, .01));
     expect(focus.hasFocus, isTrue);
     tester.view.resetViewInsets();
     await tester.pumpAndSettle();
+    expect(barrier, findsNothing);
+    expect(tester.widget<TextField>(input).focusNode, same(focus));
+    expect(tester.widget<TextField>(input).controller, same(controller));
+    expect(tester.getBottomLeft(card).dy, originalBottom);
     expect(focus.hasFocus, isFalse);
-    expect(tester.widget<TextField>(input).controller!.text, '保留日期');
+    expect(controller.text, '保留日期');
   });
 
   testWidgets('choosing an option advances while keeping the input focused', (
     tester,
   ) async {
-    final actions = await _showQuestions(tester);
+    final actions = await _showQuestions(tester, overlay: true);
     final input = find.byType(TextField);
     await tester.enterText(input, '也保留日期');
     addTearDown(tester.view.resetViewInsets);
@@ -153,6 +177,7 @@ void main() {
 Future<List<a2ui.A2uiRendererAction>> _showQuestions(
   WidgetTester tester, {
   bool paused = false,
+  bool overlay = false,
 }) async {
   final catalog = agentQuestionCatalogForTesting;
   final processor = a2ui.MessageProcessor<ComponentImplementation>(
@@ -208,26 +233,47 @@ Future<List<a2ui.A2uiRendererAction>> _showQuestions(
     subscription.unsubscribe();
     processor.dispose();
   });
+  final surface = A2uiSurface(
+    surface: processor.model.getSurface('questions')!,
+  );
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.orange),
       ),
       home: Builder(
-        builder: (context) => Theme(
-          data: agentSurfaceTheme(context),
+        builder: (windowContext) => Theme(
+          data: agentSurfaceTheme(windowContext),
           child: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 300,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 330),
-                  child: A2uiSurface(
-                    surface: processor.model.getSurface('questions')!,
+            resizeToAvoidBottomInset: !overlay,
+            body: overlay
+                ? LayoutBuilder(
+                    builder: (context, constraints) => Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        const SizedBox.expand(),
+                        buildAgentQuestionOverlayLayout(
+                          keyboardInset: MediaQuery.viewInsetsOf(
+                            windowContext,
+                          ).bottom,
+                          anchorBottom: 12,
+                          bottomSafeArea: 0,
+                          horizontalInset: 20,
+                          availableHeight: constraints.maxHeight,
+                          child: surface,
+                        ),
+                      ],
+                    ),
+                  )
+                : Center(
+                    child: SizedBox(
+                      width: 300,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 330),
+                        child: surface,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ),
           ),
         ),
       ),

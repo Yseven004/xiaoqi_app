@@ -10,6 +10,7 @@ import '../../../models/home_chat_attachment.dart';
 import '../../../models/chat_annotation.dart';
 import '../../../models/reading_companion_evidence.dart';
 import '../../../models/agent_material_evidence.dart';
+import '../../../models/agent_result_card.dart';
 import '../../../services/companion_annotation_store.dart';
 import '../../../services/reading_book_preparation.dart';
 
@@ -52,6 +53,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     this.agentProcessExpanded = false,
     this.agentWebSources = const [],
     this.readingEvidence = const [],
+    this.agentResultCards = const [],
     this.materialEvidence = const [],
     this.bookSearchId,
     Map<String, Object?>? agentClarification,
@@ -95,6 +97,7 @@ class AiConversationMessage implements AgentReplyMetadata {
   final bool agentProcessExpanded;
   final List<AiChatWebSource> agentWebSources;
   final List<ReadingCompanionEvidence> readingEvidence;
+  final List<AgentResultCardData> agentResultCards;
   final List<AgentMaterialEvidence> materialEvidence;
   final String? bookSearchId;
   final Map<String, Object?>? agentClarification;
@@ -108,6 +111,7 @@ class AiConversationMessage implements AgentReplyMetadata {
       text.trim().isNotEmpty ||
       hasAgentProcess ||
       bookSearchId != null ||
+      agentResultCards.isNotEmpty ||
       hasA2uiReadingSources;
 
   bool get hasA2uiReadingSources =>
@@ -150,6 +154,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     bool? agentProcessExpanded,
     List<AiChatWebSource>? agentWebSources,
     List<ReadingCompanionEvidence>? readingEvidence,
+    List<AgentResultCardData>? agentResultCards,
     List<AgentMaterialEvidence>? materialEvidence,
     String? bookSearchId,
     Map<String, Object?>? agentClarification,
@@ -198,6 +203,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     agentProcessExpanded: agentProcessExpanded ?? this.agentProcessExpanded,
     agentWebSources: agentWebSources ?? this.agentWebSources,
     readingEvidence: readingEvidence ?? this.readingEvidence,
+    agentResultCards: agentResultCards ?? this.agentResultCards,
     materialEvidence: materialEvidence ?? this.materialEvidence,
     bookSearchId: bookSearchId ?? this.bookSearchId,
     agentClarification: clearAgentClarification
@@ -259,7 +265,13 @@ class AiConversationMessage implements AgentReplyMetadata {
           .map((entry) => entry.toJson())
           .toList(),
     if (readingEvidence.isNotEmpty)
-      'reading_evidence': readingEvidence.map((entry) => entry.toJson()).toList(),
+      'reading_evidence': readingEvidence
+          .map((entry) => entry.toJson())
+          .toList(),
+    if (agentResultCards.isNotEmpty)
+      'agent_result_cards': agentResultCards
+          .map((entry) => entry.toJson())
+          .toList(),
     if (bookSearchId != null) 'book_search_id': bookSearchId,
     if (agentClarification != null) 'agent_clarification': agentClarification,
   };
@@ -339,6 +351,9 @@ class AiConversationMessage implements AgentReplyMetadata {
           : const [],
       readingEvidence: ReadingCompanionEvidence.fromPayload(
         raw['reading_evidence'],
+      ),
+      agentResultCards: AgentResultCardData.fromPayload(
+        raw['agent_result_cards'],
       ),
       materialEvidence: AgentMaterialEvidence.fromPayload(
         raw['material_evidence'],
@@ -1773,7 +1788,10 @@ class AiConversationHistoryService {
           final bookId = record.bookId;
           if (record.usesDedicatedCompanion && bookId != null) {
             try {
-              await ReadingBookPreparation.instance.deleteDiscussion(bookId, record.id);
+              await ReadingBookPreparation.instance.deleteDiscussion(
+                bookId,
+                record.id,
+              );
             } on Object {
               // The local conversation is already deleted.
             }

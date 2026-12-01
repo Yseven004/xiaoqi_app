@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../config/agent_surface_theme.dart';
+import '../models/agent_result_card.dart';
 
 sealed class AgentReplySegment {
   const AgentReplySegment();
@@ -19,14 +20,45 @@ final class AgentReplyQuestion extends AgentReplySegment {
   final Map<String, Object?> value;
 }
 
-/// Interleaves accepted answers with their reply, preserving submission order.
+final class AgentReplyResult extends AgentReplySegment {
+  const AgentReplyResult(this.card);
+
+  final AgentResultCardData card;
+}
+
+/// Places accepted answers and result cards at their positions in the reply.
 List<AgentReplySegment> splitAgentReplyAtQuestions(
   String text,
-  Iterable<Map<String, Object?>> submissions,
-) {
+  Iterable<Map<String, Object?>> submissions, {
+  List<AgentResultCardData> resultCards = const [],
+}) {
   final segments = <AgentReplySegment>[];
   final seen = <(String, String)>{};
+  final orderedCards = resultCards.indexed.toList()
+    ..sort((a, b) {
+      final byOffset = b.$2.textAfter.compareTo(a.$2.textAfter);
+      return byOffset == 0 ? a.$1.compareTo(b.$1) : byOffset;
+    });
+  var cardIndex = 0;
   var cursor = 0;
+  void addTextAndCardsThrough(int end) {
+    while (cardIndex < orderedCards.length) {
+      final card = orderedCards[cardIndex].$2;
+      final offset = (text.length - card.textAfter)
+          .clamp(cursor, text.length)
+          .toInt();
+      if (offset > end) break;
+      if (offset > cursor) {
+        segments.add(AgentReplyText(text.substring(cursor, offset)));
+      }
+      segments.add(AgentReplyResult(card));
+      cursor = offset;
+      cardIndex++;
+    }
+    if (end > cursor) segments.add(AgentReplyText(text.substring(cursor, end)));
+    cursor = end;
+  }
+
   for (final submission in submissions) {
     final task = submission['task_id'];
     final ref = submission['interrupt_ref'];
@@ -34,15 +66,10 @@ List<AgentReplySegment> splitAgentReplyAtQuestions(
       if (!seen.add((task, ref))) continue;
     }
     final offset = _questionOffset(text, submission, cursor);
-    if (offset > cursor) {
-      segments.add(AgentReplyText(text.substring(cursor, offset)));
-    }
+    addTextAndCardsThrough(offset);
     segments.add(AgentReplyQuestion(submission));
-    cursor = offset;
   }
-  if (cursor < text.length) {
-    segments.add(AgentReplyText(text.substring(cursor)));
-  }
+  addTextAndCardsThrough(text.length);
   return segments;
 }
 

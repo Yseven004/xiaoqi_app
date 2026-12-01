@@ -63,7 +63,9 @@ import '../services/reading_book_preparation.dart';
 import '../models/reader_pagination.dart';
 import '../models/reading_companion_evidence.dart';
 import '../models/agent_material_evidence.dart';
+import '../models/agent_result_card.dart';
 import '../widgets/agent_reply_markdown.dart';
+import '../widgets/agent_result_card.dart';
 import '../widgets/agent_material_navigation.dart';
 import '../services/ai_service.dart';
 import '../services/a2ui_genkit_bridge.dart';
@@ -212,6 +214,7 @@ class _AgentClarification {
     this.interruptRef,
     this.submitting = false,
     this.waitingForOperation = false,
+    this.resultOffsets = const {},
   });
 
   final a2ui_core.MessageProcessor<a2ui_flutter.ComponentImplementation>
@@ -231,6 +234,7 @@ class _AgentClarification {
   final String? interruptRef;
   final bool submitting;
   final bool waitingForOperation;
+  final Map<String, int> resultOffsets;
 
   _AgentClarification copyWith({
     String? status,
@@ -256,6 +260,7 @@ class _AgentClarification {
     interruptRef: interruptRef,
     submitting: submitting ?? this.submitting,
     waitingForOperation: waitingForOperation,
+    resultOffsets: resultOffsets,
   );
 }
 
@@ -282,6 +287,22 @@ String _joinQuestionReply(String prefix, String text) {
   if (next.isEmpty || prefix.endsWith(next)) return prefix;
   if (prefix.isEmpty || next.startsWith(prefix)) return next;
   return '$prefix\n\n$next';
+}
+
+List<AgentResultCardData> _resultCardsForContinuedReply(
+  AiConversationMessage answer,
+  String mergedText,
+  List<AgentResultCardData> newCards,
+) {
+  if (answer.agentResultCards.isEmpty) return newCards;
+  final addedLength = max(0, mergedText.length - answer.text.length);
+  final latestIds = newCards.map((card) => card.surfaceId).toSet();
+  return [
+    for (final card in answer.agentResultCards)
+      if (!latestIds.contains(card.surfaceId))
+        card.withTextAfter(card.textAfter + addedLength),
+    ...newCards,
+  ];
 }
 
 final _agentClarificationBaseCatalog = a2ui_v09.basicCatalog();
@@ -311,7 +332,7 @@ final _agentQuestionPanelComponent = a2ui_flutter.ComponentImplementation(
 final _agentClarificationCatalog = a2ui_flutter.CatalogImplementation(
   id: _agentClarificationCatalogId,
   components: [
-    ..._agentClarificationBaseCatalog.components.values,
+    ...agentResultComponents(_agentClarificationBaseCatalog),
     _agentQuestionPanelComponent,
   ],
   functions: _agentClarificationBaseCatalog.functions.values.toList(),
@@ -3148,6 +3169,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           agentProcessStatus: taskReply.processStatus,
           agentWebSources: taskReply.webSources,
           readingEvidence: taskReply.readingEvidence,
+          resultCards: taskReply.resultCards,
           bookSearchId: taskReply.bookSearchId,
         );
       } on TimeoutException {
@@ -3814,6 +3836,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         agentProcessStatus: taskReply.processStatus,
         agentWebSources: taskReply.webSources,
         readingEvidence: taskReply.readingEvidence,
+        resultCards: taskReply.resultCards,
         bookSearchId: taskReply.bookSearchId,
       );
       if (saved) _finishPendingAnnotationBatch(conversationId, userMessage.id);
@@ -4358,6 +4381,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       String processStatus,
       List<AiChatWebSource> webSources,
       List<ReadingCompanionEvidence> readingEvidence,
+      List<AgentResultCardData> resultCards,
       String? bookSearchId,
     })?
   >
@@ -4697,6 +4721,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ({genkit.Message message, Map<String, dynamic> action})? pendingA2uiAction;
     var hasInteractiveA2ui = false;
     var keepSurface = false;
+    final resultOffsets = <String, int>{};
     Map<String, Object?>? pendingQuestionSubmission;
     var questionPreamble = question.agentClarification?['task_id'] == taskId
         ? (question.agentClarification?['presentation_prefix'] as String? ?? '')
@@ -4925,6 +4950,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
               continue;
             }
+            var surfaceOffset = _streamingReplyBuffer.length;
             _handleAgentChunk(
               chunk,
               generation: generation,
@@ -4944,8 +4970,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _taskArtifacts(artifactMetadata?['artifacts']),
               );
             }
-            final messages = a2uiMessagesFrom(chunk.raw.modelChunk?.content);
-            for (final message in messages) {
+            final cards = <(int, Map<String, dynamic>)>[];
+            for (final part
+                in chunk.raw.modelChunk?.content ?? const <genkit.Part>[]) {
+              surfaceOffset += part.text?.length ?? 0;
+              for (final envelope in a2uiMessagesFrom([part])) {
+                cards.add((surfaceOffset, envelope));
+              }
+            }
+            for (final (offset, message) in cards) {
               try {
                 surfaceProcessor.processMessages([message]);
               } on Object {
@@ -4959,11 +4992,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               final surfaceIds = surfaceProcessor.model.allSurfaces
                   .map((surface) => surface.id)
                   .toList(growable: false);
-              if (hasInteractiveA2ui &&
+              resultOffsets.removeWhere((id, _) => !surfaceIds.contains(id));
+              for (final id in surfaceIds) {
+                resultOffsets.putIfAbsent(id, () => offset);
+              }
+              if ((hasInteractiveA2ui || surfaceIds.isEmpty) &&
                   identical(
                     _agentClarification.value?.processor,
                     surfaceProcessor,
-                  )) {
+                  ) &&
+                  _agentClarification.value?.questionPanel != true) {
                 // An older generated form can arrive over several envelopes.
                 // Wait until it can be shown at the bottom as a single panel.
                 _agentClarification.value = null;
@@ -4974,6 +5012,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   conversationId: conversationId,
                   messageId: question.id,
                   generation: generation,
+                  resultOffsets: Map.unmodifiable(resultOffsets),
                 );
               }
             }
@@ -5049,6 +5088,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
           }
           if (!_isCurrentRequest(generation, conversationId)) {
+            final resultCards = agentResultCardsFromParts(
+              response.message?.content,
+            );
             final backgroundTask = await CapabilityCloudSync.instance
                 .getTask(taskId)
                 .catchError((Object _) => <String, dynamic>{});
@@ -5069,8 +5111,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               response.state?['reading_evidence'] ??
                   backgroundTask['reading_evidence'],
             );
-            if ((backgroundText.isNotEmpty ||
+            if (cloud.emailSessionRevision.value == accountRevision &&
+                (backgroundText.isNotEmpty ||
                     bookSearchId != null ||
+                    resultCards.isNotEmpty ||
                     readingEvidence.any((source) => source.showsAsA2ui)) &&
                 response.interrupts.isEmpty &&
                 const {
@@ -5103,7 +5147,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           .toList(growable: false)
                     : backgroundSources;
                 final answer =
-                    alreadySaved ??
+                    alreadySaved?.copyWith(
+                      agentResultCards: alreadySaved.agentResultCards.isEmpty
+                          ? resultCards
+                          : alreadySaved.agentResultCards,
+                    ) ??
                     AiConversationMessage(
                       id: continuing ? incomplete?.id : null,
                       text: backgroundText,
@@ -5133,6 +5181,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ? AgentMaterialEvidence.fromPayload(responseMaterials)
                           : backgroundMaterials,
                       readingEvidence: readingEvidence,
+                      agentResultCards: continuing
+                          ? _resultCardsForContinuedReply(
+                              incomplete!,
+                              backgroundText,
+                              resultCards,
+                            )
+                          : resultCards,
                       bookSearchId: bookSearchId,
                       capabilityMetadata: createdSkill?.toMessageMetadata(),
                       agentClarification:
@@ -5150,7 +5205,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           clearAgentTaskId: true,
                           agentTaskPending: false,
                         )
-                      else if (continuing && node.id == answer.id)
+                      else if ((continuing || alreadySaved != null) &&
+                          node.id == answer.id)
                         answer
                       else
                         node,
@@ -5516,6 +5572,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             recovery?[CreatedSkillReceipt.field],
             taskId: taskId,
           );
+      final resultCards = agentResultCardsFromParts(response.message?.content);
       final finalText =
           createdSkill?.messageText ??
           (questionPreamble.isEmpty
@@ -5536,11 +5593,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           generation: generation,
           status: '已完成',
           answerSummary: clarification.answerSummary,
+          resultOffsets: {
+            ...clarification.resultOffsets,
+            for (final card in resultCards)
+              card.surfaceId: max(0, finalText.length - card.textAfter),
+          },
         );
         keepSurface = true;
       }
       var reply = _streamingReplyBuffer.toString().trimRight();
-      if (reply.isEmpty && keepSurface) {
+      if (reply.isEmpty && keepSurface && resultCards.isEmpty) {
         // A valid UI-only response still needs a persisted assistant row so
         // the completed surface has a stable parent in the conversation.
         reply = '已生成交互界面。';
@@ -5550,6 +5612,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       if (reply.trim().isEmpty &&
           bookSearchId == null &&
+          resultCards.isEmpty &&
           !readingEvidence.any((source) => source.showsAsA2ui)) {
         throw const AiException('AI没有返回可用内容，请重试');
       }
@@ -5597,6 +5660,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         processStatus: processStatus,
         webSources: List<AiChatWebSource>.unmodifiable(_agentWebSources),
         readingEvidence: readingEvidence,
+        resultCards: resultCards,
         bookSearchId: bookSearchId,
       );
     } catch (error) {
@@ -7310,7 +7374,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             node.isUser ||
             node.isDeletedMarker ||
             node.isIncomplete ||
-            (node.text.trim().isEmpty && !node.hasA2uiReadingSources)) {
+            (node.text.trim().isEmpty &&
+                node.agentResultCards.isEmpty &&
+                !node.hasA2uiReadingSources)) {
           return false;
         }
         return message.agentTaskPending
@@ -7501,6 +7567,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? skillDocument;
     Map<String, String>? skillFiles;
     CreatedSkillReceipt? createdSkill;
+    List<AgentResultCardData> resultCards = const [];
+    String? agentSnapshotId;
+    String? agentSessionId;
+    final cloud = CapabilityCloudSync.instance;
+    final accountRevision = cloud.emailSessionRevision.value;
+    bool isCurrent() =>
+        _isCurrentRequest(generation, conversationId) &&
+        cloud.emailSessionRevision.value == accountRevision;
     var cancelled = false;
     var paused = false;
     var waitingForInput = false;
@@ -7651,23 +7725,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           (prefix.isEmpty
               ? resultText
               : _joinQuestionReply(prefix, resultText));
-      if ((readingEvidence.isEmpty &&
+      Map<String, dynamic>? task;
+      if (remoteAgentTurn) {
+        final agent = cloud.createRemoteAgent(
+          readingDiscussion: _conversation?.usesDedicatedCompanion == true,
+        );
+        final snapshot = await readCompletedAgentSnapshot(() async {
+          task ??= await cloud.getTask(taskId);
+          if (!isCurrent()) return null;
+          if (task?['agent_snapshot_id'] case final String snapshotId
+              when snapshotId.isNotEmpty) {
+            return agent.getSnapshot(snapshotId: snapshotId);
+          }
+          task = null;
+          return null;
+        }, isCurrent: isCurrent);
+        if (!isCurrent()) return;
+        if (snapshot == null) {
+          throw TimeoutException('暂未取回完整回复。重新打开会话可继续恢复。');
+        }
+        final last = snapshot.messages.lastOrNull;
+        if (last?.role == genkit.Role.model) {
+          resultCards = agentResultCardsFromParts(last!.content);
+        }
+        agentSnapshotId = snapshot.snapshotId;
+        agentSessionId = snapshot.sessionId;
+      } else if ((readingEvidence.isEmpty &&
               _conversation?.usesDedicatedCompanion == true) ||
           resultText.contains('](pi-source:')) {
-        final task = await CapabilityCloudSync.instance
+        task = await cloud
             .getTask(taskId)
             .catchError((Object _) => <String, dynamic>{});
-        if (!_isCurrentRequest(generation, conversationId)) return;
-        if (task['reading_evidence'] is List)
-          readingEvidence = ReadingCompanionEvidence.fromPayload(
-            task['reading_evidence'],
-          );
-        if (task['material_evidence'] case final List refs) {
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(
-                materialEvidence: AgentMaterialEvidence.fromPayload(refs),
-              );
-        }
+        if (!isCurrent()) return;
+      }
+      if (task?['reading_evidence'] case final List refs) {
+        readingEvidence = ReadingCompanionEvidence.fromPayload(refs);
+      }
+      if (task?['material_evidence'] case final List refs) {
+        _agentStreamPresentation.value = _agentStreamPresentation.value
+            .copyWith(
+              materialEvidence: AgentMaterialEvidence.fromPayload(refs),
+            );
       }
       await LearningNotesService.instance.collectTask(
         taskId,
@@ -7675,8 +7773,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         messageId: messageId,
         expectedScope: await LearningNotesService.instance.accountScope(),
       );
+      if (!isCurrent()) return;
       if (result.trim().isEmpty &&
           _agentStreamPresentation.value.bookSearchId == null &&
+          resultCards.isEmpty &&
           !readingEvidence.any((source) => source.showsAsA2ui)) {
         throw const AiException('任务已结束，但没有返回可恢复的结果');
       }
@@ -7704,10 +7804,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           skillDocument: skillDocument,
           skillFiles: skillFiles,
           createdSkill: createdSkill,
+          agentSnapshotId: agentSnapshotId,
+          agentSessionId: agentSessionId,
           agentProcessSummary: _agentProcessSummary(),
           agentProcessStatus: 'completed',
           agentWebSources: _agentWebSources,
           readingEvidence: readingEvidence,
+          resultCards: resultCards,
         );
       } else {
         await _appendAssistantReply(
@@ -7717,15 +7820,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           skillDocument: skillDocument,
           skillFiles: skillFiles,
           createdSkill: createdSkill,
+          agentSnapshotId: agentSnapshotId,
+          agentSessionId: agentSessionId,
           agentProcessSummary: _agentProcessSummary(),
           agentProcessStatus: 'completed',
           agentWebSources: _agentWebSources,
           readingEvidence: readingEvidence,
+          resultCards: resultCards,
         );
       }
-    } on TimeoutException {
-      if (_isCurrentRequest(generation, conversationId)) {
-        _showReplyError('任务仍在云端执行，稍后重新打开会话即可接回');
+    } on TimeoutException catch (error) {
+      if (isCurrent()) {
+        _showReplyError(error.message ?? '任务仍在云端执行，稍后重新打开会话即可接回');
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(generation, conversationId)) {
@@ -7827,6 +7933,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? agentProcessStatus,
     List<AiChatWebSource> agentWebSources = const [],
     List<ReadingCompanionEvidence> readingEvidence = const [],
+    List<AgentResultCardData> resultCards = const [],
     String? bookSearchId,
   }) async {
     if (!mounted) return false;
@@ -7848,6 +7955,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if ((content.isEmpty &&
             !hasProcess &&
             searchId == null &&
+            resultCards.isEmpty &&
             !readingEvidence.any((source) => source.showsAsA2ui)) ||
         current == null) {
       _clearStreamingReply();
@@ -7912,6 +8020,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             agentProcessExpanded: content.isNotEmpty && activeProcess.expanded,
             agentWebSources: agentWebSources,
             readingEvidence: readingEvidence,
+            agentResultCards: resultCards,
             materialEvidence: activeProcess.materialEvidence,
             bookSearchId: searchId,
             capabilityMetadata:
@@ -8007,6 +8116,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? agentProcessStatus,
     List<AiChatWebSource>? agentWebSources,
     List<ReadingCompanionEvidence>? readingEvidence,
+    List<AgentResultCardData> resultCards = const [],
     String? bookSearchId,
   }) async {
     if (!mounted) return false;
@@ -8032,6 +8142,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         (content.trim().isEmpty &&
             processDetails.isEmpty &&
             searchId == null &&
+            resultCards.isEmpty &&
+            answer.agentResultCards.isEmpty &&
             !(readingEvidence ?? answer.readingEvidence).any(
               (source) => source.showsAsA2ui,
             ))) {
@@ -8093,6 +8205,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         content.isNotEmpty && activeProcess.expanded,
                     agentWebSources: agentWebSources ?? answer.agentWebSources,
                     readingEvidence: readingEvidence ?? answer.readingEvidence,
+                    agentResultCards: _resultCardsForContinuedReply(
+                      answer,
+                      content,
+                      resultCards,
+                    ),
                     materialEvidence: activeProcess.materialEvidence.isNotEmpty
                         ? activeProcess.materialEvidence
                         : answer.materialEvidence,
@@ -9496,6 +9613,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         agentProcessStatus: taskReply.processStatus,
         agentWebSources: taskReply.webSources,
         readingEvidence: taskReply.readingEvidence,
+        resultCards: taskReply.resultCards,
         bookSearchId: taskReply.bookSearchId,
       );
     } on TimeoutException {
@@ -9692,6 +9810,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           agentProcessStatus: taskReply.processStatus,
           agentWebSources: taskReply.webSources,
           readingEvidence: taskReply.readingEvidence,
+          resultCards: taskReply.resultCards,
           bookSearchId: taskReply.bookSearchId,
         );
       } else {
@@ -9709,6 +9828,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           agentProcessStatus: taskReply.processStatus,
           agentWebSources: taskReply.webSources,
           readingEvidence: taskReply.readingEvidence,
+          resultCards: taskReply.resultCards,
           bookSearchId: taskReply.bookSearchId,
         );
         if (!saved) restoreEmptyStoppedHint();
@@ -11023,7 +11143,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 node.isUser ||
                 node.isDeletedMarker ||
                 node.isIncomplete ||
-                (node.text.trim().isEmpty && !node.hasA2uiReadingSources)) {
+                (node.text.trim().isEmpty &&
+                    node.agentResultCards.isEmpty &&
+                    !node.hasA2uiReadingSources)) {
               return false;
             }
             return message.agentTaskPending
@@ -11895,15 +12017,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final anchorBottom = companion
           ? readingCompanionDiscussionBottomInset
           : (_composerExpanded ? 0.0 : _chatBottomInset);
-      final bottom = keyboardInset > 0
-          ? max(anchorBottom, keyboardInset - bottomSafeArea + 10)
-          : anchorBottom;
       final horizontalInset = companion
           ? readingCompanionDiscussionHorizontalInset
           : (_composerExpanded ? 0.0 : _chatHorizontalInset);
-      final cardHeight = (constraints.maxHeight - bottom - 8)
-          .clamp(0.0, 560.0)
-          .toDouble();
       final theme = agentSurfaceTheme(
         context,
         brightness: companion
@@ -11932,56 +12048,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             );
-      return Positioned.fill(
-        child: Stack(
-          children: [
-            if (keyboardInset > 0)
-              Positioned.fill(
-                child: ModalBarrier(
-                  color: Colors.black.withValues(alpha: .24),
-                  dismissible: true,
-                  onDismiss: () =>
-                      FocusManager.instance.primaryFocus?.unfocus(),
-                  semanticsLabel: '收起键盘',
-                ),
-              ),
-            Positioned(
-              left: horizontalInset,
-              right: horizontalInset,
-              bottom: bottom,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: cardHeight),
-                child: Theme(
-                  data: theme,
-                  child: Material(
-                    color: theme.colorScheme.surface,
-                    surfaceTintColor: Colors.transparent,
-                    elevation: 6,
-                    shadowColor: Colors.black.withValues(alpha: .2),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: theme.colorScheme.outlineVariant),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: IgnorePointer(
-                        ignoring: clarification.submitting,
-                        child: ExcludeFocus(
-                          excluding: clarification.submitting,
-                          child: MediaQuery.removeViewInsets(
-                            context: context,
-                            removeBottom: true,
-                            child: content,
-                          ),
-                        ),
-                      ),
-                    ),
+      return buildAgentQuestionOverlayLayout(
+        keyboardInset: keyboardInset,
+        anchorBottom: anchorBottom,
+        bottomSafeArea: bottomSafeArea,
+        horizontalInset: horizontalInset,
+        availableHeight: constraints.maxHeight,
+        child: Theme(
+          data: theme,
+          child: Material(
+            color: theme.colorScheme.surface,
+            surfaceTintColor: Colors.transparent,
+            elevation: 6,
+            shadowColor: Colors.black.withValues(alpha: .2),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: IgnorePointer(
+                ignoring: clarification.submitting,
+                child: ExcludeFocus(
+                  excluding: clarification.submitting,
+                  child: MediaQuery.removeViewInsets(
+                    context: context,
+                    removeBottom: true,
+                    child: content,
                   ),
                 ),
               ),
             ),
-          ],
+          ),
         ),
       );
     },
@@ -13848,6 +13947,51 @@ class _ThinkingStatusTextState extends State<_ThinkingStatusText>
 a2ui_flutter.CatalogImplementation get agentQuestionCatalogForTesting =>
     _agentClarificationCatalog;
 
+@visibleForTesting
+Widget buildAgentQuestionOverlayLayout({
+  required double keyboardInset,
+  required double anchorBottom,
+  required double bottomSafeArea,
+  required double horizontalInset,
+  required double availableHeight,
+  required Widget child,
+}) {
+  final bottom = keyboardInset > 0
+      ? max(anchorBottom, keyboardInset - bottomSafeArea + 10)
+      : anchorBottom;
+  final cardHeight = (availableHeight - bottom - 8)
+      .clamp(0.0, 560.0)
+      .toDouble();
+  return Positioned.fill(
+    child: Stack(
+      children: [
+        if (keyboardInset > 0)
+          Positioned.fill(
+            key: const ValueKey('agent-question-keyboard-barrier'),
+            child: ModalBarrier(
+              color: Colors.black.withValues(alpha: .24),
+              dismissible: true,
+              onDismiss: () => FocusManager.instance.primaryFocus?.unfocus(),
+              semanticsLabel: '收起键盘',
+            ),
+          ),
+        // Preserve the editor and its IME connection as the barrier is added
+        // or removed from this Stack.
+        Positioned(
+          key: const ValueKey('agent-question-card'),
+          left: horizontalInset,
+          right: horizontalInset,
+          bottom: bottom,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: cardHeight),
+            child: child,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class _AgentQuestionPanelSurface extends StatefulWidget {
   const _AgentQuestionPanelSurface({
     required this.data,
@@ -13944,15 +14088,18 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
   void didChangeMetrics() {
     final view = View.maybeOf(context);
     if (view == null) return;
+    final wasVisible = _keyboardWasVisible;
     final visible = view.viewInsets.bottom > 0;
-    if (_keyboardWasVisible && !visible) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_keyboardWasVisible && view.viewInsets.bottom == 0) {
-          _focusNode.unfocus();
-        }
-      });
-    }
     _keyboardWasVisible = visible;
+    if (!wasVisible || visible || !_focusNode.hasFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          !_keyboardWasVisible &&
+          view.viewInsets.bottom == 0 &&
+          _focusNode.hasFocus) {
+        _focusNode.unfocus();
+      }
+    });
   }
 
   @override
@@ -14028,6 +14175,7 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
   }
 
   void _submit() {
+    _focusNode.unfocus();
     final firstMissing = _questions.indexWhere(
       (question) => question['required'] == true && !_answered(question),
     );
@@ -14039,7 +14187,6 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
       _emit('question_draft');
       return;
     }
-    _focusNode.unfocus();
     _dispatchAction('question_submit', {
       'answers': _currentDraft(),
       'current_index': _index,
@@ -14344,68 +14491,6 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AgentClarificationCard extends StatelessWidget {
-  const _AgentClarificationCard({required this.clarification});
-
-  final _AgentClarification clarification;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = agentSurfaceTheme(context);
-    final colors = theme.colorScheme;
-    return Theme(
-      data: theme,
-      child: Container(
-        width: double.infinity,
-        margin: const EdgeInsets.only(top: 12),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: colors.outlineVariant),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              clarification.status,
-              semanticsLabel: clarification.status,
-              style: TextStyle(
-                color: colors.onSurfaceVariant,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            for (final surfaceId in clarification.surfaceIds)
-              if (clarification.processor.model.getSurface(surfaceId)
-                  case final surface?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: a2ui_flutter.A2uiSurface(
-                    key: ObjectKey(surface),
-                    surface: surface,
-                  ),
-                ),
-            if (clarification.answerSummary case final summary?)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '已提交：$summary',
-                  style: TextStyle(
-                    color: colors.onSurfaceVariant,
-                    fontSize: 12,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-          ],
         ),
       ),
     );
@@ -14872,6 +14957,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   final Map<String, GlobalKey> _messageAnchorKeys = {};
   final Map<String, GlobalKey> _messageContentKeys = {};
   final Set<String> _downloadingArtifactKeys = {};
+  final Set<String> _openingArtifactKeys = {};
   final Map<String, Future<Uint8List>> _artifactPreviewFutures = {};
   final GlobalKey _messageViewportKey = GlobalKey(
     debugLabel: 'conversation-message-viewport',
@@ -15030,13 +15116,32 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     List<Map<String, Object?>> submissions, {
     AiConversationMessage? answer,
     required bool streaming,
+    _AgentClarification? liveResult,
+    int? liveTextLength,
   }) {
     final AgentReplyMetadata? metadata = streaming
         ? widget.agentStreamPresentation.value
         : answer;
+    final liveCards = [
+      if (liveResult != null)
+        for (final id in liveResult.surfaceIds)
+          AgentResultCardData(
+            surfaceId: id,
+            textAfter: max(
+              0,
+              (liveTextLength ?? text.length) -
+                  (liveResult.resultOffsets[id] ?? text.length),
+            ),
+            envelopes: const [],
+          ),
+    ];
+    final resultCards = answer == null
+        ? liveCards
+        : _resultCardsForContinuedReply(answer, text, liveCards);
     final parts = splitAgentReplyAtQuestions(
       presentedAgentReply(text, metadata?.agentProcessDetails ?? const []),
       submissions,
+      resultCards: resultCards,
     );
     final lastText = parts.lastIndexWhere((part) => part is AgentReplyText);
     final question = _annotationQuestion(answer);
@@ -15076,9 +15181,49 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                   value: value,
                 ),
               ),
+              AgentReplyResult(:final card) => _resultCardForReply(
+                card,
+                answer: answer,
+                liveResult: liveResult,
+                liveWebSources: metadata?.agentWebSources ?? const [],
+              ),
             },
           ),
       ],
+    );
+  }
+
+  Widget _resultCardForReply(
+    AgentResultCardData card, {
+    required AiConversationMessage? answer,
+    required _AgentClarification? liveResult,
+    required List<AiChatWebSource> liveWebSources,
+  }) {
+    if (card.envelopes.isEmpty) {
+      final surface = liveResult?.processor.model.getSurface(card.surfaceId);
+      if (surface == null) return const SizedBox.shrink();
+      return AgentResultCard(
+        key: ObjectKey(surface),
+        surface: surface,
+        buildMarkdown: (context, text) =>
+            _resultCardMarkdown(context, text, liveWebSources),
+        resolveLink: _resultWebUri,
+        webSources: liveWebSources,
+        showActions: false,
+      );
+    }
+    return SavedAgentResultCard(
+      key: ValueKey((answer?.id, card.surfaceId)),
+      surfaceId: card.surfaceId,
+      envelopes: card.envelopes,
+      catalog: _agentClarificationCatalog,
+      buildMarkdown: (context, text) => _resultCardMarkdown(
+        context,
+        text,
+        answer?.agentWebSources ?? const [],
+      ),
+      resolveLink: _resultWebUri,
+      webSources: answer?.agentWebSources ?? const [],
     );
   }
 
@@ -15368,8 +15513,6 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     final name = artifact['name']!.toString();
     final artifactId = artifact['id']!.toString();
     final taskId = artifact['task_id']?.toString() ?? '';
-    final key = '$taskId:$artifactId';
-    final isDownloading = _downloadingArtifactKeys.contains(key);
     final isImage =
         artifact['media_type']?.toString().startsWith('image/') == true;
     final preview = isImage && taskId.isNotEmpty && artifactId.isNotEmpty
@@ -15383,46 +15526,104 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
       );
     }
 
-    return Card(
-      margin: EdgeInsets.zero,
-      color: const Color(0xFFFAFAFA),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: Color(0xFFE7E8EA)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 4,
-            ),
-            leading: Icon(
-              Icons.insert_drive_file_outlined,
-              color: const Color(0xFF747981),
-            ),
-            title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text(_artifactSizeLabel(artifact['size'])),
-            trailing: TextButton.icon(
-              onPressed: isDownloading
-                  ? null
-                  : () => unawaited(_downloadArtifact(artifact)),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(48, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+    final mediaType = artifact['media_type']
+        ?.toString()
+        .split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    final isPdf =
+        mediaType == 'application/pdf' || name.toLowerCase().endsWith('.pdf');
+    final extension = RegExp(
+      r'\.([a-z0-9]{1,8})$',
+      caseSensitive: false,
+    ).firstMatch(name)?.group(1);
+    final format = isPdf ? 'PDF' : extension?.toUpperCase() ?? '文件';
+    final key = '${taskId.trim()}:${artifactId.trim()}';
+    final isDownloading = _downloadingArtifactKeys.contains(key);
+    final isOpening = _openingArtifactKeys.contains(key);
+    final busy = isOpening || isDownloading;
+    final theme = agentSurfaceTheme(context);
+    final colors = theme.colorScheme;
+    final details = Row(
+      children: [
+        SvgPicture.asset(
+          'assets/icons/extension_market/detail/file-text.svg',
+          width: 26,
+          height: 26,
+          colorFilter: ColorFilter.mode(colors.onSurface, BlendMode.srcIn),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              icon: isDownloading
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.download_outlined, size: 18),
-              label: Text(isDownloading ? '保存中' : '下载'),
-            ),
+              Text(
+                '$format · ${_artifactSizeLabel(artifact['size'])}',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
+      ],
+    );
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      children: [
+        if (isPdf && taskId.trim().isNotEmpty)
+          TextButton.icon(
+            onPressed: busy
+                ? null
+                : () => unawaited(_previewPdfArtifact(artifact)),
+            icon: const Icon(Icons.visibility_outlined, size: 16),
+            label: Text(isOpening ? '正在打开' : '预览文件'),
+          ),
+        TextButton.icon(
+          onPressed: busy ? null : () => unawaited(_downloadArtifact(artifact)),
+          icon: const Icon(Icons.download_outlined, size: 16),
+          label: Text(isDownloading ? '保存中' : '下载文件'),
+        ),
+      ],
+    );
+    return Theme(
+      data: theme,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerLow,
+          border: Border.all(color: colors.outlineVariant),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth <
+                MediaQuery.textScalerOf(context).scale(380)) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [details, actions],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: details),
+                const SizedBox(width: 8),
+                actions,
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -15543,6 +15744,59 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     return '${(size / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
+  Future<void> _previewPdfArtifact(Map<String, Object?> artifact) async {
+    final taskId = artifact['task_id']?.toString().trim() ?? '';
+    final artifactId = artifact['id']?.toString().trim() ?? '';
+    if (taskId.isEmpty || artifactId.isEmpty) return;
+    final key = '$taskId:$artifactId';
+    if (_openingArtifactKeys.contains(key) ||
+        _downloadingArtifactKeys.contains(key)) {
+      return;
+    }
+
+    final cloud = CapabilityCloudSync.instance;
+    final sessionRevision = cloud.emailSessionRevision.value;
+    final conversationId = widget.record.id;
+    final navigator = Navigator.of(context);
+    bool isCurrent() =>
+        mounted &&
+        sessionRevision == cloud.emailSessionRevision.value &&
+        conversationId == widget.record.id &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        widget.messages.any(
+          (message) => message.outputArtifacts.any(
+            (item) =>
+                item['task_id']?.toString().trim() == taskId &&
+                item['id']?.toString().trim() == artifactId,
+          ),
+        );
+
+    setState(() => _openingArtifactKeys.add(key));
+    try {
+      final bytes = await cloud.downloadTaskArtifact(taskId, artifactId);
+      if (!isCurrent()) return;
+      await navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => PdfSourceReaderPage.attachment(
+            bytes: bytes,
+            sourceName: 'chat-artifact:$sessionRevision:$key',
+            title: artifact['name']?.toString() ?? 'PDF 文件',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted && isCurrent()) {
+        final message = error is StateError ? error.message.toString() : '';
+        AppToast.show(
+          context,
+          message.contains('文件已过期') ? message : '文件预览失败，请重试',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingArtifactKeys.remove(key));
+    }
+  }
+
   Future<void> _downloadArtifact(Map<String, Object?> artifact) async {
     final taskId = artifact['task_id']?.toString().trim() ?? '';
     final artifactId = artifact['id']?.toString().trim() ?? '';
@@ -15552,16 +15806,21 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
     }
 
     final key = '$taskId:$artifactId';
-    if (_downloadingArtifactKeys.contains(key)) return;
+    if (_downloadingArtifactKeys.contains(key) ||
+        _openingArtifactKeys.contains(key)) {
+      return;
+    }
+    final cloud = CapabilityCloudSync.instance;
+    final revision = cloud.emailSessionRevision.value;
     setState(() => _downloadingArtifactKeys.add(key));
     try {
-      final bytes = await CapabilityCloudSync.instance.downloadTaskArtifact(
+      final bytes = await cloud.downloadTaskArtifact(
         taskId,
         artifactId,
         cacheImage:
             artifact['media_type']?.toString().startsWith('image/') == true,
       );
-      if (!mounted) return;
+      if (!mounted || revision != cloud.emailSessionRevision.value) return;
       final originalName = artifact['name']?.toString() ?? '生成文件';
       final fileName = originalName
           .replaceAll(RegExp(r'[\\/:*?"<>|\u0000-\u001F]'), '_')
@@ -15575,7 +15834,7 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
         AppToast.show(context, '文件已保存');
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && revision == cloud.emailSessionRevision.value) {
         final message = error is StateError ? error.message.toString() : '';
         AppToast.show(
           context,
@@ -15750,6 +16009,8 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                                         ),
                                                       if (reply.isNotEmpty ||
                                                           answers.isNotEmpty ||
+                                                          clarification !=
+                                                              null ||
                                                           process
                                                               .details
                                                               .isNotEmpty)
@@ -15759,16 +16020,13 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                                             reply,
                                                             answers,
                                                             streaming: true,
+                                                            liveResult:
+                                                                clarification,
                                                           ),
                                                         ),
                                                       if (process.bookSearchId
                                                           case final id?)
                                                         _bookSearchResults(id),
-                                                      if (clarification != null)
-                                                        _AgentClarificationCard(
-                                                          clarification:
-                                                              clarification,
-                                                        ),
                                                       if (imageInProgress)
                                                         const Padding(
                                                           padding:
@@ -15859,22 +16117,54 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
                                             row.message.text,
                                             addition,
                                           );
-                                      return _assistantBodyWithQuestions(
-                                        context,
-                                        visibleChatAssistantText(text),
-                                        [...savedAnswers, ...liveAnswers],
-                                        answer: row.message,
-                                        streaming: true,
+                                      return ValueListenableBuilder<
+                                        _AgentClarification?
+                                      >(
+                                        valueListenable:
+                                            widget.agentClarification,
+                                        builder: (context, clarification, _) =>
+                                            _assistantBodyWithQuestions(
+                                              context,
+                                              visibleChatAssistantText(text),
+                                              [...savedAnswers, ...liveAnswers],
+                                              answer: row.message,
+                                              streaming: true,
+                                              liveResult: _currentClarification(
+                                                clarification,
+                                              ),
+                                              liveTextLength: addition.length,
+                                            ),
                                       );
                                     },
                                   )
                                 : createdSkill != null
-                                ? CreatedSkillReply(
-                                    receipt: createdSkill,
-                                    onUse: () =>
-                                        widget.onUseCreatedSkill(createdSkill),
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      CreatedSkillReply(
+                                        receipt: createdSkill,
+                                        onUse: () => widget.onUseCreatedSkill(
+                                          createdSkill,
+                                        ),
+                                      ),
+                                      for (final card
+                                          in row.message.agentResultCards)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 8,
+                                          ),
+                                          child: _resultCardForReply(
+                                            card,
+                                            answer: row.message,
+                                            liveResult: null,
+                                            liveWebSources: const [],
+                                          ),
+                                        ),
+                                    ],
                                   )
-                                : savedAnswers.isNotEmpty ||
+                                : row.message.agentResultCards.isNotEmpty ||
+                                      savedAnswers.isNotEmpty ||
                                       row.message.agentProcessDetails.any(
                                         (r) =>
                                             r['kind'] == 'commentary' ||
@@ -16345,6 +16635,39 @@ class _ConversationMessagesState extends State<_ConversationMessages> {
   Widget _bookSearchResults(String id) => Padding(
     padding: const EdgeInsets.only(top: 12),
     child: OnlineBookSearchResults(key: ValueKey(id), searchId: id),
+  );
+
+  Uri? _resultWebUri(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+            const {'https', 'http'}.contains(uri.scheme) &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? uri
+        : null;
+  }
+
+  Widget _resultCardMarkdown(
+    BuildContext context,
+    String text,
+    List<AiChatWebSource> sources,
+  ) => GptMarkdown(
+    linkKnownRepositories(text, sources),
+    style: DefaultTextStyle.of(context).style,
+    inlineLinkBuilder: (link) => agentSourceSpan(link, sources, const []),
+    inlineSourceTagBuilder: (tag) => agentNumberedSourceSpan(tag, sources),
+    onLinkTap: (url, _) {
+      if (_resultWebUri(url) != null) unawaited(_openAgentUrl(url));
+    },
+    onSourceTagTap: (content) {
+      final index = int.tryParse(content);
+      if (index != null && index > 0 && index <= sources.length) {
+        unawaited(_openAgentUrl(sources[index - 1].url));
+      }
+    },
+    animation: GptMarkdownAnimation.none,
+    blockAnimation: GptMarkdownBlockAnimation.none,
+    useDollarSignsForLatex: false,
   );
 
   Widget _assistantMarkdown(

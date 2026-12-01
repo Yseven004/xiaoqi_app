@@ -8760,7 +8760,12 @@ class _CompanionHistory extends StatelessWidget {
                   );
                 }
                 if (showSeed) {
-                  return _answer(context, seed!);
+                  return _answer(
+                    context,
+                    seed!,
+                    citations: const [],
+                    readingTargets: const {},
+                  );
                 }
                 final reverseIndex = index - (showLiveTurn ? 1 : 0);
                 final turn = turns[turns.length - 1 - reverseIndex];
@@ -8919,21 +8924,34 @@ class _CompanionHistory extends StatelessWidget {
     AiConversationMessage? question,
   }) {
     text = presentedAgentReply(text, metadata?.agentProcessDetails ?? const []);
-    final hasEvidence = evidence.any((entry) => entry.showsAsA2ui);
-    if (submissions.isEmpty && !hasEvidence) {
-      return _answer(context, text, metadata: metadata, question: question);
+    final citations = companionReplyCitations(
+      text,
+      metadata?.materialEvidence ?? const [],
+      evidence,
+    );
+    if (submissions.isEmpty) {
+      return _answer(
+        context,
+        citations.markdown,
+        citations: citations.materials,
+        readingTargets: citations.readingTargets,
+        metadata: metadata,
+        question: question,
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final (index, part) in splitAgentReplyAtQuestions(
-          text,
+          citations.markdown,
           submissions,
         ).indexed)
           switch (part) {
             AgentReplyText(:final text) => _answer(
               context,
               text,
+              citations: citations.materials,
+              readingTargets: citations.readingTargets,
               metadata: metadata,
               question: question,
             ),
@@ -8941,9 +8959,8 @@ class _CompanionHistory extends StatelessWidget {
               key: ValueKey((value['task_id'], value['interrupt_ref'], index)),
               value: value,
             ),
+            AgentReplyResult() => const SizedBox.shrink(),
           },
-        if (hasEvidence)
-          ReadingCompanionSources(evidence: evidence, onOpen: onOpenEvidence),
       ],
     );
   }
@@ -8951,6 +8968,8 @@ class _CompanionHistory extends StatelessWidget {
   Widget _answer(
     BuildContext context,
     String text, {
+    required List<AgentMaterialEvidence> citations,
+    required Map<String, ReadingCompanionEvidence> readingTargets,
     AgentReplyMetadata? metadata,
     AiConversationMessage? question,
   }) {
@@ -8969,7 +8988,7 @@ class _CompanionHistory extends StatelessWidget {
         inlineLinkBuilder: (link) => agentSourceSpan(
           link,
           sources,
-          metadata?.materialEvidence ?? const [],
+          citations,
           linkedBookId: conversation?.bookId,
         ),
         inlineSourceTagBuilder: (tag) => agentNumberedSourceSpan(tag, sources),
@@ -8992,9 +9011,12 @@ class _CompanionHistory extends StatelessWidget {
         onLinkTap: (url, _) async {
           final uri = Uri.tryParse(url);
           if (uri?.scheme == 'pi-source') {
-            final evidence = metadata?.materialEvidence
-                .where((m) => m.url == url)
-                .firstOrNull;
+            final readingTarget = readingTargets[url];
+            if (readingTarget != null) {
+              await onOpenEvidence(readingTarget);
+              return;
+            }
+            final evidence = citations.where((m) => m.url == url).firstOrNull;
             final record = conversation;
             if (record != null && evidence != null)
               await openAgentMaterialEvidence(

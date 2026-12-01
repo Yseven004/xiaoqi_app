@@ -5,6 +5,7 @@ import 'package:xiaoqi_app/pages/home_page.dart' show savedAgentProcessSummary;
 import 'package:xiaoqi_app/widgets/agent_question_summary.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
@@ -70,11 +71,11 @@ void main() {
       );
       const web = AiChatWebSource(
         title: '版本说明',
-        url: 'https://example.com/docs',
+        url: 'https://example.com:8443/docs',
       );
       final saved = AiConversationMessage(
         text:
-            '阻塞。 [文件](pi-source:f)\n\n版本。 [官网](https://example.com/docs)\n\n[未知文件](pi-source:unknown)',
+            '阻塞。 [文件](pi-source:f)\n\n版本。 [官网](https://example.com:8443/docs)\n\n[源码](https://github.com/org/repo)\n\n[未知文件](pi-source:unknown)',
         isUser: false,
         createdAt: DateTime(2026),
         agentWebSources: [web],
@@ -117,8 +118,20 @@ void main() {
 
       await tapText('站会转写');
       await tapText('版本说明');
+      final siteIcon = find.byWidgetPredicate((widget) {
+        if (widget is! SvgPicture) return false;
+        final loader = widget.bytesLoader;
+        return loader is SvgAssetLoader &&
+            loader.assetName == 'assets/icons/extension_market/github.svg';
+      });
+      expect(siteIcon, findsOneWidget);
+      await tester.tap(siteIcon);
       await tapText('未知文件');
-      expect(urls, ['pi-source:f', 'https://example.com/docs']);
+      expect(urls, [
+        'pi-source:f',
+        'https://example.com:8443/docs',
+        'https://github.com/org/repo',
+      ]);
     },
   );
   test('book citations keep only their verified locator', () {
@@ -213,13 +226,13 @@ void main() {
                         },
                       ),
                       GptMarkdown(
-                        '小林在等测试账号。 [站会转写](pi-source:f)\n\n上线前需要升级到 2.4。 [版本说明](https://example.com/docs)',
+                        '小林在等测试账号。 [站会转写](pi-source:f)\n\n上线前需要升级到 2.4。 [版本说明](https://example.com:8443/docs)',
                         inlineLinkBuilder: (link) => agentSourceSpan(
                           link,
                           const [
                             AiChatWebSource(
                               title: '版本说明',
-                              url: 'https://example.com/docs',
+                              url: 'https://example.com:8443/docs',
                             ),
                           ],
                           const [

@@ -1,7 +1,35 @@
 import 'package:a2ui_core/a2ui_core.dart' as a2ui;
 import 'package:genkit/client.dart' as genkit;
+import 'package:genkit/experimental_client.dart' as agent;
+
+import '../models/agent_result_card.dart';
+
+const agentResultComponentNames = {'Text', 'Row', 'Column', 'Card', 'Divider'};
 
 const a2uiMimeType = 'application/a2ui+json';
+
+/// The task result can be published before Genkit commits its terminal snapshot.
+Future<agent.AgentSnapshot<State>?> readCompletedAgentSnapshot<State>(
+  Future<agent.AgentSnapshot<State>?> Function() read, {
+  required bool Function() isCurrent,
+}) async {
+  for (final delay in const [
+    Duration.zero,
+    Duration(milliseconds: 250),
+    Duration(milliseconds: 500),
+  ]) {
+    if (delay != Duration.zero) await Future<void>.delayed(delay);
+    if (!isCurrent()) return null;
+    try {
+      final snapshot = await read();
+      if (!isCurrent()) return null;
+      if (snapshot?.status == agent.SnapshotStatus.completed) return snapshot;
+    } on Exception {
+      // A temporary lookup failure must not replace the complete reply.
+    }
+  }
+  return null;
+}
 
 Map<String, Object?>? answeredAgentQuestionFromSnapshot(
   List<genkit.Message> messages,
@@ -44,6 +72,65 @@ Iterable<Map<String, dynamic>> a2uiMessagesFrom(
       yield Map<String, dynamic>.from(message);
     }
   }
+}
+
+/// Takes display data from the official ordered model message parts. The
+/// execution checkpoint and pending form state remain with the Agent.
+List<AgentResultCardData> agentResultCardsFromParts(List<genkit.Part>? parts) {
+  if (parts == null) return const [];
+  final textLength = parts
+      .map((part) => part.text ?? '')
+      .join()
+      .trimRight()
+      .length;
+  final surfaces = <String, AgentResultCardData>{};
+  final renderable = <String>{};
+  var offset = 0;
+  for (final part in parts) {
+    offset += part.text?.length ?? 0;
+    for (final envelope in a2uiMessagesFrom([part])) {
+      final id = _surfaceId(envelope);
+      if (id == null) continue;
+      if (envelope.containsKey('createSurface')) {
+        surfaces[id] = AgentResultCardData(
+          surfaceId: id,
+          textAfter: (textLength - offset).clamp(0, textLength).toInt(),
+          envelopes: [envelope],
+        );
+        renderable.remove(id);
+      } else if (envelope.containsKey('deleteSurface')) {
+        surfaces.remove(id);
+        renderable.remove(id);
+      } else if (surfaces[id] case final surface?) {
+        if (envelope['updateComponents'] case final Map update) {
+          final components = update['components'];
+          if (components is! List ||
+              !components.every(
+                (node) =>
+                    node is Map &&
+                    agentResultComponentNames.contains(node['component']),
+              )) {
+            surfaces.remove(id);
+            renderable.remove(id);
+            continue;
+          }
+          if (components.any((node) => (node as Map)['id'] == 'root')) {
+            renderable.add(id);
+          }
+        }
+        surface.envelopes.add(envelope);
+      }
+    }
+  }
+  return List.unmodifiable([
+    for (final surface in surfaces.values)
+      if (renderable.contains(surface.surfaceId))
+        AgentResultCardData(
+          surfaceId: surface.surfaceId,
+          textAfter: surface.textAfter,
+          envelopes: List.unmodifiable(surface.envelopes),
+        ),
+  ]);
 }
 
 bool a2uiEnvelopeHasInteractiveComponent(Map<String, dynamic> envelope) {

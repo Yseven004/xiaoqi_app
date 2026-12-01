@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/config/book_flow_theme.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
+import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
@@ -76,57 +77,49 @@ void main() {
     expect(find.textContaining('查看原文'), findsNothing);
   });
 
-  testWidgets('requested PDF sources open through the A2UI surface action', (
-    tester,
-  ) async {
-    final evidence = ReadingCompanionEvidence.fromPayload([
-      {'source_version': 'a' * 64, 'page': 1, 'locator': 'PDF 第 1 页'},
-      {
-        'source_version': 'a' * 64,
-        'page': 2,
-        'locator': 'PDF 第 2 页',
-        'quote': '第一个匹配片段',
-        'presentation': 'a2ui',
-      },
-      {
-        'source_version': 'a' * 64,
-        'page': 2,
-        'locator': 'PDF 第 2 页',
-        'quote': '同一页的另一个匹配片段',
-        'presentation': 'a2ui',
-      },
-    ]);
-    ReadingCompanionEvidence? opened;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ReadingCompanionSources(
-            evidence: evidence,
-            onOpen: (entry) => opened = entry,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final surface = find.byType(A2uiSurface);
-    final source = find.descendant(
-      of: surface,
-      matching: find.text('查看原文 · PDF 第 2 页'),
-    );
-    expect(surface, findsOneWidget);
-    expect(source, findsOneWidget);
-    expect(find.textContaining('PDF 第 1 页'), findsNothing);
-    final actions = <String>[];
-    final subscription = tester.widget<A2uiSurface>(surface).surface.onAction
-        .subscribe((action) => actions.add(action.name));
-    await tester.tap(source);
-    await tester.pumpAndSettle();
-    subscription.unsubscribe();
-    expect(actions, ['open_reading_source']);
-    expect(opened?.page, 2);
-    expect(opened?.sourceVersion, 'a' * 64);
-    expect(opened?.quote, '第一个匹配片段');
-  });
+  test(
+    'companion projects older sources to inline citations once per page',
+    () {
+      final evidence = ReadingCompanionEvidence.fromPayload([
+        {'source_version': 'a' * 64, 'page': 1, 'locator': 'PDF 第 1 页'},
+        {
+          'source_version': 'a' * 64,
+          'page': 2,
+          'locator': 'PDF 第 2 页',
+          'quote': '第一个匹配片段',
+          'presentation': 'a2ui',
+        },
+        {
+          'source_version': 'a' * 64,
+          'page': 2,
+          'locator': 'PDF 第 2 页',
+          'quote': '同一页的另一个匹配片段',
+          'presentation': 'a2ui',
+        },
+      ]);
+      final result = companionReplyCitations('这段解释了作者的选择。', [], evidence);
+      final citation = result.materials.single;
+      expect(citation.page, 2);
+      expect(result.markdown, contains('[原文](${citation.url})'));
+      expect(result.readingTargets[citation.url]?.sourceVersion, 'a' * 64);
+      expect(result.readingTargets[citation.url]?.quote, '第一个匹配片段');
+
+      final existing = AgentMaterialEvidence(
+        id: 'source-2',
+        materialId: 'reading-book-2',
+        title: '测试书',
+        version: 'a' * 64,
+        page: 2,
+      );
+      final alreadyCited = '[第 2 页](${existing.url})';
+      final unchanged = companionReplyCitations(alreadyCited, [
+        existing,
+      ], evidence);
+      expect(unchanged.markdown, alreadyCited);
+      expect(unchanged.materials, [existing]);
+      expect(unchanged.readingTargets, isEmpty);
+    },
+  );
 
   testWidgets('companion slides beside home and keeps its sidebar context', (
     tester,
