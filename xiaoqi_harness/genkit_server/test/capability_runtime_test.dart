@@ -201,6 +201,7 @@ void main() {
                         'mcp-reconfigured',
                       }.contains(scenario) ||
                       scenario.startsWith('text-only') ||
+                      scenario.startsWith('mcp-user-send-generated') ||
                       scenario.startsWith('mcp-resource-')
                   ? 0
                   : scenario.startsWith('mcp-')
@@ -448,7 +449,9 @@ void main() {
             if (!called('set_task_deliverables')) {
               tool = 'set_task_deliverables';
               input = {
-                'steps': ['Call MCP', 'Check image'],
+                'steps': scenario.startsWith('mcp-user-send-generated')
+                    ? ['Write greeting', 'Send to A']
+                    : ['Call MCP', 'Check image'],
                 'skill_ids': [],
                 'no_skill_reason': 'This task uses the selected MCP connector',
                 'tools': [
@@ -458,6 +461,7 @@ void main() {
                 ],
                 'artifacts': [
                   if (!scenario.startsWith('mcp-resource-') &&
+                      !scenario.startsWith('mcp-user-send-generated') &&
                       !const {
                         'mcp-read',
                         'mcp-slow-read',
@@ -810,7 +814,20 @@ void main() {
               ]);
               if (scenario.endsWith('unknown')) {
                 expect(result['approval_events'], 0);
-                expect(result['missing'], isTrue);
+                expect(
+                  result['missing'],
+                  isTrue,
+                  reason: jsonEncode({
+                    'result': result,
+                    'tool_responses': requests
+                        .expand((r) => (r['messages'] as List).whereType<Map>())
+                        .where((m) => m['role'] == 'tool')
+                        .map(
+                          (m) => {'name': m['name'], 'content': m['content']},
+                        )
+                        .toList(),
+                  }),
+                );
                 expect(result['artifacts'], 0);
                 expect(
                   jsonEncode(requests),
