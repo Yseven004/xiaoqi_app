@@ -6,12 +6,68 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../config/book_flow_theme.dart';
+import '../config/api_config.dart';
 import '../models/book_recognition.dart';
 import '../plugins/book_metadata/book_metadata_plugin.dart';
 import '../services/book_library_service.dart';
 import '../services/book_recognition_repository.dart';
 import '../utils/isbn.dart';
 import '../widgets/book_candidate_verification.dart';
+import '../widgets/book_editor_dialog.dart';
+import '../widgets/book_metadata_form_sheet.dart';
+
+Future<int?> scanAndSaveBook(
+  BuildContext context,
+  BookLibraryService library, {
+  BookRecognitionRepository? repository,
+  BookMetadataPlugin? metadataPlugin,
+  bool Function()? canCommit,
+  BookEditorRoutePresenter presentRoute = openBookEditorRoute,
+}) async {
+  bool active() => context.mounted && canCommit?.call() != false;
+  final recognition =
+      repository ??
+      (ApiConfig.useCloudBookRecognition
+          ? CloudBookRecognitionRepository()
+          : MockBookRecognitionRepository());
+  final candidate = await presentRoute(
+    context,
+    () => Navigator.of(context).push<BookCandidate>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => BookIsbnScannerPage(
+          repository: recognition,
+          bookLibraryService: library,
+          metadataPlugin: metadataPlugin ?? resolveBookMetadataPlugin(),
+          presentRoute: presentRoute,
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || canCommit?.call() == false || candidate == null) {
+    return null;
+  }
+  final coverReady = await showBookMetadataForm(
+    context: context,
+    initial: candidate.book,
+    presentRoute: presentRoute,
+  );
+  if (!context.mounted || canCommit?.call() == false || coverReady == null) {
+    return null;
+  }
+  var book = coverReady.book;
+  if (book.title.trim().isEmpty || book.title == '待确认书籍') {
+    final completed = await showBookMetadataForm(
+      context: context,
+      initial: book,
+      presentRoute: presentRoute,
+    );
+    if (!active() || completed == null) return null;
+    book = completed.book;
+  }
+  final id = await library.saveBook(book, canCommit: active);
+  return active() ? id : null;
+}
 
 class BookIsbnScannerPage extends StatefulWidget {
   const BookIsbnScannerPage({
@@ -20,12 +76,14 @@ class BookIsbnScannerPage extends StatefulWidget {
     this.bookLibraryService,
     this.metadataPlugin,
     this.title = '新建书籍',
+    this.presentRoute = openBookEditorRoute,
   });
 
   final BookRecognitionRepository repository;
   final BookLibraryService? bookLibraryService;
   final BookMetadataPlugin? metadataPlugin;
   final String title;
+  final BookEditorRoutePresenter presentRoute;
 
   @override
   State<BookIsbnScannerPage> createState() => _BookIsbnScannerPageState();
@@ -270,13 +328,16 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
     if (!mounted) return;
     String? value;
     try {
-      value = await showModalBottomSheet<String>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: Colors.transparent,
-        constraints: const BoxConstraints(maxWidth: double.infinity),
-        builder: (_) => _ManualIsbnSheet(initialValue: _isbn ?? ''),
+      value = await widget.presentRoute(
+        context,
+        () => showModalBottomSheet<String>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          barrierColor: Colors.transparent,
+          constraints: const BoxConstraints(maxWidth: double.infinity),
+          builder: (_) => _ManualIsbnSheet(initialValue: _isbn ?? ''),
+        ),
       );
     } finally {
       if (mounted) setState(() => _manualInputOpen = false);

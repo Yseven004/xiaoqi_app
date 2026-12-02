@@ -637,7 +637,7 @@ void main() {
         }
         requests.add(body);
         final call = requests.length;
-        final lookup = call == 2 || call == 4;
+        final lookup = call == 2 || call == 4 || call == 6;
         final delta = lookup
             ? {
                 'reasoning_content': '需要核对书中的出处。',
@@ -649,7 +649,9 @@ void main() {
                     'function': {
                       'name': 'read_task_material',
                       'arguments': jsonEncode({
-                        'material_id': 'fixture-material',
+                        'material_id': call == 6
+                            ? 'learning-7-reading-book-reference-book'
+                            : 'fixture-material',
                         'mode': 'query',
                         'query': '花园小径',
                         'show_sources': true,
@@ -662,6 +664,7 @@ void main() {
                 'content': switch (call) {
                   1 => 'Garden path.',
                   3 => '小径是花园里供步行的小路。',
+                  7 => '参考书讲到花园小径。',
                   _ => '',
                 },
               };
@@ -682,7 +685,7 @@ void main() {
       });
 
       final output = await runFixture(model.port, args: ['reading-citations']);
-      expect(requests.length, 5, reason: jsonEncode(output));
+      expect(requests.length, 7, reason: jsonEncode(output));
       expect(
         jsonEncode(requests.first['tools']),
         contains('read_task_material'),
@@ -730,7 +733,7 @@ void main() {
         ),
         isTrue,
       );
-      final cited = turns.last;
+      final cited = turns[2];
       expect(cited['text'], isEmpty);
       final evidence = (cited['events'] as List).cast<Map>().singleWhere(
         (event) => event['type'] == 'reading_evidence',
@@ -740,6 +743,21 @@ void main() {
       expect(reference['quote'], '沿着花园小径走到了门口。');
       expect(reference['source_version'], 'b' * 64);
       expect(reference['presentation'], 'a2ui');
+
+      final knowledgeTurn = turns.last;
+      expect(knowledgeTurn['text'], '参考书讲到花园小径。');
+      final knowledgeEvents = (knowledgeTurn['events'] as List).cast<Map>();
+      expect(
+        knowledgeEvents.where((event) => event['type'] == 'reading_evidence'),
+        isEmpty,
+      );
+      final genericCitation = knowledgeEvents.singleWhere(
+        (event) => event['type'] == 'material_evidence',
+      );
+      final knowledgeSource = (genericCitation['references'] as List).single as Map;
+      expect(knowledgeSource['material_id'], 'learning-7-reading-book-reference-book');
+      expect(knowledgeSource['source_version'], 'd' * 64);
+      expect(knowledgeSource['page'], 21);
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );

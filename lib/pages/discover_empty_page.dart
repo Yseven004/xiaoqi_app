@@ -40,7 +40,7 @@ class DiscoverEmptyPage extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: onBackToBooks,
               icon: const Icon(Icons.menu_book_outlined),
-              label: const Text('返回阅读空间'),
+              label: const Text('返回书籍'),
             ),
           ],
         ),

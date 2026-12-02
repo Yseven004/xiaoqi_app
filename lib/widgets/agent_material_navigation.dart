@@ -1,7 +1,9 @@
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
+
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../models/agent_material_evidence.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -9,8 +11,10 @@ import '../models/book_source.dart';
 import '../models/reading_companion_evidence.dart';
 import '../pages/book_sources_page.dart';
 import '../services/book_library_service.dart';
+import '../services/learning_space_store.dart';
 import '../services/reading_task_materials.dart';
 import 'app_toast.dart';
+import 'learning_text_preview.dart';
 
 /// The message's branch and linked book determine which local files may open.
 Future<void> openAgentMaterialEvidence(
@@ -28,6 +32,85 @@ Future<void> openAgentMaterialEvidence(
   }
 
   try {
+    final learningId = RegExp(
+      r'^learning-(\d+)(?:-|$)',
+    ).firstMatch(evidence.materialId);
+    if (learningId != null) {
+      final store = await LearningSpaceStore.open();
+      final material = await store.material(int.parse(learningId.group(1)!));
+      if (material == null || !context.mounted || !sameAccount()) {
+        unavailable();
+        return;
+      }
+      if (material.kind == 'link') {
+        final url = Uri.tryParse(material.location);
+        if (url == null || !{'http', 'https'}.contains(url.scheme)) {
+          unavailable();
+          return;
+        }
+        final version = evidence.version?.toLowerCase();
+        final snapshot = version == null
+            ? null
+            : await store.archivedLink(version);
+        if (snapshot == null ||
+            (await sha256.bind(snapshot.openRead()).first).toString() !=
+                version) {
+          unavailable();
+          return;
+        }
+        final body = await snapshot.readAsString();
+        if (!context.mounted || !sameAccount()) return;
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => LearningTextPreview(
+              title: evidence.title,
+              locator: evidence.locator,
+              text: body,
+              sourceUrl: url,
+            ),
+          ),
+        );
+        return;
+      }
+      if (material.bookId == null) {
+        final file = File(material.location);
+        if (evidence.version == null ||
+            !await file.exists() ||
+            (await sha256.bind(file.openRead()).first).toString() !=
+                evidence.version!.toLowerCase()) {
+          unavailable();
+          return;
+        }
+        if (!context.mounted || !sameAccount()) return;
+        final name = material.title.toLowerCase();
+        if (name.endsWith('.pdf')) {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => PdfSourceReaderPage(
+                path: file.path,
+                title: material.title,
+                initialPage: evidence.page ?? 1,
+              ),
+            ),
+          );
+        } else if (name.endsWith('.epub')) {
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => EpubSourceReaderPage.attachment(
+                path: file.path,
+                title: material.title,
+                chapterId: evidence.chapterId,
+              ),
+            ),
+          );
+        } else if ((await OpenFilex.open(file.path)).type != ResultType.done) {
+          unavailable();
+        }
+        return;
+      }
+      final book = material.bookId!;
+      record = AiConversationRecord.empty(bookId: book);
+    }
     var node = question ?? record.messages.lastOrNull;
     final ancestors = <String>{};
     while (node != null && ancestors.add(node.id)) {

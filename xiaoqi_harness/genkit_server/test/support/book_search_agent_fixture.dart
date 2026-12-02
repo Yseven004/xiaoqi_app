@@ -130,10 +130,19 @@ Future<void> main(List<String> args) async {
     if (args.firstOrNull == 'reading-citations') {
       const account = 'fixture-account';
       const bookId = 'ready-book';
-      _seedReadyBook(store, readingBookOwner('personal', account), bookId);
+      const referenceId = 'reference-book';
+      final bookOwner = readingBookOwner('personal', account);
+      _seedReadyBook(store, bookOwner, bookId);
+      _seedReadyBook(store, bookOwner, referenceId, bookKey: 'c' * 64, version: 'd' * 64);
       final captured = <Map<String, Object?>>[];
-      const questions = ['把“花园小径”翻成英文。', '请按书里情节解释“花园小径”。', '请核对“花园小径”的原文出处。'];
+      const questions = [
+        '把“花园小径”翻成英文。',
+        '请按书里情节解释“花园小径”。',
+        '请核对“花园小径”的原文出处。',
+        '请核对知识库参考书里的“花园小径”的原文出处。',
+      ];
       for (final (index, question) in questions.indexed) {
+        final usesReference = index == questions.length - 1;
         final taskId = 'citation-$index';
         store.put('task/personal/$taskId', {
           'status': 'running',
@@ -146,14 +155,19 @@ Future<void> main(List<String> args) async {
           request: {
             '_authenticated_device_key': owner,
             '_reading_discussion': true,
+            'reading_companion_book': 'a' * 64,
+            if (usesReference) 'learning_task_id': 3,
             'reasoning_level': 'low',
             'current_turn_text': question,
             'materials': [
               {
-                'id': 'fixture-material',
-                'reading_book_id': bookId,
+                'id': usesReference
+                    ? 'learning-7-reading-book-$referenceId'
+                    : 'fixture-material',
+                'reading_book_id': usesReference ? referenceId : bookId,
                 'kind': 'document',
-                'name': '测试用书',
+                'name': usesReference ? '参考用书' : '测试用书',
+                if (usesReference) 'knowledge_reference': true,
               },
             ],
           },
@@ -233,7 +247,13 @@ Future<void> main(List<String> args) async {
   }
 }
 
-void _seedReadyBook(CloudStore store, String tenant, String bookId) {
+void _seedReadyBook(
+  CloudStore store,
+  String tenant,
+  String bookId, {
+  String? bookKey,
+  String? version,
+}) {
   // Stay independent of the optional Python worker while exercising the real
   // SQLite search, authorization and evidence projection on the runtime path.
   store.progressiveBooks.status(tenant, bookId);
@@ -244,7 +264,7 @@ void _seedReadyBook(CloudStore store, String tenant, String bookId) {
         {'id': 21, 'page': 21, 'locator': 'PDF 第 21 页'},
       ],
     });
-    final version = 'b' * 64;
+    final sourceVersion = version ?? 'b' * 64;
     db.execute(
       '''
       INSERT INTO reading_book_sources
@@ -252,7 +272,7 @@ void _seedReadyBook(CloudStore store, String tenant, String bookId) {
          generation, status, catalog, updated)
       VALUES (?, ?, ?, ?, 'pdf', ?, 'fixture.pdf', 'test', 'complete', ?, 0)
     ''',
-      [bookId, tenant, 'a' * 64, version, version, catalog],
+      [bookId, tenant, bookKey ?? 'a' * 64, sourceVersion, sourceVersion, catalog],
     );
     db.execute(
       '''

@@ -16,6 +16,7 @@ import '../models/learning_note_delta.dart';
 import '../models/notebook.dart';
 import '../models/user.dart';
 import 'companion_annotation_sync_schema.dart';
+import 'learning_space_schema.dart';
 
 class DatabaseService {
   DatabaseService._internal();
@@ -26,7 +27,7 @@ class DatabaseService {
 
   static Database? _database;
   static const String _dbName = 'xiaoqi.db';
-  static const int _dbVersion = 38;
+  static const int _dbVersion = 39;
   static const int homeNotebookLimit = 7;
   static const int pinnedNotebookLimit = 10;
   static const Duration deletedNotebookRetention = Duration(days: 30);
@@ -190,6 +191,7 @@ class DatabaseService {
         created_at TEXT NOT NULL
       )
     ''');
+    await createLearningSpaceTables(db);
     debugPrint('[XiaoQi] DB: 创建数据库完成，已建立复合索引、ai_usage表和user表');
   }
 
@@ -738,6 +740,9 @@ class DatabaseService {
       );
       await _createCompanionNoteSnapshots(db);
       await createCompanionAnnotationSyncTables(db);
+    }
+    if (oldVersion < 39 && newVersion >= 39) {
+      await createLearningSpaceTables(db);
     }
   }
 

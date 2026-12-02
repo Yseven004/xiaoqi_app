@@ -186,6 +186,171 @@ void main() {
     },
   );
 
+  test('learning links include source metadata and article text', () async {
+    final web = service((request) async {
+      expect(jsonDecode(request.body), containsPair('page_metadata', true));
+      return json({
+        'results': [
+          {
+            'url': 'https://example.com/article',
+            'title': 'Fallback title',
+            'page_metadata': {
+              'og': {'title': 'Article title', 'site_name': 'Example'},
+              'og:image': 'https://cdn.example.com/cover.jpg',
+            },
+            'text':
+                '<main><nav>Navigation</nav><h2>Chapter</h2><p>Body</p></main>',
+          },
+        ],
+      });
+    });
+    expect(await web.fetchLearningLink('https://example.com/article'), {
+      'title': 'Article title',
+      'site_name': 'Example',
+      'cover_url': 'https://cdn.example.com/cover.jpg',
+      'content_kind': 'article',
+      'content': '## Chapter\n\nBody',
+    });
+  });
+
+  test(
+    'learning links select the article and preserve nested list text once',
+    () async {
+      final web = service((_) async {
+        return json({
+          'results': [
+            {
+              'url': 'https://example.com/article',
+              'text': '''
+              <main>
+                <p>Unrelated introduction</p>
+                <aside><article><p>Related story</p></article></aside>
+                <article>
+                  <h2>Chapter</h2>
+                  <ul>
+                    <li>Introduction <em>to the list</em>
+                      <p>Nested paragraph</p>
+                      <ul><li>Nested list item</li></ul>
+                      Follow-up text
+                    </li>
+                    <li>Unwrapped list item</li>
+                  </ul>
+                </article>
+                <p>Unrelated conclusion</p>
+              </main>
+            ''',
+            },
+          ],
+        });
+      });
+      final result = await web.fetchLearningLink('https://example.com/article');
+      expect(result['content_kind'], 'article');
+      expect(
+        result['content'],
+        [
+          '## Chapter',
+          'Introduction to the list',
+          'Nested paragraph',
+          'Nested list item',
+          'Follow-up text',
+          'Unwrapped list item',
+        ].join('\n\n'),
+      );
+    },
+  );
+
+  test('learning video includes public caption cues with timestamps', () async {
+    const trackUrl = 'https://example.com/text/zh.vtt';
+    var calls = 0;
+    final web = service((request) async {
+      calls++;
+      final body = jsonDecode(request.body) as Map;
+      if (calls == 1) {
+        return json({
+          'results': [
+            {
+              'url': 'https://example.com/video',
+              'title': 'Video',
+              'text':
+                  '<video><track kind="chapters" src="chapter.vtt"><track '
+                  'kind="captions" default src="/text/zh.vtt"></video>'
+                  '<p>Video page chrome</p>',
+            },
+          ],
+        });
+      }
+      expect(body['urls'], [trackUrl]);
+      return json({
+        'results': [
+          {
+            'url': trackUrl,
+            'text':
+                'WEBVTT\r\n\r\nNOTE ignored\r\n\r\n'
+                'cue-1\r\n00:00:04.000 --> 00:00:07.000 align:start\r\n'
+                '<i>Hello</i> &amp; welcome.\r\n',
+          },
+        ],
+      });
+    });
+    final result = await web.fetchLearningLink('https://example.com/video');
+    expect(result['content_kind'], 'captions');
+    expect(result['content'], '[00:00:04.000] Hello & welcome.');
+    expect(calls, 2);
+  });
+
+  test('video page chrome and private assets are not indexed', () async {
+    var calls = 0;
+    final web = service((_) async {
+      calls++;
+      return json({
+        'results': [
+          {
+            'url': 'https://www.youtube.com/watch?v=abc',
+            'title': 'Video',
+            'page_metadata': {
+              'og': {'image': 'https://127.0.0.1/cover.jpg'},
+            },
+            'text':
+                '<p>Subscribe</p><video><track src="http://127.0.0.1/track.vtt"></video>',
+          },
+        ],
+      });
+    });
+    final result = await web.fetchLearningLink(
+      'https://www.youtube.com/watch?v=abc',
+    );
+    expect(result['content_kind'], 'link');
+    expect(result, isNot(contains('content')));
+    expect(result, isNot(contains('cover_url')));
+    expect(calls, 1);
+  });
+
+  test('a caption redirected to a private URL is not read', () async {
+    var calls = 0;
+    final web = service((_) async {
+      calls++;
+      return json({
+        'results': [
+          if (calls == 1)
+            {
+              'url': 'https://example.com/video',
+              'text': '<video><track src="/subtitles.vtt"></video>',
+            }
+          else
+            {
+              'url': 'https://example.com/subtitles.vtt',
+              'final_url': 'http://127.0.0.1/subtitles.vtt',
+              'text': 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nDo not index',
+            },
+        ],
+      });
+    });
+    final result = await web.fetchLearningLink('https://example.com/video');
+    expect(result['content_kind'], 'link');
+    expect(result, isNot(contains('content')));
+    expect(calls, 2);
+  });
+
   for (final error in [
     'login_required',
     'page_not_found',

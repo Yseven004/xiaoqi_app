@@ -194,14 +194,10 @@ void main() {
         }
         await tester.tap(ebook);
         await tester.pumpAndSettle();
-        if (vertical) {
-          expect(find.text('阅读资料'), findsOneWidget);
-          await tester.binding.handlePopRoute();
-          await tester.pumpAndSettle();
-        } else {
-          expect(find.text('阅读资料'), findsNothing);
-          expect(viewer, findsNothing);
-        }
+        expect(find.text('阅读资料'), findsNothing);
+        expect(find.text('pages-2.pdf'), findsNothing);
+        expect(viewer, findsNothing);
+        expect(find.byType(ReflowDocumentPager).hitTestable(), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         // Page detection may still be waiting for an early progressive load.

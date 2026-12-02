@@ -16,7 +16,9 @@ import 'package:flutter/gestures.dart'
     show LongPressGestureRecognizer, PointerDownEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+
 import '../widgets/chat_message_scroll_view.dart';
+
 import 'package:flutter/services.dart';
 import 'package:a2ui_core/a2ui_core.dart' as a2ui_core;
 import 'package:a2ui_flutter/a2ui_flutter.dart' as a2ui_flutter;
@@ -37,7 +39,6 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
-import '../config/book_flow_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
@@ -55,9 +56,11 @@ import '../models/book_source.dart';
 import '../models/chat_note_capture.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/book_library_service.dart';
+import '../services/learning_space_store.dart';
+import '../services/learning_material_preparation.dart';
+import '../services/reader_pagination_preferences.dart';
 import '../services/reading_companion_preferences.dart';
 import '../services/reading_task_context.dart';
-import '../services/source_document_loader.dart';
 import '../services/reading_task_materials.dart';
 import '../services/reading_book_preparation.dart';
 import '../models/reader_pagination.dart';
@@ -84,30 +87,27 @@ import '../widgets/chat_annotation_controls.dart';
 import '../widgets/chat_annotated_markdown.dart';
 import '../widgets/companion_annotation_sheet.dart'
     show guardPrivateAnnotationContent;
-import '../services/companion_annotation_store.dart';
 import '../widgets/chat_annotation_navigation.dart';
 import '../widgets/chat_image_gallery.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
-import '../widgets/reading_task_book_creation.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_space_sidebar.dart';
-import '../widgets/reading_task_material_dialog.dart';
 import '../widgets/reading_task_switcher.dart';
 import '../widgets/reading_companion.dart';
 import '../widgets/reading_companion_composer.dart';
-import '../widgets/composer_action_capsule.dart';
 import '../widgets/home_chat_attachment_action_panel.dart';
 import '../widgets/home_chat_attachment_controls.dart';
 import '../widgets/home_composer_attachment_tray.dart';
 import '../widgets/home_chat_model_selector.dart';
 import '../widgets/message_selection_action_card.dart';
 import '../widgets/app_toast.dart';
+import 'book_sources_page.dart'
+    show DocxAttachmentReaderPage, PdfSourceReaderPage;
 import 'email_login_page.dart';
 import 'note_management_page.dart';
-import 'book_learning_shell_page.dart';
-import 'book_sources_page.dart';
+import 'learning_material_library_page.dart';
 import 'drawing_board_page.dart';
 import 'extension_market_page.dart';
 
@@ -395,8 +395,6 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-enum _HomeSpace { learning, reading }
-
 Future<String> _currentDrawingAccountScope() async {
   final cloud = CapabilityCloudSync.instance;
   if (!await cloud.hasEmailSession) return 'local';
@@ -590,7 +588,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _modelPreferences = HomeChatModelPreferences.instance;
   final _bookLibrary = BookLibraryService();
   final _conversationDrafts = <String, CapabilityTextSnapshot>{};
-  final _bookConversationFallbacks = <int, AiConversationRecord>{};
   final _attachmentPreparer = HomeChatAttachmentPreparer();
   final _readingTaskMaterials = ReadingTaskMaterials();
   final _attachmentCopies = <String, Future<HomeChatAttachment>>{};
@@ -598,9 +595,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _removedAttachmentIds = <String>{};
   final _disposedAgentSurfaces = Expando<bool>();
   final _messageEditAddedAttachments = <String, HomeChatAttachment>{};
-  StreamSubscription<List<SharedMediaFile>>? _sharedMediaSubscription;
+  StreamSubscription<Object?>? _sharedMediaSubscription;
 
-  _HomeSpace _space = _HomeSpace.learning;
   bool _spaceMenuOpen = false;
   bool _isGenerating = false;
   bool _isPreparingToSend = false;
@@ -620,6 +616,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _notePanelOpen = false;
   bool _composerSizeTransitioning = false;
   bool _taskSearchKeepsComposerFixed = false;
+  bool _learningTaskEditorOpen = false;
   bool _bookSearchKeepsComposerFixed = false;
   bool _keyboardOverlayLayoutLocked = false;
   bool _agentQuestionOwnsLayoutLock = false;
@@ -659,16 +656,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _companionDark = false;
   ReadingCompanionTarget? _companionTarget;
   String? _companionHistoryNotice;
-  static const _missingCompanionTarget = '当前未在“阅读任务”选中目标资料，请先选择相应资料';
   bool _companionMenuOpen = false;
   String? _companionConversationId;
   ReadingCompanionPassage? _readingPassage;
   String? _companionExplanationSeed;
   AiConversationRecord? _conversationBeforeCompanion;
-  AiConversationRecord? _readingConversationForSpaceSwitch;
   int _conversationPresentationRevision = 0;
   String? _conversationFocusMessageId;
   int? _selectedReadingTaskBookId;
+  LearningTask? _selectedLearningTask;
+  String? _learningTaskChoiceDraftId;
+  int? _learningReaderTaskId;
+  ({BookLibraryItem book, int sourceId})? _lastReadBook;
   String _selectedReadingTaskBookName = '';
   String? _pendingReplyParentId;
   String? _pendingContinuationMessageId;
@@ -743,6 +742,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _modelPreferences.defaultSelection.addListener(_onDefaultModelChanged);
     unawaited(_modelPreferences.load().catchError((_) {}));
     _conversation = AiConversationRecord.empty(enableAutoTitle: true);
+    CapabilityCloudSync.instance.emailSessionRevision.addListener(
+      _onLearningAccountChanged,
+    );
+    unawaited(_refreshLastReadBook());
     unawaited(_refreshEmailSession());
     unawaited(
       _syncCapabilitiesAtStartup().whenComplete(
@@ -796,13 +799,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _syncCapabilitiesAtStartup() async {
     try {
+      if (!await CapabilityCloudSync.instance.hasEmailSession) return;
       await CapabilityCloudSync.instance.syncNow();
     } catch (error) {
       if (!mounted) return;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           final reason = error.toString().replaceFirst('Bad state: ', '');
-          AppToast.show(context, '登录成功；本机内容已保留，云同步失败：$reason');
+          AppToast.show(context, '云同步失败，本机内容已保留：$reason');
         }
       });
     }
@@ -831,6 +835,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    CapabilityCloudSync.instance.emailSessionRevision.removeListener(
+      _onLearningAccountChanged,
+    );
     _companionPreferences.enabled.removeListener(_companionPreferenceChanged);
     openOnlineBookSearchDialogs.removeListener(
       _onOnlineBookSearchDialogChanged,
@@ -931,25 +938,48 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _listenForSharedMedia() {
-    if (kIsWeb ||
-        (defaultTargetPlatform != TargetPlatform.android &&
-            defaultTargetPlatform != TargetPlatform.iOS)) {
+    if (kIsWeb) return;
+    if (Platform.isAndroid) {
+      _sharedMediaSubscription = const EventChannel('xiaoqi_app/android_shares')
+          .receiveBroadcastStream()
+          .listen((event) {
+            if (event is! Map || event['files'] is! List) return;
+            final files = (event['files'] as List)
+                .whereType<Map>()
+                .map(
+                  (value) =>
+                      SharedMediaFile.fromMap(Map<String, dynamic>.from(value)),
+                )
+                .toList();
+            unawaited(
+              _startConversationForSharedMedia(
+                files,
+                coldStart: event['coldStart'] == true,
+              ).catchError(_reportShareError),
+            );
+          }, onError: _reportShareError);
       return;
     }
+    if (!Platform.isIOS) return;
     final receiver = ReceiveSharingIntent.instance;
     _sharedMediaSubscription = receiver.getMediaStream().listen(
-      (files) => unawaited(_startConversationForSharedMedia(files)),
-      onError: (Object error) {
-        if (mounted) _showReplyError('接收微信文件失败：$error');
-      },
+      (files) => unawaited(
+        _startConversationForSharedMedia(files).catchError(_reportShareError),
+      ),
+      onError: _reportShareError,
     );
     unawaited(_loadInitialSharedMedia(receiver));
+  }
+
+  void _reportShareError(Object error) {
+    if (mounted) _showReplyError('接收微信文件失败，请重试');
   }
 
   Future<void> _loadInitialSharedMedia(ReceiveSharingIntent receiver) async {
     try {
       final files = await receiver.getInitialMedia();
-      if (files.isNotEmpty) await _startConversationForSharedMedia(files);
+      if (files.isEmpty) return;
+      await _startConversationForSharedMedia(files, coldStart: true);
     } catch (error) {
       if (mounted) _showReplyError('接收微信文件失败：$error');
     } finally {
@@ -957,12 +987,73 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  Future<bool> _recoverKnowledgeWechatImport(
+    List<SharedMediaFile> media, {
+    required bool coldStart,
+  }) async {
+    final files = knowledgeSharedFiles(media);
+    if (files.isEmpty) return false;
+    LearningSpaceStore store;
+    ({int? baseId, String token})? pending;
+    final originals = files.map((file) => File(file.xFile.path)).toList();
+    try {
+      store = await LearningSpaceStore.open();
+      pending = await store.pendingWechatReturn();
+      if (pending == null && await store.isRepeatWechatReturn(originals)) {
+        if (mounted) _showReplyError('这批微信文件已处理');
+        return true;
+      }
+    } catch (_) {
+      return false;
+    }
+    if (pending == null) return false;
+    final baseId = pending.baseId;
+    try {
+      if (baseId == null) {
+        if (mounted) _showReplyError('请重新从知识库发起微信导入');
+        return true;
+      }
+      var added = 0;
+      var failed = 0;
+      for (final file in files) {
+        try {
+          if (await store.importFile(baseId, File(file.xFile.path), file.name))
+            added++;
+        } catch (_) {
+          failed++;
+        }
+      }
+      if (mounted) {
+        final note = failed == files.length
+            ? '微信文件未能导入，请重试'
+            : '已导入 $added 份，${files.length - added - failed} 份已存在，$failed 份失败';
+        _showReplyError(note);
+        if (coldStart)
+          unawaited(_openBookLibraryFromSidebar(initialBaseId: baseId));
+      }
+      if (failed < files.length) {
+        await store.rememberWechatReturn(originals);
+      }
+    } finally {
+      await store.clearWechatImport(pending.token);
+    }
+    return true;
+  }
+
   Future<void> _startConversationForSharedMedia(
-    List<SharedMediaFile> sharedFiles,
-  ) async {
+    List<SharedMediaFile> sharedFiles, {
+    bool coldStart = false,
+  }) async {
     final remainingFiles = routeExistingBookSharedMedia(sharedFiles);
     if (sharedFiles.isNotEmpty && remainingFiles.isEmpty) {
-      await ReceiveSharingIntent.instance.reset();
+      if (Platform.isIOS) await ReceiveSharingIntent.instance.reset();
+      return;
+    }
+    if (await _recoverKnowledgeWechatImport(
+      remainingFiles,
+      coldStart: coldStart,
+    )) {
+      if (Platform.isIOS) await ReceiveSharingIntent.instance.reset();
       return;
     }
     final picked = <XFile>[];
@@ -983,12 +1074,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     _closeReadingCompanion();
-    if (_space != _HomeSpace.reading) _switchSpace(_HomeSpace.reading);
     await _startNewConversation();
     if (!mounted) return;
     await _importPickedFiles(picked, 'wechat');
     if (mounted) _showReplyError('已从微信添加文件，并新建了独立会话');
-    await ReceiveSharingIntent.instance.reset();
+    if (Platform.isIOS) await ReceiveSharingIntent.instance.reset();
   }
 
   void _dismissComposerFocus() {
@@ -1141,7 +1231,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _toggleAttachmentPanel() {
-    if (_space != _HomeSpace.reading) return;
     if (_voicePanelVisible || _composerExpanded) return;
     if (_attachmentPanelOpen || _attachmentPanelPending) {
       _setAttachmentPanel(open: false);
@@ -1153,7 +1242,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _addAttachments(int action) async {
-    if (_space != _HomeSpace.reading) return;
     if (_attachments.length >= 9) {
       _showReplyError('每个会话最多添加 9 个文件');
       return;
@@ -1534,7 +1622,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openDrawingBoard({HomeChatAttachment? editing}) async {
-    if (_space != _HomeSpace.reading) return;
     final conversation = _conversation;
     if (conversation == null) return;
     if (editing == null && _attachments.length >= 9) {
@@ -2607,7 +2694,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   bool get _keyboardOverlayKeepsComposerFixed =>
-      _keyboardOverlayLayoutLocked || _bookSearchKeepsComposerFixed;
+      _keyboardOverlayLayoutLocked ||
+      _bookSearchKeepsComposerFixed ||
+      _learningTaskEditorOpen;
 
   void _onOnlineBookSearchDialogChanged() {
     if (!mounted) return;
@@ -2760,10 +2849,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   bool get _canChangeModelSelection =>
-      _space == _HomeSpace.reading &&
-      !_isPreparingToSend &&
-      !_isDeletingReply &&
-      !_savingMessageEdit;
+      !_isPreparingToSend && !_isDeletingReply && !_savingMessageEdit;
 
   void _setSelectedModel(HomeChatModelSelection selection) {
     if (!_canChangeModelSelection) return;
@@ -3370,7 +3456,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           jsonEncode(batch.capabilityMetadata) == jsonEncode(capability));
 
   Future<void> _sendMessage({VoidCallback? onQueued}) async {
-    if (_space != _HomeSpace.reading) return;
     if (_isSelectingAnswerVersion || _isSelectingQuestionVersion) {
       _showReplyError('版本正在保存，请稍后发送');
       return;
@@ -3380,6 +3465,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _isDeletingReply ||
         _voicePanelVisible) {
       return;
+    }
+    final scopedDraft = _conversation;
+    if (_learningTaskChoiceDraftId != null &&
+        _learningTaskChoiceDraftId == scopedDraft?.id) {
+      _showReplyError(
+        scopedDraft!.isReadingCompanion
+            ? _readingTaskChoiceRequired
+            : _learningTaskChoiceRequired,
+      );
+      return;
+    }
+    final sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
+    final sendRevision = sessionRevision.value;
+    bool sameAccount() => sendRevision == sessionRevision.value;
+    if (scopedDraft?.learningTaskId case final taskId?) {
+      setState(() => _isPreparingToSend = true);
+      bool owned;
+      try {
+        owned = await (await LearningSpaceStore.open()).ownsTask(taskId);
+      } catch (_) {
+        if (mounted) _showReplyError('暂时无法确认学习任务，请重试');
+        return;
+      } finally {
+        if (mounted) setState(() => _isPreparingToSend = false);
+      }
+      if (!mounted ||
+          !sameAccount() ||
+          !identical(scopedDraft, _conversation)) {
+        return;
+      }
+      if (!owned) {
+        _leaveForeignLearningTask(scopedDraft!);
+        return;
+      }
     }
     if (_attachments.any((a) => a.annotationSnapshotDirty)) {
       setState(() => _isPreparingToSend = true);
@@ -3480,7 +3599,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? batchAccount;
     late final List<HomeChatAttachment> selectedAttachments;
     try {
-      if (!await _ensureEmailSessionForChat()) return;
+      if (!await _ensureEmailSessionForChat() || !sameAccount()) return;
       if (isAnnotationBatch) {
         batchAccount = await _currentDrawingAccountScope();
         if (batch != null && _pendingAnnotationBatchScope != batchAccount) {
@@ -3498,12 +3617,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           else
             item,
       ];
-      if (!mounted || _conversation?.id != current.id) return;
+      if (!mounted || !sameAccount() || _conversation?.id != current.id) return;
       if (annotationTaskId != null) {
         final remote = await CapabilityCloudSync.instance.findTask(
           annotationTaskId,
         );
-        if (!mounted || _conversation?.id != current.id) return;
+        if (!mounted || !sameAccount() || _conversation?.id != current.id)
+          return;
         if (remote != null) {
           final status = remote['status'];
           final failed = const {
@@ -3564,7 +3684,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => _isPreparingToSend = false);
     }
-    if (!mounted || _conversation?.id != current.id) return;
+    if (!mounted || !sameAccount() || _conversation?.id != current.id) return;
     if (isAnnotationBatch) annotationTaskId ??= CapabilityCloudSync.newTaskId();
     _dismissComposerFocus();
     _setComposerExpanded(false);
@@ -3897,7 +4017,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _sendAgentInterruption() async {
-    if (_space != _HomeSpace.reading) return;
     final taskId = _activeRemoteAgentTaskId;
     final conversationId = _activeRemoteAgentConversationId;
     final text = _composerController.messageText;
@@ -4244,6 +4363,78 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return materialsById.values.toList(growable: false);
   }
 
+  Future<List<Map<String, Object?>>> _learningKnowledgeMaterials(
+    int taskId, {
+    required bool Function() isCurrent,
+    required List<Map<String, String>> issues,
+  }) async {
+    final store = await LearningSpaceStore.open();
+    final sources = await store.materials(taskId: taskId);
+    if (sources.isEmpty || !isCurrent()) return const [];
+    final ready = <(int, Map<String, Object?>)>[];
+    for (final source in sources) {
+      if (!isCurrent()) return const [];
+      if (source.bookId case final bookId?) {
+        if (store.scope == 'local') continue;
+        try {
+          final result = await _readingTaskMaterials.prepare(
+            library: _bookLibrary,
+            bookId: bookId,
+            isCancelled: () => !isCurrent(),
+            allowLegacyConversion: false,
+          );
+          for (final material in result.materials) {
+            ready.add((
+              source.id,
+              {
+                ...material,
+                'id': 'learning-${source.id}-${material['id']}',
+                'knowledge_reference': true,
+              },
+            ));
+          }
+          for (final issue in result.issues) {
+            issues.add({
+              'source_name': issue.sourceName,
+              'message': issue.message,
+            });
+          }
+        } catch (_) {
+          if (!isCurrent()) return const [];
+          await store.checkAccount();
+          issues.add({'source_name': source.title, 'message': '书籍正文暂不可读取'});
+        }
+        continue;
+      }
+      if (source.hasReadyAttachment) {
+        ready.add((
+          source.id,
+          {
+            'id': 'learning-${source.id}',
+            'name': source.title,
+            'kind': 'document',
+            'attachment_id': source.attachmentId,
+          },
+        ));
+      } else if (source.kind != 'link' || source.readableText != null) {
+        LearningMaterialPreparation.instance.prepare(store, source);
+        issues.add({
+          'source_name': source.title,
+          'message':
+              source.preparationError ??
+              (store.scope == 'local' ? '登录后可准备正文' : '正文正在准备'),
+        });
+      }
+    }
+    final linked = (await store.materials(
+      taskId: taskId,
+    )).map((item) => item.id).toSet();
+    return [
+      for (final (id, material) in ready)
+        if (linked.contains(id)) material,
+    ];
+  }
+
   Future<Map<String, Object?>?> _agentTaskCapability(
     AiConversationMessage question, {
     bool resume = false,
@@ -4407,6 +4598,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ? _selectedReadingTaskBookId
             : null);
     final resumesBookTask = resumeTaskId != null && bookId != null;
+    final resumesLearningTask =
+        resumeTaskId != null && conversation?.learningTaskId != null;
     final hasExplanationImages = question.annotations.any(
       (annotation) => annotation.explanationImageIds.isNotEmpty,
     );
@@ -4463,7 +4656,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : '';
     if (!isCurrent()) return null;
     final materials = <Map<String, Object?>>[
-      if (!resumesBookTask)
+      if (!resumesBookTask && !resumesLearningTask)
         ...await _agentTaskMaterials(
           history,
           workId: workId,
@@ -4472,6 +4665,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
     ];
     final readingMaterialIssues = <Map<String, String>>[];
+    if (conversation?.learningTaskId case final taskId?
+        when resumeTaskId == null) {
+      try {
+        materials.addAll(
+          await _learningKnowledgeMaterials(
+            taskId,
+            isCurrent: isCurrent,
+            issues: readingMaterialIssues,
+          ),
+        );
+      } on StateError {
+        if (isCurrent()) _showReplyError('暂时无法读取任务知识库');
+      }
+    }
     if (bookId != null && resumeTaskId == null && isCurrent()) {
       _agentStreamPresentation.value = const _AgentStreamPresentation(
         currentStep: '正在同步书籍资料',
@@ -4662,6 +4869,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : capability['selected_mcp_connections'] ??
                 (capability['type'] == 'mcp' ? [capability] : const []),
       'materials': materials,
+      if (conversation?.learningTaskId case final learningTaskId?)
+        'learning_task_id': learningTaskId,
       if (readingContext.isNotEmpty) 'reading_context': readingContext,
       if (readingMaterialIssues.isNotEmpty)
         'reading_material_issues': readingMaterialIssues,
@@ -4877,8 +5086,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     role: genkit.Role.user,
                     content: const [],
                     metadata: {
-                      // Book tasks recover their exact material binding from the snapshot.
-                      if (!resumesBookTask) ...?userMessage.metadata,
+                      // Keep the original material binding for the resumed turn.
+                      if (!resumesBookTask && !resumesLearningTask)
+                        ...?userMessage.metadata,
                       'xiaoqi_agent_resume': const <String, dynamic>{},
                     },
                   ),
@@ -6011,14 +6221,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final session = cloud.emailSessionRevision.value;
     final conversationId = _conversation?.id;
     final editingId = _editingQuestion?.id;
-    final space = _space;
     final companionOpen = _readingCompanionOpen;
     bool sameDraft() =>
         mounted &&
         cloud.emailSessionRevision.value == session &&
         _conversation?.id == conversationId &&
         _editingQuestion?.id == editingId &&
-        _space == space &&
         _readingCompanionOpen == companionOpen;
     _dismissComposerFocus();
     try {
@@ -8661,13 +8869,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
-    final inReadingSpace = _space == _HomeSpace.reading;
-    final bookId =
-        conversation.bookId ??
-        (inReadingSpace ? _selectedReadingTaskBookId : null);
+    final bookId = conversation.bookId ?? _selectedReadingTaskBookId;
     final bookName = conversation.bookName.trim().isNotEmpty
         ? conversation.bookName
-        : inReadingSpace && bookId == _selectedReadingTaskBookId
+        : bookId == _selectedReadingTaskBookId
         ? _selectedReadingTaskBookName
         : '';
     final request = ChatNoteCaptureRequest(
@@ -8687,17 +8892,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openNotesPanel({ChatNoteSourceRecord? chatSource}) async {
-    if (_space != _HomeSpace.reading) return;
     if (_notePanelOpen) return;
     _notePanelOpen = true;
     final conversation = _conversation;
-    final inReadingSpace = _space == _HomeSpace.reading;
-    final bookId =
-        conversation?.bookId ??
-        (inReadingSpace ? _selectedReadingTaskBookId : null);
+    final bookId = conversation?.bookId ?? _selectedReadingTaskBookId;
     final bookName = conversation?.bookName.trim().isNotEmpty == true
         ? conversation!.bookName
-        : inReadingSpace && bookId == _selectedReadingTaskBookId
+        : bookId == _selectedReadingTaskBookId
         ? _selectedReadingTaskBookName
         : '';
     try {
@@ -10105,11 +10306,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (mounted) setState(() => _voicePanelVisible = false);
   }
 
-  Future<void> _startNewConversation({
-    int? bookId,
-    String bookName = '',
-  }) async {
-    if (_space != _HomeSpace.reading) return;
+  Future<void> _startNewConversation() async {
     _activeSkillWorkflow = null;
     _composerController.clearCapabilities();
     _pendingSkillDraftReview = null;
@@ -10120,20 +10317,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _leaveReplyRunningInBackground();
     _clearEmptyStoppedReply();
     _setComposerExpanded(false);
-    final conversation = AiConversationRecord.empty(
-      bookId: bookId,
-      bookName: bookName,
-      enableAutoTitle: true,
-    );
+    final conversation = AiConversationRecord.empty(enableAutoTitle: true);
     _clearEmptyStoppedReply();
     setState(() {
       _conversation = conversation;
+      _selectedLearningTask = null;
+      _learningTaskChoiceDraftId = null;
       _conversationPresentationRevision++;
       _continuingReplyId = null;
       _pendingContinuationMessageId = null;
       _isContinuingReply = false;
-      _selectedReadingTaskBookId = bookId;
-      _selectedReadingTaskBookName = bookName;
+      _selectedReadingTaskBookId = null;
+      _selectedReadingTaskBookName = '';
       _messages.clear();
       _followLatestMessage = true;
       _userScrollingMessages = false;
@@ -10142,8 +10337,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _restoreConversationDraft(conversation);
   }
 
-  void _startNewConversationForCurrentBookContext() {
-    if (_space != _HomeSpace.reading) return;
+  void _startNewConversationFromTopBar() {
     if (_readingCompanionOpen) {
       final target = _companionTarget;
       if (target == null) return;
@@ -10151,18 +10345,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _showCompanionChatAfterBuild();
       return;
     }
-    final currentConversation = _conversation;
-    final inReadingSpace = _space == _HomeSpace.reading;
-    final bookId = inReadingSpace
-        ? (_selectedReadingTaskBookId ?? currentConversation?.bookId)
-        : null;
-    final selectedBookName = _selectedReadingTaskBookName.trim();
-    final bookName = inReadingSpace
-        ? (selectedBookName.isNotEmpty
-              ? _selectedReadingTaskBookName
-              : currentConversation?.bookName ?? '')
-        : '';
-    unawaited(_startNewConversation(bookId: bookId, bookName: bookName));
+    unawaited(_startNewConversation());
   }
 
   Future<void> _openCurrentCompanionChat() async {
@@ -10178,6 +10361,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     try {
+      final taskId = _learningReaderTaskId;
       final history = await _historyService.list(
         bookId: target.source.bookId,
         bookName: target.title,
@@ -10185,7 +10369,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       if (!mounted || generation != _readingTaskGeneration) return;
       final latest = history
-          .where((record) => record.companionSourceId == target.source.id)
+          .where(
+            (record) =>
+                record.companionSourceId == target.source.id &&
+                record.learningTaskId == taskId,
+          )
           .firstOrNull;
       if (latest != null) {
         await _selectSidebarConversation(latest);
@@ -10201,8 +10389,255 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _startIndependentConversation() {
-    if (_space != _HomeSpace.reading) return;
-    unawaited(_startNewConversation());
+    _selectLearningTask(null);
+  }
+
+  Future<void> _createLearningTask() async {
+    _dismissComposerFocus();
+    try {
+      final store = await LearningSpaceStore.open();
+      if (!mounted || _learningTaskEditorOpen) return;
+      setState(() => _learningTaskEditorOpen = true);
+      final LearningTask? task;
+      try {
+        task = await showLearningTaskDialog(context, store);
+      } finally {
+        if (mounted) {
+          setState(() {
+            _learningTaskEditorOpen = false;
+            if (_currentKeyboardInset > 0 && !_keyboardOverlayLayoutLocked) {
+              _keyboardOverlayLayoutLocked = true;
+              _unlockKeyboardOverlayLayoutAfterImeHides = true;
+            }
+          });
+        }
+      }
+      if (!mounted || task == null) return;
+      if (_messages.isNotEmpty) await _startNewConversation();
+      if (mounted) _selectLearningTask(task);
+    } catch (_) {
+      if (mounted) _showReplyError('创建学习任务失败，请重试');
+    }
+  }
+
+  void _selectLearningTask(LearningTask? task) {
+    _dismissComposerFocus();
+    final current = _conversation;
+    if (current == null) return;
+    if (_messages.isEmpty && current.nodes.isEmpty && !_isPreparingToSend) {
+      setState(() {
+        _conversation = current.copyWith(
+          learningTaskId: task?.id,
+          clearLearningTask: task == null,
+        );
+        _selectedLearningTask = task;
+        _learningTaskChoiceDraftId = null;
+      });
+      return;
+    }
+    _showReplyError('请先新建会话，再选择学习任务');
+  }
+
+  Future<void> _refreshLastReadBook() async {
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool current() => mounted && revision.value == account;
+    try {
+      final recent = await const ReaderPaginationPreferences().recentBooks();
+      for (final item in recent) {
+        final book = await _bookLibrary.getBookLibraryItem(item.bookId);
+        if (!current()) return;
+        if (book == null) continue;
+        setState(() => _lastReadBook = (book: book, sourceId: item.sourceId));
+        return;
+      }
+      if (current() && _lastReadBook != null)
+        setState(() => _lastReadBook = null);
+    } catch (_) {
+      // Reading progress is optional on the conversation homepage.
+    }
+  }
+
+  void _onLearningAccountChanged() {
+    if (!mounted) return;
+    setState(() => _lastReadBook = null);
+    final current = _conversation;
+    if (current != null && current.learningTaskId != null) {
+      unawaited(_revalidateLearningTask(current));
+    }
+    unawaited(_refreshLastReadBook());
+  }
+
+  Future<void> _revalidateLearningTask(AiConversationRecord record) async {
+    final taskId = record.learningTaskId;
+    if (taskId == null) return;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    try {
+      final store = await LearningSpaceStore.open();
+      final owned = await store.ownsTask(taskId);
+      final current = _conversation;
+      if (!owned &&
+          mounted &&
+          revision.value == account &&
+          current?.id == record.id &&
+          current?.learningTaskId == taskId) {
+        _leaveForeignLearningTask(current!);
+      }
+    } catch (_) {
+      // Sending rechecks task ownership if the account is temporarily changing.
+    }
+  }
+
+  static const _learningTaskChoiceRequired = '任务不在当前账号，请重新选择学习任务或点「直接聊天」';
+  static const _readingTaskChoiceRequired = '任务不在当前账号，请返回学习空间重新打开阅读任务或新建会话';
+
+  void _leaveForeignLearningTask(AiConversationRecord current) {
+    if (current.nodes.isEmpty) {
+      setState(() {
+        _conversation = current.copyWith(clearLearningTask: true);
+        _selectedLearningTask = null;
+        _learningReaderTaskId = null;
+        _learningTaskChoiceDraftId = current.id;
+      });
+      _showReplyError(
+        current.isReadingCompanion
+            ? _readingTaskChoiceRequired
+            : _learningTaskChoiceRequired,
+      );
+      return;
+    }
+    if (_readingCompanionOpen) _closeReadingCompanion();
+    if (!_readingCompanionOpen) unawaited(_startNewConversation());
+  }
+
+  Future<void> _openLearningBook(
+    BookLibraryItem item, {
+    int? preferredSourceId,
+    int? fromTaskId,
+    BuildContext? importContext,
+    bool Function()? isOriginCurrent,
+    VoidCallback? onReaderReady,
+  }) async {
+    final bookId = item.book.id;
+    if (bookId == null) return;
+    if (!_companionPreferences.enabled.value) {
+      _showReplyError('请在技能·插件中启用伴读');
+      return;
+    }
+    _dismissComposerFocus();
+    final generation = ++_readingTaskGeneration;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool current() =>
+        mounted &&
+        generation == _readingTaskGeneration &&
+        revision.value == account &&
+        (isOriginCurrent?.call() ?? true);
+    try {
+      if (fromTaskId != null) {
+        final store = await LearningSpaceStore.open();
+        final ownsTask = await store.ownsTask(fromTaskId);
+        if (!current()) return;
+        if (!ownsTask) {
+          _showReplyError('这项学习任务不在当前账号');
+          return;
+        }
+      }
+      Future<ReadingCompanionTarget?> resolve(int? sourceId) =>
+          ReadingCompanionTarget.resolve(
+            library: _bookLibrary,
+            bookId: bookId,
+            title: item.book.title,
+            preferredSourceId: sourceId,
+          );
+      var target = await resolve(preferredSourceId);
+      if (!current()) return;
+      if (target == null) {
+        if (preferredSourceId != null) {
+          _showReplyError('上次阅读的原资料暂不可用，阅读位置已保留');
+          return;
+        }
+        final hasBody = await _bookLibrary.hasBookBody(bookId);
+        if (!current()) return;
+        if (hasBody) {
+          _showReplyError('这本书的正文暂不可用，阅读位置已保留');
+          return;
+        }
+        final dialogContext = importContext ?? context;
+        if (!dialogContext.mounted) return;
+        final imported = await showExistingBookSourceImport(
+          dialogContext,
+          library: _bookLibrary,
+          bookId: bookId,
+          bookTitle: item.book.title,
+        );
+        if (!current() || imported == null) return;
+        target = await resolve(imported.source.id);
+        if (!current()) return;
+        if (target == null) {
+          _showReplyError('导入的正文暂不可用');
+          return;
+        }
+      }
+      onReaderReady?.call();
+      _enterLearningReader(bookId, item.book.title, target, taskId: fromTaskId);
+    } catch (_) {
+      if (current()) _showReplyError('打开书籍失败，请重试');
+    }
+  }
+
+  Future<void> _openReadingTask(BookLibraryItem book) async {
+    try {
+      final tasks = await (await LearningSpaceStore.open()).tasks();
+      final task = tasks
+          .where((task) => task.bookId == book.book.id)
+          .firstOrNull;
+      if (!mounted) return;
+      if (task == null) {
+        _showReplyError('这项阅读任务已不存在');
+        return;
+      }
+      await _openLearningBook(book, fromTaskId: task.id);
+    } catch (_) {
+      if (mounted) _showReplyError('暂时无法打开阅读任务');
+    }
+  }
+
+  void _enterLearningReader(
+    int bookId,
+    String title,
+    ReadingCompanionTarget? target, {
+    AiConversationRecord? history,
+    int? taskId,
+  }) {
+    final previous = _readingCompanionOpen
+        ? _conversationBeforeCompanion
+        : _conversation;
+    _cacheCurrentDraft();
+    _leaveReplyRunningInBackground();
+    if (_voicePanelVisible) unawaited(_cancelVoiceInput());
+    setState(() {
+      _conversationBeforeCompanion = previous;
+      _learningReaderTaskId = taskId;
+      _companionTarget = target;
+      _selectedReadingTaskBookId = bookId;
+      _selectedReadingTaskBookName = title;
+      _companionHistoryNotice = history != null && target == null
+          ? '原资料暂不可用，仍可查看已保存的会话'
+          : null;
+      _companionConversationId = history?.id;
+      _readingPassage = null;
+      _companionExplanationSeed = null;
+      _attachmentPanelOpen = false;
+      _attachmentPanelPending = false;
+      _spaceMenuOpen = false;
+      _companionImmersive = false;
+      _companionChatOpen = false;
+      _companionChatKeyboardClosing = false;
+      _readingCompanionOpen = true;
+    });
+    if (history != null) _openConversationFromSidebar(history);
   }
 
   void _companionPreferenceChanged() {
@@ -10221,65 +10656,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } else {
       setState(() {});
     }
-  }
-
-  Future<void> _toggleReadingCompanion() async {
-    if (_readingCompanionOpen) {
-      _closeReadingCompanion();
-      return;
-    }
-    if (_space != _HomeSpace.reading || !_companionPreferences.enabled.value) {
-      return;
-    }
-    _dismissComposerFocus();
-    final bookId = _selectedReadingTaskBookId;
-    final task = _conversation;
-    if (bookId == null || task == null) {
-      _showReplyError(_missingCompanionTarget);
-      return;
-    }
-    final generation = ++_readingTaskGeneration;
-    bool current() =>
-        mounted &&
-        generation == _readingTaskGeneration &&
-        _space == _HomeSpace.reading &&
-        _companionPreferences.enabled.value &&
-        _conversation?.id == task.id;
-    try {
-      final sourceId = await _historyService.readingSourceId(task.id, bookId);
-      if (!current()) return;
-      final target = await ReadingCompanionTarget.resolve(
-        library: _bookLibrary,
-        bookId: bookId,
-        title: _selectedReadingTaskBookName,
-        preferredSourceId: sourceId,
-      );
-      if (!current()) return;
-      if (target == null) {
-        final available = await _hasSavedCompanionAnnotations(bookId);
-        if (!current()) return;
-        if (!available) {
-          _showReplyError(_missingCompanionTarget);
-          return;
-        }
-      }
-      _companionTarget = target;
-    } catch (_) {
-      if (current()) _showReplyError('读取资料失败，请重试');
-      return;
-    }
-    _conversationBeforeCompanion = _conversation;
-    _companionHistoryNotice = null;
-    if (_voicePanelVisible) unawaited(_cancelVoiceInput());
-    setState(() {
-      _attachmentPanelOpen = false;
-      _attachmentPanelPending = false;
-      _spaceMenuOpen = false;
-      _companionImmersive = false;
-      _companionChatOpen = false;
-      _companionChatKeyboardClosing = false;
-      _readingCompanionOpen = true;
-    });
   }
 
   void _openReadingPassage(ReadingCompanionPassage passage) {
@@ -10310,6 +10686,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final conversation = AiConversationRecord.empty(
       bookId: target.source.bookId,
       bookName: target.title,
+      learningTaskId: _learningReaderTaskId,
       readingCompanion: true,
       usesDedicatedCompanion: true,
       companionSourceId: target.source.id,
@@ -10405,6 +10782,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     ++_readingTaskGeneration;
     setState(() {
       _readingCompanionOpen = false;
+      _learningReaderTaskId = null;
+      _selectedReadingTaskBookId = previous?.bookId;
+      _selectedReadingTaskBookName = previous?.bookName ?? '';
       _companionAnnotationEditing = false;
       _companionAnnotationKeyboardClosing = _currentKeyboardInset > 0;
       _companionChatOpen = false;
@@ -10427,6 +10807,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _selectedReadingTaskBookId = target.source.bookId;
       }
     }
+    unawaited(_refreshLastReadBook());
   }
 
   Future<void> _openCompanionMarket(ExtensionKind kind) async {
@@ -10452,6 +10833,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       case ExtensionNativeAction.notes:
         await _openNotesPanel();
+        return;
+      case ExtensionNativeAction.library:
+        await _openBookLibraryFromSidebar();
         return;
       case null:
         break;
@@ -10513,9 +10897,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _readingPassage?.text.isNotEmpty == true ||
         chat?.companionPassageExcerpt?.isNotEmpty == true;
     return ReadingCompanion(
+      readingVisible: _readingCompanionOpen,
       key: _readingCompanionKey,
       bookId: bookId,
       target: target,
+      originalUnavailable: target == null && _companionHistoryNotice != null,
       onSourceChanged: _changeCompanionSource,
       library: _bookLibrary,
       messages: chat == null ? const [] : _messages,
@@ -10584,7 +10970,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
         }
       },
-      onOpenLibrary: _openCompanionBookSources,
       composerBuilder: (history) => _companionHistoryNotice != null
           ? Column(
               children: [
@@ -10649,35 +11034,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openCompanionBookSources() async {
-    int? currentBookId() =>
-        _companionTarget?.source.bookId ?? _selectedReadingTaskBookId;
-    final bookId = currentBookId();
-    if (bookId == null) {
-      await _openBookLibraryFromSidebar();
-      return;
-    }
-    _dismissComposerFocus();
-    if (_voicePanelVisible) await _cancelVoiceInput();
-    if (!mounted || !_readingCompanionOpen) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) =>
-            BookSourcesPage(bookId: bookId, bookLibraryService: _bookLibrary),
-      ),
-    );
-    if (!mounted || !_readingCompanionOpen || currentBookId() != bookId) {
-      return;
-    }
-    final item = await _bookLibrary.getBookLibraryItem(bookId);
-    if (mounted &&
-        _readingCompanionOpen &&
-        item != null &&
-        currentBookId() == bookId) {
-      await _openBookFromSidebar(item, refresh: true);
-    }
-  }
-
   Future<void> _changeCompanionSource(BookSourceRecord source) async {
     final current = _companionTarget;
     final task = _conversationBeforeCompanion;
@@ -10686,18 +11042,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     final generation = ++_readingTaskGeneration;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool currentSelection() =>
+        mounted &&
+        _readingCompanionOpen &&
+        generation == _readingTaskGeneration &&
+        revision.value == account;
     final target = await ReadingCompanionTarget.resolve(
       library: _bookLibrary,
       bookId: source.bookId,
       title: current?.title ?? _selectedReadingTaskBookName,
       preferredSourceId: source.id,
     );
-    if (!mounted ||
-        !_readingCompanionOpen ||
-        generation != _readingTaskGeneration)
-      return;
+    if (!currentSelection()) return;
     if (target == null || target.source.id != source.id) {
-      _showReplyError('这份资料暂不可用，请重新选择');
+      _showReplyError('引文对应的原资料暂不可用');
       return;
     }
     await _historyService.selectReadingSource(
@@ -10705,11 +11065,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       bookId: source.bookId,
       sourceId: source.id,
     );
-    if (!mounted ||
-        !_readingCompanionOpen ||
-        generation != _readingTaskGeneration) {
-      return;
-    }
+    if (!currentSelection()) return;
     _showCompanionTask(task, target, switchingToSourceId: source.id);
   }
 
@@ -10719,7 +11075,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final editingId = _editingQuestion?.id;
     bool sameDraft() =>
         mounted &&
-        _space == _HomeSpace.reading &&
         !_readingCompanionOpen &&
         _conversation?.id == conversationId &&
         _editingQuestion?.id == editingId;
@@ -10756,12 +11111,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             route,
           );
     if (request == null || !mounted) return;
-    if (request.nativeAction == ExtensionNativeAction.notes) {
+    if (request.nativeAction == ExtensionNativeAction.notes ||
+        request.nativeAction == ExtensionNativeAction.library) {
       await _applyMarketRequest(request);
       return;
-    }
-    if (_space != _HomeSpace.reading) {
-      setState(() => _space = _HomeSpace.reading);
     }
     if (_readingCompanionOpen && _companionTarget != null) {
       _startCompanionChat(_companionTarget!);
@@ -10774,178 +11127,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _rememberReadingTask(int? bookId, AiConversationRecord record) {
-    if (bookId == null || record.isReadingCompanion) return;
-    _bookConversationFallbacks[bookId] = record;
+    if (record.isReadingCompanion) return;
     if (_conversationBeforeCompanion?.id == record.id) {
       _conversationBeforeCompanion = record;
-    }
-  }
-
-  Future<AiConversationRecord> _readingTaskForBook(
-    int bookId,
-    String bookName,
-  ) async {
-    final current = _readingCompanionOpen
-        ? _conversationBeforeCompanion
-        : _conversation;
-    if (current != null &&
-        !current.isReadingCompanion &&
-        (current.bookId == bookId ||
-            (current.bookId == null && current.bookName.trim() == bookName))) {
-      return current;
-    }
-    final records = await _historyService.list(
-      allBooks: true,
-      companionMode: false,
-    );
-    final matches = records
-        .where(
-          (record) =>
-              record.bookId == bookId ||
-              (record.bookId == null && record.bookName.trim() == bookName),
-        )
-        .toList();
-    matches.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    final latest = matches.firstOrNull;
-    final local = _bookConversationFallbacks[bookId];
-    if (local != null &&
-        !local.isReadingCompanion &&
-        (latest == null || local.updatedAt.isAfter(latest.updatedAt))) {
-      return local;
-    }
-    return latest ??
-        AiConversationRecord.empty(
-          bookId: bookId,
-          bookName: bookName,
-          enableAutoTitle: true,
-        );
-  }
-
-  Future<void> _openReadingTaskBookMaterials(BookLibraryItem item) async {
-    final conversationId = _conversation?.id;
-    final bookId = item.book.id;
-    if (conversationId == null || bookId == null) return;
-
-    bool taskIsCurrent() =>
-        mounted &&
-        _space == _HomeSpace.reading &&
-        _conversation?.id == conversationId &&
-        (_selectedReadingTaskBookId == bookId ||
-            (_selectedReadingTaskBookId == null &&
-                _selectedReadingTaskBookName.trim() == item.book.title.trim()));
-
-    _dismissComposerFocus();
-    if (_voicePanelVisible) await _cancelVoiceInput();
-    if (!taskIsCurrent()) return;
-
-    try {
-      final sourceId = await _historyService.readingSourceId(
-        conversationId,
-        bookId,
-      );
-      if (!mounted || !taskIsCurrent()) return;
-      await showReadingTaskMaterialsDialog(
-        context,
-        book: item,
-        library: _bookLibrary,
-        bookId: bookId,
-        sourceId: sourceId,
-        onSelect: (sourceId) async {
-          if (!taskIsCurrent()) throw StateError('当前阅读任务已切换');
-          await _historyService.selectReadingSource(
-            conversationId,
-            bookId: bookId,
-            sourceId: sourceId,
-          );
-          if (taskIsCurrent() && _selectedReadingTaskBookId == null) {
-            setState(() => _selectedReadingTaskBookId = bookId);
-          }
-        },
-      );
-    } catch (_) {
-      if (taskIsCurrent()) _showReplyError('无法打开关联资料，请重试');
-    }
-  }
-
-  Future<void> _activateReadingBook(BookLibraryItem item) async {
-    final bookId = item.book.id;
-    if (bookId == null) {
-      _showReplyError('这本书暂时无法创建阅读任务');
-      return;
-    }
-    final generation = ++_readingTaskGeneration;
-    if (_voicePanelVisible) await _cancelVoiceInput();
-    if (!mounted || generation != _readingTaskGeneration) return;
-
-    _dismissComposerFocus();
-    _setComposerExpanded(false);
-    _cacheCurrentDraft();
-    _leaveReplyRunningInBackground();
-    try {
-      await _bookLibrary.setBookInReadingSpace(bookId, true);
-      if (!mounted || generation != _readingTaskGeneration) return;
-      final currentConversation = _conversation;
-      if (currentConversation != null &&
-          (currentConversation.bookId == bookId ||
-              (currentConversation.bookId == null &&
-                  currentConversation.bookName.trim() ==
-                      item.book.title.trim()))) {
-        setState(() {
-          _space = _HomeSpace.reading;
-          _selectedReadingTaskBookId = bookId;
-          _selectedReadingTaskBookName = item.book.title;
-          _spaceMenuOpen = false;
-        });
-        unawaited(_resumePendingCapabilityTask(currentConversation));
-        return;
-      }
-
-      final conversation = await _readingTaskForBook(bookId, item.book.title);
-      if (!mounted || generation != _readingTaskGeneration) return;
-      _clearEmptyStoppedReply();
-      _bookConversationFallbacks[bookId] = conversation;
-      setState(() {
-        _space = _HomeSpace.reading;
-        _conversation = conversation;
-        _conversationPresentationRevision++;
-        _pendingSkillDraftReview = null;
-        _activeSkillWorkflow = null;
-        _continuingReplyId = null;
-        _pendingContinuationMessageId = null;
-        _isContinuingReply = false;
-        _selectedReadingTaskBookId = bookId;
-        _selectedReadingTaskBookName = item.book.title;
-        _messages
-          ..clear()
-          ..addAll(conversation.messages);
-        _clearStreamingReply();
-        _isGenerating = false;
-        _followLatestMessage = true;
-        _userScrollingMessages = false;
-        _spaceMenuOpen = false;
-      });
-      _restoreConversationDraft(conversation);
-      unawaited(_resumePendingCapabilityTask(conversation));
-      unawaited(_reconcileDraftTags(conversation.id));
-      _scrollToLatest(immediate: true);
-    } catch (_) {
-      if (mounted && generation == _readingTaskGeneration) {
-        _showReplyError('切换阅读任务失败，请稍后重试');
-      }
-    }
-  }
-
-  Future<BookLibraryItem?> _createReadingTaskBook(
-    BuildContext dialogContext,
-  ) async {
-    try {
-      return await createBookForReadingTask(
-        dialogContext,
-        library: _bookLibrary,
-      );
-    } catch (_) {
-      if (mounted) _showReplyError('添加新书失败，请稍后重试');
-      return null;
     }
   }
 
@@ -10954,80 +11138,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
     setState(() => _spaceMenuOpen = !_spaceMenuOpen);
-  }
-
-  void _switchSpace(_HomeSpace nextSpace) {
-    if (_space == nextSpace) {
-      setState(() => _spaceMenuOpen = false);
-      return;
-    }
-    if (_readingCompanionOpen &&
-        _readingCompanionKey.currentState?.finishInkForBack(
-              onSaved: () {
-                if (mounted && _readingCompanionOpen) _switchSpace(nextSpace);
-              },
-            ) ==
-            true) {
-      setState(() => _spaceMenuOpen = false);
-      return;
-    }
-    _closeReadingCompanion();
-    if (_voicePanelVisible) unawaited(_cancelVoiceInput());
-    _dismissComposerFocus();
-    _setComposerExpanded(false);
-    _abandonMessageEdit();
-    _cacheCurrentDraft();
-
-    if (nextSpace == _HomeSpace.learning) {
-      _readingConversationForSpaceSwitch = _conversation;
-      _requestGeneration++;
-      _abortActiveAgentTurn?.call();
-      _abortActiveAgentTurn = null;
-      _activeCapabilityTaskId = null;
-      _activeRemoteAgentTaskId = null;
-      _activeRemoteAgentConversationId = null;
-      _pendingReplyParentId = null;
-      _pendingContinuationMessageId = null;
-      _continuingReplyId = null;
-      _isContinuingReply = false;
-      _isGenerating = false;
-      _isPreparingToSend = false;
-      _activeSkillWorkflow = null;
-      _pendingSkillDraftReview = null;
-      _clearStreamingReply();
-      _attachments = const [];
-      _annotations = const [];
-      ++_annotationDraftEpoch;
-      _attachmentPanelOpen = false;
-      _attachmentPanelPending = false;
-      _conversation = AiConversationRecord.empty(enableAutoTitle: true);
-      _conversationFocusMessageId = null;
-      _messages.clear();
-      _composerController.setMessage('', null);
-    } else {
-      final conversation =
-          _readingConversationForSpaceSwitch ??
-          AiConversationRecord.empty(enableAutoTitle: true);
-      _readingConversationForSpaceSwitch = null;
-      _conversation = conversation;
-      _conversationFocusMessageId = null;
-      _conversationPresentationRevision++;
-      _messages
-        ..clear()
-        ..addAll(conversation.messages);
-      _clearStreamingReply();
-      _isGenerating = false;
-      _isPreparingToSend = false;
-      _restoreConversationDraft(conversation);
-      unawaited(_resumePendingCapabilityTask(conversation));
-    }
-
-    setState(() {
-      _space = nextSpace;
-      _spaceMenuOpen = false;
-      _taskSearchKeepsComposerFixed = false;
-      _releaseTaskSearchLayoutAfterKeyboardHides = false;
-    });
   }
 
   SidebarConversationStatus? _sidebarStatusFor(AiConversationRecord stored) {
@@ -11079,15 +11189,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _readingCompanionKey.currentState?.finishInkForBack() == true) {
       return;
     }
-    if (_space != _HomeSpace.reading) return;
     ++_readingTaskGeneration;
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
     Future<void> Function()? actionAfterClose;
-    await showGeneralDialog<void>(
-      context: context,
+    final sidebarRoute = RawDialogRoute<void>(
       barrierDismissible: true,
-      barrierLabel: '关闭阅读空间侧边栏',
+      barrierLabel: '关闭学习空间侧边栏',
       barrierColor: const Color(0x3832363C),
       transitionDuration: const Duration(milliseconds: 220),
       pageBuilder: (dialogContext, animation, secondaryAnimation) {
@@ -11120,11 +11228,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ? _selectedReadingTaskBookName
                   : _conversation?.bookName ?? '',
               onNewConversation: () {
-                _startNewConversationForCurrentBookContext();
+                _startNewConversationFromTopBar();
+                Navigator.of(dialogContext).pop();
+              },
+              onCreateLearningTask: () {
+                actionAfterClose = _createLearningTask;
+                Navigator.of(dialogContext).pop();
+              },
+              onOpenTaskKnowledge: (task) {
+                actionAfterClose = () =>
+                    _openBookLibraryFromSidebar(task: task);
                 Navigator.of(dialogContext).pop();
               },
               onOpenBook: (item) {
-                actionAfterClose = () => _openBookFromSidebar(item);
+                actionAfterClose = _readingCompanionOpen
+                    ? () => _openBookFromSidebar(item)
+                    : () => _openReadingTask(item);
                 Navigator.of(dialogContext).pop();
               },
               onOpenConversation: (record) {
@@ -11174,6 +11293,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return SlideTransition(position: position, child: child);
       },
     );
+    await Navigator.of(context, rootNavigator: true).push(sidebarRoute);
+    await sidebarRoute.completed;
     if (!mounted) return;
     final action = actionAfterClose;
     if (action != null) {
@@ -11199,7 +11320,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _leaveReplyRunningInBackground();
     _clearEmptyStoppedReply();
     setState(() {
-      _space = _HomeSpace.reading;
       _latestScrollEpoch++;
       _latestScrollAnimating = false;
       _scrollToBottomAnimating = false;
@@ -11223,6 +11343,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _spaceMenuOpen = false;
     });
     _restoreConversationDraft(record);
+    unawaited(_loadConversationLearningTask(record));
     unawaited(_resumePendingCapabilityTask(record));
     unawaited(_reconcileDraftTags(record.id));
     if (messageId == null) {
@@ -11298,10 +11419,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _clearDeletedConversation(AiConversationRecord record) {
-    // Evict even when a different conversation is currently open.
-    _bookConversationFallbacks.removeWhere(
-      (_, cachedConversation) => cachedConversation.id == record.id,
-    );
     if (_conversation?.id != record.id) return;
     final task = _conversationBeforeCompanion;
     final target = _companionTarget;
@@ -11321,6 +11438,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final conversation = AiConversationRecord.empty(
       bookId: bookId,
       bookName: bookName,
+      learningTaskId: record.learningTaskId,
       enableAutoTitle: true,
     );
     setState(() {
@@ -11342,11 +11460,70 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _restoreConversationDraft(conversation);
   }
 
-  Future<void> _openBookLibraryFromSidebar() async {
+  Future<void> _loadConversationLearningTask(
+    AiConversationRecord record,
+  ) async {
+    try {
+      final id = record.learningTaskId;
+      final task = id == null
+          ? null
+          : (await (await LearningSpaceStore.open()).tasks())
+                .where((item) => item.id == id)
+                .firstOrNull;
+      if (mounted &&
+          _conversation?.id == record.id &&
+          _conversation?.learningTaskId == id &&
+          !_readingCompanionOpen) {
+        setState(() => _selectedLearningTask = task);
+      }
+    } catch (_) {
+      // The saved conversation remains available if task metadata cannot load.
+    }
+  }
+
+  Future<void> _openBookLibraryFromSidebar({
+    LearningTask? task,
+    int? initialBaseId,
+  }) async {
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const BookLearningShellPage()),
+    final homeRoute = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    await navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => LearningMaterialLibraryPage(
+          task: task,
+          initialBaseId: initialBaseId,
+          onReadBook: (origin, bookId) async {
+            final originRoute = ModalRoute.of(origin);
+            final revision = CapabilityCloudSync.instance.emailSessionRevision;
+            final account = revision.value;
+            bool isOriginCurrent() =>
+                originRoute?.isCurrent == true && revision.value == account;
+            if (homeRoute == null || !isOriginCurrent()) return;
+            try {
+              final item = await _bookLibrary.getBookLibraryItem(bookId);
+              if (!mounted || !origin.mounted || !isOriginCurrent()) return;
+              if (item == null) {
+                _showReplyError('这本书暂不可用，请重试');
+                return;
+              }
+              await _openLearningBook(
+                item,
+                fromTaskId: task?.id,
+                importContext: origin,
+                isOriginCurrent: isOriginCurrent,
+                onReaderReady: () =>
+                    navigator.popUntil((route) => identical(route, homeRoute)),
+              );
+            } catch (_) {
+              if (mounted && isOriginCurrent()) {
+                _showReplyError('打开书籍失败，请重试');
+              }
+            }
+          },
+        ),
+      ),
     );
     if (!mounted) return;
     setState(() {
@@ -11355,98 +11532,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _openBookFromSidebar(
-    BookLibraryItem item, {
-    bool refresh = false,
-  }) async {
-    if (!_readingCompanionOpen) {
-      await _activateReadingBook(item);
+  Future<void> _openBookFromSidebar(BookLibraryItem item) async {
+    final target = _companionTarget;
+    if (_readingCompanionOpen &&
+        target != null &&
+        target.source.bookId == item.book.id) {
       return;
     }
-    final bookId = item.book.id;
-    if (bookId == null ||
-        (!refresh && bookId == _companionTarget?.source.bookId)) {
-      return;
-    }
-    final generation = ++_readingTaskGeneration;
-    bool current() =>
-        mounted &&
-        _readingCompanionOpen &&
-        generation == _readingTaskGeneration;
-    try {
-      final task = await _readingTaskForBook(bookId, item.book.title);
-      if (!current()) return;
-      final preferred = refresh
-          ? _companionTarget?.source.id
-          : await _historyService.readingSourceId(task.id, bookId);
-      if (!current()) return;
-      Future<ReadingCompanionTarget?> resolve(int? id) =>
-          ReadingCompanionTarget.resolve(
-            library: _bookLibrary,
-            bookId: bookId,
-            title: item.book.title,
-            preferredSourceId: id,
-          );
-      var target = await resolve(preferred);
-      if (!mounted || !current()) return;
-      if (target == null) {
-        final materials = await _bookLibrary.listSourcesForBook(bookId);
-        if (!current()) return;
-        final hasReadableMaterial = materials.any(
-          (source) =>
-              SourceDocumentLoader.isReadableSource(source) &&
-              File(source.filePath).existsSync(),
-        );
-        if (!hasReadableMaterial) {
-          final available = await _hasSavedCompanionAnnotations(bookId);
-          if (!current()) return;
-          if (available) {
-            _showCompanionTask(
-              task,
-              null,
-              bookId: bookId,
-              title: item.book.title,
-            );
-            return;
-          }
-        }
-        if (!mounted) return;
-        final pickedId = await showReadingTaskMaterialsDialog(
-          context,
-          book: item,
-          library: _bookLibrary,
-          bookId: bookId,
-          sourceId: preferred,
-          closeOnSelection: true,
-        );
-        if (!current() || pickedId == null) return;
-        target = await resolve(pickedId);
-        if (!current()) return;
-        if (target == null || target.source.id != pickedId) {
-          _showReplyError('这份资料暂不可用，请重新选择');
-          return;
-        }
-        await _historyService.selectReadingSource(
-          task.id,
-          bookId: bookId,
-          sourceId: pickedId,
-        );
-        if (!current()) return;
-      }
-      if (refresh && _companionTarget?.source.id == target.source.id) {
-        setState(() => _companionTarget = target);
-      } else {
-        _showCompanionTask(task, target);
-      }
-    } catch (_) {
-      if (current()) _showReplyError('切换阅读任务失败，请重试');
-    }
-  }
-
-  Future<bool> _hasSavedCompanionAnnotations(int bookId) async {
-    const store = CompanionAnnotationStore();
-    final scope = await store.accountScope();
-    return (await store.list(scope, bookId)).isNotEmpty;
+    await _openLearningBook(item);
   }
 
   void _showCompanionTask(
@@ -11464,7 +11557,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     final next = history ?? task;
     if (_conversation?.id != next.id) _openConversationFromSidebar(next);
-    _bookConversationFallbacks[targetBookId] = task;
     setState(() {
       _companionTarget = target;
       _conversationBeforeCompanion = task;
@@ -11482,62 +11574,64 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AiConversationRecord record, {
     String? messageId,
   }) async {
-    if (!_readingCompanionOpen) {
-      if (!record.isReadingCompanion) {
-        _flushAgentQuestionDraft();
-        await _agentQuestionDraftWrite.catchError((Object _) {});
-        if (!mounted) return;
-        final latest = await _historyService.get(record.id);
-        if (!mounted) return;
-        _openConversationFromSidebar(latest ?? record, messageId: messageId);
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool sameAccount() => mounted && revision.value == account;
+    if (record.learningTaskId case final taskId?) {
+      try {
+        final store = await LearningSpaceStore.open();
+        final owned = await store.ownsTask(taskId);
+        if (!sameAccount()) return;
+        if (!owned) {
+          _showReplyError('这条会话不在当前账号的学习任务中');
+          return;
+        }
+      } catch (_) {
+        if (sameAccount()) _showReplyError('无法确认会话归属，请重试');
+        return;
       }
+    }
+    if (!record.isReadingCompanion) {
+      if (_readingCompanionOpen) return;
+      _flushAgentQuestionDraft();
+      await _agentQuestionDraftWrite.catchError((Object _) {});
+      if (!sameAccount()) return;
+      final latest = await _historyService.get(record.id);
+      if (!sameAccount()) return;
+      _openConversationFromSidebar(latest ?? record, messageId: messageId);
       return;
     }
-    if (!record.isReadingCompanion) return;
     final bookId = record.bookId;
+    if (bookId == null) return;
+    if (!_companionPreferences.enabled.value) {
+      _showReplyError('请在技能·插件中启用伴读');
+      return;
+    }
     final generation = ++_readingTaskGeneration;
-    bool current() =>
-        mounted &&
-        _readingCompanionOpen &&
-        generation == _readingTaskGeneration;
     try {
-      ReadingCompanionTarget? target;
-      AiConversationRecord? task;
-      if (bookId != null) {
-        task = await _readingTaskForBook(bookId, record.bookName);
-        if (!current()) return;
-        target = await ReadingCompanionTarget.resolve(
-          library: _bookLibrary,
-          bookId: bookId,
-          title: record.bookName,
-          preferredSourceId: record.companionSourceId,
-          legacyPassage: record.companionSourceId == null
-              ? record.companionPassage ?? ''
-              : null,
-        );
-        if (!current()) return;
-        if (record.companionSourceId != null &&
-            target?.source.id != record.companionSourceId) {
-          target = null;
-        }
+      var target = await ReadingCompanionTarget.resolve(
+        library: _bookLibrary,
+        bookId: bookId,
+        title: record.bookName,
+        preferredSourceId: record.companionSourceId,
+      );
+      if (!sameAccount() || generation != _readingTaskGeneration) return;
+      if (record.companionSourceId == null && target?.sources.length != 1) {
+        target = null;
       }
-      if (target != null && task != null) {
-        _showCompanionTask(task, target, history: record);
-      } else {
-        if (_conversation?.id != record.id) {
-          _openConversationFromSidebar(record);
-        }
-        setState(() {
-          _companionHistoryNotice = '无法定位这段对话的原资料，可查看已保存的记录';
-          _readingPassage = null;
-          _companionExplanationSeed = null;
-          _companionConversationId = record.id;
-        });
-      }
+      _enterLearningReader(
+        bookId,
+        record.bookName,
+        target,
+        history: record,
+        taskId: record.learningTaskId,
+      );
       _showCompanionChatAfterBuild(messageId: messageId);
       await _markCompanionOpened(record.id);
     } catch (_) {
-      if (current()) _showReplyError('打开伴读记录失败，请重试');
+      if (sameAccount() && generation == _readingTaskGeneration) {
+        _showReplyError('打开伴读记录失败，请重试');
+      }
     }
   }
 
@@ -11564,10 +11658,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  String get _spaceTitle => switch (_space) {
-    _HomeSpace.learning => '学习空间',
-    _HomeSpace.reading => '阅读空间',
-  };
+  String get _spaceTitle => '学习空间';
 
   List<Map<String, Object?>> get _activeQuestionSubmissions =>
       _submittedQuestions(
@@ -11678,19 +11769,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       if (_messages.isEmpty)
                         Builder(
                           builder: (context) {
-                            final keyboardVisible =
-                                MediaQuery.viewInsetsOf(context).bottom > 0;
+                            final hidden =
+                                MediaQuery.viewInsetsOf(windowContext).bottom >
+                                    0 &&
+                                !keepComposerFixed;
                             return Positioned(
-                              top: constraints.maxHeight * 0.415,
+                              top: constraints.maxHeight * .34,
                               left: 20,
                               right: 20,
-                              child: AnimatedOpacity(
-                                duration: const Duration(milliseconds: 240),
-                                curve: Curves.easeInOut,
-                                opacity: keyboardVisible && !keepComposerFixed
-                                    ? 0
-                                    : 1,
-                                child: const _WelcomeCopy(),
+                              child: IgnorePointer(
+                                ignoring: hidden,
+                                child: ExcludeSemantics(
+                                  excluding: hidden,
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 240),
+                                    curve: Curves.easeInOut,
+                                    opacity: hidden ? 0 : 1,
+                                    child: _WelcomeCopy(
+                                      recentBookTitle:
+                                          _lastReadBook?.book.book.title,
+                                      onContinueReading: () {
+                                        if (_lastReadBook case final recent?) {
+                                          unawaited(
+                                            _openLearningBook(
+                                              recent.book,
+                                              preferredSourceId:
+                                                  recent.sourceId,
+                                            ),
+                                          );
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ),
                               ),
                             );
                           },
@@ -11939,24 +12050,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     _deleteSkillDraft,
                                                 onModelSelectionChanged:
                                                     _setSelectedModel,
-                                                showReadingTasks:
-                                                    _space ==
-                                                    _HomeSpace.reading,
                                                 bookLibrary: _bookLibrary,
-                                                selectedBookId:
-                                                    _selectedReadingTaskBookId,
-                                                selectedBookName:
-                                                    _selectedReadingTaskBookName,
                                                 onSelectReadingBook:
-                                                    _activateReadingBook,
-                                                onOpenReadingBookMaterials:
-                                                    _openReadingTaskBookMaterials,
+                                                    _openReadingTask,
+                                                learningTask:
+                                                    _selectedLearningTask,
+                                                showLearningTasks:
+                                                    _messages.isEmpty,
+                                                onSelectLearningTask:
+                                                    _selectLearningTask,
+                                                onCreateLearningTask:
+                                                    _createLearningTask,
                                                 onReadingTaskSearchFocusChanged:
                                                     _onReadingTaskSearchFocusChanged,
                                                 onStartIndependent:
                                                     _startIndependentConversation,
-                                                onAddReadingBook:
-                                                    _createReadingTaskBook,
                                                 isGenerating: _isGenerating,
                                                 canSteerActiveTask:
                                                     _activeRemoteAgentTaskId !=
@@ -12205,8 +12313,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return _AnchoredSpaceMenu(
       button: button,
       menu: _SpaceMenu(
-        selectedSpace: _space,
-        onSelect: _switchSpace,
+        onClose: () => setState(() => _spaceMenuOpen = false),
         dark: companion && _companionDark,
         onExitCompanion: companion
             ? () {
@@ -12281,16 +12388,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildTopBar({required bool showNewConversation}) {
-    final showCompanion =
-        _space == _HomeSpace.reading && _companionPreferences.enabled.value;
-    final showNewOnLeft =
-        showNewConversation &&
-        showCompanion &&
-        MediaQuery.sizeOf(context).width < 412;
-    final rightControls =
-        44.0 +
-        (showCompanion ? 44 : 0) +
-        (showNewConversation && !showNewOnLeft ? 44 : 0);
+    final rightControls = showNewConversation ? 88.0 : 44.0;
     return Positioned(
       top: 0,
       left: 14,
@@ -12306,9 +12404,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               button: true,
               label: '打开侧边栏',
               child: IconButton(
-                onPressed: _space == _HomeSpace.reading
-                    ? _openReadingSidebar
-                    : null,
+                onPressed: _openReadingSidebar,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(
                   width: 44,
@@ -12324,37 +12420,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           ),
-          if (showNewOnLeft)
-            Positioned(left: 44, child: _newConversationTopButton()),
           Align(
             alignment: Alignment.centerRight,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (showCompanion)
-                  IconButton(
-                    tooltip: '沉浸伴读',
-                    onPressed: _toggleReadingCompanion,
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 44,
-                      height: 44,
-                    ),
-                    icon: SvgPicture.asset(
-                      BookFlowTheme.companionIconAsset,
-                      width: _topBarIconSize,
-                      height: _topBarIconSize,
-                      excludeFromSemantics: true,
-                    ),
-                  ),
                 Semantics(
                   button: true,
-                  enabled: _space == _HomeSpace.reading,
                   label: '笔记',
                   child: InkResponse(
-                    onTap: _space == _HomeSpace.reading
-                        ? () => unawaited(_openNotesPanel())
-                        : null,
+                    onTap: () => unawaited(_openNotesPanel()),
                     radius: 22,
                     child: SizedBox(
                       width: 44,
@@ -12369,8 +12444,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                if (showNewConversation && !showNewOnLeft)
-                  _newConversationTopButton(),
+                if (showNewConversation) _newConversationTopButton(),
               ],
             ),
           ),
@@ -12386,7 +12460,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Widget _newConversationTopButton() => IconButton(
     tooltip: '新建会话',
-    onPressed: _startNewConversationForCurrentBookContext,
+    onPressed: _startNewConversationFromTopBar,
     padding: EdgeInsets.zero,
     constraints: const BoxConstraints.tightFor(width: 44, height: 44),
     icon: SvgPicture.asset(
@@ -12464,37 +12538,79 @@ class _ReadingModeTransition extends StatelessWidget {
 }
 
 class _WelcomeCopy extends StatelessWidget {
-  const _WelcomeCopy();
+  const _WelcomeCopy({this.recentBookTitle, required this.onContinueReading});
+
+  final String? recentBookTitle;
+  final VoidCallback onContinueReading;
 
   @override
   Widget build(BuildContext context) {
-    return const Column(
+    return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
+        const Text(
           '你好，LUCKY',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Color(0xFF2D2E30),
-            fontFamily: 'LXGWWenKai',
-            fontSize: 31,
+            fontFamily: 'NotoSansCJKSC',
+            fontSize: 36,
             height: 1.15,
             fontWeight: FontWeight.w600,
             letterSpacing: 0.1,
           ),
         ),
-        SizedBox(height: 13),
-        Text(
-          '今天想一起做点什么？',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            color: Color(0xFF505154),
-            fontFamily: 'LXGWWenKai',
-            fontSize: 18,
-            height: 1.15,
-            fontWeight: FontWeight.w400,
+        const SizedBox(height: 13),
+        if (recentBookTitle case final title?)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: (MediaQuery.sizeOf(context).width * .58)
+                  .clamp(192, 360)
+                  .toDouble(),
+            ),
+            child: Column(
+              children: [
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  textColor: const Color(0xFF303134),
+                  leading: SvgPicture.asset(
+                    'assets/images/reading_task_book.svg',
+                    width: 24,
+                    height: 24,
+                    excludeFromSemantics: true,
+                  ),
+                  title: const Text('继续阅读'),
+                  subtitle: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xFF70747C)),
+                  ),
+                  trailing: SvgPicture.asset(
+                    'assets/icons/extension_market/detail/caret-right.svg',
+                    width: 16,
+                    height: 16,
+                    excludeFromSemantics: true,
+                  ),
+                  onTap: onContinueReading,
+                ),
+                const Divider(height: 1, color: Color(0xFFD5D8DE)),
+              ],
+            ),
+          )
+        else
+          const Text(
+            '今天想一起做点什么？',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF505154),
+              fontFamily: 'LXGWWenKai',
+              fontSize: 18,
+              height: 1.15,
+              fontWeight: FontWeight.w400,
+            ),
           ),
-        ),
       ],
     );
   }
@@ -12630,14 +12746,12 @@ class _AnchoredSpaceMenuState extends State<_AnchoredSpaceMenu> {
 
 class _SpaceMenu extends StatelessWidget {
   const _SpaceMenu({
-    required this.selectedSpace,
-    required this.onSelect,
+    required this.onClose,
     required this.dark,
     this.onExitCompanion,
   });
 
-  final _HomeSpace selectedSpace;
-  final ValueChanged<_HomeSpace> onSelect;
+  final VoidCallback onClose;
   final bool dark;
   final VoidCallback? onExitCompanion;
 
@@ -12667,16 +12781,14 @@ class _SpaceMenu extends StatelessWidget {
             _SpaceMenuItem(
               title: '学习空间',
               dark: dark,
-              description: '学习、创建、探索',
-              selected: selectedSpace == _HomeSpace.learning,
-              onTap: () => onSelect(_HomeSpace.learning),
+              selected: true,
+              onTap: onClose,
             ),
             _SpaceMenuItem(
-              title: '阅读空间',
+              title: '创作空间',
               dark: dark,
-              description: '阅读、交流、感悟',
-              selected: selectedSpace == _HomeSpace.reading,
-              onTap: () => onSelect(_HomeSpace.reading),
+              description: '暂未开放',
+              onTap: onClose,
             ),
             if (onExitCompanion case final exit?)
               _SpaceMenuItem(
@@ -12810,15 +12922,14 @@ class _HomeComposer extends StatefulWidget {
     required this.onDismissSkillDraftReview,
     required this.onDeleteSkillDraft,
     required this.onModelSelectionChanged,
-    required this.showReadingTasks,
+    required this.learningTask,
+    required this.showLearningTasks,
+    required this.onSelectLearningTask,
+    required this.onCreateLearningTask,
     required this.bookLibrary,
-    required this.selectedBookId,
-    required this.selectedBookName,
     required this.onSelectReadingBook,
-    required this.onOpenReadingBookMaterials,
     required this.onReadingTaskSearchFocusChanged,
     required this.onStartIndependent,
-    required this.onAddReadingBook,
     required this.isGenerating,
     required this.canSteerActiveTask,
     required this.isEditingMessage,
@@ -12868,15 +12979,14 @@ class _HomeComposer extends StatefulWidget {
   final VoidCallback onDismissSkillDraftReview;
   final Future<void> Function(CapabilityDraft draft) onDeleteSkillDraft;
   final ValueChanged<HomeChatModelSelection> onModelSelectionChanged;
-  final bool showReadingTasks;
+  final LearningTask? learningTask;
+  final bool showLearningTasks;
+  final ValueChanged<LearningTask> onSelectLearningTask;
+  final VoidCallback onCreateLearningTask;
   final BookLibraryService bookLibrary;
-  final int? selectedBookId;
-  final String selectedBookName;
   final ValueChanged<BookLibraryItem> onSelectReadingBook;
-  final ValueChanged<BookLibraryItem> onOpenReadingBookMaterials;
   final ValueChanged<bool> onReadingTaskSearchFocusChanged;
   final VoidCallback onStartIndependent;
-  final Future<BookLibraryItem?> Function(BuildContext) onAddReadingBook;
   final bool isGenerating;
   final bool canSteerActiveTask;
   final bool isEditingMessage;
@@ -13025,7 +13135,6 @@ class _HomeComposerState extends State<_HomeComposer> {
             >(
               () => _ComposerBlankLongPressGestureRecognizer(
                 shouldAcceptPointer: (event) =>
-                    widget.showReadingTasks &&
                     !widget.focusNode.hasFocus &&
                     _isBlankComposerPosition(event),
                 duration: const Duration(milliseconds: 450),
@@ -13346,10 +13455,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                     label: '添加内容',
                                     asset:
                                         'assets/images/home_composer_add.svg',
-                                    enabled: widget.showReadingTasks,
-                                    onTap: widget.showReadingTasks
-                                        ? widget.onToggleAttachmentPanel
-                                        : null,
+                                    onTap: widget.onToggleAttachmentPanel,
                                   ),
                                 ),
                                 const Spacer(),
@@ -13372,7 +13478,6 @@ class _HomeComposerState extends State<_HomeComposer> {
                                       label: '语音输入',
                                       asset:
                                           'assets/images/home_composer_microphone.svg',
-                                      enabled: widget.showReadingTasks,
                                     ),
                                   ),
                                 const SizedBox(width: 4),
@@ -13383,7 +13488,6 @@ class _HomeComposerState extends State<_HomeComposer> {
                                         valueListenable: widget.controller,
                                         builder: (context, value, _) {
                                           final isGenerating =
-                                              widget.showReadingTasks &&
                                               widget.isGenerating;
                                           final canSendSupplement =
                                               isGenerating &&
@@ -13395,7 +13499,6 @@ class _HomeComposerState extends State<_HomeComposer> {
                                             canSend:
                                                 canSendSupplement ||
                                                 (!isGenerating &&
-                                                    widget.showReadingTasks &&
                                                     (value.text
                                                             .trim()
                                                             .isNotEmpty ||
@@ -13518,7 +13621,7 @@ class _HomeComposerState extends State<_HomeComposer> {
       children: [
         if (!widget.expanded)
           SkillsPluginsComposerControls(
-            isReadingSpace: widget.showReadingTasks,
+            isReadingSpace: true,
             onRequestLogin: widget.onRequestLogin,
             isSignedIn: widget.isSignedIn,
             composer: composerCard,
@@ -13531,31 +13634,24 @@ class _HomeComposerState extends State<_HomeComposer> {
             },
             onCapabilitySelected: widget.onCapabilitySelected,
             onDrawingSelected: widget.onDrawingSelected,
-            reviewDraft: widget.showReadingTasks
-                ? widget.pendingSkillDraftReview
-                : null,
+            reviewDraft: widget.pendingSkillDraftReview,
             onSaveReviewDraft: widget.onSaveSkillDraft,
             onReviseReviewDraft: widget.onReviseSkillDraft,
             onDismissReviewDraft: widget.onDismissSkillDraftReview,
             onDeleteReviewDraft: widget.onDeleteSkillDraft,
-            leadingControl: widget.showReadingTasks
+            leadingControl: widget.showLearningTasks
                 ? ReadingTaskSwitcher(
                     library: widget.bookLibrary,
                     composerFocusNode: widget.focusNode,
-                    selectedBookId: widget.selectedBookId,
-                    selectedBookName: widget.selectedBookName,
                     onSelectBook: widget.onSelectReadingBook,
-                    onOpenBookMaterials: widget.onOpenReadingBookMaterials,
                     onSearchFocusChanged:
                         widget.onReadingTaskSearchFocusChanged,
                     onStartIndependent: widget.onStartIndependent,
-                    onAddBook: widget.onAddReadingBook,
+                    selectedTask: widget.learningTask,
+                    onSelectTask: widget.onSelectLearningTask,
+                    onCreateTask: widget.onCreateLearningTask,
                   )
-                : const ComposerActionCapsule(
-                    label: '学习任务',
-                    iconAsset: 'assets/images/reading_task_book.svg',
-                    expanded: false,
-                  ),
+                : null,
           )
         else
           Expanded(child: composerCard),
@@ -18102,20 +18198,17 @@ class _EmptyIconButton extends StatelessWidget {
   const _EmptyIconButton({
     required this.label,
     required this.asset,
-    this.enabled = true,
     this.onTap,
   });
 
   final String label;
   final String asset;
-  final bool enabled;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      enabled: enabled,
       label: label,
       child: GestureDetector(
         onTap: onTap,
@@ -18124,16 +18217,12 @@ class _EmptyIconButton extends StatelessWidget {
           width: _homeComposerTapTargetSize,
           height: _homeComposerTapTargetSize,
           child: Center(
-            child: AnimatedOpacity(
-              opacity: enabled ? 1 : .45,
-              duration: const Duration(milliseconds: 120),
-              child: _ComposerGlassControl(
-                child: SvgPicture.asset(
-                  asset,
-                  width: 27,
-                  height: 27,
-                  fit: BoxFit.contain,
-                ),
+            child: _ComposerGlassControl(
+              child: SvgPicture.asset(
+                asset,
+                width: 27,
+                height: 27,
+                fit: BoxFit.contain,
               ),
             ),
           ),

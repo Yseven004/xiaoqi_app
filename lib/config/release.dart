@@ -1,2 +1,2 @@
-const releaseId = '2026-12-01-builtin-capability-details';
-const apiContractVersion = '51';
+const releaseId = '2026-12-02-learning-space-merge';
+const apiContractVersion = '52';

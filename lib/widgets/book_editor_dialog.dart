@@ -11,6 +11,14 @@ const bookEditorChip = Color(0xFFEAEAEA);
 const bookEditorBarrier = Color(0x99000000);
 const _iconRoot = 'assets/icons/extension_market/detail';
 
+typedef BookEditorRoutePresenter =
+    Future<T> Function<T>(BuildContext context, Future<T> Function() open);
+
+Future<T> openBookEditorRoute<T>(
+  BuildContext context,
+  Future<T> Function() open,
+) => open();
+
 Widget bookEditorIcon(String name, {double size = 16}) => SvgPicture.asset(
   '$_iconRoot/$name.svg',
   width: size,

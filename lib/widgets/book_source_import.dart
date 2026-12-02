@@ -5,10 +5,12 @@ import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
+import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
 import '../services/book_library_service.dart';
 import '../services/pdf_catalog_service.dart';
@@ -26,29 +28,48 @@ Future<BookSourceImportResult?> showExistingBookSourceImport(
   VoidCallback? onImporting,
   BuildContext? anchorContext,
 }) async {
+  final session = CapabilityCloudSync.instance.emailSessionRevision;
+  final revision = session.value;
+  bool sameAccount() => session.value == revision;
+  bool canCommit() => context.mounted && sameAccount();
+  try {
+    if (await library.hasBookBody(bookId)) {
+      if (context.mounted && sameAccount()) {
+        AppToast.show(context, '这本书已有正文');
+      }
+      return null;
+    }
+  } catch (_) {
+    if (context.mounted && sameAccount()) {
+      AppToast.show(context, '暂时无法检查书籍正文，请重试');
+    }
+    return null;
+  }
+  if (!context.mounted || !sameAccount()) return null;
   final action = await showBookAddSourceSheet(
     context,
-    anchorContext: anchorContext,
+    anchorContext: anchorContext?.mounted == true ? anchorContext : null,
     forExistingBook: true,
   );
-  if (!context.mounted || action == null) return null;
+  if (!context.mounted || !sameAccount() || action == null) return null;
   if (action == BookAddAction.findOnline) {
     final title = bookTitle.trim().isNotEmpty
         ? bookTitle
         : (await library.getBook(bookId))?.title ?? '';
-    if (!context.mounted) return null;
+    if (!context.mounted || !sameAccount()) return null;
     return showOnlineBookSearch(
       context,
       library: library,
       bookId: bookId,
       title: title,
       onImporting: onImporting,
+      canCommit: canCommit,
     );
   }
   Directory? staging;
   var started = false;
   void startImport() {
-    if (started || !context.mounted) return;
+    if (started || !canCommit()) return;
     started = true;
     onImporting?.call();
   }
@@ -60,14 +81,17 @@ Future<BookSourceImportResult?> showExistingBookSourceImport(
       BookAddAction.findOnline ||
       BookAddAction.scan => Future<PlatformFile?>.value(),
     };
-    if (!context.mounted || file == null) return null;
+    if (!context.mounted || !sameAccount() || file == null) return null;
     final format = _bookFileFormat(file.name);
     if (format == null) {
       AppToast.show(context, '请选择 PDF 或 EPUB 文件');
       return null;
     }
-    final cloudChoice = await showReadingBookCloudChoice(context);
-    if (!context.mounted || cloudChoice == null) return null;
+    final cloudChoice = await showReadingBookCloudChoice(
+      context,
+      canCommit: canCommit,
+    );
+    if (!canCommit() || cloudChoice == null) return null;
     startImport();
     var path = file.xFile.path;
     if (path.isEmpty || !await File(path).exists()) {
@@ -78,19 +102,23 @@ Future<BookSourceImportResult?> showExistingBookSourceImport(
       path = p.join(directory.path, 'upload.$format');
       await file.xFile.saveTo(path);
     }
-    if (!context.mounted) return null;
+    if (!canCommit()) return null;
     final result = await library.importBookSourceForBook(
       bookId: bookId,
       sourcePath: path,
       displayName: file.name,
       format: format,
+      canCommit: canCommit,
     );
+    if (!context.mounted || !sameAccount()) return null;
     final source = result.source;
     await saveReadingBookCloudChoice(
-      context.mounted ? context : null,
+      context,
       source,
       cloudChoice,
+      canCommit: canCommit,
     );
+    if (!canCommit()) return null;
     if (format == 'pdf' &&
         source.catalogStatus != 'processing' &&
         source.catalogStatus != 'confirmed' &&
@@ -101,7 +129,9 @@ Future<BookSourceImportResult?> showExistingBookSourceImport(
     }
     return result;
   } catch (error) {
-    if (context.mounted) AppToast.show(context, '资料导入失败：$error');
+    if (context.mounted && sameAccount()) {
+      AppToast.show(context, '资料导入失败：$error');
+    }
     return null;
   } finally {
     try {
@@ -124,24 +154,16 @@ String? _bookFileFormat(String name) {
   return null;
 }
 
-bool Function(PlatformFile)? _pendingWechatSource;
+bool Function(List<PlatformFile>)? _pendingWechatSources;
+bool _pendingWechatAnyFile = false;
 
-/// Gives one compatible file to the currently visible book import guide.
-/// Unconsumed shares keep following the ordinary attachment handler.
-List<SharedMediaFile> routeExistingBookSharedMedia(
-  List<SharedMediaFile> shared,
-) {
-  final receive = _pendingWechatSource;
-  if (receive == null) return shared;
-  for (final (index, media) in shared.indexed) {
-    if (media.type != SharedMediaType.file) continue;
-    final String path;
-    try {
-      final uri = Uri.tryParse(media.path);
-      path = uri?.scheme == 'file' ? uri!.toFilePath() : media.path;
-    } on UnsupportedError {
-      continue;
-    }
+PlatformFile? _sharedFile(SharedMediaFile media, {required bool anyFile}) {
+  if (media.type == SharedMediaType.url || media.type == SharedMediaType.text)
+    return null;
+  if (!anyFile && media.type != SharedMediaType.file) return null;
+  try {
+    final uri = Uri.tryParse(media.path);
+    final path = uri?.scheme == 'file' ? uri!.toFilePath() : media.path;
     final basename = p.basename(path);
     final format =
         _bookFileFormat(basename) ??
@@ -150,51 +172,100 @@ List<SharedMediaFile> routeExistingBookSharedMedia(
           'application/epub+zip' => 'epub',
           _ => null,
         };
-    if (format == null) continue;
-    final file = File(path);
-    try {
-      if (!file.existsSync()) continue;
-    } on FileSystemException {
-      continue;
-    }
-    final name = _bookFileFormat(basename) != null
+    if ((!anyFile && format == null) || !File(path).existsSync()) return null;
+    final name = anyFile || _bookFileFormat(basename) != null
         ? basename
         : '$basename.$format';
-    if (receive(_SharedBookFile(path, name))) {
+    return _SharedBookFile(path, name);
+  } on Object {
+    return null;
+  }
+}
+
+List<PlatformFile> knowledgeSharedFiles(List<SharedMediaFile> shared) => [
+  for (final media in shared)
+    if (_sharedFile(media, anyFile: true) case final file?) file,
+];
+
+/// Routes the share before the homepage can treat it as a chat attachment.
+List<SharedMediaFile> routeExistingBookSharedMedia(
+  List<SharedMediaFile> shared,
+) {
+  final receive = _pendingWechatSources;
+  if (receive == null) return shared;
+  if (_pendingWechatAnyFile) {
+    final files = knowledgeSharedFiles(shared);
+    return files.isNotEmpty && receive(files) ? const [] : shared;
+  }
+  for (final (index, media) in shared.indexed) {
+    final file = _sharedFile(media, anyFile: false);
+    if (file != null && receive([file])) {
       return [...shared.take(index), ...shared.skip(index + 1)];
     }
   }
   return shared;
 }
 
-Future<PlatformFile?> pickWechatBookSource(BuildContext context) async {
+Future<PlatformFile?> pickWechatBookSource(BuildContext context) async =>
+    (await _pickWechatSources(context)).firstOrNull;
+
+Future<List<PlatformFile>> pickKnowledgeWechatSources(
+  BuildContext context, {
+  required Future<void> Function() beforeOpenWechat,
+}) => _pickWechatSources(
+  context,
+  anyFile: true,
+  beforeOpenWechat: beforeOpenWechat,
+);
+
+Future<List<PlatformFile>> _pickWechatSources(
+  BuildContext context, {
+  bool anyFile = false,
+  Future<void> Function()? beforeOpenWechat,
+}) async {
   final acceptSystemShare =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-  PlatformFile? sharedFile;
-  bool Function(PlatformFile)? handler;
+  final session = CapabilityCloudSync.instance.emailSessionRevision;
+  final revision = session.value;
+  bool canUseImport() =>
+      context.mounted && (anyFile || session.value == revision);
+  final navigator = Navigator.of(context, rootNavigator: true);
+  var sharedFiles = const <PlatformFile>[];
+  bool Function(List<PlatformFile>)? handler;
   final bool? picked;
   try {
-    picked = await showDialog<bool>(
+    final route = DialogRoute<bool>(
       context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierColor:
+          DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ??
+          Colors.black54,
+      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
       builder: (dialogContext) {
         if (acceptSystemShare) {
-          handler ??= (file) {
-            if (!dialogContext.mounted ||
+          handler ??= (files) {
+            if (!canUseImport() ||
+                !dialogContext.mounted ||
                 ModalRoute.of(dialogContext)?.isCurrent != true ||
-                sharedFile != null) {
+                sharedFiles.isNotEmpty)
               return false;
-            }
-            sharedFile = file;
+            sharedFiles = files;
             Navigator.pop(dialogContext, true);
             return true;
           };
-          _pendingWechatSource = handler;
+          _pendingWechatSources = handler;
+          _pendingWechatAnyFile = anyFile;
         }
         return AlertDialog(
-          title: const Text('微信导入'),
+          title: Text(anyFile ? '微信文件' : '微信导入'),
           content: Text(
-            acceptSystemShare
-                ? '保持此窗口开启。在微信打开一份 PDF 或 EPUB，选择「其他应用打开」或系统分享，再选择小七。也可以选择已保存的微信文件。'
+            acceptSystemShare && anyFile
+                ? '在微信打开文件，选择「其他应用打开」或系统分享，再选回本应用。文件会导入当前知识库。'
+                : acceptSystemShare
+                ? '保持此窗口开启。在微信打开一份 PDF 或 EPUB，选择「其他应用打开」或系统分享，再选回本应用。也可以选择已保存的微信文件。'
+                : anyFile
+                ? '先将微信文件保存到设备，再选择该文件。'
                 : '先将微信里的 PDF 或 EPUB 保存到设备，再选择该文件。',
           ),
           actions: [
@@ -202,6 +273,27 @@ Future<PlatformFile?> pickWechatBookSource(BuildContext context) async {
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('取消'),
             ),
+            if (acceptSystemShare && anyFile)
+              TextButton(
+                onPressed: () async {
+                  try {
+                    await beforeOpenWechat?.call();
+                    if (!dialogContext.mounted ||
+                        ModalRoute.of(dialogContext)?.isCurrent != true)
+                      return;
+                    final opened = await const MethodChannel(
+                      'xiaoqi_app/runtime_config',
+                    ).invokeMethod<bool>('openWechat');
+                    if (opened != true && dialogContext.mounted) {
+                      AppToast.show(dialogContext, '无法打开微信，可选择已保存的文件');
+                    }
+                  } on Object {
+                    if (dialogContext.mounted)
+                      AppToast.show(dialogContext, '无法打开微信');
+                  }
+                },
+                child: const Text('打开微信'),
+              ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
               child: const Text('选择已保存文件'),
@@ -210,11 +302,19 @@ Future<PlatformFile?> pickWechatBookSource(BuildContext context) async {
         );
       },
     );
+    picked = await (anyFile
+        ? navigator.push(route)
+        : pushAccountBookImportRoute(navigator, route));
   } finally {
-    if (identical(_pendingWechatSource, handler)) _pendingWechatSource = null;
+    if (identical(_pendingWechatSources, handler)) {
+      _pendingWechatSources = null;
+      _pendingWechatAnyFile = false;
+    }
   }
-  if (!context.mounted || picked != true) return null;
-  return sharedFile ?? await _pickBookSource();
+  if (!canUseImport() || picked != true) return const [];
+  if (sharedFiles.isNotEmpty) return sharedFiles;
+  final file = await (anyFile ? FilePicker.pickFile() : _pickBookSource());
+  return file == null || !canUseImport() ? const [] : [file];
 }
 
 final class _SharedBookFile extends PlatformFile {

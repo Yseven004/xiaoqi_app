@@ -20,6 +20,50 @@ class WebArticleSourceService {
 
   final HtmlArticleDocumentService documentService;
 
+  Future<LearningWebLinkResult> fetchLearningLink(String rawUrl) async {
+    final uri = _validateUri(rawUrl);
+    final fallback = LearningWebLinkResult(title: uri.host, siteName: uri.host);
+    final client = http.Client();
+    try {
+      final response = await client
+          .post(
+            Uri.parse(ApiConfig.webFetchEndpoint),
+            headers: await CapabilityCloudSync.instance.authenticatedHeaders(),
+            body: jsonEncode({'url': uri.toString(), 'learning_link': true}),
+          )
+          .timeout(const Duration(seconds: 35));
+      if (response.statusCode != 200) return fallback;
+      final data = _decodeResponse(response);
+      final kind = data['content_kind'];
+      final cover = Uri.tryParse(data['cover_url']?.toString() ?? '');
+      return LearningWebLinkResult(
+        title: _nonEmpty(data['title']) ?? uri.host,
+        siteName: _nonEmpty(data['site_name']) ?? uri.host,
+        coverUrl:
+            cover != null &&
+                cover.scheme == 'https' &&
+                cover.host.isNotEmpty &&
+                cover.userInfo.isEmpty &&
+                (!cover.hasPort || cover.port == 443)
+            ? cover.toString()
+            : null,
+        readableText: kind == 'article' || kind == 'captions'
+            ? _nonEmpty(data['content'])
+            : null,
+        hasCaptions: kind == 'captions',
+      );
+    } on Object {
+      return fallback;
+    } finally {
+      client.close();
+    }
+  }
+
+  static String? _nonEmpty(Object? value) {
+    if (value is! String || value.trim().isEmpty) return null;
+    return value.trim();
+  }
+
   Future<String> saveSnapshot(WebArticleSourceResult result) async {
     final documents = await getApplicationDocumentsDirectory();
     final directory = Directory(p.join(documents.path, 'web_article_sources'));
@@ -148,6 +192,22 @@ class WebArticleSourceService {
     }
     return uri;
   }
+}
+
+class LearningWebLinkResult {
+  const LearningWebLinkResult({
+    required this.title,
+    this.siteName,
+    this.coverUrl,
+    this.readableText,
+    this.hasCaptions = false,
+  });
+
+  final String title;
+  final String? siteName;
+  final String? coverUrl;
+  final String? readableText;
+  final bool hasCaptions;
 }
 
 class WebArticleSourceResult {

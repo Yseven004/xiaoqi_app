@@ -402,6 +402,7 @@ class AiConversationRecord {
     Map<String, String>? selectedChildren,
     this.bookId,
     this.bookName = '',
+    this.learningTaskId,
     bool? readingCompanion,
     this.usesDedicatedCompanion = false,
     this.companionSourceId,
@@ -438,6 +439,7 @@ class AiConversationRecord {
   final DateTime updatedAt;
   final int? bookId;
   final String bookName;
+  final int? learningTaskId;
   final bool isReadingCompanion;
   final bool usesDedicatedCompanion;
   final int? companionSourceId;
@@ -875,6 +877,7 @@ class AiConversationRecord {
   factory AiConversationRecord.empty({
     int? bookId,
     String bookName = '',
+    int? learningTaskId,
     bool readingCompanion = false,
     bool usesDedicatedCompanion = false,
     int? companionSourceId,
@@ -891,6 +894,7 @@ class AiConversationRecord {
       updatedAt: now,
       bookId: bookId,
       bookName: bookName,
+      learningTaskId: learningTaskId,
       readingCompanion: readingCompanion,
       usesDedicatedCompanion: usesDedicatedCompanion,
       companionSourceId: companionSourceId,
@@ -964,6 +968,7 @@ class AiConversationRecord {
           updatedAt ?? createdAt ?? DateTime.fromMillisecondsSinceEpoch(0),
       bookId: bookId,
       bookName: raw['book_name']?.toString() ?? '',
+      learningTaskId: raw['learning_task_id'] as int?,
       // Older companion conversations stored their origin only on user turns.
       readingCompanion: raw['reading_companion'] == true ? true : null,
       usesDedicatedCompanion: raw['dedicated_reading_companion'] == true,
@@ -1004,6 +1009,8 @@ class AiConversationRecord {
     List<AiConversationMessage>? nodes,
     Map<String, String>? selectedChildren,
     int? titleRevision,
+    int? learningTaskId,
+    bool clearLearningTask = false,
   }) {
     final updatedNodes =
         nodes ?? (messages == null ? this.nodes : _mergeVisiblePath(messages));
@@ -1023,6 +1030,9 @@ class AiConversationRecord {
       updatedAt: updatedAt ?? this.updatedAt,
       bookId: bookId,
       bookName: bookName,
+      learningTaskId: clearLearningTask
+          ? null
+          : learningTaskId ?? this.learningTaskId,
       readingCompanion: isReadingCompanion,
       usesDedicatedCompanion: usesDedicatedCompanion,
       companionSourceId: companionSourceId,
@@ -1048,6 +1058,7 @@ class AiConversationRecord {
     'updated_at': updatedAt.toIso8601String(),
     'book_id': bookId,
     'book_name': bookName,
+    if (learningTaskId != null) 'learning_task_id': learningTaskId,
     if (isReadingCompanion) 'reading_companion': true,
     if (usesDedicatedCompanion) 'dedicated_reading_companion': true,
     if (companionSourceId != null) 'companion_source_id': companionSourceId,
@@ -1675,6 +1686,7 @@ class AiConversationHistoryService {
           readingCompanion: record.isReadingCompanion,
           usesDedicatedCompanion: record.usesDedicatedCompanion,
           companionSourceId: record.companionSourceId,
+          learningTaskId: record.learningTaskId,
           companionPassageOrigin: record.companionPassageOrigin,
           companionOpenedAt: record.companionOpenedAt,
           pageLabel: record.pageLabel,
@@ -1721,6 +1733,7 @@ class AiConversationHistoryService {
           readingCompanion: record.isReadingCompanion,
           usesDedicatedCompanion: record.usesDedicatedCompanion,
           companionSourceId: record.companionSourceId,
+          learningTaskId: record.learningTaskId,
           companionPassageOrigin: record.companionPassageOrigin,
           companionOpenedAt: record.companionOpenedAt,
           pageLabel: record.pageLabel,

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 194">
+  <defs>
+    <linearGradient id="ground" x2=".8" y2="1">
+      <stop stop-color="#f5f1e7"/>
+      <stop offset="1" stop-color="#eae4d6"/>
+    </linearGradient>
+    <linearGradient id="book" x2="1" y2=".73">
+      <stop stop-color="#989f87"/>
+      <stop offset=".13" stop-color="#b5bba4"/>
+      <stop offset="1" stop-color="#929782"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".85" y2="1">
+      <stop stop-color="#faf7ee"/>
+      <stop offset="1" stop-color="#eee9d9"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop stop-color="#76644a" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#76644a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="144" height="194" rx="10" fill="url(#ground)"/>
+  <path d="M3 27V11a8 8 0 0 1 8-8h16Z" fill="#252520"/>
+  <g transform="rotate(-8 53 94)">
+    <ellipse cx="55" cy="149" rx="52" ry="21" fill="url(#shade)"/>
+    <rect x="14" y="31" width="86" height="131" rx="4" fill="url(#book)"/>
+    <path d="M18 36v121" opacity=".4" stroke="#79806c" stroke-width="1.5"/>
+  </g>
+  <g transform="rotate(5 95 116)">
+    <ellipse cx="95" cy="177" rx="48" ry="16" fill="url(#shade)"/>
+    <rect x="55" y="54" width="81" height="126" rx="1" fill="url(#paper)"/>
+    <path d="M65 67h57m-57 6h52m-52 6h57m-57 69h57m-57 6h57m-57 6h57m-57 6h57" fill="none" stroke="#a7a498" stroke-width=".65"/>
+    <path d="m68 133 16 0 13-17 13-19 16 34-29-15" fill="none" stroke="#44443d" stroke-width=".7"/>
+    <g fill="#24241f">
+      <circle cx="68" cy="133" r="2"/>
+      <circle cx="84" cy="133" r="2"/>
+      <circle cx="97" cy="116" r="2"/>
+      <circle cx="110" cy="97" r="2"/>
+      <circle cx="126" cy="131" r="2"/>
+    </g>
+  </g>
+</svg>

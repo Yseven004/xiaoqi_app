@@ -10,10 +10,12 @@ class BookLearningBottomBar extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onDestinationSelected,
+    this.libraryLabel = '书籍',
   });
 
   final BookLearningDestination selected;
   final ValueChanged<BookLearningDestination> onDestinationSelected;
+  final String libraryLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +31,7 @@ class BookLearningBottomBar extends StatelessWidget {
       child: Row(
         children: [
           _DestinationItem(
-            label: '阅读空间',
+            label: libraryLabel,
             icon: Icons.auto_stories_outlined,
             selectedIcon: Icons.auto_stories_rounded,
             selected: selected == BookLearningDestination.books,

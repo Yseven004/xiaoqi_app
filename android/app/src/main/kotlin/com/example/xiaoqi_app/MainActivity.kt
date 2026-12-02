@@ -1,7 +1,9 @@
 package com.example.xiaoqi_app
 
 import android.annotation.TargetApi
+import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -15,6 +17,22 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var annotationEditorBack: (() -> Unit)? = null
     private var unregisterAnnotationEditorBack: (() -> Unit)? = null
+
+    private val sharing by lazy { AndroidShareReceiver(this) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        setIntent(sharing.take(intent, coldStart = true))
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(sharing.take(intent, coldStart = false))
+    }
+
+    override fun onDestroy() {
+        sharing.close()
+        super.onDestroy()
+    }
 
     override fun setContentView(view: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -65,11 +83,13 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         setAnnotationEditorBack(null)
+        sharing.unbind()
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        sharing.bind(flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.plugins.add(FastOcrChannel())
 
         val bookDownloads = BookDownloads(applicationContext)
@@ -90,6 +110,19 @@ class MainActivity : FlutterActivity() {
             "xiaoqi_app/runtime_config",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "openWechat" -> {
+                    val intent = packageManager.getLaunchIntentForPackage("com.tencent.mm")
+                    if (intent == null) {
+                        result.success(false)
+                    } else {
+                        try {
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.success(false)
+                        }
+                    }
+                }
                 "setAnnotationEditorBackEnabled" -> {
                     val enabled = call.argument<Boolean>("enabled") == true
                     setAnnotationEditorBack(

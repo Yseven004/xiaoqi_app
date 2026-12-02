@@ -33,6 +33,17 @@ import 'pdf_catalog_service.dart';
 import 'source_document_loader.dart';
 import 'reading_book_preparation.dart';
 
+class BookBodyAlreadyAssigned implements Exception {
+  const BookBodyAlreadyAssigned();
+
+  @override
+  String toString() => '这本书已有正文，不能再添加不同的文件';
+}
+
+class BookImportInterrupted implements Exception {
+  const BookImportInterrupted();
+}
+
 class RecoveredCaptureBatch {
   const RecoveredCaptureBatch({
     required this.batchId,
@@ -67,7 +78,8 @@ class BookLibraryService {
   final BookCoverStorage _coverStorage;
   final PdfCatalogService _pdfCatalogService = const PdfCatalogService();
 
-  Future<int> saveBook(BookRecord book) async {
+  Future<int> saveBook(BookRecord book, {bool Function()? canCommit}) async {
+    _checkBookImportScope(canCommit);
     final preparedCover = await _prepareUploadedCover(book);
     final normalizedBook = preparedCover.book;
     try {
@@ -79,29 +91,37 @@ class BookLibraryService {
             : normalizedBook.createdAt,
         updatedAt: now,
       );
-      await db.insert(
-        'books',
-        normalized.toMap()..remove('id'),
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-      final rows = await db.query(
-        'books',
-        columns: ['id'],
-        where: 'canonical_key = ?',
-        whereArgs: [normalized.canonicalKey],
-        limit: 1,
-      );
-      if (rows.isEmpty) throw StateError('书籍资料保存失败');
-      final id = rows.first['id'] as int;
-      await db.update(
-        'books',
-        normalized.toMap()
-          ..remove('id')
-          ..remove('created_at'),
-        where: 'id = ? AND is_deleted = 0',
-        whereArgs: [id],
-      );
-      if (normalized.coverPath.isEmpty && normalized.coverUrl.isNotEmpty) {
+      final id = await db.transaction((txn) async {
+        _checkBookImportScope(canCommit);
+        await txn.insert(
+          'books',
+          normalized.toMap()..remove('id'),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        final rows = await txn.query(
+          'books',
+          columns: ['id'],
+          where: 'canonical_key = ?',
+          whereArgs: [normalized.canonicalKey],
+          limit: 1,
+        );
+        if (rows.isEmpty) throw StateError('书籍资料保存失败');
+        final id = rows.first['id'] as int;
+        _checkBookImportScope(canCommit);
+        await txn.update(
+          'books',
+          normalized.toMap()
+            ..remove('id')
+            ..remove('created_at'),
+          where: 'id = ? AND is_deleted = 0',
+          whereArgs: [id],
+        );
+        _checkBookImportScope(canCommit);
+        return id;
+      });
+      if (canCommit?.call() != false &&
+          normalized.coverPath.isEmpty &&
+          normalized.coverUrl.isNotEmpty) {
         // Keep confirmation fast; the local cover is an enhancement.
         unawaited(_persistCatalogueCover(id, normalized));
       }
@@ -262,12 +282,26 @@ class BookLibraryService {
 
   Future<List<BookLibraryItem>> listBooks({
     BookLibraryQuery query = const BookLibraryQuery(),
+  }) => _listBooks(query);
+
+  /// Existing book records available for a first body import.
+  Future<List<BookLibraryItem>> listBooksWithoutBody() =>
+      _listBooks(const BookLibraryQuery(), withoutBody: true);
+
+  Future<List<BookLibraryItem>> _listBooks(
+    BookLibraryQuery query, {
+    bool withoutBody = false,
   }) async {
     final db = await _databaseService.database;
     final threshold = _dateOnly(
       DateTime.now().subtract(const Duration(days: 29)),
     );
     final where = <String>['b.is_deleted = 0'];
+    if (withoutBody) {
+      where.add(
+        'NOT EXISTS (SELECT 1 FROM book_sources s WHERE s.book_id = b.id)',
+      );
+    }
     final whereArgs = <Object?>[
       await DatabaseService.visibleNoteScope(),
       threshold,
@@ -810,17 +844,24 @@ class BookLibraryService {
     required String sourcePath,
     required String displayName,
     required String format,
+    bool Function()? canCommit,
   }) async {
     final db = await _databaseService.database;
-    final result = await db.transaction(
-      (txn) => _importBookSource(
+    final result = await _writeBookSource(db, canCommit, (
+      txn,
+      storeFile,
+    ) async {
+      await _requireActiveBook(txn, bookId);
+      return _importBookSource(
         txn,
         bookId: bookId,
         sourcePath: sourcePath,
         displayName: displayName,
         format: format,
-      ),
-    );
+        canCommit: canCommit,
+        storeFile: storeFile,
+      );
+    });
     _prepareCompanionSource(result);
     return result;
   }
@@ -830,11 +871,16 @@ class BookLibraryService {
     required String sourcePath,
     required String displayName,
     required String format,
+    bool Function()? canCommit,
   }) async {
+    _checkBookImportScope(canCommit);
     final prepared = await _prepareUploadedCover(book);
     try {
       final db = await _databaseService.database;
-      final result = await db.transaction((txn) async {
+      final result = await _writeBookSource(db, canCommit, (
+        txn,
+        storeFile,
+      ) async {
         final now = DateTime.now().toIso8601String();
         await txn.insert(
           'books',
@@ -856,6 +902,8 @@ class BookLibraryService {
           sourcePath: sourcePath,
           displayName: displayName,
           format: format,
+          canCommit: canCommit,
+          storeFile: storeFile,
         );
       });
       _prepareCompanionSource(result);
@@ -886,6 +934,7 @@ class BookLibraryService {
     required Uri sourcePage,
     int? bookId,
     String? embeddedCoverPath,
+    bool Function()? canCommit,
   }) async {
     final db = await _databaseService.database;
     _PreparedBookCover? preparedCover;
@@ -900,7 +949,10 @@ class BookLibraryService {
     }
 
     try {
-      final result = await db.transaction((txn) async {
+      final result = await _writeBookSource(db, canCommit, (
+        txn,
+        storeFile,
+      ) async {
         final now = DateTime.now().toUtc().toIso8601String();
         if (bookId == null) {
           final isbn = book.isbn13;
@@ -923,6 +975,7 @@ class BookLibraryService {
             limit: 1,
           );
           if (rows.isEmpty) {
+            _checkBookImportScope(canCommit);
             await txn.insert(
               'books',
               book.copyWith(createdAt: now, updatedAt: now).toMap(),
@@ -962,12 +1015,15 @@ class BookLibraryService {
           sourcePage: sourcePage.toString(),
           capturedAt: now,
           onPdfFirstPage: canAddCover ? prepareCover : null,
+          canCommit: canCommit,
+          storeFile: storeFile,
         );
         if (canAddCover && embeddedCoverPath != null) {
           await prepareCover(embeddedCoverPath);
         }
         final cover = preparedCover?.book;
         if (cover != null) {
+          _checkBookImportScope(canCommit);
           await txn.update(
             'books',
             {'cover_type': cover.coverType, 'cover_path': cover.coverPath},
@@ -986,6 +1042,73 @@ class BookLibraryService {
     }
   }
 
+  Future<BookSourceImportResult> _writeBookSource(
+    Database db,
+    bool Function()? canCommit,
+    Future<BookSourceImportResult> Function(
+      Transaction,
+      Future<void> Function(File source, File destination),
+    )
+    write,
+  ) async {
+    Directory? backupDirectory;
+    File? backupFile;
+    try {
+      return await db.transaction((txn) async {
+        _checkBookImportScope(canCommit);
+        File? modifiedFile;
+        Future<void> storeFile(File source, File destination) async {
+          if (await destination.exists()) {
+            final directory = await destination.parent.createTemp('.repair-');
+            backupDirectory = directory;
+            final backup = File(p.join(directory.path, 'original'));
+            backupFile = backup;
+            await destination.copy(backup.path);
+          }
+          _checkBookImportScope(canCommit);
+          modifiedFile = destination;
+          await source.copy(destination.path);
+        }
+
+        try {
+          final result = await write(txn, storeFile);
+          _checkBookImportScope(canCommit);
+          return result;
+        } catch (_) {
+          // Restore the prior file while this transaction holds the writer lock.
+          final modified = modifiedFile;
+          if (modified != null) {
+            try {
+              final backup = backupFile;
+              if (backup != null) {
+                await backup.copy(modified.path);
+              } else if (await modified.exists()) {
+                await modified.delete();
+              }
+            } on FileSystemException {
+              // Retain the original backup if the filesystem cannot restore it.
+              backupFile = null;
+              backupDirectory = null;
+            }
+          }
+          rethrow;
+        }
+      });
+    } finally {
+      try {
+        final backup = backupFile;
+        if (backup != null && await backup.exists()) await backup.delete();
+        await backupDirectory?.delete();
+      } on FileSystemException {
+        // The transaction outcome is independent of backup cleanup.
+      }
+    }
+  }
+
+  static void _checkBookImportScope(bool Function()? canCommit) {
+    if (canCommit?.call() == false) throw const BookImportInterrupted();
+  }
+
   Future<BookSourceImportResult> _importBookSource(
     Transaction db, {
     required int bookId,
@@ -995,6 +1118,8 @@ class BookLibraryService {
     String sourcePage = '',
     String capturedAt = '',
     Future<void> Function(String)? onPdfFirstPage,
+    required bool Function()? canCommit,
+    required Future<void> Function(File source, File destination) storeFile,
   }) async {
     final normalizedFormat = normalizeBookSourceFormat(format);
     if (!supportedBookSourceFormats.contains(normalizedFormat)) {
@@ -1032,7 +1157,7 @@ class BookLibraryService {
       if (!valid) {
         // Restore a damaged local copy while retaining the source and annotations.
         await existingFile.parent.create(recursive: true);
-        await sourceFile.copy(existingFile.path);
+        await storeFile(sourceFile, existingFile);
         final repaired = await _isStoredSourceValid(
           file: existingFile,
           expectedSize: fileSize,
@@ -1052,6 +1177,7 @@ class BookLibraryService {
           'captured_at': capturedAt,
       };
       if (updates.isNotEmpty) {
+        _checkBookImportScope(canCommit);
         updates['updated_at'] = DateTime.now().toIso8601String();
         await db.update(
           'book_sources',
@@ -1065,14 +1191,7 @@ class BookLibraryService {
         reusedExisting: true,
       );
     }
-    final existingSource = await db.query(
-      'book_sources',
-      columns: ['id'],
-      where: 'book_id = ?',
-      whereArgs: [bookId],
-      limit: 1,
-    );
-    final makePrimary = existingSource.isEmpty;
+    await _requireEmptyBookBody(db, bookId);
 
     final documents = await getApplicationDocumentsDirectory();
     final sourceDirectory = Directory(p.join(documents.path, 'book_sources'));
@@ -1083,7 +1202,9 @@ class BookLibraryService {
     );
     final targetFile = File(targetPath);
     final targetExisted = await targetFile.exists();
-    if (!targetExisted) await sourceFile.copy(targetPath);
+    if (!targetExisted) {
+      await storeFile(sourceFile, targetFile);
+    }
     var targetValid = await _isStoredSourceValid(
       file: targetFile,
       expectedSize: fileSize,
@@ -1092,7 +1213,7 @@ class BookLibraryService {
       onPdfFirstPage: onPdfFirstPage,
     );
     if (!targetValid && targetExisted) {
-      await sourceFile.copy(targetPath);
+      await storeFile(sourceFile, targetFile);
       targetValid = await _isStoredSourceValid(
         file: targetFile,
         expectedSize: fileSize,
@@ -1102,21 +1223,15 @@ class BookLibraryService {
       );
     }
     if (!targetValid) {
-      if (!targetExisted) {
-        try {
-          await targetFile.delete();
-        } catch (_) {
-          // Keep the original source; an orphaned private copy is harmless.
-        }
-      }
       throw StateError('PDF 副本无法打开或首页无法渲染');
     }
+    _checkBookImportScope(canCommit);
     final now = DateTime.now().toIso8601String();
     final id = await db.insert('book_sources', {
       'book_id': bookId,
       'kind': 'book_file',
       'format': normalizedFormat,
-      'is_primary': makePrimary ? 1 : 0,
+      'is_primary': 1,
       'display_name': displayName,
       'file_path': targetPath,
       'file_size': fileSize,
@@ -1136,7 +1251,7 @@ class BookLibraryService {
         bookId: bookId,
         kind: 'book_file',
         format: normalizedFormat,
-        isPrimary: makePrimary,
+        isPrimary: true,
         displayName: displayName,
         filePath: targetPath,
         fileSize: fileSize,
@@ -1152,6 +1267,37 @@ class BookLibraryService {
     );
   }
 
+  /// A missing local copy still occupies this book's body slot.
+  Future<bool> hasBookBody(int bookId) async =>
+      _hasBookBody(await _databaseService.database, bookId);
+
+  static Future<bool> _hasBookBody(DatabaseExecutor db, int bookId) async =>
+      (await db.query(
+        'book_sources',
+        columns: ['id'],
+        where: 'book_id = ?',
+        whereArgs: [bookId],
+        limit: 1,
+      )).isNotEmpty;
+
+  static Future<void> _requireEmptyBookBody(Transaction db, int bookId) async {
+    if (await _hasBookBody(db, bookId)) {
+      throw const BookBodyAlreadyAssigned();
+    }
+  }
+
+  static Future<void> _requireActiveBook(Transaction db, int bookId) async {
+    if ((await db.query(
+      'books',
+      columns: ['id'],
+      where: 'id = ? AND is_deleted = 0',
+      whereArgs: [bookId],
+      limit: 1,
+    )).isEmpty) {
+      throw StateError('要导入资料的书籍已不存在');
+    }
+  }
+
   Future<List<BookSourceRecord>> listSourcesForBook(int bookId) async {
     final db = await _databaseService.database;
     try {
@@ -1164,7 +1310,8 @@ class BookLibraryService {
       final sources = rows.map(BookSourceRecord.fromMap).toList();
       sources.sort((a, b) {
         if (a.isPrimary != b.isPrimary) return a.isPrimary ? -1 : 1;
-        return b.updatedAt.compareTo(a.updatedAt);
+        final newest = b.updatedAt.compareTo(a.updatedAt);
+        return newest == 0 ? a.id.compareTo(b.id) : newest;
       });
       return List.unmodifiable(sources);
     } catch (_) {
@@ -1592,6 +1739,7 @@ class BookLibraryService {
     if (currentBookId == targetBookId) return;
     final db = await _databaseService.database;
     await db.transaction((txn) async {
+      await _requireActiveBook(txn, targetBookId);
       final rows = await txn.query(
         'book_sources',
         columns: ['content_hash'],
@@ -1616,18 +1764,12 @@ class BookLibraryService {
         );
         return;
       }
-      final targetPrimary = await txn.query(
-        'book_sources',
-        columns: ['id'],
-        where: 'book_id = ? AND is_primary = 1',
-        whereArgs: [targetBookId],
-        limit: 1,
-      );
+      await _requireEmptyBookBody(txn, targetBookId);
       await txn.update(
         'book_sources',
         {
           'book_id': targetBookId,
-          if (targetPrimary.isEmpty) 'is_primary': 1,
+          'is_primary': 1,
           'updated_at': DateTime.now().toIso8601String(),
         },
         where: 'id = ? AND book_id = ?',
@@ -1635,7 +1777,10 @@ class BookLibraryService {
       );
     });
     unawaited(
-      ReadingBookPreparation.instance.resume(this, removedSourceIds: {sourceId}),
+      ReadingBookPreparation.instance.resume(
+        this,
+        removedSourceIds: {sourceId},
+      ),
     );
   }
 
@@ -1647,6 +1792,7 @@ class BookLibraryService {
     if (currentBookId == targetBookId) return;
     final db = await _databaseService.database;
     await db.transaction((txn) async {
+      await _requireActiveBook(txn, targetBookId);
       final rows = await txn.query(
         'book_sources',
         where: 'id = ? AND book_id = ?',
@@ -1664,13 +1810,7 @@ class BookLibraryService {
         limit: 1,
       );
       if (existing.isNotEmpty) return;
-      final targetPrimary = await txn.query(
-        'book_sources',
-        columns: ['id'],
-        where: 'book_id = ? AND is_primary = 1',
-        whereArgs: [targetBookId],
-        limit: 1,
-      );
+      await _requireEmptyBookBody(txn, targetBookId);
       final now = DateTime.now().toIso8601String();
       await txn.insert('book_sources', {
         'book_id': targetBookId,
@@ -1681,7 +1821,7 @@ class BookLibraryService {
               source['display_name'] as String? ?? '',
               source['file_path'] as String? ?? '',
             ),
-        'is_primary': targetPrimary.isEmpty ? 1 : 0,
+        'is_primary': 1,
         'display_name': source['display_name'],
         'file_path': source['file_path'],
         'file_size': source['file_size'],
@@ -1747,7 +1887,10 @@ class BookLibraryService {
       }
     });
     unawaited(
-      ReadingBookPreparation.instance.resume(this, removedSourceIds: {sourceId}),
+      ReadingBookPreparation.instance.resume(
+        this,
+        removedSourceIds: {sourceId},
+      ),
     );
   }
 

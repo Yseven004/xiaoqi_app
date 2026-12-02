@@ -53,22 +53,43 @@ Future<BookSourceImportResult?> showOnlineBookSearch(
   int? bookId,
   String title = '',
   VoidCallback? onImporting,
+  bool Function()? canCommit,
 }) async {
+  final session = CapabilityCloudSync.instance.emailSessionRevision;
+  final revision = session.value;
+  bool sameAccount() => session.value == revision && canCommit?.call() != false;
+  if (!sameAccount()) return null;
   FocusManager.instance.primaryFocus?.unfocus();
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = DialogRoute<BookSourceImportResult>(
+    context: context,
+    barrierColor: const Color(0x70000000),
+    requestFocus: false,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+    builder: (_) => sameAccount()
+        ? _OnlineBookSearchDialog(
+            library: library,
+            bookId: bookId,
+            title: title,
+            onImporting: onImporting,
+            sameAccount: sameAccount,
+          )
+        : const SizedBox.shrink(),
+  );
+  void closeOldAccountRoute() {
+    if (sameAccount()) return;
+    scheduleMicrotask(() {
+      if (route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  session.addListener(closeOldAccountRoute);
   _openBookSearchDialogs.value++;
   try {
-    return await showDialog<BookSourceImportResult>(
-      context: context,
-      barrierColor: const Color(0x70000000),
-      requestFocus: false,
-      builder: (_) => _OnlineBookSearchDialog(
-        library: library,
-        bookId: bookId,
-        title: title,
-        onImporting: onImporting,
-      ),
-    );
+    final result = await navigator.push(route);
+    return sameAccount() ? result : null;
   } finally {
+    session.removeListener(closeOldAccountRoute);
     _openBookSearchDialogs.value--;
   }
 }
@@ -79,11 +100,13 @@ class _OnlineBookSearchDialog extends StatefulWidget {
     required this.bookId,
     required this.title,
     required this.onImporting,
+    required this.sameAccount,
   });
   final BookLibraryService library;
   final int? bookId;
   final String title;
   final VoidCallback? onImporting;
+  final bool Function() sameAccount;
 
   @override
   State<_OnlineBookSearchDialog> createState() =>
@@ -108,8 +131,10 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
   final _messages = <_BookSearchMessage>[];
   final _importActivity = ValueNotifier<(String, String)?>(null);
   final _workflow = OnlineBookSearch.newId();
+  final _sessionAtOpen = _search.sessionRevision.value;
   late final Future<BookRecord?> _linkedBook = _loadLinkedBook();
-  late final _chat = CapabilityCloudSync.instance.createRemoteAgent().chat();
+  agent.AgentApi<Map<String, dynamic>>? _agent;
+  agent.AgentChat<Map<String, dynamic>>? _chat;
   late List<String> _suggestions = initialOnlineBookSearchSuggestions(
     bookTitle: widget.title,
   );
@@ -190,13 +215,16 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
       _importActivity.value?.$1,
       ..._messages.map((entry) => entry.searchId),
     }.whereType<String>()) {
-      unawaited(_search.stop(id));
+      unawaited(_search.stop(id, requiredSession: _sessionAtOpen));
     }
   }
 
   @override
   void dispose() {
     _cancelOnClose();
+    if (_agent case final instance?) {
+      unawaited(Future<void>.sync(instance.close));
+    }
     WidgetsBinding.instance.removeObserver(this);
     _importActivity.dispose();
     _focus.dispose();
@@ -235,6 +263,7 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
     final query = value.trim();
     if (query.isEmpty ||
         _closed ||
+        !widget.sameAccount() ||
         _pendingId != null ||
         _search.enabled.value == false) {
       return;
@@ -262,18 +291,22 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
             )
           : null;
       if (isbn != null) {
-        await _search.start(id, isbn);
-        if (mounted && !_closed) _attachSearch(entry, id);
+        await _search.start(id, isbn, requiredSession: _sessionAtOpen);
+        if (mounted && !_closed && widget.sameAccount()) {
+          _attachSearch(entry, id);
+        }
       } else {
         await _sendToAgent(entry, id);
       }
     } on Object catch (error) {
-      if (mounted && !_closed) {
-        if (entry.searchId == null) unawaited(_search.stop(id));
+      if (mounted && !_closed && widget.sameAccount()) {
+        if (entry.searchId == null) {
+          unawaited(_search.stop(id, requiredSession: _sessionAtOpen));
+        }
         setState(() => entry.error = _message(error));
       }
     } finally {
-      if (mounted && !_closed && _pendingId == id) {
+      if (mounted && !_closed && widget.sameAccount() && _pendingId == id) {
         setState(() {
           _pendingId = null;
           _turn = null;
@@ -287,9 +320,22 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
     final models = HomeChatModelPreferences.instance;
     await models.load();
     final linkedBook = await _linkedBook;
-    if (!mounted || _closed) return;
+    if (!mounted || _closed || !widget.sameAccount()) return;
+    var chat = _chat;
+    if (chat == null) {
+      final cloud = CapabilityCloudSync.instance;
+      final headers = await cloud.authenticatedHeaders();
+      if (!mounted || _closed || !widget.sameAccount()) return;
+      final authorization = headers['Authorization'];
+      if (authorization == null) throw StateError('请先登录个人账号');
+      final instance = cloud.createRemoteAgent(
+        expectedAuthorization: authorization,
+      );
+      _agent = instance;
+      chat = _chat = instance.chat();
+    }
     final selected = models.defaultSelection.value;
-    final turn = _chat.sendStream(
+    final turn = chat.sendStream(
       message: genkit.Message(
         role: genkit.Role.user,
         content: [genkit.TextPart(text: entry.query)],
@@ -319,14 +365,14 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
     setState(() => _turn = turn);
     unawaited(turn.response.then<void>((_) {}, onError: (Object _) {}));
     await for (final chunk in turn.stream) {
-      if (!mounted || _closed) break;
+      if (!mounted || _closed || !widget.sameAccount()) break;
       if (chunk.custom?['book_search_reference'] == id) {
         _attachSearch(entry, id);
       }
     }
-    if (!mounted || _closed) return;
+    if (!mounted || _closed || !widget.sameAccount()) return;
     final response = await turn.response;
-    if (!mounted || _closed) return;
+    if (!mounted || _closed || !widget.sameAccount()) return;
     if (response.state?['book_search_reference'] == id) {
       _attachSearch(entry, id);
     }
@@ -555,6 +601,7 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
             importActivity: _importActivity,
             awaitingReply: _turn != null && identical(entry, _messages.last),
             onImporting: widget.onImporting,
+            sameAccount: widget.sameAccount,
             onImported: (result) {
               if (_closed || ModalRoute.of(context)?.isCurrent != true) return;
               _cancelOnClose();
@@ -717,6 +764,7 @@ class OnlineBookSearchResults extends StatefulWidget {
     this.onImported,
     this.importActivity,
     this.awaitingReply = false,
+    this.sameAccount,
   });
 
   final String searchId;
@@ -726,6 +774,7 @@ class OnlineBookSearchResults extends StatefulWidget {
   final ValueChanged<BookSourceImportResult>? onImported;
   final ValueNotifier<(String, String)?>? importActivity;
   final bool awaitingReply;
+  final bool Function()? sameAccount;
 
   @override
   State<OnlineBookSearchResults> createState() =>
@@ -770,10 +819,13 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   int _refreshEpoch = 0;
   int _misses = 0;
   Timer? _poll;
+  final _session = CapabilityCloudSync.instance.emailSessionRevision;
+  late final int _accountAtOpen;
 
   @override
   void initState() {
     super.initState();
+    _accountAtOpen = _session.value;
     _processor.processMessages([
       {
         'version': 'v0.9',
@@ -790,6 +842,7 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
       },
     ]);
     _subscription = _processor.model.onAction.subscribe((event) {
+      if (!_sameAccount()) return;
       final data = event.toJson();
       final context = data['context'];
       final id = switch (context) {
@@ -815,12 +868,18 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
       }
     });
     _search.enabled.addListener(_changed);
+    _session.addListener(_accountChanged);
     _importActivity.addListener(_changed);
     unawaited(_refresh());
   }
 
   void _changed() {
     if (mounted) _changes.value++;
+  }
+
+  void _accountChanged() {
+    _poll?.cancel();
+    _changed();
   }
 
   @override
@@ -834,11 +893,16 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   }
 
   Future<void> _refresh() async {
+    if (!mounted || !_sameAccount()) return;
     final epoch = ++_refreshEpoch;
+    bool current() => mounted && _sameAccount() && epoch == _refreshEpoch;
     var retry = false;
     try {
-      final snapshot = await _search.read(widget.searchId);
-      if (!mounted || epoch != _refreshEpoch) return;
+      final snapshot = await _search.read(
+        widget.searchId,
+        requiredSession: _accountAtOpen,
+      );
+      if (!current()) return;
       final oldRevision = _snapshot?['revision'] as int? ?? -1;
       if ((snapshot['revision'] as int? ?? 0) >= oldRevision) {
         _snapshot = snapshot;
@@ -848,7 +912,7 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
       _error = null;
       retry = _snapshot?['status'] == 'searching' || widget.awaitingReply;
     } on OnlineBookSearchException catch (error) {
-      if (!mounted || epoch != _refreshEpoch) return;
+      if (!current()) return;
       if (error.statusCode == 404 && !_loaded && _misses++ < 5) {
         // The first poll may arrive before the submission reaches the API.
         retry = true;
@@ -857,22 +921,25 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
         retry = error.statusCode >= 500 && _misses++ < 12;
       }
     } on Object {
-      if (!mounted || epoch != _refreshEpoch) return;
+      if (!current()) return;
       _error = '连接中断，正在尝试重新连接…';
       retry = _misses++ < 12;
       if (!retry) _error = '暂时无法获取找书结果，可重试。';
     }
     _changed();
     _poll?.cancel();
-    if (retry && mounted) _poll = Timer(const Duration(seconds: 1), _refresh);
+    if (retry && current()) _poll = Timer(const Duration(seconds: 1), _refresh);
   }
 
   Future<void> _stop() async {
-    if (_stopping) return;
+    if (_stopping || !_sameAccount()) return;
     _stopping = true;
     _changed();
-    final stopped = await _search.stop(widget.searchId);
-    if (!mounted) return;
+    final stopped = await _search.stop(
+      widget.searchId,
+      requiredSession: _accountAtOpen,
+    );
+    if (!mounted || !_sameAccount()) return;
     _stopping = false;
     if (stopped != null) _snapshot = stopped;
     _changed();
@@ -897,10 +964,8 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   bool get _awaitingResults =>
       _snapshot == null || _snapshot?['status'] == 'searching';
 
-  bool get _canCompleteImport =>
-      mounted &&
-      _search.enabled.value != false &&
-      ModalRoute.of(context)?.isCurrent != false;
+  bool _sameAccount() =>
+      _session.value == _accountAtOpen && widget.sameAccount?.call() != false;
 
   void _skip(String id, String token) {
     if (_awaitingResults ||
@@ -917,7 +982,14 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   }
 
   Future<void> _import(String id, {String? acceptedCandidateToken}) async {
-    if (_awaitingResults ||
+    final route = ModalRoute.of(context);
+    bool canCompleteImport() =>
+        mounted &&
+        _sameAccount() &&
+        _search.enabled.value != false &&
+        route?.isCurrent != false;
+    if (!canCompleteImport() ||
+        _awaitingResults ||
         (acceptedCandidateToken != null && widget.awaitingReply) ||
         _snapshot?['status'] == 'stopped' ||
         _search.enabled.value == false) {
@@ -943,16 +1015,28 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
     _importActivity.value = (widget.searchId, id);
     File? stagedFile;
     ReadingBookCloudChoice? cloudChoice;
+    final library = widget.library ?? BookLibraryService();
     try {
-      cloudChoice = await showReadingBookCloudChoice(context);
-      if (!_canCompleteImport || cloudChoice == null) return;
+      if (widget.bookId case final bookId?) {
+        if (await library.hasBookBody(bookId)) {
+          throw const BookBodyAlreadyAssigned();
+        }
+        if (!canCompleteImport()) return;
+      }
+      if (!mounted) return;
+      cloudChoice = await showReadingBookCloudChoice(
+        context,
+        canCommit: canCompleteImport,
+      );
+      if (!canCompleteImport() || cloudChoice == null) return;
       widget.onImporting?.call();
       final file = await _search.resolve(
         widget.searchId,
         id,
         acceptedCandidateToken: acceptedCandidateToken,
+        requiredSession: _accountAtOpen,
       );
-      if (!_canCompleteImport) return;
+      if (!canCompleteImport()) return;
       if (acceptedCandidateToken != null &&
           file['candidateToken'] != acceptedCandidateToken) {
         throw const FormatException('版本已更新，请重新确认');
@@ -962,32 +1046,41 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
         id,
         expectedLength: file['fileLength'] as int,
         expectedSha256: file['fileSha256'] as String,
+        requiredSession: _accountAtOpen,
       );
-      if (!_canCompleteImport) return;
+      if (!canCompleteImport()) return;
       final result = await importOnlineBook(
         {...file, 'stagedFilePath': stagedFile.path},
         bookId: widget.bookId,
-        library: widget.library,
+        library: library,
+        canCommit: canCompleteImport,
       );
+      if (!canCompleteImport()) return;
       await saveReadingBookCloudChoice(
         mounted ? context : null,
         result.source,
         cloudChoice,
+        canCommit: canCompleteImport,
       );
-      if (!mounted) return;
+      if (!mounted || !canCompleteImport()) return;
       AppToast.show(context, '已保存到系统下载目录并导入书库');
       widget.onImported?.call(result);
     } on OnlineBookDownloadSaveException catch (error) {
-      if (cloudChoice != null) {
+      if (cloudChoice != null && canCompleteImport()) {
         await saveReadingBookCloudChoice(
           mounted ? context : null,
           error.result.source,
           cloudChoice,
+          canCommit: canCompleteImport,
         );
       }
-      if (mounted && _canCompleteImport) AppToast.show(context, error.message);
+      if (mounted && canCompleteImport()) AppToast.show(context, error.message);
+    } on BookBodyAlreadyAssigned catch (error) {
+      if (mounted && canCompleteImport()) {
+        AppToast.show(context, error.toString());
+      }
     } on Object catch (error) {
-      if (_canCompleteImport) AppToast.show(context, '导入失败：$error');
+      if (mounted && canCompleteImport()) AppToast.show(context, '导入失败：$error');
     } finally {
       if (stagedFile != null) {
         try {
@@ -1009,16 +1102,20 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
     String name, [
     String? id,
     String? token,
-  ]) => unawaited(
-    ui.A2uiSurface.of(context).dispatchAction({
-      'event': {
-        'name': name,
-        'context': {'candidateId': ?id, 'candidateToken': ?token},
-      },
-    }, componentId),
-  );
+  ]) {
+    if (!_sameAccount()) return;
+    unawaited(
+      ui.A2uiSurface.of(context).dispatchAction({
+        'event': {
+          'name': name,
+          'context': {'candidateId': ?id, 'candidateToken': ?token},
+        },
+      }, componentId),
+    );
+  }
 
   Widget _resultBody(BuildContext context, String componentId) {
+    if (!_sameAccount()) return const SizedBox.shrink();
     final colors = Theme.of(context).colorScheme;
     final rows = _candidates.where((row) {
       final token = _confirmationToken(row);
@@ -1187,7 +1284,11 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
                     source.host.isNotEmpty)
                   TextButton(
                     style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                    onPressed: () => _openBookSource(context, source),
+                    onPressed: () {
+                      if (_sameAccount()) {
+                        unawaited(_openBookSource(context, source));
+                      }
+                    },
                     child: Text('来源　${row['sourceName']} ↗'),
                   ),
                 if (row['downloadable'] == true && row['verified'] != true)
@@ -1316,6 +1417,7 @@ class _OnlineBookSearchResultsState extends State<OnlineBookSearchResults> {
   void dispose() {
     _poll?.cancel();
     _search.enabled.removeListener(_changed);
+    _session.removeListener(_accountChanged);
     _importActivity.removeListener(_changed);
     if (widget.importActivity == null) _importActivity.dispose();
     _subscription.unsubscribe();

@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../config/book_flow_theme.dart';
+import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
 import '../services/reading_book_preparation.dart';
 import 'app_toast.dart';
@@ -8,14 +11,24 @@ import 'app_toast.dart';
 typedef ReadingBookCloudChoice = ({bool enabled, String? accountEmail});
 
 Future<ReadingBookCloudChoice?> showReadingBookCloudChoice(
-  BuildContext context,
-) async {
+  BuildContext context, {
+  bool Function()? canCommit,
+}) async {
+  final session = CapabilityCloudSync.instance.emailSessionRevision;
+  final revision = session.value;
+  bool active() =>
+      context.mounted &&
+      session.value == revision &&
+      canCommit?.call() != false;
   final email = (await ReadingBookPreparation.instance.chosenAccount())?.trim();
   final accountEmail = email != null && email.isNotEmpty ? email : null;
   final canUpload = accountEmail != null;
-  if (!context.mounted) return null;
-  final enabled = await showDialog<bool>(
+  if (!context.mounted || !active()) return null;
+  final navigator = Navigator.of(context, rootNavigator: true);
+  if (!navigator.mounted) return null;
+  final route = DialogRoute<bool>(
     context: context,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
     barrierColor: Colors.black38,
     builder: (dialogContext) {
       final dark = Theme.of(dialogContext).brightness == Brightness.dark;
@@ -94,24 +107,40 @@ Future<ReadingBookCloudChoice?> showReadingBookCloudChoice(
       );
     },
   );
-  return enabled == null
-      ? null
-      : (enabled: enabled, accountEmail: accountEmail);
+  void closeOnAccountChange() {
+    if (active()) return;
+    scheduleMicrotask(() {
+      if (route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  session.addListener(closeOnAccountChange);
+  try {
+    final enabled = await navigator.push(route);
+    return enabled == null || !active()
+        ? null
+        : (enabled: enabled, accountEmail: accountEmail);
+  } finally {
+    session.removeListener(closeOnAccountChange);
+  }
 }
 
 Future<void> saveReadingBookCloudChoice(
   BuildContext? context,
   BookSourceRecord source,
-  ReadingBookCloudChoice choice,
-) async {
+  ReadingBookCloudChoice choice, {
+  bool Function()? canCommit,
+}) async {
+  if (canCommit?.call() == false) return;
   try {
     await ReadingBookPreparation.instance.recordImport(
       source,
       cloudEnabled: choice.enabled,
       accountEmail: choice.accountEmail,
+      canCommit: canCommit,
     );
   } on Object {
-    if (context != null && context.mounted) {
+    if (context != null && context.mounted && canCommit?.call() != false) {
       AppToast.show(context, '资料已导入，云端准备暂不可用');
     }
   }

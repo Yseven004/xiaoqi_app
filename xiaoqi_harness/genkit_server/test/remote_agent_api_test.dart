@@ -729,6 +729,169 @@ void main() {
     expect(selectedSnapshot(), isNull);
   });
 
+  test(
+    'task companion accepts only that account’s marked book references',
+    () async {
+      final reader = remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/reading-discussion',
+        headers: () async => {
+          'authorization': 'Bearer $ownerToken',
+          'x-xiaoqi-contract': apiContractVersion,
+        },
+      );
+      addTearDown(reader.close);
+      final activeBook = 'a' * 64;
+      Future<(String, String)> register(
+        String email,
+        String bookKey,
+        String label,
+      ) async {
+        final account = sha256.convert(utf8.encode(email)).toString();
+        final bytes = utf8.encode('%PDF-1.4\n% $label\n%%EOF\n');
+        final original = await File(
+          '${directory.path}/$label.pdf',
+        ).writeAsBytes(bytes);
+        final version = sha256.convert(bytes).toString();
+        final source = await store.progressiveBooks.ingest(
+          tenant: readingBookOwner('personal', account),
+          bookKey: bookKey,
+          version: version,
+          format: 'pdf',
+          original: original,
+        );
+        return (source['id'] as String, version);
+      }
+
+      const owner = 'owner-device@example.com';
+      final (active, version) = await register(owner, activeBook, 'active');
+      final (wrongVersion, _) = await register(
+        owner,
+        activeBook,
+        'version-two',
+      );
+      final (reference, _) = await register(owner, 'b' * 64, 'reference');
+      final (foreign, _) = await register(
+        'another@example.com',
+        'c' * 64,
+        'foreign',
+      );
+      Map<String, dynamic> source(
+        String id,
+        String alias, {
+        bool marked = false,
+      }) => {
+        'id': alias,
+        'reading_book_id': id,
+        'kind': 'document',
+        if (marked) 'knowledge_reference': true,
+      };
+
+      final materials = [
+        source(active, 'active-book'),
+        source(wrongVersion, 'other-edition'),
+        source(reference, 'unmarked-reference'),
+        source(reference, 'learning-7-reading-book-$reference', marked: true),
+        source(reference, 'learning-8-reading-book-$active', marked: true),
+        source(foreign, 'learning-9-reading-book-$foreign', marked: true),
+      ];
+      Future<({String snapshot, List<String> ids})> send(
+        String task, {
+        Object? learningTask,
+        String? workflow,
+        String? parent,
+        List<Map<String, dynamic>>? turnMaterials,
+      }) async {
+        final response = await reader
+            .chat(snapshotId: parent)
+            .send(
+              message: Message(
+                role: Role.user,
+                content: [TextPart(text: '请按资料回答。')],
+                metadata: {
+                  'xiaoqi_agent_turn': {
+                    'task_id': task,
+                    'workflow_id': workflow ?? task,
+                    'user_message_id': '$task-message',
+                    'reading_companion_book': activeBook,
+                    'reading_companion_version': version,
+                    if (learningTask != null) 'learning_task_id': learningTask,
+                    'materials': turnMaterials ?? materials,
+                  },
+                },
+              ),
+            );
+        expect(response.text, '你好');
+        return (
+          snapshot: response.snapshotId!,
+          ids: (runtime.lastRequest!['materials'] as List)
+              .map((item) => item['id'] as String)
+              .toList(),
+        );
+      }
+
+      final direct = await send('direct-book');
+      expect(direct.ids, ['active-book']);
+      expect((await send('invalid-task-hint', learningTask: '3')).ids, [
+        'active-book',
+      ]);
+      final inTask = await send(
+        'task-book',
+        workflow: 'direct-book',
+        parent: direct.snapshot,
+        learningTask: 3,
+      );
+      expect(inTask.ids, ['active-book', 'learning-7-reading-book-$reference']);
+      final followUp = await send(
+        'task-follow-up',
+        workflow: 'direct-book',
+        parent: inTask.snapshot,
+        turnMaterials: [materials.first],
+      );
+      expect(followUp.ids, ['active-book']);
+      final cleanBranch = await send(
+        'clean-branch',
+        workflow: 'direct-book',
+        parent: direct.snapshot,
+        turnMaterials: [materials.first],
+      );
+      expect(cleanBranch.ids, ['active-book']);
+
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      Future<List<String>> select(String snapshot) async {
+        final request = await http.putUrl(
+          Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/reading-discussions/$activeBook/direct-book/selection',
+          ),
+        );
+        request.headers
+          ..set('authorization', 'Bearer $ownerToken')
+          ..set('x-xiaoqi-contract', apiContractVersion)
+          ..contentType = ContentType.json;
+        request.write(jsonEncode({'snapshot_id': snapshot}));
+        final response = await request.close();
+        await response.drain<void>();
+        expect(response.statusCode, 200);
+        final summary = store
+            .list('reading_discussion_summary/')
+            .single
+            .$2
+            .value;
+        return (summary['turns'] as List)
+            .map((turn) => (turn as Map)['snapshot_id'] as String)
+            .toList();
+      }
+
+      expect(await select(direct.snapshot), [direct.snapshot]);
+      expect(await select(inTask.snapshot), [direct.snapshot]);
+      expect(await select(followUp.snapshot), [direct.snapshot]);
+      expect(await select(cleanBranch.snapshot), [
+        cleanBranch.snapshot,
+        direct.snapshot,
+      ]);
+    },
+  );
+
   test('reading source presentation only reaches the owning account', () async {
     const otherToken = 'reading-evidence-other-account';
     addDevice(otherToken, 'personal', 'different-reader');

@@ -296,7 +296,7 @@ void main() {
       expect(find.text('2025年3月8日'), findsNothing);
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.bySemanticsLabel('搜索阅读空间'));
+      await tester.tap(find.bySemanticsLabel('搜索伴读历史'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '窗外');
       await tester.pumpAndSettle();

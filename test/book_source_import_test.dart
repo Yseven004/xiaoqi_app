@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cross_file/cross_file.dart';
@@ -8,10 +9,15 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/book_source.dart';
-import 'package:xiaoqi_app/pages/book_sources_page.dart';
+import 'package:xiaoqi_app/pages/learning_material_library_page.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
+import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/services/learning_space_store.dart';
+import 'package:xiaoqi_app/widgets/book_metadata_form_sheet.dart';
 import 'package:xiaoqi_app/widgets/book_source_import.dart';
 
 class _Picker extends FilePickerPlatform {
@@ -47,7 +53,11 @@ final class _PickedSource extends PlatformFile {
   @override
   String get name => '本机资料.epub';
   @override
+  String get path => file.path;
+  @override
   XFile get xFile => XFile(file.path);
+  @override
+  int lengthSync() => file.lengthSync();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -56,35 +66,14 @@ class _Library extends BookLibraryService {
   final sources = <BookSourceRecord>[];
   int? importedBook;
   String? importedPath;
-  String? renamed;
 
   @override
   Future<BookRecord?> getBook(int id) async =>
       BookRecord(id: id, title: '测试读本');
 
   @override
-  Future<List<BookSourceRecord>> listSourcesForBook(int bookId) async =>
-      sources.where((source) => source.bookId == bookId).toList();
-
-  @override
-  Future<void> renameBookSource({
-    required int bookId,
-    required int sourceId,
-    required String displayName,
-  }) async {
-    final index = sources.indexWhere(
-      (source) => source.id == sourceId && source.bookId == bookId,
-    );
-    final old = sources[index];
-    renamed = displayName;
-    sources[index] = _source(
-      old.filePath,
-      displayName,
-      id: old.id,
-      bookId: old.bookId,
-      format: old.format,
-    );
-  }
+  Future<bool> hasBookBody(int bookId) async =>
+      sources.any((source) => source.bookId == bookId);
 
   @override
   Future<BookSourceImportResult> importBookSourceForBook({
@@ -92,7 +81,9 @@ class _Library extends BookLibraryService {
     required String sourcePath,
     required String displayName,
     required String format,
+    bool Function()? canCommit,
   }) async {
+    if (canCommit?.call() == false) throw const BookImportInterrupted();
     importedBook = bookId;
     importedPath = sourcePath;
     final source = _source(
@@ -109,11 +100,10 @@ class _Library extends BookLibraryService {
 BookSourceRecord _source(
   String path,
   String name, {
-  int id = 15,
   int bookId = 4,
   String format = 'epub',
 }) => BookSourceRecord(
-  id: id,
+  id: 15,
   bookId: bookId,
   kind: 'book_file',
   format: format,
@@ -126,6 +116,38 @@ BookSourceRecord _source(
   createdAt: '2026-11-20T21:10:00',
   updatedAt: '2026-11-20T21:10:00',
 );
+
+Widget _bookImportHost(_Library library) {
+  BookSourceImportResult? imported;
+  return Scaffold(
+    body: Center(
+      child: StatefulBuilder(
+        builder: (context, setState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Builder(
+              builder: (anchor) => FilledButton(
+                onPressed: () async {
+                  final result = await showExistingBookSourceImport(
+                    context,
+                    bookId: 4,
+                    library: library,
+                    anchorContext: anchor,
+                  );
+                  if (context.mounted && result != null) {
+                    setState(() => imported = result);
+                  }
+                },
+                child: const Text('导入资料'),
+              ),
+            ),
+            Text(imported?.source.displayName ?? '还没有导入资料'),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 Future<void> _openChooser(WidgetTester tester) async {
   await tester.tap(find.text('导入资料'));
@@ -163,11 +185,7 @@ void main() {
     final file = File('${root.path}/picker-cache.epub')
       ..writeAsStringSync('test');
     final library = _Library();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BookSourcesPage(bookId: 4, bookLibraryService: library),
-      ),
-    );
+    await tester.pumpWidget(MaterialApp(home: _bookImportHost(library)));
     await tester.pumpAndSettle();
     await _openChooser(tester);
     await tester.tap(find.text('本机导入'));
@@ -185,6 +203,11 @@ void main() {
     await _awaitUi(tester, find.text('本机资料.epub'));
     expect(library.importedBook, 4);
     expect(library.importedPath, file.path);
+    await tester.tap(find.text('导入资料'));
+    await tester.pumpAndSettle();
+    expect(find.text('这本书已有正文'), findsOneWidget);
+    expect(find.text('本机导入'), findsNothing);
+    expect(library.sources, hasLength(1));
   });
 
   testWidgets('online search submits and closes on a narrow display', (
@@ -203,7 +226,7 @@ void main() {
           ).copyWith(textScaler: const TextScaler.linear(1.6)),
           child: child!,
         ),
-        home: BookSourcesPage(bookId: 4, bookLibraryService: library),
+        home: _bookImportHost(library),
       ),
     );
     await tester.pumpAndSettle();
@@ -231,6 +254,184 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('account change before cloud confirmation cancels first import', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    void account(String email) => FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': email,
+    });
+    account('alice@example.test');
+    final original = FilePickerPlatform.instance;
+    final root = Directory.systemTemp.createTempSync('book-picker-account-');
+    final file = File('${root.path}/picker-cache.epub')
+      ..writeAsStringSync('test');
+    FilePickerPlatform.instance = _Picker()..selection = _PickedSource(file);
+    addTearDown(() {
+      FilePickerPlatform.instance = original;
+      FlutterSecureStorage.setMockInitialValues({});
+      root.deleteSync(recursive: true);
+    });
+    final library = _Library();
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: _bookImportHost(library)),
+    );
+    await _openChooser(tester);
+    await tester.tap(find.text('本机导入'));
+    final localOnly = find.text('仅保存在本机');
+    await _awaitUi(tester, localOnly);
+    expect(find.text('导入并准备伴读'), findsOneWidget);
+    final unrelated = MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Text('独立登录页')),
+    );
+    unawaited(navigator.currentState!.push(unrelated));
+    await tester.pumpAndSettle();
+
+    account('bob@example.test');
+    final revision =
+        CapabilityCloudSync.instance.emailSessionRevision as ValueNotifier<int>;
+    revision.value++;
+    await tester.pumpAndSettle();
+    expect(find.text('导入书籍资料', skipOffstage: false), findsNothing);
+    expect(unrelated.isCurrent, isTrue);
+    expect(find.text('独立登录页'), findsOneWidget);
+    expect(library.sources, isEmpty);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('还没有导入资料'), findsOneWidget);
+  });
+
+  testWidgets('switching accounts closes the old online book search', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final library = _Library();
+    await tester.pumpWidget(MaterialApp(home: _bookImportHost(library)));
+    await _openChooser(tester);
+    await tester.tap(find.text('网上找书'));
+    await tester.pumpAndSettle();
+    expect(find.text('想找哪本书？'), findsOneWidget);
+
+    const previousQuery = '9780131103627';
+    await tester.enterText(find.byType(TextField), previousQuery);
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(find.text(previousQuery), findsOneWidget);
+
+    final revision =
+        CapabilityCloudSync.instance.emailSessionRevision as ValueNotifier<int>;
+    revision.value++;
+    await tester.pumpAndSettle();
+    expect(find.text(previousQuery), findsNothing);
+    expect(find.byTooltip('关闭'), findsNothing);
+    expect(find.text('还没有导入资料'), findsOneWidget);
+    expect(library.sources, isEmpty);
+
+    await _openChooser(tester);
+    await tester.tap(find.text('网上找书'));
+    await tester.pumpAndSettle();
+    expect(find.text('想找哪本书？'), findsOneWidget);
+    expect(find.text(previousQuery), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('switching accounts withdraws the local book import and draft', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    void account(String email) => FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': email,
+    });
+    account('alice@example.test');
+    final database = (await tester.runAsync(() async {
+      sqfliteFfiInit();
+      final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+      DatabaseService().useDatabaseForTesting(db);
+      await DatabaseService().createForTesting(db);
+      await (await LearningSpaceStore.open()).saveKnowledgeBase(
+        title: '甲的知识库',
+        description: '',
+      );
+      return db;
+    }))!;
+    final root = Directory.systemTemp.createTempSync('book-import-scope-');
+    final file = File('${root.path}/alice.epub')..writeAsStringSync('fixture');
+    final original = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _Picker()..selection = _PickedSource(file);
+    addTearDown(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      FilePickerPlatform.instance = original;
+      DatabaseService().useDatabaseForTesting(null);
+      await database.close();
+      file.deleteSync();
+      root.deleteSync();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      LearningMaterialLibraryPage(onReadBook: (_, _) async {}),
+                ),
+              ),
+              child: const Text('资料库入口'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final entry = find.text('资料库入口');
+    await tester.tap(entry);
+    final base = find.text('甲的知识库');
+    await _awaitUi(tester, base);
+    await tester.tap(base);
+    final add = find.text('添加资料');
+    await _awaitUi(tester, add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加书籍'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本机导入'));
+    final association = find.text('添加到书籍');
+    await _awaitUi(tester, association);
+    expect(find.text('本机资料.epub'), findsOneWidget);
+
+    await tester.tap(find.text('创建新书并关联'));
+    final metadata = find.byType(BookMetadataFormSheet);
+    await _awaitUi(tester, metadata);
+    final title = find.descendant(
+      of: metadata,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(title.first, '甲的书名草稿');
+
+    account('bob@example.test');
+    final revision =
+        CapabilityCloudSync.instance.emailSessionRevision as ValueNotifier<int>;
+    revision.value++;
+    await _awaitUi(tester, entry.hitTestable());
+    expect(
+      find.byType(BookMetadataFormSheet, skipOffstage: false),
+      findsNothing,
+    );
+    expect(find.text('添加到书籍', skipOffstage: false), findsNothing);
+    expect(find.text('本机资料.epub', skipOffstage: false), findsNothing);
+    expect(find.text('甲的书名草稿', skipOffstage: false), findsNothing);
+    expect(await tester.runAsync(() => database.query('books')), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Wechat captures only a book file during the scoped guide', (
     tester,
   ) async {
@@ -250,17 +451,28 @@ void main() {
       type: SharedMediaType.url,
     );
     final library = _Library();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BookSourcesPage(bookId: 4, bookLibraryService: library),
-      ),
-    );
+    await tester.pumpWidget(MaterialApp(home: _bookImportHost(library)));
     await tester.pumpAndSettle();
     expect(routeExistingBookSharedMedia([epub]), [epub]);
     await _openChooser(tester);
     await tester.tap(find.text('微信导入'));
     await tester.pumpAndSettle();
     expect(find.text('选择已保存文件'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(routeExistingBookSharedMedia([epub]), [epub]);
+    await _openChooser(tester);
+    await tester.tap(find.text('微信导入'));
+    await tester.pumpAndSettle();
+    final revision =
+        CapabilityCloudSync.instance.emailSessionRevision as ValueNotifier<int>;
+    revision.value++;
+    expect(routeExistingBookSharedMedia([epub]), [epub]);
+    await tester.pumpAndSettle();
+    expect(find.text('选择已保存文件'), findsNothing);
+    await _openChooser(tester);
+    await tester.tap(find.text('微信导入'));
+    await tester.pumpAndSettle();
     expect(routeExistingBookSharedMedia([other]), [other]);
     expect(routeExistingBookSharedMedia([other, epub]), [other]);
     final localOnly = find.text('仅保存在本机');
@@ -271,98 +483,6 @@ void main() {
     expect(library.importedBook, 4);
     expect(library.importedPath, file.path);
     expect(routeExistingBookSharedMedia([epub]), [epub]);
-    await _openChooser(tester);
-    await tester.tap(find.text('微信导入'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(routeExistingBookSharedMedia([epub]), [epub]);
-    expect(tester.takeException(), isNull);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
-
-  testWidgets('inline pencil opens keyboard and saves the same source id', (
-    tester,
-  ) async {
-    final library = _Library()..sources.add(_source('', '电子书原文'));
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BookSourcesPage(bookId: 4, bookLibraryService: library),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('编辑资料名称'));
-    await tester.pumpAndSettle();
-    expect(tester.testTextInput.isVisible, isTrue);
-    await tester.enterText(find.byType(TextField), ' ');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(find.text('请输入资料名称'), findsOneWidget);
-    expect(library.renamed, isNull);
-    await tester.enterText(find.byType(TextField), '  电子书校订版  ');
-    await tester.tap(find.text('导入资料'));
-    await tester.pumpAndSettle();
-    expect(find.text('本机导入'), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.byType(TextField), findsNothing);
-    expect(find.text('电子书原文'), findsOneWidget);
-    await tester.tap(find.byTooltip('编辑资料名称'));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller!.text,
-      '  电子书校订版  ',
-    );
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(find.text('电子书校订版'), findsOneWidget);
-    expect(find.byType(TextField), findsNothing);
-    expect(find.byTooltip('编辑资料名称'), findsOneWidget);
-    expect(tester.testTextInput.isVisible, isFalse);
-    expect(library.renamed, '电子书校订版');
-    expect(library.sources.single.id, 15);
-    expect(library.sources.single.filePath, '');
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('dismissing Android keyboard restores the original name row', (
-    tester,
-  ) async {
-    final library = _Library()
-      ..sources.addAll([_source('', '电子书原文'), _source('', '阅读笔记', id: 16)]);
-    addTearDown(tester.view.resetViewInsets);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: BookSourcesPage(bookId: 4, bookLibraryService: library),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final pencils = find.byTooltip('编辑资料名称');
-    final editor = find.byType(TextField);
-    for (final index in [0, 1]) {
-      await tester.tap(pencils.at(index));
-      await tester.pumpAndSettle();
-      expect(tester.testTextInput.isVisible, isTrue);
-      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-      await tester.pumpAndSettle();
-      if (index == 1) await tester.enterText(editor, '未保存的笔记新名称');
-      tester.view.viewInsets = const FakeViewPadding();
-      await tester.pumpAndSettle();
-      expect(editor, findsNothing);
-      expect(pencils, findsNWidgets(2));
-      expect(find.text('电子书原文'), findsOneWidget);
-      expect(find.text('阅读笔记'), findsOneWidget);
-      expect(library.renamed, isNull);
-    }
-
-    await tester.tap(pencils.last);
-    await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(editor).controller!.text, '未保存的笔记新名称');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(editor, findsNothing);
-    expect(pencils, findsNWidgets(2));
-    expect(library.sources.last.displayName, '未保存的笔记新名称');
-    expect(library.sources.last.id, 16);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }

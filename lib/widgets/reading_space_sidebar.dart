@@ -9,24 +9,14 @@ import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
+import '../services/learning_space_store.dart';
 import '../services/conversation_sidebar_status.dart';
 import 'app_toast.dart';
 
 export '../services/conversation_sidebar_status.dart'
     show SidebarConversationStatus;
 
-enum _ConversationAction {
-  rename,
-  select,
-  delete,
-  associate,
-  changeBook,
-  detach,
-}
-
-enum _SidebarSelectionKind { conversations, books }
-
-enum _ReadingBookAction { pin, select, remove }
+enum _ConversationAction { rename, select, delete }
 
 DateTime _historyDate(AiConversationRecord record) =>
     record.isReadingCompanion ? record.companionLastUsedAt : record.updatedAt;
@@ -41,9 +31,7 @@ int _compareHistory(AiConversationRecord a, AiConversationRecord b) {
 String? _singleLineExcerpt(AiConversationRecord record) =>
     record.companionPassageExcerpt?.replaceAll(RegExp(r'\s+'), ' ').trim();
 
-/// 阅读空间专用侧栏。
-///
-/// 侧栏只在阅读空间模式下创建；学习空间入口继续由首页保持空回调。
+/// Shows learning tasks on the homepage and book history inside companion.
 class ReadingSpaceSidebar extends StatefulWidget {
   const ReadingSpaceSidebar({
     super.key,
@@ -66,6 +54,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.initiallyExpandedHistoryBookId,
     this.currentBookId,
     this.currentBookTitle = '',
+    this.onCreateLearningTask,
+    this.onOpenTaskKnowledge,
   });
 
   final VoidCallback onNewConversation;
@@ -90,6 +80,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final int? initiallyExpandedHistoryBookId;
   final int? currentBookId;
   final String currentBookTitle;
+  final VoidCallback? onCreateLearningTask;
+  final ValueChanged<LearningTask>? onOpenTaskKnowledge;
 
   @override
   State<ReadingSpaceSidebar> createState() => _ReadingSpaceSidebarState();
@@ -114,12 +106,17 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Map<int, String> _bookNamesById = const {};
   Map<int, List<AiConversationRecord>> _bookConversations = const {};
   List<AiConversationRecord> _independentConversations = const [];
+  List<AiConversationRecord> _learningSearchRecords = const [];
+  List<LearningTask> _learningTasks = const [];
+  final _expandedTopics = <int>{};
+  bool get _scopedTasks => widget.onCreateLearningTask != null;
+  bool get _learningMode =>
+      !widget.companionMode && widget.onCreateLearningTask != null;
   bool _selectionMode = false;
-  _SidebarSelectionKind _selectionKind = _SidebarSelectionKind.conversations;
   int? _selectionBookId;
+  int? _selectionTaskId;
   String _selectionTitle = '';
   final Set<String> _selectedConversationIds = {};
-  final Set<int> _selectedBookIds = {};
   final GlobalKey _sidebarKey = GlobalKey();
   int? _expandedBookId;
   bool _conversationsExpanded = false;
@@ -147,14 +144,30 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     try {
       final results = await Future.wait<Object>([
         _library.listBooks(),
-        _history.list(allBooks: true, companionMode: widget.companionMode),
+        _history.list(
+          allBooks: true,
+          companionMode: _learningMode ? null : widget.companionMode,
+        ),
+        if (_scopedTasks) (await LearningSpaceStore.open()).tasks(),
       ]);
       if (!mounted || generation != _loadGeneration) return;
       final allBooks = results[0] as List<BookLibraryItem>;
-      final books = allBooks
-          .where((item) => item.isInReadingSpace)
-          .toList(growable: false);
-      final records = results[1] as List<AiConversationRecord>;
+      final tasks = _scopedTasks
+          ? results[2] as List<LearningTask>
+          : const <LearningTask>[];
+      final taskIds = tasks.map((task) => task.id).toSet();
+      final readingBookIds = tasks
+          .map((task) => task.bookId)
+          .whereType<int>()
+          .toSet();
+      final records = (results[1] as List<AiConversationRecord>)
+          .where(
+            (record) =>
+                !_scopedTasks ||
+                record.learningTaskId == null ||
+                taskIds.contains(record.learningTaskId),
+          )
+          .toList();
       final byId = <int, List<AiConversationRecord>>{};
       final byTitle = <String, int>{
         for (final item in allBooks)
@@ -163,6 +176,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       };
       final independent = <AiConversationRecord>[];
       for (final record in records) {
+        if (_learningMode) {
+          if (!record.isReadingCompanion && record.learningTaskId == null) {
+            independent.add(record);
+          }
+          continue;
+        }
         final id = record.bookId ?? byTitle[record.bookName.trim()];
         if (id == null || !allBooks.any((item) => item.book.id == id)) {
           independent.add(record);
@@ -175,7 +194,24 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       }
       independent.sort(_compareHistory);
       setState(() {
-        _books = books;
+        _books = allBooks
+            .where(
+              (item) => _learningMode
+                  ? readingBookIds.contains(item.book.id)
+                  : byId.containsKey(item.book.id),
+            )
+            .toList(growable: false);
+        _learningTasks = tasks;
+        _learningSearchRecords = _learningMode
+            ? records
+                  .where(
+                    (record) => record.learningTaskId != null
+                        ? taskIds.contains(record.learningTaskId)
+                        : record.isReadingCompanion ||
+                              independent.contains(record),
+                  )
+                  .toList()
+            : const [];
         _bookNamesById = {
           for (final item in allBooks)
             if (item.book.id != null && item.book.title.trim().isNotEmpty)
@@ -185,7 +221,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         _independentConversations = independent;
         _loading = false;
       });
-      widget.onStatusRecordsChanged?.call(records);
+      widget.onStatusRecordsChanged?.call(
+        _learningMode ? _learningSearchRecords : records,
+      );
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -198,6 +236,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   void _showInfo(String title) => setState(() => _infoTitle = title);
 
   List<AiConversationRecord> get _allConversations {
+    if (_learningMode) return _learningSearchRecords;
     final byId = <String, AiConversationRecord>{};
     for (final conversations in _bookConversations.values) {
       for (final record in conversations) {
@@ -211,6 +250,15 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }
 
   String _searchBookName(AiConversationRecord record) {
+    if (_learningMode &&
+        !record.isReadingCompanion &&
+        record.learningTaskId != null) {
+      return _learningTasks
+              .where((task) => task.id == record.learningTaskId)
+              .firstOrNull
+              ?.title ??
+          '';
+    }
     final persistedName = record.bookName.trim();
     if (persistedName.isNotEmpty) return persistedName;
     return _bookNamesById[record.bookId]?.trim() ?? '';
@@ -220,7 +268,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     showGeneralDialog<void>(
       context: context,
       barrierDismissible: false,
-      barrierLabel: '搜索阅读空间',
+      barrierLabel: _learningMode ? '搜索学习空间' : '搜索伴读历史',
       barrierColor: Colors.white,
       transitionDuration: Duration.zero,
       pageBuilder: (searchContext, animation, secondaryAnimation) {
@@ -253,6 +301,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   RelativeRect _menuPosition(
     BuildContext anchorContext, {
     required double menuHeight,
+    double? menuWidth,
   }) {
     final anchor = anchorContext.findRenderObject()! as RenderBox;
     final overlay =
@@ -273,9 +322,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         ancestor: overlay,
       ),
     );
-    const menuWidth = 210.0;
+    final width = menuWidth ?? 210.0;
     final left = anchorRect.left
-        .clamp(sidebarRect.left + 8, sidebarRect.right - menuWidth - 8)
+        .clamp(sidebarRect.left + 8, sidebarRect.right - width - 8)
         .toDouble();
     final safeTop = sidebarRect.top + 8;
     final safeBottom = sidebarRect.bottom - 8;
@@ -286,174 +335,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               .clamp(safeTop, safeBottom - menuHeight)
               .toDouble();
     return RelativeRect.fromRect(
-      Rect.fromLTWH(left, top, 0, 0),
+      Rect.fromLTWH(left, top, menuWidth ?? 0, 0),
       Offset.zero & overlay.size,
     );
-  }
-
-  Future<void> _showReadingBookMenu(BuildContext anchorContext) async {
-    final action = await showMenu<_ReadingBookAction>(
-      context: anchorContext,
-      position: _menuPosition(anchorContext, menuHeight: 156),
-      color: Colors.white,
-      surfaceTintColor: Colors.transparent,
-      elevation: 10,
-      constraints: const BoxConstraints(maxWidth: 210),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(11),
-        side: const BorderSide(color: Color(0xFFE7E9EC)),
-      ),
-      menuPadding: const EdgeInsets.symmetric(vertical: 4),
-      items: [
-        PopupMenuItem<_ReadingBookAction>(
-          value: _ReadingBookAction.pin,
-          height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: _MenuLabel(
-            icon: PhosphorIconsRegular.pushPin,
-            label: '置顶 / 取消置顶',
-            showDivider: true,
-          ),
-        ),
-        PopupMenuItem<_ReadingBookAction>(
-          value: _ReadingBookAction.select,
-          height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: _MenuLabel(
-            icon: PhosphorIconsRegular.checkCircle,
-            label: '多选',
-            showDivider: true,
-          ),
-        ),
-        PopupMenuItem<_ReadingBookAction>(
-          value: _ReadingBookAction.remove,
-          height: 48,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: _MenuLabel(
-            icon: PhosphorIconsRegular.trash,
-            label: '移出在读书籍',
-            color: const Color(0xFFB94A45),
-          ),
-        ),
-      ],
-    );
-    if (!mounted) return;
-    switch (action) {
-      case _ReadingBookAction.pin:
-        _enterBookSelection();
-        break;
-      case _ReadingBookAction.select:
-        _enterBookSelection();
-        break;
-      case _ReadingBookAction.remove:
-        _enterBookSelection();
-        break;
-      case null:
-        break;
-    }
-  }
-
-  Future<BookLibraryItem?> _chooseBook({int? excludingBookId}) async {
-    final candidates = _books
-        .where((item) => item.book.id != excludingBookId)
-        .toList(growable: false);
-    if (candidates.isEmpty) {
-      _showActionError(excludingBookId == null ? '请先在书库中添加书籍' : '没有可更换的书籍');
-      return null;
-    }
-    return showModalBottomSheet<BookLibraryItem>(
-      context: context,
-      backgroundColor: Colors.white,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Text(
-                '关联到书籍',
-                style: TextStyle(
-                  color: _ink,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            for (final item in candidates)
-              ListTile(
-                minTileHeight: 52,
-                leading: _BookCover(book: item.book, size: const Size(30, 42)),
-                title: Text(
-                  item.book.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => Navigator.pop(sheetContext, item),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _associateConversation(
-    AiConversationRecord record, {
-    int? currentBookId,
-  }) async {
-    final selected = await _chooseBook(excludingBookId: currentBookId);
-    if (!mounted || selected?.book.id == null) return;
-    try {
-      await _history.attachToBook(
-        record.id,
-        bookId: selected!.book.id!,
-        bookName: selected.book.title,
-      );
-      widget.onConversationChanged?.call(
-        await _history.get(record.id) ?? record,
-      );
-      await _load();
-    } catch (error) {
-      _showActionError('关联书籍失败：$error');
-    }
-  }
-
-  Future<void> _detachConversation(AiConversationRecord record) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        shape: _dialogShape,
-        title: const Text('解除书籍关联？'),
-        content: const Text('会话会移到“独立会话”，消息内容会保留。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: _ink,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('解除关联'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    try {
-      await _history.detachFromBook(record.id);
-      widget.onConversationChanged?.call(
-        await _history.get(record.id) ?? record,
-      );
-      await _load();
-    } catch (error) {
-      _showActionError('解除关联失败：$error');
-    }
   }
 
   void _showActionError(String message) {
@@ -468,39 +352,30 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }) {
     setState(() {
       _selectionMode = true;
-      _selectionKind = _SidebarSelectionKind.conversations;
       _selectionBookId = bookId;
+      _selectionTaskId = _learningMode ? record.learningTaskId : null;
       _selectionTitle = groupTitle;
-      _selectedBookIds.clear();
       _selectedConversationIds
         ..clear()
         ..add(record.id);
     });
   }
 
-  void _enterBookSelection() {
-    setState(() {
-      _selectionMode = true;
-      _selectionKind = _SidebarSelectionKind.books;
-      _selectionBookId = null;
-      _selectionTitle = '在读书籍';
-      _selectedConversationIds.clear();
-      _selectedBookIds.clear();
-    });
-  }
-
   void _exitSelection() {
     setState(() {
       _selectionMode = false;
-      _selectionKind = _SidebarSelectionKind.conversations;
       _selectionBookId = null;
+      _selectionTaskId = null;
       _selectionTitle = '';
       _selectedConversationIds.clear();
-      _selectedBookIds.clear();
     });
   }
 
-  List<AiConversationRecord> get _selectionRecords => _selectionBookId == null
+  List<AiConversationRecord> get _selectionRecords => _selectionTaskId != null
+      ? _learningSearchRecords
+            .where((record) => record.learningTaskId == _selectionTaskId)
+            .toList()
+      : _selectionBookId == null
       ? _independentConversations
       : _bookConversations[_selectionBookId] ?? const [];
 
@@ -508,88 +383,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     setState(() {
       if (!_selectedConversationIds.add(record.id)) {
         _selectedConversationIds.remove(record.id);
-      }
-    });
-  }
-
-  void _toggleBookSelection(BookLibraryItem item) {
-    final id = item.book.id;
-    if (id == null) return;
-    setState(() {
-      if (!_selectedBookIds.add(id)) _selectedBookIds.remove(id);
-    });
-  }
-
-  Future<void> _applyBookPinSelection() async {
-    final selected = _books
-        .where((item) => _selectedBookIds.contains(item.book.id))
-        .toList(growable: false);
-    if (selected.isEmpty) return;
-    final shouldPin = selected.any((item) => !item.isPinned);
-    try {
-      await _library.setBooksPinned(
-        selected.map((item) => item.book.id).whereType<int>(),
-        shouldPin,
-      );
-      if (!mounted) return;
-      _exitSelection();
-      await _load(showLoading: false);
-    } catch (error) {
-      _showActionError('更新置顶状态失败：$error');
-    }
-  }
-
-  Future<void> _removeSelectedBooksFromReadingSpace() async {
-    final ids = _selectedBookIds.toList(growable: false);
-    if (ids.isEmpty) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        shape: _dialogShape,
-        title: Text('移出 ${ids.length} 本书？'),
-        content: const Text('只会从“在读书籍”移除，书库、笔记和书籍资料都会保留。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xFFB94A45),
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('移出'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    try {
-      await _library.setBooksInReadingSpace(ids, false);
-      if (!mounted) return;
-      _exitSelection();
-      await _load(showLoading: false);
-    } catch (error) {
-      _showActionError('移出失败：$error');
-    }
-  }
-
-  Set<int> get _selectableBookIds =>
-      _books.map((item) => item.book.id).whereType<int>().toSet();
-
-  void _toggleAllBooks() {
-    final ids = _selectableBookIds;
-    final allSelected = ids.isNotEmpty && ids.every(_selectedBookIds.contains);
-    setState(() {
-      if (allSelected) {
-        _selectedBookIds.clear();
-      } else {
-        _selectedBookIds
-          ..clear()
-          ..addAll(ids);
       }
     });
   }
@@ -642,24 +435,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           PhosphorIconsRegular.checkCircle,
           '多选',
         ),
-        if (bookId == null)
-          _menuItem(
-            _ConversationAction.associate,
-            PhosphorIconsRegular.books,
-            '关联书籍',
-          )
-        else ...[
-          _menuItem(
-            _ConversationAction.changeBook,
-            PhosphorIconsRegular.arrowsLeftRight,
-            '更换关联书籍',
-          ),
-          _menuItem(
-            _ConversationAction.detach,
-            PhosphorIconsRegular.linkBreak,
-            '解除关联',
-          ),
-        ],
         _menuItem(
           _ConversationAction.delete,
           PhosphorIconsRegular.trash,
@@ -678,15 +453,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         break;
       case _ConversationAction.delete:
         await _deleteConversations([record]);
-        break;
-      case _ConversationAction.associate:
-        await _associateConversation(record);
-        break;
-      case _ConversationAction.changeBook:
-        await _associateConversation(record, currentBookId: bookId);
-        break;
-      case _ConversationAction.detach:
-        await _detachConversation(record);
         break;
       case null:
         break;
@@ -848,16 +614,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }
 
   Widget _buildSelectionHeader() {
-    final allSelected = _selectionKind == _SidebarSelectionKind.books
-        ? _selectableBookIds.isNotEmpty &&
-              _selectableBookIds.every(_selectedBookIds.contains)
-        : _selectionRecords.isNotEmpty &&
-              _selectionRecords.every(
-                (record) => _selectedConversationIds.contains(record.id),
-              );
-    final selectedCount = _selectionKind == _SidebarSelectionKind.books
-        ? _selectedBookIds.length
-        : _selectedConversationIds.length;
+    final allSelected =
+        _selectionRecords.isNotEmpty &&
+        _selectionRecords.every(
+          (record) => _selectedConversationIds.contains(record.id),
+        );
+    final selectedCount = _selectedConversationIds.length;
     return SizedBox(
       height: 62,
       child: Padding(
@@ -865,9 +627,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         child: Row(
           children: [
             TextButton.icon(
-              onPressed: _selectionKind == _SidebarSelectionKind.books
-                  ? _toggleAllBooks
-                  : _toggleSelectAll,
+              onPressed: _toggleSelectAll,
               icon: Icon(
                 allSelected
                     ? PhosphorIconsFill.checkSquare
@@ -909,10 +669,10 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         padding: const EdgeInsets.fromLTRB(20, 10, 10, 6),
         child: Row(
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
-                '阅读空间',
-                style: TextStyle(
+                _learningMode ? '学习空间' : '伴读',
+                style: const TextStyle(
                   color: _ink,
                   fontFamily: 'NotoSansCJKSC',
                   fontSize: 24,
@@ -923,7 +683,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             ),
             Semantics(
               button: true,
-              label: '搜索阅读空间',
+              label: _learningMode ? '搜索学习空间' : '搜索伴读历史',
               child: InkResponse(
                 onTap: _openSearch,
                 radius: 24,
@@ -956,9 +716,11 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           _buildLoadingSkeleton()
         else if (_error != null)
           _buildErrorState()
-        else ...[
-          if (_books.any((item) => item.isPinned)) _buildPinnedSection(),
-          _buildReadingSection(),
+        else if (_learningMode) ...[
+          _buildLearningTasks(),
+          _buildCurrentConversationSection(),
+        ] else ...[
+          _buildCompanionHistory(),
           _buildCurrentConversationSection(),
         ],
       ],
@@ -979,7 +741,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           onTap: widget.onOpenExtensionMarket,
         ),
         _QuickAction(
-          label: '书库',
+          label: '资料库',
           asset: 'assets/images/reading_sidebar_library.svg',
           onTap: widget.onOpenLibrary,
         ),
@@ -993,59 +755,135 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildPinnedSection() {
-    final pinned = _books
-        .where((item) => item.isPinned)
-        .toList(growable: false);
-    return _buildSection(
-      title: '置顶',
-      children: [for (final item in pinned) _buildBookGroup(item)],
+  Widget _buildLearningTasks() => _buildSection(
+    title: '学习任务',
+    trailing: _SmallAction(
+      label: '新建学习任务',
+      icon: PhosphorIconsRegular.plus,
+      onTap: widget.onCreateLearningTask!,
+    ),
+    children: [
+      for (final task in _learningTasks.where((task) => task.bookId == null))
+        _buildTopicTask(task),
+      for (final item in _books)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _SidebarTaskRow(
+            title: _bookTitle(item.book),
+            cover: _SidebarCover.book(item.book),
+            onOpen: () => widget.onOpenBook(item),
+          ),
+        ),
+      if (_learningTasks.isEmpty)
+        _EmptyRow(text: '还没有学习任务', icon: PhosphorIconsRegular.calendarBlank),
+    ],
+  );
+
+  Widget _buildTopicTask(LearningTask task) {
+    final expanded = _expandedTopics.contains(task.id);
+    void toggle() => setState(() {
+      if (!_expandedTopics.add(task.id)) _expandedTopics.remove(task.id);
+    });
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SidebarTaskRow(
+            title: task.title,
+            cover: const _SidebarCover(title: '课'),
+            expanded: expanded,
+            onOpen: toggle,
+            onToggle: toggle,
+            action: widget.onOpenTaskKnowledge == null
+                ? null
+                : Builder(
+                    builder: (anchor) => IconButton(
+                      tooltip: '${task.title}的操作',
+                      icon: Icon(PhosphorIconsBold.dotsThree, color: _ink),
+                      onPressed: () => _showTaskKnowledgeMenu(anchor, task),
+                    ),
+                  ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.only(left: 30),
+              child: Column(children: _buildTopicConversations(task)),
+            ),
+        ],
+      ),
     );
   }
 
-  Widget _buildReadingSection() {
-    final reading = _books
-        .where((item) => !item.isPinned)
-        .toList(growable: false);
-    return _buildSection(
-      title: '在读书籍',
-      trailing: _selectionMode
-          ? null
-          : Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Builder(
-                  builder: (context) => _SmallAction(
-                    label: '更多在读书籍操作',
-                    icon: PhosphorIconsBold.dotsThree,
-                    onTap: () => _showReadingBookMenu(context),
-                  ),
-                ),
-                _SmallAction(
-                  label: '从书库添加',
-                  icon: PhosphorIconsRegular.plus,
-                  onTap: widget.onOpenLibrary,
-                ),
-              ],
-            ),
-      children: [
-        if (_selectionMode && _selectionKind == _SidebarSelectionKind.books)
-          _buildSelectionHeader(),
-        if (reading.isEmpty)
-          _EmptyRow(
-            text: _books.isEmpty ? '暂无在读书籍' : '所有在读书籍已置顶',
-            icon: PhosphorIconsRegular.bookOpen,
-          )
-        else
-          for (final item in reading) _buildBookGroup(item),
-        if (_selectionMode && _selectionKind == _SidebarSelectionKind.books)
-          _buildBookSelectionActions(),
+  Future<void> _showTaskKnowledgeMenu(
+    BuildContext anchor,
+    LearningTask task,
+  ) async {
+    const width = 144.0;
+    const itemHeight = 48.0;
+    const menuPadding = EdgeInsets.symmetric(vertical: 4);
+    RelativeRect position() => _menuPosition(
+      anchor,
+      menuWidth: width,
+      menuHeight: itemHeight + menuPadding.vertical,
+    );
+    var lastPosition = position();
+    final open = await showMenu<bool>(
+      context: anchor,
+      positionBuilder: (_, _) =>
+          anchor.mounted ? (lastPosition = position()) : lastPosition,
+      constraints: const BoxConstraints.tightFor(width: width),
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: _line),
+      ),
+      menuPadding: menuPadding,
+      items: [
+        PopupMenuItem<bool>(
+          value: true,
+          height: itemHeight,
+          child: Text(
+            task.knowledgeBaseId == null ? '关联知识库' : '知识库',
+            style: const TextStyle(color: _ink),
+          ),
+        ),
       ],
     );
+    if (mounted && open == true) widget.onOpenTaskKnowledge?.call(task);
   }
 
+  List<Widget> _buildTopicConversations(LearningTask task) {
+    final records = _learningSearchRecords
+        .where((record) => record.learningTaskId == task.id)
+        .toList();
+    if (records.isEmpty) return [const _ChildTextRow(text: '暂无对话记录')];
+    final selecting = _isSelectingConversationGroup(null, taskId: task.id);
+    return [
+      if (selecting) _buildSelectionHeader(),
+      for (final record in records)
+        _buildConversationRow(
+          record,
+          bookId: null,
+          groupTitle: task.title,
+          compact: true,
+        ),
+      if (selecting) _buildConversationSelectionActions(records),
+    ];
+  }
+
+  Widget _buildCompanionHistory() => _buildSection(
+    title: '伴读历史',
+    children: [
+      for (final item in _books) _buildBookGroup(item),
+      if (_books.isEmpty)
+        _EmptyRow(text: '暂无伴读记录', icon: PhosphorIconsRegular.bookOpen),
+    ],
+  );
+
   Widget _buildCurrentConversationSection() {
-    final bookId = widget.currentBookId;
+    final bookId = _learningMode ? null : widget.currentBookId;
     final bookName = (_bookNamesById[bookId] ?? widget.currentBookTitle)
         .trim()
         .replaceFirst(RegExp(r'^《'), '')
@@ -1077,10 +915,10 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  bool _isSelectingConversationGroup(int? bookId) =>
+  bool _isSelectingConversationGroup(int? bookId, {int? taskId}) =>
       _selectionMode &&
-      _selectionKind == _SidebarSelectionKind.conversations &&
-      _selectionBookId == bookId;
+      _selectionBookId == bookId &&
+      _selectionTaskId == (_learningMode ? taskId : null);
 
   Widget _buildConversationSelectionActions(
     List<AiConversationRecord> records,
@@ -1106,58 +944,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               foregroundColor: const Color(0xFFB94A45),
               disabledForegroundColor: const Color(0xFFB7BBC1),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBookSelectionActions() {
-    final selected = _books
-        .where((item) => _selectedBookIds.contains(item.book.id))
-        .toList(growable: false);
-    final shouldPin =
-        selected.isEmpty || selected.any((item) => !item.isPinned);
-    final enabled = selected.isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-      child: SizedBox(
-        height: 52,
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            border: Border(top: BorderSide(color: _line)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: enabled ? _applyBookPinSelection : null,
-                  icon: Icon(PhosphorIconsRegular.pushPin, size: 19),
-                  label: Text(shouldPin ? '置顶' : '取消置顶'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: _ink,
-                    disabledForegroundColor: const Color(0xFFB7BBC1),
-                  ),
-                ),
-              ),
-              const SizedBox(
-                height: 24,
-                child: VerticalDivider(width: 1, color: _line),
-              ),
-              Expanded(
-                child: TextButton.icon(
-                  onPressed: enabled
-                      ? _removeSelectedBooksFromReadingSpace
-                      : null,
-                  icon: Icon(PhosphorIconsRegular.trash, size: 19),
-                  label: const Text('移出在读'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFFB94A45),
-                    disabledForegroundColor: const Color(0xFFB7BBC1),
-                  ),
-                ),
-              ),
-            ],
           ),
         ),
       ),
@@ -1214,23 +1000,19 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Widget _buildBookGroup(BookLibraryItem item) {
     final bookId = item.book.id;
     final expanded = bookId != null && _expandedBookId == bookId;
-    final selecting =
-        _selectionMode && _selectionKind == _SidebarSelectionKind.books;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _BookRow(
-            item: item,
+          _SidebarTaskRow(
+            title: _bookTitle(item.book),
+            cover: _SidebarCover.book(item.book),
             expanded: expanded,
-            selectionMode: selecting,
-            selected: bookId != null && _selectedBookIds.contains(bookId),
-            onSelect: () => _toggleBookSelection(item),
             onOpen: () => widget.onOpenBook(item),
             onToggle: () => _toggleBook(item),
           ),
-          if (expanded && !selecting)
+          if (expanded)
             Padding(
               padding: const EdgeInsets.only(left: 30),
               child: Column(
@@ -1330,7 +1112,10 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     required String groupTitle,
     bool compact = false,
   }) {
-    final selecting = _isSelectingConversationGroup(bookId);
+    final selecting = _isSelectingConversationGroup(
+      bookId,
+      taskId: record.learningTaskId,
+    );
     final selected = _selectedConversationIds.contains(record.id);
     final active = !_selectionMode && record.id == widget.activeConversationId;
     final excerpt = _singleLineExcerpt(record);
@@ -2273,47 +2058,51 @@ class _SmallAction extends StatelessWidget {
   }
 }
 
-class _BookRow extends StatelessWidget {
-  const _BookRow({
-    required this.item,
-    required this.expanded,
-    required this.selectionMode,
-    required this.selected,
-    required this.onSelect,
+String _bookTitle(BookRecord book) =>
+    book.title.trim().isEmpty ? '未命名书籍' : book.title;
+
+class _SidebarTaskRow extends StatelessWidget {
+  const _SidebarTaskRow({
+    required this.title,
+    required this.cover,
     required this.onOpen,
-    required this.onToggle,
+    this.onToggle,
+    this.expanded = false,
+    this.action,
   });
 
-  final BookLibraryItem item;
+  final String title;
+  final Widget cover;
   final bool expanded;
-  final bool selectionMode;
-  final bool selected;
-  final VoidCallback onSelect;
   final VoidCallback onOpen;
-  final VoidCallback onToggle;
+  final VoidCallback? onToggle;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
-    final title = item.book.title.trim().isEmpty ? '未命名书籍' : item.book.title;
+    final toggle = onToggle;
+    final caret = SizedBox(
+      width: 36,
+      height: 48,
+      child: Icon(
+        expanded
+            ? PhosphorIconsRegular.caretDown
+            : PhosphorIconsRegular.caretRight,
+        size: 17,
+        color: const Color(0xFF737A84),
+      ),
+    );
     return SizedBox(
       height: 60,
       child: Row(
         children: [
-          if (selectionMode)
-            SizedBox(
-              width: 38,
-              child: Center(
-                child: _SidebarCheck(selected: selected, onTap: onSelect),
-              ),
-            ),
           Expanded(
             child: Semantics(
               button: true,
-              selected: selectionMode ? selected : null,
               label: title,
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
-                onTap: selectionMode ? onSelect : onOpen,
+                onTap: onOpen,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
@@ -2321,7 +2110,7 @@ class _BookRow extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      _BookCover(book: item.book),
+                      cover,
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -2336,32 +2125,20 @@ class _BookRow extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (toggle == null) caret,
                     ],
                   ),
                 ),
               ),
             ),
           ),
-          if (!selectionMode)
+          if (action case final button?) button,
+          if (toggle != null)
             Semantics(
               button: true,
               expanded: expanded,
               label: expanded ? '折叠$title' : '展开$title',
-              child: InkResponse(
-                onTap: onToggle,
-                radius: 22,
-                child: SizedBox(
-                  width: 36,
-                  height: 48,
-                  child: Icon(
-                    expanded
-                        ? PhosphorIconsRegular.caretDown
-                        : PhosphorIconsRegular.caretRight,
-                    size: 17,
-                    color: const Color(0xFF737A84),
-                  ),
-                ),
-              ),
+              child: InkResponse(onTap: toggle, radius: 22, child: caret),
             ),
         ],
       ),
@@ -2370,14 +2147,13 @@ class _BookRow extends StatelessWidget {
 }
 
 class _SidebarCheck extends StatelessWidget {
-  const _SidebarCheck({required this.selected, this.onTap});
+  const _SidebarCheck({required this.selected});
 
   final bool selected;
-  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final mark = Container(
+    return Container(
       width: 20,
       height: 20,
       alignment: Alignment.center,
@@ -2394,16 +2170,6 @@ class _SidebarCheck extends StatelessWidget {
       child: selected
           ? Icon(PhosphorIconsBold.check, size: 14, color: Colors.white)
           : null,
-    );
-    if (onTap == null) return mark;
-    return Semantics(
-      button: true,
-      checked: selected,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 22,
-        child: SizedBox(width: 44, height: 44, child: Center(child: mark)),
-      ),
     );
   }
 }
@@ -2539,26 +2305,33 @@ class _EmptyRow extends StatelessWidget {
   }
 }
 
-class _BookCover extends StatelessWidget {
-  const _BookCover({required this.book, this.size = const Size(38, 52)});
+class _SidebarCover extends StatelessWidget {
+  const _SidebarCover({required this.title}) : path = '', url = '';
 
-  final BookRecord book;
-  final Size size;
+  _SidebarCover.book(BookRecord book)
+    : title = book.title,
+      path = book.coverPath,
+      url = book.coverUrl;
+
+  final String title;
+  final String path;
+  final String url;
+  static const size = Size(38, 52);
 
   @override
   Widget build(BuildContext context) {
-    final path = book.coverPath.trim();
-    final url = book.coverUrl.trim();
+    final localPath = path.trim();
+    final remoteUrl = url.trim();
     final fallback = _fallback();
-    final image = path.isNotEmpty
+    final image = localPath.isNotEmpty
         ? Image.file(
-            File(path),
+            File(localPath),
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => fallback,
           )
-        : url.isNotEmpty
+        : remoteUrl.isNotEmpty
         ? Image.network(
-            url,
+            remoteUrl,
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => fallback,
           )
@@ -2570,7 +2343,7 @@ class _BookCover extends StatelessWidget {
   }
 
   Widget _fallback() {
-    final title = book.title.trim();
+    final name = title.trim();
     return DecoratedBox(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -2583,7 +2356,7 @@ class _BookCover extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(3),
           child: Text(
-            title.isEmpty ? '书' : title.characters.first,
+            name.isEmpty ? '书' : name.characters.first,
             maxLines: 1,
             overflow: TextOverflow.clip,
             style: const TextStyle(

@@ -9,14 +9,38 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../config/book_flow_theme.dart';
+import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../models/book_source.dart';
 import '../services/book_source_metadata.dart';
 import 'book_cover.dart';
+import 'book_editor_dialog.dart';
 import 'book_metadata_form_sheet.dart';
 
 enum BookAddAction { scan, importPdf, importFromWechat, findOnline }
+
+Future<T?> pushAccountBookImportRoute<T>(
+  NavigatorState navigator,
+  Route<T> route,
+) async {
+  final session = CapabilityCloudSync.instance.emailSessionRevision;
+  final revision = session.value;
+  void closeOldAccountRoute() {
+    if (session.value == revision) return;
+    scheduleMicrotask(() {
+      if (route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  session.addListener(closeOldAccountRoute);
+  try {
+    final result = await navigator.push(route);
+    return session.value == revision ? result : null;
+  } finally {
+    session.removeListener(closeOldAccountRoute);
+  }
+}
 
 Future<BookAddAction?> showBookAddSourceSheet(
   BuildContext context, {
@@ -24,11 +48,11 @@ Future<BookAddAction?> showBookAddSourceSheet(
   bool forExistingBook = false,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
-  final overlay = Navigator.of(context, rootNavigator: true).overlay;
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final overlay = navigator.overlay;
   final anchored = anchorContext != null;
   final fromLibrary = !forExistingBook && anchored;
-  return showGeneralDialog<BookAddAction>(
-    context: context,
+  final route = RawDialogRoute<BookAddAction>(
     barrierDismissible: true,
     barrierLabel: forExistingBook
         ? '关闭导入资料'
@@ -108,22 +132,31 @@ Future<BookAddAction?> showBookAddSourceSheet(
       child: child,
     ),
   );
+  return forExistingBook
+      ? pushAccountBookImportRoute(navigator, route)
+      : navigator.push(route);
 }
 
 Future<BookPdfImportSelection?> showBookPdfImportSheet({
   required BuildContext context,
   required PlatformFile file,
   required List<BookLibraryItem> books,
-}) {
-  return showModalBottomSheet<BookPdfImportSelection>(
+  BookEditorRoutePresenter presentRoute = openBookEditorRoute,
+}) => presentRoute(
+  context,
+  () => showModalBottomSheet<BookPdfImportSelection>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     barrierColor: const Color(0x99000000),
-    builder: (_) => _BookPdfImportSheet(file: file, books: books),
-  );
-}
+    builder: (_) => _BookPdfImportSheet(
+      file: file,
+      books: books,
+      presentRoute: presentRoute,
+    ),
+  ),
+);
 
 class BookPdfImportSelection {
   const BookPdfImportSelection.existing(this.bookId)
@@ -326,10 +359,15 @@ class _SourceActionCard extends StatelessWidget {
 }
 
 class _BookPdfImportSheet extends StatefulWidget {
-  const _BookPdfImportSheet({required this.file, required this.books});
+  const _BookPdfImportSheet({
+    required this.file,
+    required this.books,
+    required this.presentRoute,
+  });
 
   final PlatformFile file;
   final List<BookLibraryItem> books;
+  final BookEditorRoutePresenter presentRoute;
 
   @override
   State<_BookPdfImportSheet> createState() => _BookPdfImportSheetState();
@@ -377,6 +415,7 @@ class _BookPdfImportSheetState extends State<_BookPdfImportSheet> {
       final selected = await showBookMetadataForm(
         context: context,
         initial: preview?.book ?? fallback,
+        presentRoute: widget.presentRoute,
       );
       if (!mounted || selected == null) return;
       Navigator.of(
@@ -419,7 +458,7 @@ class _BookPdfImportSheetState extends State<_BookPdfImportSheet> {
                 ),
               ),
               const SizedBox(height: 22),
-              const Text('添加到阅读空间', style: BookFlowTheme.heading),
+              const Text('添加到书籍', style: BookFlowTheme.heading),
               const SizedBox(height: 16),
               _PdfFileCard(
                 file: widget.file,
@@ -471,24 +510,22 @@ class _BookPdfImportSheetState extends State<_BookPdfImportSheet> {
                       Padding(
                         padding: const EdgeInsets.only(left: 52),
                         child: Text(
-                          '把这份 ${_formatLabel(widget.file.name)} 加到已经创建的书中',
+                          '只显示尚未导入正文的书籍',
                           style: BookFlowTheme.caption,
                         ),
                       ),
                       const SizedBox(height: 12),
-                      ...widget.books
-                          .take(2)
-                          .map(
-                            (item) => _BookChoiceRow(
-                              item: item,
-                              selected: item.book.id == _selectedBookId,
-                              onTap: item.book.id == null
-                                  ? null
-                                  : () => setState(
-                                      () => _selectedBookId = item.book.id,
-                                    ),
-                            ),
-                          ),
+                      ...widget.books.map(
+                        (item) => _BookChoiceRow(
+                          item: item,
+                          selected: item.book.id == _selectedBookId,
+                          onTap: item.book.id == null
+                              ? null
+                              : () => setState(
+                                  () => _selectedBookId = item.book.id,
+                                ),
+                        ),
+                      ),
                       const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,

@@ -5,6 +5,7 @@ import '../models/book_category.dart';
 import '../models/book_recognition.dart';
 import 'book_cover.dart';
 import 'book_cover_picker_sheet.dart';
+import 'book_editor_dialog.dart';
 
 class BookMetadataFormResult {
   const BookMetadataFormResult({
@@ -24,22 +25,27 @@ Future<BookMetadataFormResult?> showBookMetadataForm({
   List<BookCategory> categories = const [],
   List<int> initialCategoryIds = const [],
   String? saveError,
-}) => showModalBottomSheet<BookMetadataFormResult>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  requestFocus: false,
-  backgroundColor: Colors.transparent,
-  barrierColor: const Color(0x99000000),
-  builder: (_) => Material(
-    color: Colors.white,
-    borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-    clipBehavior: Clip.antiAlias,
-    child: BookMetadataFormSheet(
-      initial: initial,
-      categories: categories,
-      initialCategoryIds: initialCategoryIds,
-      saveError: saveError,
+  BookEditorRoutePresenter presentRoute = openBookEditorRoute,
+}) => presentRoute(
+  context,
+  () => showModalBottomSheet<BookMetadataFormResult>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    requestFocus: false,
+    backgroundColor: Colors.transparent,
+    barrierColor: const Color(0x99000000),
+    builder: (_) => Material(
+      color: Colors.white,
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      clipBehavior: Clip.antiAlias,
+      child: BookMetadataFormSheet(
+        initial: initial,
+        categories: categories,
+        initialCategoryIds: initialCategoryIds,
+        saveError: saveError,
+        presentRoute: presentRoute,
+      ),
     ),
   ),
 );
@@ -51,12 +57,14 @@ class BookMetadataFormSheet extends StatefulWidget {
     this.categories = const [],
     this.initialCategoryIds = const [],
     this.saveError,
+    this.presentRoute = openBookEditorRoute,
   });
 
   final BookRecord initial;
   final List<BookCategory> categories;
   final List<int> initialCategoryIds;
   final String? saveError;
+  final BookEditorRoutePresenter presentRoute;
 
   @override
   State<BookMetadataFormSheet> createState() => _BookMetadataFormSheetState();
@@ -175,6 +183,7 @@ class _BookMetadataFormSheetState extends State<BookMetadataFormSheet>
       context,
       initial: _cover,
       persistOnSelect: false,
+      presentRoute: widget.presentRoute,
     );
     if (!mounted || selected == null) return;
     setState(() => _cover = selected);

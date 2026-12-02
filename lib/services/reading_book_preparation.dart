@@ -81,17 +81,20 @@ class ReadingBookPreparation {
     BookSourceRecord source, {
     required bool cloudEnabled,
     required String? accountEmail,
+    bool Function()? canCommit,
   }) async {
     final id = await identity(source);
     if (id == null) return;
     final prefs = await SharedPreferences.getInstance();
+    if (canCommit?.call() == false) return;
     if (!await prefs.setBool(_key(id), true)) {
       throw StateError('云端资料选项保存失败');
     }
+    if (canCommit?.call() == false) return;
     if (!await prefs.setBool('$_importedVersion${id.version}', true)) {
       throw StateError('云端资料选项保存失败');
     }
-    if (accountEmail == null) return;
+    if (accountEmail == null || canCommit?.call() == false) return;
     final account = sha256
         .convert(utf8.encode(accountEmail.trim().toLowerCase()))
         .toString();
@@ -106,7 +109,7 @@ class ReadingBookPreparation {
       }),
     );
     if (!saved) throw StateError('云端资料选项保存失败');
-    unawaited(resume(BookLibraryService()));
+    if (canCommit?.call() != false) unawaited(resume(BookLibraryService()));
   }
 
   Future<bool?> cloudChoice(
@@ -531,7 +534,8 @@ class ReadingBookPreparation {
         binding: await _installationId(),
       );
       final account = sha256.convert(utf8.encode(email)).toString();
-      if (await cloudChoice(source, expectedAccount: email) != true) return null;
+      if (await cloudChoice(source, expectedAccount: email) != true)
+        return null;
       final key = (id, account);
       return (result.bound ? result.status : null) ??
           {

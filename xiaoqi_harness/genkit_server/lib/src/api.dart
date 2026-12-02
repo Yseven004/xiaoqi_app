@@ -80,6 +80,7 @@ import 'official_catalog.dart';
 
 const _remoteAgentTurnMetadataKey = 'xiaoqi_agent_turn';
 const _readingDiscussionVersionsKey = '_reading_discussion_source_versions';
+const _readingDiscussionTaskContextKey = '_reading_discussion_task_context';
 const _readingAuthorizationHeader = 'x-xiaoqi-reading-authorization';
 const _readingBindingHeader = 'x-xiaoqi-reading-binding';
 const _readingBindingActiveHeader = 'x-xiaoqi-reading-binding-active';
@@ -1652,6 +1653,7 @@ class XiaoqiApi {
     final config = messages[userIndex].metadata?[_remoteAgentTurnMetadataKey];
     if (config is! Map ||
         config['reading_companion_book'] != book ||
+        config[_readingDiscussionTaskContextKey] == true ||
         config['workflow_id'] != workflow)
       return null;
     final versions = config[_readingDiscussionVersionsKey];
@@ -1663,10 +1665,7 @@ class XiaoqiApi {
     return (
       snapshotId: snapshot.snapshotId,
       userText: config['current_turn_text']?.toString() ?? '',
-      answerText: answer!.content
-          .whereType<TextPart>()
-          .map((part) => part.text)
-          .join(),
+      answerText: answer!.content.map((part) => part.text).nonNulls.join(),
       sourceVersions: versions.cast<String>(),
     );
   }
@@ -1845,8 +1844,25 @@ class XiaoqiApi {
             )
             ..remove('legacy_history')
             ..remove(_readingDiscussionVersionsKey)
+            ..remove(_readingDiscussionTaskContextKey)
             // These are one-request transport controls, never conversation data.
             ..remove('_continue_aborted_turn');
+      final learningTask = cleanConfig['learning_task_id'];
+      final hasReadingTaskContext =
+          readingDiscussion &&
+          (learningTask is int && learningTask > 0 ||
+              (session.lastSnapshot?.state?.messages?.any((message) {
+                    final turn = message.metadata?[_remoteAgentTurnMetadataKey];
+                    return message.role == Role.user &&
+                        turn is Map &&
+                        turn[_readingDiscussionTaskContextKey] == true;
+                  }) ??
+                  false));
+      // Task sources stay in their conversation. Later answers can still use
+      // that history, so the selected branch remains scoped on follow-up turns.
+      if (hasReadingTaskContext) {
+        cleanConfig[_readingDiscussionTaskContextKey] = true;
+      }
       final readingSourceVersions = <String>{
         if (readingDiscussion && readingVersion != null) readingVersion,
       };
@@ -1880,14 +1896,32 @@ class XiaoqiApi {
           final status = store.progressiveBooks.status(bookOwner, id);
           if (status == null) continue;
           final version = status['source_version'] as String;
-          if (readingDiscussion &&
-              (status['book_key'] != scopedBook ||
-                  (readingVersion != null && readingVersion != version))) {
-            continue;
+          final knowledgeReference = material['knowledge_reference'] == true;
+          if (readingDiscussion) {
+            if (knowledgeReference) {
+              final alias = material['id'];
+              final referenceId = alias is String && alias.length <= 128
+                  ? RegExp(
+                      r'^learning-[1-9][0-9]*-reading-book-(.+)$',
+                    ).firstMatch(alias)?.group(1)
+                  : null;
+              // The task and alias come from Flutter's local knowledge base.
+              // They never substitute for the authenticated book lookup above.
+              if (learningTask is! int ||
+                  learningTask <= 0 ||
+                  material['kind'] != 'document' ||
+                  referenceId != id) {
+                continue;
+              }
+            } else if (status['book_key'] != scopedBook ||
+                (readingVersion != null && readingVersion != version)) {
+              continue;
+            } else {
+              readingSourceVersions.add(version);
+            }
           }
           hasAuthorizedReadingBook = true;
           scoped.add(material);
-          if (readingDiscussion) readingSourceVersions.add(version);
         }
         cleanConfig['materials'] = scoped;
       }
@@ -2675,6 +2709,7 @@ class XiaoqiApi {
             ? 'partially_completed'
             : 'completed';
         if (finalTaskStatus == 'completed' &&
+            !hasReadingTaskContext &&
             readingSourceVersions.isNotEmpty) {
           cleanConfig[_readingDiscussionVersionsKey] = readingSourceVersions
               .toList();
@@ -3682,7 +3717,12 @@ class XiaoqiApi {
   Future<Response> _fetchWebPage(Request request) async {
     try {
       final body = await _body(request, 16 * 1024);
-      return _json(await webFetch.fetch(body['url']?.toString() ?? ''));
+      final url = body['url']?.toString() ?? '';
+      return _json(
+        body['learning_link'] == true
+            ? await webFetch.fetchLearningLink(url)
+            : await webFetch.fetch(url),
+      );
     } on FormatException catch (error) {
       return _error(error.message, 400);
     } on Object {

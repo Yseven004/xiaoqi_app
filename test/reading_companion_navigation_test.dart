@@ -5,21 +5,23 @@ import 'package:a2ui_flutter/a2ui_flutter.dart' show A2uiSurface;
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:xiaoqi_app/config/book_flow_theme.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
+import 'package:xiaoqi_app/models/reader_pagination.dart';
 import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/services/learning_space_store.dart';
+import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/services/reading_task_context.dart';
 import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_explanation.dart';
@@ -30,6 +32,27 @@ import 'package:xiaoqi_app/widgets/reflow_document_pager.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  test('recording a reading visit leaves the existing anchor intact', () async {
+    SharedPreferences.setMockInitialValues({
+      'book_reader.recent.v1.different-account.9': '3:999',
+    });
+    FlutterSecureStorage.setMockInitialValues({});
+    const preferences = ReaderPaginationPreferences();
+    const position = PdfReaderAnchor(
+      sourceId: '2',
+      pageNumber: 14,
+      blockId: 'paragraph',
+      characterOffset: 28,
+      pageFraction: 0.75,
+    );
+    await preferences.saveAnchor(bookId: 1, anchor: position);
+    expect(await preferences.recentBooks(), isEmpty);
+    await preferences.markRecent(bookId: 1, sourceId: 2);
+    final recent = (await preferences.recentBooks()).single;
+    expect((recent.bookId, recent.sourceId), (1, 2));
+    expect(await preferences.loadAnchor(bookId: 1, sourceId: 2), position);
+  });
 
   testWidgets('explanation cloud uses above, side, then lower space', (
     tester,
@@ -125,7 +148,11 @@ void main() {
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
-    FlutterSecureStorage.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'companion-test',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': 'reader@example.com',
+    });
     final originalSharing = ReceiveSharingIntent.instance;
     ReceiveSharingIntent.setMockValues(
       initialMedia: const [],
@@ -133,9 +160,12 @@ void main() {
     );
     addTearDown(() => ReceiveSharingIntent.instance = originalSharing);
     const recorder = MethodChannel('com.llfbandit.record/messages');
+    const appLinks = MethodChannel('com.llfbandit.app_links/events');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(recorder, (_) async => null);
+    messenger.setMockMethodCallHandler(appLinks, (_) async => null);
     addTearDown(() => messenger.setMockMethodCallHandler(recorder, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(appLinks, null));
     await tester.binding.setSurfaceSize(const Size(800, 1280));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final directory = (await tester.runAsync(
@@ -169,13 +199,45 @@ void main() {
       final secondBookId = await BookLibraryService().saveBook(
         BookRecord(title: '另一本在读书'),
       );
-      await BookLibraryService().setBookInReadingSpace(bookId, true);
-      await BookLibraryService().setBookInReadingSpace(secondBookId, true);
+      final store = await LearningSpaceStore.open();
+      await store.setReadingTask(bookId);
+      await store.setReadingTask(secondBookId);
+      final noSourceBookId = await BookLibraryService().saveBook(
+        BookRecord(title: '缺少资料的试读书'),
+      );
+      final missingFileBookId = await BookLibraryService().saveBook(
+        BookRecord(title: '正文暂不可用的试读书'),
+      );
+      final task = await store.createTask('参考书试读任务');
+      final knowledge = await store.saveKnowledgeBase(
+        title: '试读资料库',
+        description: '',
+        taskId: task.id,
+      );
+      for (final (id, title) in [
+        (noSourceBookId, '缺少资料的试读书'),
+        (missingFileBookId, '正文暂不可用的试读书'),
+        (bookId, '伴读测试书'),
+      ]) {
+        await store.importMaterial(
+          knowledge,
+          'book:$id',
+          LearningMaterial(id: 0, kind: 'book', title: title, location: '$id'),
+        );
+      }
       await _addChapter(database, directory, bookId, '第一份资料');
+      await _addChapter(database, directory, missingFileBookId, '已删除正文');
+      await File('${directory.path}/已删除正文.epub').delete();
       await _addChapter(database, directory, secondBookId, '第二份资料');
-      await _addChapter(database, directory, secondBookId, '第三份资料');
+      await _addChapter(
+        database,
+        directory,
+        secondBookId,
+        '第三份资料',
+        primary: true,
+      );
       await AiConversationHistoryService.instance.save(
-        AiConversationRecord.empty(bookId: bookId, bookName: '伴读测试书').copyWith(
+        AiConversationRecord.empty().copyWith(
           title: '常规读书记录',
           nodes: [
             AiConversationMessage(
@@ -186,20 +248,20 @@ void main() {
           ],
         ),
       );
-      await _saveLegacyCompanion(
+      await _saveCompanionHistory(
         bookId,
         title: '旧伴读记录',
         source: '第一份资料.epub',
         quote: '之前选中的一段话',
       );
-      await _saveLegacyCompanion(
+      await _saveCompanionHistory(
         bookId,
         title: '伴读出处记录',
         source: '第一份资料.epub',
         quote: '之前选中的一段话',
         requestedSources: true,
       );
-      await _saveLegacyCompanion(
+      await _saveCompanionHistory(
         bookId,
         title: '资料已移除的对话',
         source: '已移除的资料.epub',
@@ -216,57 +278,33 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('学习空间'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('阅读空间'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byTooltip('沉浸伴读'));
-    final missingTarget = find.text('当前未在“阅读任务”选中目标资料，请先选择相应资料');
-    await _waitFor(tester, missingTarget);
+    expect(find.byType(TextField), findsOneWidget);
     expect(find.byType(ReadingCompanion), findsNothing);
-    expect(find.text('阅读任务'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pumpAndSettle();
-    expect(missingTarget, findsNothing);
-
-    await _checkModeHistory(tester, visible: '常规读书记录', hidden: '旧伴读记录');
+    await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+    await _waitFor(tester, find.text('常规读书记录'));
+    expect(find.text('旧伴读记录'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
+    final reader = find.byType(ReadingCompanion);
     await _selectSidebarBook(tester, '另一本在读书');
-    final multiSourceHome = find.text('《另一本在读书》');
-    await _waitFor(tester, multiSourceHome);
-    await tester.tap(find.byTooltip('沉浸伴读'));
-    await _waitFor(tester, missingTarget);
-    expect(find.byType(ReadingCompanion), findsNothing);
-    expect(multiSourceHome, findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
+    await _waitFor(tester, reader);
+    expect(
+      tester.widget<ReadingCompanion>(reader).target?.source.displayName,
+      '第三份资料.epub',
+    );
+    expect(find.text('第二份资料.epub'), findsNothing);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
-    await _selectSidebarBook(tester, '伴读测试书');
+    await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+    final independentChat = find.text('常规读书记录');
+    await _waitFor(tester, independentChat);
+    await tester.tap(independentChat);
     final homeMessage = find.text('上次的阅读问题');
     await _waitFor(tester, homeMessage);
-    final companionIcon = find.descendant(
-      of: find.byTooltip('沉浸伴读'),
-      matching: _svgAsset(BookFlowTheme.companionIconAsset),
-    );
-    final notesIcon = _svgAsset('assets/images/home_reply_note.svg');
-    final newChatIcon = find.descendant(
-      of: find.byTooltip('新建会话'),
-      matching: _svgAsset('assets/images/home_new_conversation_icon.svg'),
-    );
-    for (final sibling in [notesIcon, newChatIcon]) {
-      expect(tester.getSize(companionIcon), tester.getSize(sibling));
-      expect(tester.getCenter(companionIcon).dy, tester.getCenter(sibling).dy);
-    }
-
-    await tester.tap(find.text('技能 / 插件'));
-    await tester.pumpAndSettle();
-    expect(find.text('创建图像'), findsOneWidget);
     final initialHomeX = tester.getCenter(homeMessage).dx;
-    await tester.tap(find.byTooltip('沉浸伴读'));
-    final reader = find.byType(ReadingCompanion);
+    await _selectSidebarBook(tester, '伴读测试书');
     await _waitFor(tester, reader, settle: false);
     await tester.pump(const Duration(milliseconds: 100));
     expect(tester.getCenter(homeMessage).dx, lessThan(initialHomeX));
@@ -277,7 +315,32 @@ void main() {
     final body = find.text('这是一段测试原文。');
     await _waitFor(tester, body);
     expect(tester.getTopLeft(reader).dx, 0);
-    expect(find.text('创建图像'), findsNothing);
+    const readingPreferences = ReaderPaginationPreferences();
+    expect(await readingPreferences.recentBooks(), isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(reader, findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    expect(await readingPreferences.recentBooks(), isEmpty);
+    await _selectSidebarBook(tester, '伴读测试书');
+    await _waitFor(tester, body);
+    await tester.tap(find.byTooltip('AI 问答'));
+    await _waitFor(
+      tester,
+      find.byKey(const ValueKey('companion-discussion-page')),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    expect(await readingPreferences.recentBooks(), isEmpty);
+    await _returnFromDiscussion(tester);
+    await _sendLifecycle(tester, AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 3));
+    expect(await readingPreferences.recentBooks(), isEmpty);
+    await _sendLifecycle(tester, AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 2));
+    expect(
+      (await readingPreferences.recentBooks()).single.bookId,
+      tester.widget<ReadingCompanion>(reader).bookId,
+    );
     final initialReader = tester.state(reader);
     final pager = find.byType(ReflowDocumentPager);
     final initialPager = tester.state(pager);
@@ -352,16 +415,6 @@ void main() {
     await tester.pump();
     await tester.dragFrom(tester.getCenter(body), const Offset(65, 4));
     await tester.pumpAndSettle();
-    final center = tester.getCenter(body);
-    final finger = await tester.startGesture(center);
-    await finger.moveBy(const Offset(24, 1));
-    final secondFinger = await tester.startGesture(
-      center + const Offset(48, 1),
-    );
-    await secondFinger.moveBy(const Offset(18, 0));
-    await secondFinger.up();
-    await finger.up();
-    await tester.pumpAndSettle();
     await tester.tap(finishInk);
     for (int i = 0; i < 100 && finishInk.evaluate().isNotEmpty; i++) {
       await tester.runAsync(
@@ -385,7 +438,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.state(reader), same(initialReader));
     expect(
-      find.descendant(of: reader, matching: find.text('阅读空间')),
+      find.descendant(of: reader, matching: find.text('学习空间')),
       findsOneWidget,
     );
 
@@ -400,7 +453,7 @@ void main() {
     expect(inReader('之前选中的一段话'), findsOneWidget);
     expect(tester.state(reader), same(initialReader));
     expect(
-      find.descendant(of: reader, matching: find.text('阅读空间')),
+      find.descendant(of: reader, matching: find.text('学习空间')),
       findsOneWidget,
     );
     expect(find.byType(A2uiSurface), findsNothing);
@@ -409,12 +462,7 @@ void main() {
     await _openBookHistory(tester);
     await tester.tap(find.text('伴读出处记录'));
     await _waitFor(tester, inReader('这句话的出处在哪里？'));
-    final evidenceLink = find.descendant(
-      of: find.byType(A2uiSurface),
-      matching: find.text('查看原文 · 第一章'),
-    );
-    await _waitFor(tester, evidenceLink);
-    await tester.tap(evidenceLink);
+    await _openChapterCitation(tester);
     await _waitFor(tester, body);
     expect(
       find.byKey(const ValueKey('companion-discussion-page')),
@@ -429,7 +477,7 @@ void main() {
     const editionText = '这里是另一版资料的原文。';
     await tester.runAsync(() async {
       await _addChapter(db, directory, bookId, '原文版本', text: editionText);
-      await _saveLegacyCompanion(
+      await _saveCompanionHistory(
         bookId,
         title: '跨版本出处',
         source: '第一份资料.epub',
@@ -441,8 +489,7 @@ void main() {
     });
     await _openBookHistory(tester);
     await tester.tap(find.text('跨版本出处'));
-    await _waitFor(tester, evidenceLink);
-    await tester.tap(evidenceLink);
+    await _openChapterCitation(tester);
     await _waitFor(tester, find.text(editionText));
     expect(
       tester.widget<ReadingCompanion>(reader).target!.source.displayName,
@@ -483,27 +530,24 @@ void main() {
     await tester.tap(find.text('资料已移除的对话'));
     await _waitFor(tester, inReader('资料移除后保留的引文'));
     expect(inReader('之前保存的回答'), findsOneWidget);
-    expect(inReader('无法定位这段对话的原资料，可查看已保存的记录'), findsOneWidget);
+    expect(inReader('原资料暂不可用，仍可查看已保存的会话'), findsOneWidget);
+    expect(tester.widget<ReadingCompanion>(reader).originalUnavailable, isTrue);
     expect(companionInput, findsNothing);
     expect(companionSend, findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
+    await _openBookHistory(tester);
+    await tester.tap(find.text('旧伴读记录'));
+    await _waitFor(tester, companionInput);
     await _exerciseCompanionHistory(tester, companionInput, companionSend);
 
-    await _selectSidebarBook(tester, '另一本在读书');
-    await _waitFor(tester, find.text('第三份资料.epub'));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(tester.state(reader), same(initialReader));
-    expect(
-      tester.widget<ReadingCompanion>(reader).target!.source.displayName,
-      '第一份资料.epub',
-    );
+    expect(reader, findsNothing);
+    expect(homeMessage, findsOneWidget);
 
     await _selectSidebarBook(tester, '另一本在读书');
-    await _waitFor(tester, find.text('第三份资料.epub'));
-    await tester.tap(find.text('第三份资料.epub'));
     await _waitFor(
       tester,
       find.byWidgetPredicate(
@@ -516,8 +560,9 @@ void main() {
     // Wait for the real file and database work before settling animations.
     await _waitFor(tester, body);
     await _waitFor(tester, find.text('目录'));
+    await tester.pump(const Duration(seconds: 2));
     expect(
-      find.descendant(of: reader, matching: find.text('阅读空间')),
+      find.descendant(of: reader, matching: find.text('学习空间')),
       findsOneWidget,
     );
 
@@ -525,7 +570,7 @@ void main() {
       of: reader,
       matching: find.byWidgetPredicate(
         (widget) =>
-            widget is Semantics && widget.properties.label == '切换空间，当前为阅读空间',
+            widget is Semantics && widget.properties.label == '切换空间，当前为学习空间',
       ),
     );
     final buttonRect = tester.getRect(spaceButton);
@@ -540,7 +585,12 @@ void main() {
     expect(menuRect.top, closeTo(buttonRect.bottom + 6, 1));
     expect(
       tester.getTopLeft(exitLabel).dx,
-      closeTo(tester.getTopLeft(find.text('学习空间')).dx, 1),
+      closeTo(
+        tester
+            .getTopLeft(find.descendant(of: menu, matching: find.text('学习空间')))
+            .dx,
+        1,
+      ),
     );
     Finder menuIcon(IconData icon) =>
         find.descendant(of: menu, matching: find.byIcon(icon));
@@ -571,27 +621,89 @@ void main() {
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pump();
-    await tester.tap(find.byTooltip('沉浸伴读'));
+    await tester.tap(find.byTooltip('新建会话'));
+    final continueReading = find.text('继续阅读');
+    await _waitFor(tester, continueReading);
+    await tester.tap(continueReading);
     await _waitFor(tester, reader, settle: false);
     expect(tester.getTopLeft(reader).dx, 0);
+    expect(
+      tester.widget<ReadingCompanion>(reader).target!.source.displayName,
+      '第三份资料.epub',
+    );
     await _waitFor(tester, body);
     expect(find.text('目录'), findsOneWidget);
-    await tester.tap(find.text('阅读空间'));
+    await tester.tap(spaceButton);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('学习空间'));
+    expect(find.text('创作空间'), findsOneWidget);
+    expect(find.text('暂未开放'), findsOneWidget);
+    await tester.tap(exitLabel);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byType(ReadingCompanion), findsNothing);
     expect(find.byType(TextField), findsOneWidget);
 
-    await tester.tap(find.text('学习空间'));
+    await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+    final taskMenu = find.byTooltip('参考书试读任务的操作');
+    await _waitFor(tester, taskMenu);
+    await tester.tap(taskMenu);
+    await _waitFor(tester, find.text('知识库'));
+    await tester.tap(find.text('知识库'));
+    await _waitFor(tester, find.text('试读资料库'));
+    Finder knowledgeBook(String title) => find
+        .byWidgetPredicate(
+          (widget) =>
+              widget is Text && widget.data == title && widget.maxLines == 2,
+        )
+        .hitTestable();
+    final bookWithoutSource = knowledgeBook('缺少资料的试读书');
+    await _waitFor(tester, bookWithoutSource);
+    await tester.tap(bookWithoutSource);
+    await _waitFor(tester, find.text('本机导入'));
+    final closeSourcePicker = find.byTooltip('关闭');
+    await _waitFor(tester, closeSourcePicker);
+    await tester.tap(closeSourcePicker);
+    await _waitFor(tester, find.text('试读资料库'));
+    expect(find.byType(ReadingCompanion), findsNothing);
+    final bookWithMissingFile = knowledgeBook('正文暂不可用的试读书');
+    await _waitFor(tester, bookWithMissingFile);
+    await tester.tap(bookWithMissingFile);
+    await _waitFor(tester, find.text('这本书的正文暂不可用，阅读位置已保留'), settle: false);
+    expect(reader, findsNothing);
+    expect(find.text('本机导入'), findsNothing);
+    expect(find.text('试读资料库'), findsOneWidget);
+    final readableBook = knowledgeBook('伴读测试书');
+    await _waitFor(tester, readableBook);
+    await tester.tap(readableBook);
+    await _waitFor(tester, reader);
+    await _waitFor(tester, body);
+    expect(find.text('试读资料库'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('阅读空间'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('阅读空间'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('学习空间'));
-    await tester.pumpAndSettle();
+    expect(reader, findsNothing);
+    await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+    final marketAction = find.text('技能·插件').hitTestable();
+    await _waitFor(tester, marketAction);
+    await tester.tap(marketAction);
+    await _waitFor(tester, find.text('我的'));
+    await tester.tap(find.text('我的'));
+    final companionPlugin = find.text('沉浸伴读');
+    await _waitFor(tester, companionPlugin);
+    await tester.tap(companionPlugin);
+    final openLibrary = find.text('打开资料库');
+    await _waitFor(tester, openLibrary);
+    await tester.ensureVisible(openLibrary);
+    await tester.tap(openLibrary);
+    final knowledgeTile = find.text('试读资料库').hitTestable();
+    await _waitFor(tester, knowledgeTile);
+    await tester.tap(knowledgeTile);
+    await _waitFor(tester, readableBook);
+    await tester.tap(readableBook);
+    await _waitFor(tester, reader);
+    await _waitFor(tester, body);
+    expect(find.text('试读资料库'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -669,11 +781,10 @@ Future<void> _exerciseCompanionHistory(
   expect((await records()).map((record) => record.id).toSet(), originalIds);
 
   final passage = find.byWidgetPredicate(
-    (widget) => widget is SelectableText && widget.data == '这是一段测试原文。',
+    (widget) => widget is EditableText && widget.controller.text == '这是一段测试原文。',
   );
-  final selectionState = tester.state<EditableTextState>(
-    find.descendant(of: passage, matching: find.byType(EditableText)),
-  );
+  await _waitFor(tester, passage);
+  final selectionState = tester.state<EditableTextState>(passage);
   final editable = selectionState.renderEditable;
   final caret = editable.getLocalRectForCaret(const TextPosition(offset: 3));
   await tester.longPressAt(
@@ -720,11 +831,6 @@ Future<void> _exerciseCompanionHistory(
   expect((await records()).map((record) => record.id).toSet(), originalIds);
 
   // Exercise the real local send/save path. The widget binding isolates HTTP.
-  FlutterSecureStorage.setMockInitialValues({
-    'xiaoqi.capabilities.device_token.v1': 'companion-test',
-    'xiaoqi.auth.method.v1': 'email',
-    'xiaoqi.auth.email.v1': 'reader@example.com',
-  });
   final selected = await submit('我的选段问题');
   final savedPassage = selected.messages.first.readingPassage!;
   final quote = savedPassage
@@ -867,7 +973,7 @@ Future<void> _checkModeHistory(
   expect(find.text(visible), findsOneWidget);
   expect(find.text(hidden), findsNothing);
 
-  await tester.tap(find.bySemanticsLabel('搜索阅读空间'));
+  await tester.tap(find.bySemanticsLabel('搜索伴读历史'));
   await tester.pumpAndSettle();
   final search = find.byWidgetPredicate(
     (widget) => widget is TextField && widget.decoration?.hintText == '搜索会话',
@@ -886,12 +992,13 @@ Future<void> _checkModeHistory(
 Future<void> _openBookHistory(WidgetTester tester) async {
   await _returnFromDiscussion(tester);
   await tester.tap(find.bySemanticsLabel('打开侧边栏'));
-  final expandBook = find.bySemanticsLabel('展开伴读测试书');
-  await _waitFor(tester, expandBook);
-  await tester.tap(expandBook);
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('对话记录'));
-  await tester.pumpAndSettle();
+  await _waitFor(
+    tester,
+    find.descendant(
+      of: find.byType(ReadingSpaceSidebar),
+      matching: find.text('《伴读测试书》'),
+    ),
+  );
 }
 
 Future<void> _returnFromDiscussion(WidgetTester tester) async {
@@ -907,7 +1014,39 @@ Future<void> _returnFromDiscussion(WidgetTester tester) async {
   expect(discussion, findsNothing);
 }
 
-Future<void> _saveLegacyCompanion(
+Future<void> _openChapterCitation(WidgetTester tester) async {
+  const chapter = '第一章';
+  final citation = find.descendant(
+    of: find.byKey(const ValueKey('companion-discussion-page')),
+    matching: find.byWidgetPredicate(
+      (widget) =>
+          widget is RichText &&
+          widget.text.toPlainText().contains('出处') &&
+          widget.text.toPlainText().contains(chapter),
+    ),
+  );
+  await _waitFor(tester, citation);
+  final paragraph = tester.renderObject<RenderParagraph>(citation);
+  final offset = paragraph.text
+      .toPlainText(includeSemanticsLabels: false)
+      .indexOf(chapter);
+  final selection = TextSelection(baseOffset: offset, extentOffset: offset + 1);
+  final box = paragraph.getBoxesForSelection(selection).first;
+  await tester.tapAt(paragraph.localToGlobal(box.toRect().center));
+}
+
+Future<void> _sendLifecycle(
+  WidgetTester tester,
+  AppLifecycleState state,
+) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    SystemChannels.lifecycle.name,
+    SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
+    null,
+  );
+}
+
+Future<void> _saveCompanionHistory(
   int bookId, {
   required String title,
   required String source,
@@ -916,7 +1055,11 @@ Future<void> _saveLegacyCompanion(
   String evidenceQuote = '这是一段测试原文。',
   bool requestedSources = false,
 }) async {
-  final local = (await BookLibraryService().listSourcesForBook(bookId))
+  final sources = await BookLibraryService().listSourcesForBook(bookId);
+  final origin = sources
+      .where((item) => item.displayName == source)
+      .firstOrNull;
+  final local = sources
       .where((item) => item.displayName == (evidenceSource ?? source))
       .firstOrNull;
   final evidence = ReadingCompanionEvidence.fromPayload([
@@ -931,33 +1074,34 @@ Future<void> _saveLegacyCompanion(
       },
   ]);
   final saved =
-      AiConversationRecord.empty(bookId: bookId, bookName: '伴读测试书')
-          .copyWith(
-            title: title,
-            messages: [
-              AiConversationMessage(
-                text: requestedSources ? '这句话的出处在哪里？' : '之前的伴读问题',
-                readingPassage: readingPassageMarkdown(
-                  source: source,
-                  locator: '第一章',
-                  text: quote,
-                ),
-                isUser: true,
-                createdAt: DateTime(2026, 11, 20),
-              ),
-              AiConversationMessage(
-                text: '之前保存的回答',
-                isUser: false,
-                createdAt: DateTime(2026, 11, 20, 0, 1),
-                readingEvidence: evidence,
-              ),
-            ],
-          )
-          .toJson()
-        ..remove('reading_companion');
-  await AiConversationHistoryService.instance.save(
-    AiConversationRecord.fromJson(saved),
-  );
+      AiConversationRecord.empty(
+        bookId: bookId,
+        bookName: '伴读测试书',
+        readingCompanion: true,
+        usesDedicatedCompanion: true,
+        companionSourceId: origin?.id ?? -1,
+      ).copyWith(
+        title: title,
+        messages: [
+          AiConversationMessage(
+            text: requestedSources ? '这句话的出处在哪里？' : '之前的伴读问题',
+            readingPassage: readingPassageMarkdown(
+              source: source,
+              locator: '第一章',
+              text: quote,
+            ),
+            isUser: true,
+            createdAt: DateTime(2026, 11, 20),
+          ),
+          AiConversationMessage(
+            text: '之前保存的回答',
+            isUser: false,
+            createdAt: DateTime(2026, 11, 20, 0, 1),
+            readingEvidence: evidence,
+          ),
+        ],
+      );
+  await AiConversationHistoryService.instance.save(saved);
 }
 
 Future<void> _selectSidebarBook(WidgetTester tester, String title) async {
@@ -977,6 +1121,7 @@ Future<void> _addChapter(
   int bookId,
   String title, {
   String text = '这是一段测试原文。',
+  bool primary = false,
 }) async {
   final files = {
     'META-INF/container.xml':
@@ -1002,20 +1147,12 @@ Future<void> _addChapter(
     'file_path': file.path,
     'file_size': data.length,
     'content_hash': sha256.convert(data).toString(),
+    'is_primary': primary ? 1 : 0,
     'status': 'ready',
     'created_at': '2026-11-20',
     'updated_at': '2026-11-20',
   });
 }
-
-Finder _svgAsset(String name) => find.byWidgetPredicate(
-  (widget) =>
-      widget is SvgPicture &&
-      switch (widget.bytesLoader) {
-        SvgAssetLoader(:final assetName) => assetName == name,
-        _ => false,
-      },
-);
 
 Future<void> _waitFor(
   WidgetTester tester,

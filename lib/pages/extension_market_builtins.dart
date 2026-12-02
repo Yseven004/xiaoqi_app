@@ -55,9 +55,9 @@ class _BuiltinCapability {
 
   String get button => switch (action) {
     _BuiltinAction.chat => '在聊天中使用',
-    _BuiltinAction.read => '进入阅读空间',
-    _BuiltinAction.find => '开始找书',
-    _BuiltinAction.scan => '打开扫描器',
+    _BuiltinAction.read => '打开资料库',
+    _BuiltinAction.find => '去资料库找书',
+    _BuiltinAction.scan => '去资料库扫描',
     _BuiltinAction.draw => '打开画板',
     _BuiltinAction.convert => '选择文件',
   };
@@ -67,7 +67,7 @@ const _builtinPlugins = <_BuiltinCapability>[
   _BuiltinCapability(
     'reading-companion',
     '沉浸伴读',
-    '在阅读空间看原文、做注释，也可以围绕当前书页或选段向 π 提问。',
+    '在伴读看原文、做注释，也可以围绕当前书页或选段向 π 提问。',
     '阅读辅助',
     ['解释这一段的核心观点', '根据当前书页举一个例子', '在书里找前文对这个概念的说明'],
     kind: ExtensionKind.plugin,
@@ -79,7 +79,7 @@ const _builtinPlugins = <_BuiltinCapability>[
   _BuiltinCapability(
     'online-book-search',
     '网上找书',
-    '按书名、作者或 ISBN 查找电子书，核对版次和来源后选择导入。',
+    '在知识库里按书名、作者或 ISBN 查找电子书，核对版次和来源后导入。',
     '图书检索',
     ['帮我找《论语》的公开电子版', '找这本书的中文版 EPUB', '按我给的 ISBN 查找对应版本'],
     kind: ExtensionKind.plugin,
@@ -93,8 +93,8 @@ const _builtinPlugins = <_BuiltinCapability>[
   _BuiltinCapability(
     'isbn-scanner',
     'ISBN 扫描器',
-    '扫描书背条码或手动输入 ISBN，核对书目信息后加入书库。',
-    '书库导入',
+    '在知识库里扫描书背条码或输入 ISBN，核对书目信息后导入。',
+    '资料导入',
     ['扫描一本新书的 ISBN', '按 ISBN 查找这本书', '核对这个 ISBN 对应的书名和版次'],
     kind: ExtensionKind.plugin,
     asset: 'assets/images/book_import_scan.svg',
@@ -447,20 +447,15 @@ class _BuiltinDetailPageState extends State<_BuiltinDetailPage> {
       case _BuiltinAction.chat:
         _chat();
       case _BuiltinAction.read:
-        await Navigator.push<void>(
-          context,
-          MaterialPageRoute(builder: (_) => const BookLearningShellPage()),
-        );
       case _BuiltinAction.find:
-        await showOnlineBookSearch(context, library: BookLibraryService());
       case _BuiltinAction.scan:
-        try {
-          final library = BookLibraryService();
-          final id = await scanAndSaveReadingBook(context, library);
-          if (id != null && mounted) AppToast.show(context, '已加入书库');
-        } catch (error) {
-          if (mounted) AppToast.show(context, '书籍保存失败：$error');
-        }
+        Navigator.pop(
+          context,
+          const ExtensionChatRequest(
+            {},
+            nativeAction: ExtensionNativeAction.library,
+          ),
+        );
       case _BuiltinAction.draw:
         Navigator.pop(
           context,

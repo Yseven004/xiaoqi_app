@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
 import 'deepseek_web_service.dart';
@@ -295,6 +297,271 @@ class WebService {
       'content': String.fromCharCodes(chars.take(cap)),
       'content_incomplete': chars.length > cap,
     };
+  }
+
+  /// Reads the published metadata and only indexes text appropriate to the
+  /// source. A video without a public caption track remains a saved link.
+  Future<Map<String, Object?>> fetchLearningLink(String rawUrl) async {
+    final url = await validateUrl(rawUrl);
+    var title = url.host;
+    var siteName = url.host;
+    var video = _isVideoUrl(url);
+    var kind = 'link';
+    String? content, coverUrl;
+    try {
+      final response = await _tiny('fetch', {
+        'urls': [url.toString()],
+        'format': 'html',
+        'page_metadata': true,
+        'per_url_timeout_ms': 12000,
+      }).timeout(const Duration(seconds: 15));
+      final page = await _learningPage(response, url);
+      if (page != null) {
+        final (metadata, finalUrl) = page;
+        final markup = (metadata['text'] ?? metadata['html'] ?? '').toString();
+        final document = html.parse(markup);
+        final pageMetadata = metadata['page_metadata'];
+        String? meta(String key) => _pageMeta(pageMetadata, document, key);
+
+        final sourceTitle =
+            meta('og:title') ??
+            meta('twitter:title') ??
+            _nonEmpty(metadata['title']);
+        title = sourceTitle ?? title;
+        siteName = meta('og:site_name') ?? finalUrl.host;
+        coverUrl = await _publicCover(
+          finalUrl,
+          meta('og:image:secure_url') ??
+              meta('og:image') ??
+              meta('twitter:image'),
+        );
+        video =
+            video ||
+            _isVideoUrl(finalUrl) ||
+            (meta('og:type')?.toLowerCase().startsWith('video') ?? false) ||
+            meta('og:video') != null ||
+            meta('og:video:url') != null ||
+            document.querySelector('video track') != null ||
+            (document.querySelector('video') != null &&
+                document.querySelector('article') == null);
+        final directCaptions = finalUrl.path.toLowerCase().endsWith('.vtt')
+            ? _captionText(markup)
+            : null;
+        if (video || directCaptions != null) {
+          content =
+              directCaptions ?? await _readPublicCaptions(finalUrl, document);
+          if (content != null) kind = 'captions';
+        } else {
+          content = _articleText(document);
+          if (content != null) kind = 'article';
+        }
+      }
+    } on FormatException {
+      // A private redirect or a restricted source provides no readable text.
+    } on Object {
+      checkCancelled?.call();
+    }
+    return {
+      'title': _bounded(title, 300),
+      'site_name': _bounded(siteName, 120),
+      if (coverUrl != null) 'cover_url': coverUrl,
+      'content_kind': kind,
+      if (content != null) 'content': _bounded(content, 500000),
+    };
+  }
+
+  Future<(Map, Uri)?> _learningPage(
+    Map<String, dynamic> result,
+    Uri url,
+  ) async {
+    final results = result['results'];
+    if (results is! List || results.isEmpty || results.first is! Map)
+      return null;
+    final page = results.first as Map;
+    await validateUrl((page['url'] ?? url).toString());
+    final finalUrl = await validateUrl(
+      (page['final_url'] ?? page['url'] ?? url).toString(),
+    );
+    return (page, finalUrl);
+  }
+
+  static String? _nonEmpty(Object? value) {
+    if (value is! String || value.trim().isEmpty) return null;
+    return value.trim();
+  }
+
+  static String? _pageMeta(Object? raw, dom.Document document, String key) {
+    if (raw is Map) {
+      final field = _nonEmpty(raw[key]);
+      if (field != null) return field;
+      final prefix = key.substring(0, key.indexOf(':'));
+      final category = raw[prefix];
+      if (category is Map) {
+        final value =
+            category[key.substring(prefix.length + 1)] ?? category[key];
+        final text =
+            _nonEmpty(value) ??
+            (value is List && value.isNotEmpty ? _nonEmpty(value.first) : null);
+        if (text != null) return text;
+      }
+    }
+    return _nonEmpty(
+      document
+          .querySelector('meta[property="$key"], meta[name="$key"]')
+          ?.attributes['content'],
+    );
+  }
+
+  Future<String?> _publicCover(Uri base, String? raw) async {
+    if (raw == null) return null;
+    try {
+      final uri = base.resolve(raw);
+      if (uri.scheme != 'https') return null;
+      return (await validateUrl(uri.toString())).toString();
+    } on Object {
+      checkCancelled?.call();
+      return null;
+    }
+  }
+
+  static bool _isVideoUrl(Uri url) {
+    final host = url.host.toLowerCase();
+    final path = url.path.toLowerCase();
+    bool site(String domain) => host == domain || host.endsWith('.$domain');
+    return site('youtube.com') ||
+        site('youtu.be') ||
+        site('youtube-nocookie.com') ||
+        site('b23.tv') ||
+        site('bilibili.com') && path.startsWith('/video/') ||
+        site('douyin.com') ||
+        site('tiktok.com') ||
+        site('vimeo.com') ||
+        RegExp(r'\.(?:mp4|webm|m4v|mov|m3u8|vtt)$').hasMatch(path);
+  }
+
+  Future<String?> _readPublicCaptions(Uri base, dom.Document document) async {
+    final tracks = document.querySelectorAll('video track[src]').where((track) {
+      final kind = track.attributes['kind']?.toLowerCase() ?? 'subtitles';
+      return kind == 'subtitles' || kind == 'captions';
+    }).toList();
+    final candidates = <Uri>{};
+    for (final track in [
+      ...tracks.where((track) => track.attributes.containsKey('default')),
+      ...tracks.where((track) => !track.attributes.containsKey('default')),
+    ].take(6)) {
+      final src = _nonEmpty(track.attributes['src']);
+      if (src == null) continue;
+      try {
+        candidates.add(await validateUrl(base.resolve(src).toString()));
+      } on Object {
+        checkCancelled?.call();
+        continue;
+      }
+      if (candidates.length >= 3) break;
+    }
+    if (candidates.isEmpty) return null;
+    final response = await _tiny('fetch', {
+      'urls': candidates.map((uri) => uri.toString()).toList(),
+      'format': 'html',
+      'per_url_timeout_ms': 7000,
+    }).timeout(const Duration(seconds: 9));
+    final files = response['results'];
+    if (files is! List) return null;
+    for (final candidate in candidates) {
+      final track = files
+          .whereType<Map>()
+          .where((file) => file['url'] == candidate.toString())
+          .firstOrNull;
+      if (track == null) continue;
+      try {
+        await validateUrl((track['final_url'] ?? candidate).toString());
+      } on FormatException {
+        continue;
+      }
+      final captions = _captionText(
+        (track['text'] ?? track['html'] ?? '').toString(),
+      );
+      if (captions != null) return captions;
+    }
+    return null;
+  }
+
+  static String? _captionText(String source) {
+    var text = source.trim();
+    if (text.startsWith('<')) {
+      final document = html.parse(text);
+      text = (document.querySelector('pre')?.text ?? document.body?.text ?? '')
+          .trim();
+    }
+    text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    if (!RegExp(r'^\uFEFF?WEBVTT(?:[ \t][^\n]*)?\n').hasMatch(text))
+      return null;
+    final timing = RegExp(
+      r'^((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+'
+      r'(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}(?:[ \t]|$)',
+    );
+    final cues = <String>[];
+    for (final block in text.split(RegExp(r'\n[ \t]*\n'))) {
+      final lines = block.trim().split('\n');
+      if (lines.length < 2 ||
+          RegExp(
+            r'^(?:WEBVTT|NOTE|STYLE|REGION)(?:[ \t]|$)',
+          ).hasMatch(lines.first)) {
+        continue;
+      }
+      final firstTiming = timing.firstMatch(lines.first);
+      final line = firstTiming == null ? 1 : 0;
+      final match = firstTiming ?? timing.firstMatch(lines[line]);
+      if (match == null) continue;
+      final cue =
+          html.parseFragment(lines.skip(line + 1).join(' ')).text?.trim() ?? '';
+      if (cue.isNotEmpty) cues.add('[${match[1]}] $cue');
+    }
+    return cues.isEmpty ? null : cues.join('\n\n');
+  }
+
+  static String? _articleText(dom.Document document) {
+    for (final ignored in document.querySelectorAll(
+      'script, style, nav, footer, aside, template',
+    )) {
+      ignored.remove();
+    }
+    final article =
+        document.querySelector('article') ??
+        document.querySelector('main') ??
+        document.body;
+    if (article == null) return null;
+
+    const headings = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
+    const blockTags = {...headings, 'p', 'li', 'pre'};
+    final blocks = <String>[];
+    final pending = StringBuffer();
+
+    void finishBlock(String? tag) {
+      final value = pending.toString().trim();
+      pending.clear();
+      if (value.isEmpty) return;
+      blocks.add(
+        headings.contains(tag) ? '${'#' * int.parse(tag![1])} $value' : value,
+      );
+    }
+
+    void readNode(dom.Node node, String? enclosingBlock) {
+      if (node is dom.Text) {
+        if (enclosingBlock != null) pending.write(node.data);
+        return;
+      }
+      final tag = node is dom.Element ? node.localName : null;
+      final isBlock = blockTags.contains(tag);
+      if (isBlock) finishBlock(enclosingBlock);
+      for (final child in node.nodes) {
+        readNode(child, isBlock ? tag : enclosingBlock);
+      }
+      if (isBlock) finishBlock(tag);
+    }
+
+    readNode(article, null);
+    return blocks.isEmpty ? _nonEmpty(article.text) : blocks.join('\n\n');
   }
 
   static Map<String, dynamic> page(

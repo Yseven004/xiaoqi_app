@@ -3,17 +3,21 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
+import 'package:xiaoqi_app/models/book_source.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/book_download_storage.dart';
 import 'package:xiaoqi_app/services/book_source_metadata.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/online_book_import.dart';
+import 'package:xiaoqi_app/services/online_book_search.dart';
 
-List<int> _minimalEpub() {
+List<int> _minimalEpub({String passage = '测试正文。'}) {
   final archive = Archive()
     ..addFile(
       ArchiveFile.bytes('mimetype', utf8.encode('application/epub+zip'))
@@ -39,7 +43,7 @@ List<int> _minimalEpub() {
       ArchiveFile.bytes(
         'OEBPS/chapter.xhtml',
         utf8.encode(
-          '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title></head><body><h1>第一章</h1><p>测试正文。</p></body></html>',
+          '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title></head><body><h1>第一章</h1><p>$passage</p></body></html>',
         ),
       ),
     );
@@ -79,7 +83,27 @@ void main() {
     binding.defaultBinaryMessenger.setMockMethodCallHandler(pathProvider, null);
     databaseService.useDatabaseForTesting(null);
     await db.close();
-    await root.delete(recursive: true);
+    final tempPath = await Directory.systemTemp.resolveSymbolicLinks();
+    final fixturePath = await root.resolveSymbolicLinks();
+    if (!p.equals(p.dirname(fixturePath), tempPath) ||
+        !p.basename(fixturePath).startsWith('online-book-import-')) {
+      throw StateError('Unexpected temporary fixture path: $fixturePath');
+    }
+    final fixture = Directory(fixturePath);
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await fixture.delete(recursive: true);
+        break;
+      } on FileSystemException catch (error) {
+        // Windows can briefly retain an open handle after EPUB cache warming.
+        if (!Platform.isWindows ||
+            error.osError?.errorCode != 32 ||
+            attempt >= 10) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }
+    }
   });
 
   test('concurrent confirmations share one book and one source', () async {
@@ -107,6 +131,280 @@ void main() {
     expect(record.canonicalUri, sourcePage.toString());
     expect(DateTime.tryParse(record.capturedAt), isNotNull);
     expect(await File(record.filePath).readAsString(), 'staged');
+  });
+
+  test('stale book search actions never use the new account', () async {
+    final search = OnlineBookSearch.instance;
+    final revision = search.sessionRevision as ValueNotifier<int>;
+    final previous = revision.value;
+    revision.value++;
+    final stale = throwsA(
+      isA<StateError>().having(
+        (error) => error.message,
+        'message',
+        contains('账号已切换'),
+      ),
+    );
+    await expectLater(
+      search.read('old-search', requiredSession: previous),
+      stale,
+    );
+    await expectLater(
+      search.resolve('old-search', 'candidate', requiredSession: previous),
+      stale,
+    );
+    await expectLater(
+      search.downloadVerifiedFile(
+        'old-search',
+        'candidate',
+        expectedLength: 256,
+        expectedSha256: 'a' * 64,
+        requiredSession: previous,
+      ),
+      stale,
+    );
+    expect(await search.stop('old-search', requiredSession: previous), isNull);
+  });
+
+  test(
+    'a session change during source validation rolls back book and file',
+    () async {
+      final bytes = _minimalEpub();
+      final file = await File('${root.path}/incoming.epub').writeAsBytes(bytes);
+      final digest = sha256.convert(bytes);
+      final stored = File('${root.path}/book_sources/$digest.epub');
+
+      await expectLater(
+        library.importLocalBookWithSource(
+          book: book,
+          sourcePath: file.path,
+          displayName: 'incoming.epub',
+          format: 'epub',
+          canCommit: () => !stored.existsSync(),
+        ),
+        throwsA(isA<BookImportInterrupted>()),
+      );
+      expect(await db.query('books'), isEmpty);
+      expect(await db.query('book_sources'), isEmpty);
+      expect(await stored.exists(), isFalse);
+      expect(await file.exists(), isTrue);
+    },
+  );
+
+  for (final hadDamagedFile in [false, true]) {
+    test(
+      'an interrupted repair preserves a ${hadDamagedFile ? 'damaged' : 'missing'} body',
+      () async {
+        final bytes = _minimalEpub();
+        final original = await File(
+          '${root.path}/original.epub',
+        ).writeAsBytes(bytes);
+        final imported = await library.importVerifiedOnlineBook(
+          book: book,
+          sourcePath: original.path,
+          displayName: 'original.epub',
+          format: 'epub',
+          sourcePage: sourcePage,
+        );
+        final source = imported.source;
+        final stored = File(source.filePath);
+        const damagedBytes = [1, 2, 3, 4];
+        if (hadDamagedFile) {
+          await stored.writeAsBytes(damagedBytes);
+        } else {
+          await stored.delete();
+        }
+        final before = (await db.query('book_sources')).single;
+
+        Future<BookSourceImportResult> restore({bool Function()? canCommit}) =>
+            library.importBookSourceForBook(
+              bookId: source.bookId,
+              sourcePath: original.path,
+              displayName: 'original.epub',
+              format: 'epub',
+              canCommit: canCommit,
+            );
+
+        var interrupted = false;
+        await expectLater(
+          restore(
+            canCommit: () {
+              interrupted |=
+                  stored.existsSync() && stored.lengthSync() == bytes.length;
+              return !interrupted;
+            },
+          ),
+          throwsA(isA<BookImportInterrupted>()),
+        );
+        expect(interrupted, isTrue);
+        expect((await db.query('book_sources')).single, before);
+        expect(await stored.exists(), hadDamagedFile);
+        if (hadDamagedFile) expect(await stored.readAsBytes(), damagedBytes);
+
+        final retried = await restore();
+        expect(retried.reusedExisting, isTrue);
+        expect(retried.source.id, source.id);
+        expect(await stored.readAsBytes(), bytes);
+        final storageEntries = await stored.parent.list().toList();
+        expect(storageEntries.map((entry) => entry.path), [stored.path]);
+      },
+    );
+  }
+
+  test(
+    'concurrent different bodies fill a metadata-only book exactly once',
+    () async {
+      final bookId = await library.saveBook(book);
+      final files = [
+        File('${root.path}/first.epub')..writeAsBytesSync(_minimalEpub()),
+        File('${root.path}/second.epub')
+          ..writeAsBytesSync(_minimalEpub(passage: '另一份正文。')),
+      ];
+      expect((await library.listBooksWithoutBody()).single.book.id, bookId);
+      expect(await library.hasBookBody(bookId), isFalse);
+
+      Future<({File file, int? sourceId})> attach(
+        File file, {
+        required bool online,
+      }) async {
+        try {
+          final result = online
+              ? await library.importVerifiedOnlineBook(
+                  book: book,
+                  bookId: bookId,
+                  sourcePath: file.path,
+                  displayName: '正文.epub',
+                  format: 'epub',
+                  sourcePage: sourcePage,
+                )
+              : await library.importBookSourceForBook(
+                  bookId: bookId,
+                  sourcePath: file.path,
+                  displayName: '正文.epub',
+                  format: 'epub',
+                );
+          return (file: file, sourceId: result.source.id);
+        } on BookBodyAlreadyAssigned {
+          return (file: file, sourceId: null);
+        }
+      }
+
+      final results = await Future.wait([
+        attach(files.first, online: false),
+        attach(files.last, online: true),
+      ]);
+      final winner = results.singleWhere((result) => result.sourceId != null);
+      expect(results.where((result) => result.sourceId == null), hasLength(1));
+      final body = (await library.listSourcesForBook(bookId)).single;
+      expect(body.id, winner.sourceId);
+      expect(body.isPrimary, isTrue);
+      expect(await library.listBooksWithoutBody(), isEmpty);
+
+      await File(body.filePath).delete();
+      expect(await library.hasBookBody(bookId), isTrue);
+      expect(await library.listBooksWithoutBody(), isEmpty);
+      final restored = await library.importBookSourceForBook(
+        bookId: bookId,
+        sourcePath: winner.file.path,
+        displayName: '原文件再导入.epub',
+        format: 'epub',
+      );
+      expect(restored.reusedExisting, isTrue);
+      expect(restored.source.id, body.id);
+      expect(
+        await File(body.filePath).readAsBytes(),
+        winner.file.readAsBytesSync(),
+      );
+      expect(await db.query('book_sources'), hasLength(1));
+    },
+  );
+
+  test('local, online, copy and move cannot introduce another body', () async {
+    final original = File('${root.path}/original.epub')
+      ..writeAsStringSync('first staged epub');
+    final different = File('${root.path}/different.epub')
+      ..writeAsStringSync('different staged epub');
+    final first = (await library.importVerifiedOnlineBook(
+      book: book,
+      sourcePath: original.path,
+      displayName: '原书.epub',
+      format: 'epub',
+      sourcePage: sourcePage,
+    )).source;
+    await expectLater(
+      library.importLocalBookWithSource(
+        book: book,
+        sourcePath: different.path,
+        displayName: '第二份正文.epub',
+        format: 'epub',
+      ),
+      throwsA(isA<BookBodyAlreadyAssigned>()),
+    );
+    await expectLater(
+      library.importVerifiedOnlineBook(
+        book: book,
+        sourcePath: different.path,
+        displayName: '第二份正文.epub',
+        format: 'epub',
+        sourcePage: sourcePage,
+      ),
+      throwsA(isA<BookBodyAlreadyAssigned>()),
+    );
+    await expectLater(
+      library.importVerifiedOnlineBook(
+        book: const BookRecord(title: '网上查找结果'),
+        bookId: first.bookId,
+        sourcePath: different.path,
+        displayName: '第二份正文.epub',
+        format: 'epub',
+        sourcePage: sourcePage,
+      ),
+      throwsA(isA<BookBodyAlreadyAssigned>()),
+    );
+
+    final second = (await library.importVerifiedOnlineBook(
+      book: const BookRecord(title: '另一册书'),
+      sourcePath: different.path,
+      displayName: '另一册书.epub',
+      format: 'epub',
+      sourcePage: sourcePage,
+    )).source;
+    await expectLater(
+      library.shareBookSource(
+        sourceId: second.id,
+        currentBookId: second.bookId,
+        targetBookId: first.bookId,
+      ),
+      throwsA(isA<BookBodyAlreadyAssigned>()),
+    );
+    await expectLater(
+      library.moveBookSource(
+        sourceId: second.id,
+        currentBookId: second.bookId,
+        targetBookId: first.bookId,
+      ),
+      throwsA(isA<BookBodyAlreadyAssigned>()),
+    );
+    expect(
+      (await library.listSourcesForBook(second.bookId)).single.id,
+      second.id,
+    );
+
+    final third = await library.saveBook(const BookRecord(title: '共享书'));
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await library.shareBookSource(
+        sourceId: first.id,
+        currentBookId: first.bookId,
+        targetBookId: third,
+      );
+    }
+    final shared = (await library.listSourcesForBook(third)).single;
+    expect(shared.filePath, first.filePath);
+    expect(shared.contentHash, first.contentHash);
+    expect(
+      (await library.listSourcesForBook(first.bookId)).single.id,
+      first.id,
+    );
   });
 
   test(

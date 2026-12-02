@@ -22,6 +22,7 @@ import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../models/agent_material_evidence.dart';
 import 'agent_reply_markdown.dart';
 import 'agent_reply_notice.dart';
@@ -198,7 +199,6 @@ class ReadingCompanionTarget {
     required int bookId,
     required String title,
     int? preferredSourceId,
-    String? legacyPassage,
   }) async {
     final records = await library.listSourcesForBook(bookId);
     final candidates = records.where(
@@ -214,13 +214,10 @@ class ReadingCompanionTarget {
     final sources = checked.whereType<BookSourceRecord>().toList(
       growable: false,
     );
-    final selected = legacyPassage == null
-        ? sources
-                  .where((source) => source.id == preferredSourceId)
-                  .firstOrNull ??
-              sources.singleOrNull
-        : sourceForSavedPassage(legacyPassage, candidates);
-    return selected == null || !sources.contains(selected)
+    final selected = preferredSourceId == null
+        ? sources.firstOrNull
+        : sources.where((source) => source.id == preferredSourceId).firstOrNull;
+    return selected == null
         ? null
         : ReadingCompanionTarget(
             title: title,
@@ -303,15 +300,15 @@ class ReadingCompanion extends StatefulWidget {
     this.onChatVisibilityChanged,
     this.onInkEditingChanged,
     this.onAnnotationEditingChanged,
-    this.onChooseBook,
-    this.onOpenLibrary,
     this.onOpenSidebar,
     this.loadPreferredSourceId,
     this.target,
+    this.originalUnavailable = false,
     this.onSourceChanged,
     this.savedPassageExcerpt,
     this.savedPassageOrigin,
     this.savedPassageMarkdown,
+    this.readingVisible = true,
     this.immersive = false,
     this.onToggleImmersive,
     this.onEnterImmersive,
@@ -345,12 +342,12 @@ class ReadingCompanion extends StatefulWidget {
   final ValueChanged<bool>? onChatVisibilityChanged;
   final ValueChanged<bool>? onInkEditingChanged;
   final ValueChanged<bool>? onAnnotationEditingChanged;
-  final AsyncCallback? onChooseBook;
-  final AsyncCallback? onOpenLibrary;
   final VoidCallback? onOpenSidebar;
   final Future<int?> Function(int bookId)? loadPreferredSourceId;
   final ReadingCompanionTarget? target;
+  final bool originalUnavailable;
   final Future<void> Function(BookSourceRecord source)? onSourceChanged;
+  final bool readingVisible;
   final bool immersive;
   final VoidCallback? onToggleImmersive;
   final VoidCallback? onEnterImmersive;
@@ -442,6 +439,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.bookId != widget.bookId ||
         oldWidget.library != widget.library ||
+        oldWidget.originalUnavailable != widget.originalUnavailable ||
         oldWidget.target?.source.id != widget.target?.source.id ||
         oldWidget.target?.source.sourceVersionId !=
             widget.target?.source.sourceVersionId ||
@@ -557,6 +555,13 @@ class ReadingCompanionState extends State<ReadingCompanion>
   }
 
   Future<_CompanionBook> _loadBook() {
+    if (widget.originalUnavailable) {
+      return SynchronousFuture<_CompanionBook>((
+        title: '',
+        sources: const <BookSourceRecord>[],
+        preferredSourceId: null,
+      ));
+    }
     final target = widget.target;
     if (target == null) return _loadBookById();
     return SynchronousFuture((
@@ -590,10 +595,14 @@ class ReadingCompanionState extends State<ReadingCompanion>
     final sources = checked.whereType<BookSourceRecord>().toList(
       growable: false,
     );
+    final preferred = await loadPreferredSourceId?.call(bookId);
     return (
       title: item?.book.title ?? '',
-      sources: sources,
-      preferredSourceId: await loadPreferredSourceId?.call(bookId),
+      sources:
+          preferred != null && !sources.any((source) => source.id == preferred)
+          ? const <BookSourceRecord>[]
+          : sources,
+      preferredSourceId: preferred,
     );
   }
 
@@ -777,46 +786,13 @@ class ReadingCompanionState extends State<ReadingCompanion>
     if (source != null) widget.onReadingTargetChanged?.call(source, null);
   }
 
-  Future<void> _openLibrary() async {
-    final bookId = widget.bookId;
-    await widget.onOpenLibrary?.call();
-    if (mounted && widget.bookId == bookId) {
-      _reloadBook();
-    }
-  }
-
   void _reloadBook() {
     setState(() {
       _book = _loadBook();
     });
   }
 
-  Future<void> _chooseSource(
-    List<BookSourceRecord> sources,
-    BookSourceRecord current,
-  ) async {
-    final next = await _chooseReaderItem(
-      context,
-      title: '阅读资料',
-      labels: sources.map((source) => source.displayName).toList(),
-      activeIndex: sources.indexOf(current),
-    );
-    if (!mounted ||
-        widget.bookId != current.bookId ||
-        next == null ||
-        sources[next].id == current.id) {
-      return;
-    }
-    await _selectCompanionSource(sources[next]);
-  }
-
-  Future<void> _selectCompanionSource(
-    BookSourceRecord source, {
-    bool fromEvidence = false,
-  }) async {
-    if (!fromEvidence) {
-      _cancelReadingEvidence();
-    }
+  Future<void> _selectCompanionSource(BookSourceRecord source) async {
     _dismissExplanation();
     final changeSource = widget.onSourceChanged;
     if (changeSource != null) {
@@ -827,7 +803,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
       }
       return;
     }
-    if (_chatOpen) _closeChat(keepPendingEvidence: fromEvidence);
+    if (_chatOpen) _closeChat(keepPendingEvidence: true);
     setState(() => _sourceId = source.id);
   }
 
@@ -895,7 +871,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
         if (!mounted || request != _readingEvidenceRequest) return;
         if (!exists) continue;
         _pendingReadingEvidence = (sourceId: source.id, evidence: evidence);
-        await _selectCompanionSource(source, fromEvidence: true);
+        await _selectCompanionSource(source);
         if (!mounted || request != _readingEvidenceRequest) return;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted ||
@@ -1357,25 +1333,14 @@ class ReadingCompanionState extends State<ReadingCompanion>
                         final book = snapshot.requireData;
                         final sources = book.sources;
                         if (sources.isEmpty) {
-                          final chooseBook = widget.bookId == null
-                              ? widget.onChooseBook
-                              : null;
                           return _bookFallback(
                             context,
                             _ReaderStatus(
-                              widget.bookId == null
+                              widget.originalUnavailable
+                                  ? '原资料暂不可用'
+                                  : widget.bookId == null
                                   ? '选择一本书后开始伴读'
-                                  : '这本书还没有阅读资料',
-                              action: widget.bookId != null
-                                  ? '打开本书资料'
-                                  : chooseBook == null
-                                  ? '打开书库'
-                                  : '选择书籍',
-                              onAction:
-                                  chooseBook ??
-                                  (widget.onOpenLibrary == null
-                                      ? null
-                                      : _openLibrary),
+                                  : '这本书还没有可读正文',
                               secondaryAction: _bookAnnotations.isEmpty
                                   ? null
                                   : '注释',
@@ -1396,10 +1361,6 @@ class ReadingCompanionState extends State<ReadingCompanion>
                                 )
                                 .firstOrNull ??
                             sources.first;
-                        final pdf = sources.where(_isCompanionPdf).toList();
-                        final ebooks = sources
-                            .where((item) => !_isCompanionPdf(item))
-                            .toList();
                         final identity = (
                           current.bookId,
                           current.id,
@@ -1415,6 +1376,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                           key: _documentKey,
                           source: current,
                           bookTitle: book.title,
+                          readingVisible: widget.readingVisible && !_chatOpen,
                           immersive: widget.immersive,
                           onToggleImmersive: _chatOpen
                               ? null
@@ -1431,24 +1393,6 @@ class ReadingCompanionState extends State<ReadingCompanion>
                           },
                           onInkEditingChanged: widget.onInkEditingChanged,
                           toolbarBuilder: widget.toolbarBuilder,
-                          onSwitchFormat: pdf.isNotEmpty && ebooks.isNotEmpty
-                              ? () {
-                                  final alternatives = _isCompanionPdf(current)
-                                      ? ebooks
-                                      : pdf;
-                                  if (alternatives.length == 1) {
-                                    unawaited(
-                                      _selectCompanionSource(
-                                        alternatives.single,
-                                      ),
-                                    );
-                                  } else {
-                                    unawaited(
-                                      _chooseSource(alternatives, current),
-                                    );
-                                  }
-                                }
-                              : null,
                           library: widget.library,
                           showExplanationOption:
                               widget.onExplainPassage != null,
@@ -1474,12 +1418,6 @@ class ReadingCompanionState extends State<ReadingCompanion>
                           onOpenAnnotation: _openAnnotation,
                           initialAnnotationSelection:
                               widget.initialAnnotationSelection,
-                          onChooseSource: sources.length > 1
-                              ? () => _chooseSource(sources, current)
-                              : null,
-                          onOpenLibrary: widget.onOpenLibrary == null
-                              ? null
-                              : _openLibrary,
                         );
                       },
                     ),
@@ -1847,12 +1785,10 @@ class _CompanionDocument extends StatefulWidget {
     required this.annotationList,
     required this.annotations,
     required this.onOpenAnnotation,
-    this.onChooseSource,
-    this.onOpenLibrary,
+    required this.readingVisible,
     required this.immersive,
     this.onToggleImmersive,
     this.onEnterImmersive,
-    this.onSwitchFormat,
     this.onFreeChat,
     this.onDarkChanged,
     this.onInkEditingChanged,
@@ -1871,12 +1807,10 @@ class _CompanionDocument extends StatefulWidget {
   final WidgetBuilder annotationList;
   final List<CompanionAnnotation> annotations;
   final ValueChanged<CompanionAnnotation> onOpenAnnotation;
-  final VoidCallback? onChooseSource;
-  final VoidCallback? onOpenLibrary;
+  final bool readingVisible;
   final bool immersive;
   final VoidCallback? onToggleImmersive;
   final VoidCallback? onEnterImmersive;
-  final VoidCallback? onSwitchFormat;
   final VoidCallback? onFreeChat;
   final ValueChanged<bool>? onDarkChanged;
   final ValueChanged<bool>? onInkEditingChanged;
@@ -1901,7 +1835,14 @@ enum _ReaderPanel {
   final String title;
 }
 
-class _CompanionDocumentState extends State<_CompanionDocument> {
+class _CompanionDocumentState extends State<_CompanionDocument>
+    with WidgetsBindingObserver {
+  static const _recentReadingDwell = Duration(seconds: 2);
+  Timer? _recentReadingTimer;
+  bool _readingVisitRecorded = false;
+  bool _readingRouteCurrent = true;
+  bool _appForeground = true;
+
   final _annotationViewportKey = GlobalKey();
   ReaderAnchor? _pendingReadingTarget;
   bool _readingTargetScheduled = false;
@@ -1911,6 +1852,59 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
   bool _annotationEditorActive = false;
   final _annotationShift = ValueNotifier<double>(0);
   EditableTextState? _annotationTextEditor;
+
+  bool get _readingSurfaceVisible =>
+      widget.readingVisible && _readingRouteCurrent && _appForeground;
+
+  void _updateRecentReadingDwell() {
+    final layoutReady =
+        !_restoringEbook &&
+        (_isPdfDocument ? _pdfPageCount > 0 : _ebookLayoutReady);
+    if (!layoutReady || !_readingSurfaceVisible) {
+      _cancelRecentReadingDwell();
+      return;
+    }
+    if (_readingVisitRecorded) return;
+    _recentReadingTimer ??= Timer(_recentReadingDwell, () {
+      _recentReadingTimer = null;
+      _readingVisitRecorded = true;
+      unawaited(
+        _preferences.markRecent(bookId: _source.bookId, sourceId: _source.id),
+      );
+    });
+  }
+
+  void _cancelRecentReadingDwell() {
+    _recentReadingTimer?.cancel();
+    _recentReadingTimer = null;
+  }
+
+  void _onReadingSessionChanged() {
+    _cancelRecentReadingDwell();
+    _readingVisitRecorded = false;
+    _updateRecentReadingDwell();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _readingRouteCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    _updateRecentReadingDwell();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CompanionDocument oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.readingVisible != oldWidget.readingVisible) {
+      _updateRecentReadingDwell();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appForeground = state == AppLifecycleState.resumed;
+    _updateRecentReadingDwell();
+  }
 
   void _reportReadingTarget(ReaderAnchor anchor) {
     _pendingReadingTarget = anchor;
@@ -2396,6 +2390,14 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
   @override
   void initState() {
     super.initState();
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    CapabilityCloudSync.instance.emailSessionRevision.addListener(
+      _onReadingSessionChanged,
+    );
+    final lifecycleState = binding.lifecycleState;
+    _appForeground =
+        lifecycleState == null || lifecycleState == AppLifecycleState.resumed;
     final savedDisplay = _restoreDisplay();
     _loading = _loadDocument().then((value) async {
       await savedDisplay;
@@ -2492,10 +2494,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
   }
 
   void _switchReaderFormat(bool pdf) {
-    if (!_isCompanionPdf(_source)) {
-      if (pdf) widget.onSwitchFormat?.call();
-      return;
-    }
+    if (!_isCompanionPdf(_source)) return;
     if (pdf) {
       if (_restoringEbook) {
         setState(() {
@@ -2526,10 +2525,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       _switchReaderFormat(pdf);
       return;
     }
-    if (!_hasPendingFormatSwitch) {
-      widget.onChooseSource?.call();
-      return;
-    }
+    if (!_hasPendingFormatSwitch) return;
     ++_ebookSwitchRevision;
     setState(() {
       _returningToPdf = false;
@@ -2891,7 +2887,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     String? blockId,
     int characterOffset = 0,
     double? pageFraction,
+    bool recordRecent = false,
   }) {
+    final recent = recordRecent && _readingSurfaceVisible;
     final anchor = PdfReaderAnchor(
       sourceId: _sourceKey,
       pageNumber: page,
@@ -2903,19 +2901,26 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       _lastReportedPdfPage = anchor.pageNumber;
       _reportReadingTarget(anchor);
     }
-    if (anchor == _pdfReadingAnchor) return;
+    if (anchor == _pdfReadingAnchor && !recent) return;
     _pdfReadingAnchor = anchor;
     if (_isPdfDocument && _preparedBook != null && !_inkEditing) {
       _pdfEbookEntryPending = true;
       _schedulePdfPageWork();
     }
-    unawaited(_preferences.saveAnchor(bookId: _source.bookId, anchor: anchor));
+    unawaited(
+      _preferences.saveAnchor(
+        bookId: _source.bookId,
+        anchor: anchor,
+        recordRecent: recent,
+      ),
+    );
   }
 
   void _rememberConvertedPosition(
     XiaoqiDocument document,
-    FlowReaderAnchor anchor,
-  ) {
+    FlowReaderAnchor anchor, {
+    bool recordRecent = false,
+  }) {
     final source = CompanionReflowPage.sourcePosition(
       document,
       anchor.blockId,
@@ -2931,6 +2936,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       blockId: blockId,
       characterOffset: offset,
       pageFraction: page.originalTop(blockId, offset),
+      recordRecent: recordRecent,
     );
   }
 
@@ -3698,6 +3704,11 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    CapabilityCloudSync.instance.emailSessionRevision.removeListener(
+      _onReadingSessionChanged,
+    );
+    _cancelRecentReadingDwell();
     final reportInkEditing = widget.onInkEditingChanged;
     if (_inkEditing && reportInkEditing != null) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -4218,6 +4229,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     XiaoqiDocumentChapter chapter, {
     String? blockId,
     int characterOffset = 0,
+    bool recordRecent = true,
   }) {
     _epubJump++;
     _cancelEpubRequest();
@@ -4244,7 +4256,13 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     });
     if (_convertedPage == null) {
       _reportReadingTarget(next);
-      unawaited(_preferences.saveAnchor(bookId: _source.bookId, anchor: next));
+      unawaited(
+        _preferences.saveAnchor(
+          bookId: _source.bookId,
+          anchor: next,
+          recordRecent: recordRecent && _readingSurfaceVisible,
+        ),
+      );
     }
   }
 
@@ -4410,6 +4428,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
       target,
       blockId: match?.blockId,
       characterOffset: precise ? match!.start : 0,
+      recordRecent: false,
     );
     return precise;
   }
@@ -4599,7 +4618,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     _releaseReturnPreview();
     _rememberPdfView(ebook: false);
     _scheduleTranslation();
-    await _goToPdfReaderPage(page);
+    await _goToPdfReaderPage(page, recordRecent: false);
     if (!mounted || cancelled() || !identical(_pdfDocumentRef, document)) {
       return null;
     }
@@ -4870,9 +4889,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
                 : _preparedBook?.layoutCache,
             onLayoutReady: originalPage == null
                 ? (ready) {
-                    if (mounted &&
-                        (_ebookLayoutReady != ready ||
-                            ready && _epubTransitionAssets.isNotEmpty)) {
+                    if (!mounted) return;
+                    if (_ebookLayoutReady != ready ||
+                        ready && _epubTransitionAssets.isNotEmpty) {
                       setState(() {
                         _ebookLayoutReady = ready;
                         if (ready) _epubTransitionAssets = const {};
@@ -5043,20 +5062,23 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
               }
             },
             onUserAnchorChanged: originalPage == null
-                ? widget.initialAnnotationSelection == null
-                      ? null
-                      : (value) => unawaited(
-                          _preferences.saveAnchor(
-                            bookId: _source.bookId,
-                            anchor: value,
-                          ),
-                        )
+                ? (value) => unawaited(
+                    _preferences.saveAnchor(
+                      bookId: _source.bookId,
+                      anchor: value,
+                      recordRecent: _readingSurfaceVisible,
+                    ),
+                  )
                 : (value) {
                     if (_convertedPage == null ||
                         !identical(document, _convertedDocument)) {
                       return;
                     }
-                    _rememberConvertedPosition(document, value);
+                    _rememberConvertedPosition(
+                      document,
+                      value,
+                      recordRecent: true,
+                    );
                     final page = _convertedPages[_pdfReadingAnchor?.pageNumber];
                     if (page != null && page.number != _convertedPage?.number) {
                       setState(() => _convertedPage = page);
@@ -6204,6 +6226,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
         _rememberPdfPosition(
           number,
           pageFraction: fraction.clamp(0.0, 1.0).toDouble(),
+          recordRecent: true,
         );
       }
     }
@@ -6214,6 +6237,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     int number, {
     Duration duration = const Duration(milliseconds: 220),
     bool recordProgress = true,
+    bool recordRecent = true,
   }) async {
     if (!_pdf.isReady) return;
     if ((number - _pdfPage).abs() > 1 ||
@@ -6229,7 +6253,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     _pdfPanStart = null;
     _pdfSnapPending = true;
     if (_isPdfDocument) CompanionPdfReflow.deferBackgroundPreparation();
-    if (recordProgress) _rememberPdfPosition(number);
+    if (recordProgress) {
+      _rememberPdfPosition(number, recordRecent: recordRecent);
+    }
     final rect = _pdf.layout.pageLayouts[number - 1];
     final matrix = _pdf.calcMatrixFor(
       rect.center,
@@ -6252,7 +6278,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     }
     if (recordProgress) {
       _releaseReturnPreview();
-      _rememberPdfPosition(next);
+      _rememberPdfPosition(next, recordRecent: true);
     }
     if (next == _pdfPage) return;
     ++_pdfGestureRevision;
@@ -6380,13 +6406,8 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
                       scaleEnabled: !_inkEditing,
                       loadingBannerBuilder: (_, _, _) =>
                           const _ReadingPlaceholder(),
-                      errorBannerBuilder: (_, _, _, _) => _ReaderStatus(
-                        'PDF 无法打开',
-                        action: widget.onChooseSource != null
-                            ? '选择其他资料'
-                            : '打开本书资料',
-                        onAction: widget.onChooseSource ?? widget.onOpenLibrary,
-                      ),
+                      errorBannerBuilder: (_, _, _, _) =>
+                          const _ReaderStatus('PDF 无法打开'),
                       onViewerReady: (document, _) {
                         if (!mounted) return;
                         _pdfDocumentRef = document;
@@ -7966,7 +7987,7 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
   }) {
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final showDoodleLabel = MediaQuery.sizeOf(context).width >= 380;
-    final showPdf = _isCompanionPdf(_source) || widget.onSwitchFormat != null;
+    final showPdf = _isCompanionPdf(_source);
     final selectedColor = _dark
         ? const Color(0xFFE6E3DC)
         : const Color(0xFF202020);
@@ -7974,7 +7995,6 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
         ? const Color(0xFF3D3D3D)
         : const Color(0xFFE4E4E4);
     final selectedInk = _dark ? const Color(0xFF202020) : Colors.white;
-    final library = widget.onChooseSource;
     Widget segment(
       bool pdf,
       String label, {
@@ -7983,12 +8003,9 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     }) {
       final selected = pdf != _isSelectingEbook;
       final retry = !pdf && _canRetryEbook;
-      // A second tap can arrive before this toolbar rebuilds. Keep the
-      // selected PDF/reflow segment listening even in a single-source book.
-      final canActivate = selected
-          ? library != null || _isCompanionPdf(_source)
-          : !pdf || _isCompanionPdf(_source) || widget.onSwitchFormat != null;
-      final VoidCallback? onTap = !loading && available && canActivate
+      // Keep listening for a second tap that cancels a pending format switch
+      // before this toolbar has rebuilt.
+      final VoidCallback? onTap = !loading && available && showPdf
           ? () => _activateFormatButton(pdf)
           : null;
       return Tooltip(
@@ -7998,8 +8015,6 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
             ? '$_ebookError，点此重试'
             : selected && _hasPendingFormatSwitch
             ? '取消切换，保留$label'
-            : selected && library != null
-            ? '切换阅读资料'
             : label,
         excludeFromSemantics: true,
         child: Semantics(
@@ -8219,17 +8234,14 @@ class _CompanionDocumentState extends State<_CompanionDocument> {
     child: FutureBuilder(
       future: _loading,
       builder: (context, snapshot) {
+        _updateRecentReadingDwell();
         final data = snapshot.data;
         final document = _epubDocument ?? data?.document;
         final Widget body;
         if (snapshot.connectionState != ConnectionState.done) {
           body = const _ReadingPlaceholder();
         } else if (data == null) {
-          body = _ReaderStatus(
-            '无法读取这份资料',
-            action: widget.onChooseSource != null ? '选择其他资料' : '打开本书资料',
-            onAction: widget.onChooseSource ?? widget.onOpenLibrary,
-          );
+          body = const _ReaderStatus('无法读取这份资料');
         } else {
           body = document == null
               ? _readerBody(data.anchor)
@@ -9135,44 +9147,6 @@ class _CompanionImageArtifactState extends State<_CompanionImageArtifact> {
     ),
   );
 }
-
-Future<int?> _chooseReaderItem(
-  BuildContext context, {
-  required String title,
-  required List<String> labels,
-  required int activeIndex,
-  List<int> levels = const [],
-  Set<int> groupLabels = const {},
-}) => showDialog<int>(
-  context: context,
-  builder: (context) => AlertDialog(
-    backgroundColor: Colors.white,
-    title: Text(title),
-    contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-    content: SizedBox(
-      width: 380,
-      height: math.min(420.0, labels.length * 56.0),
-      child: ListView.builder(
-        itemCount: labels.length,
-        itemBuilder: (context, index) => ListTile(
-          title: Text(labels[index]),
-          contentPadding: levels.isEmpty
-              ? null
-              : EdgeInsetsDirectional.only(
-                  start: 16 + 12.0 * levels[index].clamp(0, 6),
-                  end: 16,
-                ),
-          enabled: !groupLabels.contains(index),
-          selected: index == activeIndex,
-          selectedColor: const Color(0xFF262626),
-          selectedTileColor: const Color(0xFFF1F1F1),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          onTap: () => Navigator.pop(context, index),
-        ),
-      ),
-    ),
-  ),
-);
 
 class _ReaderOutlineList extends StatefulWidget {
   const _ReaderOutlineList({

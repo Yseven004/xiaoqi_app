@@ -720,7 +720,8 @@ final _readCompanionMaterialSchema = _objectToolSchema(
     ..._readTaskMaterialProperties,
     'show_sources': {
       'type': 'boolean',
-      'description': '读者本轮明确索要原文出处、链接或页码时设为 true，以 A2UI 提供已核实位置。仅为回答而查书时省略。',
+      'description':
+          '读者明确索要当前书籍的原文出处、链接或页码时设为 true。知识库参考书使用工具返回的引用链接。',
     },
   },
   required: const ['material_id'],
@@ -5436,9 +5437,14 @@ class GenkitXiaoqiAgentRuntime
               input['show_sources'] == true &&
               result['source_version'] is String &&
               explicitlyRequestsReadingSource(latestUserText)) {
+            final material = taskMaterials
+                .where((item) => item['id']?.toString() == id)
+                .firstOrNull;
             final references = [
-              for (final evidence in readingBookEvidence(result))
-                {...evidence, 'presentation': 'a2ui'},
+              if (material?['reading_book_id'] is String &&
+                  material?['knowledge_reference'] != true)
+                for (final evidence in readingBookEvidence(result))
+                  {...evidence, 'presentation': 'a2ui'},
             ];
             if (references.isNotEmpty) {
               presentedReadingSources = true;
@@ -6947,13 +6953,14 @@ class GenkitXiaoqiAgentRuntime
       final books = <String>{
         if (readingDiscussion && request['reading_companion_book'] is String)
           request['reading_companion_book'] as String,
-        for (final material in bookMaterials.values)
-          if (store.progressiveBooks.status(
-                bookOwner,
-                material['reading_book_id'] as String,
-              )?['book_key']
-              case final String book)
-            book,
+        if (!readingDiscussion)
+          for (final material in bookMaterials.values)
+            if (store.progressiveBooks.status(
+                  bookOwner,
+                  material['reading_book_id'] as String,
+                )?['book_key']
+                case final String book)
+              book,
       };
       final summaries = ReadingDiscussionSummaries(store);
       final related = [
@@ -8798,7 +8805,11 @@ class GenkitXiaoqiAgentRuntime
               (item['reading_book_id'] ?? item['attachment_id'])?.toString() ??
               '';
           if (content.isEmpty && resource.isEmpty) return '';
-          return '- ${item['name']?.toString() ?? '资料'} '
+          final name = item['name']?.toString() ?? '资料';
+          final label = item['knowledge_reference'] == true
+              ? '$name（知识库参考书）'
+              : name;
+          return '- $label '
               '(material_id: ${item['id']}, '
               '${resource.isNotEmpty ? '已缓存附件，可按问题或页码读取' : '${content.length} 个字符'})';
         })

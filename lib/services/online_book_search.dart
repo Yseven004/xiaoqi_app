@@ -27,7 +27,7 @@ class OnlineBookSearch {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 12),
     String? transferId,
-    int? settingsSession,
+    int? requiredSession,
   }) async {
     final sync = CapabilityCloudSync.instance;
     final client = http.Client();
@@ -35,8 +35,9 @@ class OnlineBookSearch {
       (_transfers[transferId] ??= {}).add(client);
     }
     try {
+      if (requiredSession != null) _checkSession(requiredSession);
       final headers = await sync.authenticatedHeaders();
-      if (settingsSession != null) _checkSettingsSession(settingsSession);
+      if (requiredSession != null) _checkSession(requiredSession);
       final request = http.Request(method, sync.capabilityEndpoint(path))
         ..headers.addAll(headers);
       if (body != null) request.body = jsonEncode(body);
@@ -44,6 +45,7 @@ class OnlineBookSearch {
           .send(request)
           .then(http.Response.fromStream)
           .timeout(timeout);
+      if (requiredSession != null) _checkSession(requiredSession);
       final payload = jsonDecode(utf8.decode(response.bodyBytes));
       if (payload is! Map) throw const FormatException('找书服务回复无效');
       if (response.statusCode >= 400) {
@@ -65,9 +67,9 @@ class OnlineBookSearch {
     final response = await _request(
       'GET',
       'book-search-settings',
-      settingsSession: session,
+      requiredSession: session,
     );
-    _checkSettingsSession(session);
+    _checkSession(session);
     final value = response['enabled'];
     if (value is! bool) throw const FormatException('找书设置回复无效');
     return enabled.value = value;
@@ -79,9 +81,9 @@ class OnlineBookSearch {
       'PUT',
       'book-search-settings',
       body: {'enabled': value},
-      settingsSession: session,
+      requiredSession: session,
     );
-    _checkSettingsSession(session);
+    _checkSession(session);
     enabled.value = value;
     if (!value) {
       for (final clients in _transfers.values) {
@@ -93,28 +95,42 @@ class OnlineBookSearch {
     }
   }
 
-  void _checkSettingsSession(int session) {
+  void _checkSession(int session) {
     if (session != sessionRevision.value) {
       throw StateError('账号已切换，请重新读取找书设置');
     }
   }
 
-  Future<Map<String, dynamic>> start(String id, String query) =>
-      _request('POST', 'book-searches', body: {'id': id, 'query': query});
+  Future<Map<String, dynamic>> start(
+    String id,
+    String query, {
+    int? requiredSession,
+  }) => _request(
+    'POST',
+    'book-searches',
+    body: {'id': id, 'query': query},
+    requiredSession: requiredSession,
+  );
 
-  Future<Map<String, dynamic>> read(String id) =>
-      _request('GET', 'book-searches/${Uri.encodeComponent(id)}');
+  Future<Map<String, dynamic>> read(String id, {int? requiredSession}) =>
+      _request(
+        'GET',
+        'book-searches/${Uri.encodeComponent(id)}',
+        requiredSession: requiredSession,
+      );
 
   Future<Map<String, dynamic>> resolve(
     String id,
     String candidate, {
     String? acceptedCandidateToken,
+    int? requiredSession,
   }) => _request(
     'POST',
     'book-searches/${Uri.encodeComponent(id)}/candidates/${Uri.encodeComponent(candidate)}/resolve',
     body: {'acceptedCandidateToken': ?acceptedCandidateToken},
     timeout: const Duration(seconds: 105),
     transferId: id,
+    requiredSession: requiredSession,
   );
 
   Future<File> downloadVerifiedFile(
@@ -122,26 +138,31 @@ class OnlineBookSearch {
     String candidate, {
     required int expectedLength,
     required String expectedSha256,
+    int? requiredSession,
   }) async {
     final sync = CapabilityCloudSync.instance;
     final client = http.Client();
     (_transfers[id] ??= {}).add(client);
     Directory? directory;
     try {
+      if (requiredSession != null) _checkSession(requiredSession);
       directory = await (await getTemporaryDirectory()).createTemp(
         'online-book-search-',
       );
       final file = File(p.join(directory.path, 'book.bin'));
+      final headers = await sync.authenticatedHeaders();
+      if (requiredSession != null) _checkSession(requiredSession);
       final request = http.Request(
         'GET',
         sync.capabilityEndpoint(
           'book-searches/${Uri.encodeComponent(id)}/candidates/'
           '${Uri.encodeComponent(candidate)}/file',
         ),
-      )..headers.addAll(await sync.authenticatedHeaders());
+      )..headers.addAll(headers);
       final response = await client
           .send(request)
           .timeout(const Duration(minutes: 2));
+      if (requiredSession != null) _checkSession(requiredSession);
       if (response.statusCode != 200) {
         final error = await http.Response.fromStream(response);
         final payload = jsonDecode(utf8.decode(error.bodyBytes));
@@ -163,6 +184,7 @@ class OnlineBookSearch {
         await for (final chunk in response.stream.timeout(
           const Duration(seconds: 30),
         )) {
+          if (requiredSession != null) _checkSession(requiredSession);
           received += chunk.length;
           if (received > expectedLength) {
             throw const FormatException('核验文件长度超过书目记录');
@@ -176,6 +198,7 @@ class OnlineBookSearch {
       if (received != expectedLength || await file.length() != expectedLength) {
         throw const FormatException('核验文件传输不完整');
       }
+      if (requiredSession != null) _checkSession(requiredSession);
       return file;
     } on Object {
       if (directory != null) {
@@ -198,17 +221,21 @@ class OnlineBookSearch {
     if (clients?.isEmpty == true) _transfers.remove(id);
   }
 
-  Future<Map<String, dynamic>?> stop(String id) async {
+  Future<Map<String, dynamic>?> stop(String id, {int? requiredSession}) async {
     for (final client in _transfers.remove(id) ?? <http.Client>{}) {
       client.close();
     }
     // Stop uses the ID allocated before submission, so even a lost startup
     // response can be cancelled. Retry transient transport failures.
     for (var attempt = 0; attempt < 10; attempt++) {
+      if (requiredSession != null && sessionRevision.value != requiredSession) {
+        return null;
+      }
       try {
         return await _request(
           'POST',
           'book-searches/${Uri.encodeComponent(id)}/stop',
+          requiredSession: requiredSession,
         );
       } on OnlineBookSearchException catch (error) {
         if (error.statusCode < 500) return null;

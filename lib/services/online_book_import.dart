@@ -32,7 +32,9 @@ Future<BookSourceImportResult> importOnlineBook(
   int? bookId,
   BookLibraryService? library,
   BookDownloadSaver saveDownload = saveVerifiedBookToDownloads,
+  bool Function()? canCommit,
 }) async {
+  if (canCommit?.call() == false) throw const BookImportInterrupted();
   String field(String key) => candidate[key]?.toString().trim() ?? '';
 
   final format = field('format').toLowerCase();
@@ -85,6 +87,7 @@ Future<BookSourceImportResult> importOnlineBook(
       filePath,
       format,
     );
+    if (canCommit?.call() == false) throw const BookImportInterrupted();
     final result = await targetLibrary.importVerifiedOnlineBook(
       book: BookRecord(
         title: title,
@@ -124,7 +127,9 @@ Future<BookSourceImportResult> importOnlineBook(
       format: format,
       sourcePage: sourcePage,
       embeddedCoverPath: embeddedCoverPath,
+      canCommit: canCommit,
     );
+    if (canCommit?.call() == false) return result;
     if (format == 'pdf' && !result.reusedExisting) {
       unawaited(
         targetLibrary

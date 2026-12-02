@@ -19,10 +19,13 @@ class BookLearningPreferences {
   static const _categoryIdKey = 'book_learning.category_id';
   static const _uncategorizedOnlyKey = 'book_learning.uncategorized_only';
 
-  Future<BookLearningPreferencesState> load() async {
+  Future<BookLearningPreferencesState> load({
+    BookLibraryViewMode defaultViewMode = BookLibraryViewMode.grid,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     return BookLearningPreferencesState(
-      viewMode: _parseViewMode(prefs.getString(_viewModeKey)),
+      viewMode:
+          _parseViewMode(prefs.getString(_viewModeKey)) ?? defaultViewMode,
       query: BookLibraryQuery(
         categoryId: prefs.getInt(_categoryIdKey),
         uncategorizedOnly: prefs.getBool(_uncategorizedOnlyKey) ?? false,
@@ -49,11 +52,10 @@ class BookLearningPreferences {
     await prefs.setBool(_uncategorizedOnlyKey, query.uncategorizedOnly);
   }
 
-  BookLibraryViewMode _parseViewMode(String? value) =>
-      BookLibraryViewMode.values
-          .where((item) => item.name == value)
-          .firstOrNull ??
-      BookLibraryViewMode.grid;
+  BookLibraryViewMode? _parseViewMode(String? value) => BookLibraryViewMode
+      .values
+      .where((item) => item.name == value)
+      .firstOrNull;
 
   BookLibrarySortMode _parseSortMode(String? value) =>
       BookLibrarySortMode.values

@@ -20,12 +20,8 @@ import '../features/capabilities/presentation/market_search.dart';
 import '../features/capabilities/presentation/market_skill_editor.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../services/reading_companion_preferences.dart';
-import '../services/book_library_service.dart';
 import '../services/online_book_search.dart';
 import '../widgets/app_toast.dart';
-import '../widgets/online_book_search_dialog.dart';
-import '../widgets/reading_task_book_creation.dart';
-import 'book_learning_shell_page.dart';
 
 part 'extension_market_details.dart';
 part 'extension_market_forms.dart';
@@ -234,7 +230,7 @@ Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
   ),
 );
 
-enum ExtensionNativeAction { drawing, notes }
+enum ExtensionNativeAction { drawing, notes, library }
 
 class ExtensionChatRequest {
   const ExtensionChatRequest(

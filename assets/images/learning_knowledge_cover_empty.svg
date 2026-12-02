@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 168">
+  <defs>
+    <linearGradient id="ground" x2=".7" y2="1">
+      <stop stop-color="#f5f1e8"/>
+      <stop offset="1" stop-color="#ebe4d7"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".9" y2="1">
+      <stop stop-color="#faf7ee"/>
+      <stop offset="1" stop-color="#f0ebdd"/>
+    </linearGradient>
+    <radialGradient id="shade">
+      <stop stop-color="#78664d" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#78664d" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="144" height="168" rx="10" fill="url(#ground)"/>
+  <path d="M3 28V11a8 8 0 0 1 8-8h17Z" fill="#252520"/>
+  <g transform="rotate(-10 56 86)">
+    <ellipse cx="56" cy="139" rx="51" ry="16" fill="url(#shade)"/>
+    <rect x="18" y="35" width="81" height="104" rx="1" fill="url(#paper)"/>
+    <path d="M30 49h46m-46 7h50m-50 7h35" fill="none" stroke="#a7a498" stroke-width=".8"/>
+  </g>
+  <g transform="rotate(7 98 109)">
+    <ellipse cx="98" cy="155" rx="42" ry="12" fill="url(#shade)"/>
+    <rect x="63" y="63" width="68" height="91" rx="1" fill="url(#paper)"/>
+    <path d="M78 78h44m-44 7h44m-44 7h29" fill="none" stroke="#a7a498" stroke-width=".8"/>
+  </g>
+</svg>

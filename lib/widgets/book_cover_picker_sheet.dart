@@ -9,20 +9,26 @@ import '../config/book_flow_theme.dart';
 import '../models/book_recognition.dart';
 import 'app_toast.dart';
 import 'book_cover.dart';
+import 'book_editor_dialog.dart';
 
 Future<BookRecord?> showBookCoverPicker(
   BuildContext context, {
   required BookRecord initial,
   bool persistOnSelect = true,
   double maxWidth = _defaultCoverPickerWidth,
-}) => showDialog<BookRecord>(
-  context: context,
-  barrierDismissible: true,
-  barrierColor: const Color(0x99000000),
-  builder: (_) => BookCoverPickerSheet(
-    initial: initial,
-    persistOnSelect: persistOnSelect,
-    maxWidth: maxWidth,
+  BookEditorRoutePresenter presentRoute = openBookEditorRoute,
+}) => presentRoute(
+  context,
+  () => showDialog<BookRecord>(
+    context: context,
+    barrierDismissible: true,
+    barrierColor: const Color(0x99000000),
+    builder: (_) => BookCoverPickerSheet(
+      initial: initial,
+      persistOnSelect: persistOnSelect,
+      maxWidth: maxWidth,
+      presentRoute: presentRoute,
+    ),
   ),
 );
 
@@ -66,11 +72,13 @@ class BookCoverPickerSheet extends StatefulWidget {
     required this.initial,
     required this.persistOnSelect,
     this.maxWidth = _defaultCoverPickerWidth,
+    this.presentRoute = openBookEditorRoute,
   });
 
   final BookRecord initial;
   final bool persistOnSelect;
   final double maxWidth;
+  final BookEditorRoutePresenter presentRoute;
 
   @override
   State<BookCoverPickerSheet> createState() => _BookCoverPickerSheetState();
@@ -90,25 +98,29 @@ class _BookCoverPickerSheetState extends State<BookCoverPickerSheet> {
   }
 
   Future<void> _chooseUploadSource() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      useSafeArea: true,
-      backgroundColor: Colors.white,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              minTileHeight: 56,
-              title: const Text('从相册选择'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
-            ),
-            ListTile(
-              minTileHeight: 56,
-              title: const Text('拍摄封面'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
-            ),
-          ],
+    final source = await widget.presentRoute(
+      context,
+      () => showModalBottomSheet<ImageSource>(
+        context: context,
+        useSafeArea: true,
+        backgroundColor: Colors.white,
+        builder: (sheetContext) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                minTileHeight: 56,
+                title: const Text('从相册选择'),
+                onTap: () =>
+                    Navigator.of(sheetContext).pop(ImageSource.gallery),
+              ),
+              ListTile(
+                minTileHeight: 56,
+                title: const Text('拍摄封面'),
+                onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+              ),
+            ],
+          ),
         ),
       ),
     );

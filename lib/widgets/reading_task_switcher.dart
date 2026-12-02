@@ -8,13 +8,12 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../models/book_library_item.dart';
 import '../services/book_library_service.dart';
-import 'book_cover.dart';
+import '../services/learning_space_store.dart';
 
 const _taskMenuChromeHeight = 172.0;
 const _taskMenuMinHeight = _taskMenuChromeHeight + 52.0;
 const _taskBookRowHeight = 52.0;
-const _taskBookRowGap = 3.0;
-const _taskMenuMaxWidth = 240.0;
+const _taskMenuMaxWidth = 352.0;
 
 List<BookLibraryItem> _filterBooksByQuery(
   List<BookLibraryItem> books,
@@ -31,56 +30,27 @@ List<BookLibraryItem> _filterBooksByQuery(
       .toList(growable: false);
 }
 
-Future<BookLibraryItem?> showNewReadingTaskDialog(
-  BuildContext context, {
-  required BookLibraryService library,
-  required int? selectedBookId,
-  required ValueChanged<bool> onSearchFocusChanged,
-  required Future<BookLibraryItem?> Function(BuildContext) onAddBook,
-}) => showGeneralDialog<BookLibraryItem>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: '关闭新建阅读任务',
-  barrierColor: const Color(0x4032363C),
-  transitionDuration: const Duration(milliseconds: 160),
-  pageBuilder: (dialogContext, _, _) => _NewReadingTaskDialog(
-    library: library,
-    selectedBookId: selectedBookId,
-    onSearchFocusChanged: onSearchFocusChanged,
-    onSelectBook: (item) => Navigator.of(dialogContext).pop(item),
-    onAddBook: onAddBook,
-  ),
-  transitionBuilder: (context, animation, _, child) => FadeTransition(
-    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
-    child: child,
-  ),
-);
-
-/// A compact book-task control and its two glass panels, anchored to the
-/// composer edge so the list opens upward without changing the page layout.
 class ReadingTaskSwitcher extends StatefulWidget {
   const ReadingTaskSwitcher({
     super.key,
     required this.library,
     required this.composerFocusNode,
-    required this.selectedBookId,
-    required this.selectedBookName,
     required this.onSelectBook,
-    required this.onOpenBookMaterials,
     required this.onSearchFocusChanged,
     required this.onStartIndependent,
-    required this.onAddBook,
+    this.selectedTask,
+    required this.onSelectTask,
+    required this.onCreateTask,
   });
 
   final BookLibraryService library;
   final FocusNode composerFocusNode;
-  final int? selectedBookId;
-  final String selectedBookName;
   final ValueChanged<BookLibraryItem> onSelectBook;
-  final ValueChanged<BookLibraryItem> onOpenBookMaterials;
   final ValueChanged<bool> onSearchFocusChanged;
   final VoidCallback onStartIndependent;
-  final Future<BookLibraryItem?> Function(BuildContext) onAddBook;
+  final LearningTask? selectedTask;
+  final ValueChanged<LearningTask> onSelectTask;
+  final VoidCallback onCreateTask;
 
   @override
   State<ReadingTaskSwitcher> createState() => _ReadingTaskSwitcherState();
@@ -95,7 +65,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   late final AnimationController _searchTransitionController;
   Rect? _searchOriginRect;
   OverlayEntry? _taskMenu;
-  List<BookLibraryItem> _libraryBooks = const [];
+  LocalHistoryEntry? _taskMenuHistory;
   List<BookLibraryItem> _readingBooks = const [];
   bool _loading = false;
   bool _searchTransitionStarted = false;
@@ -121,6 +91,8 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     _searchFocusNode.removeListener(_onSearchFocusChanged);
     _taskMenu?.remove();
     _taskMenu?.dispose();
+    _taskMenu = null;
+    _taskMenuHistory?.remove();
     _searchTransitionController.dispose();
     _searchFocusNode.dispose();
     _searchController.dispose();
@@ -147,8 +119,16 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
 
   List<BookLibraryItem> get _filteredBooks {
     if (_query.trim().isEmpty) return _readingBooks;
-    return _filterBooksByQuery(_libraryBooks, _query);
+    return _filterBooksByQuery(_readingBooks, _query);
   }
+
+  List<LearningTask> _topics = const [];
+  List<LearningTask> get _filteredTopics => _topics
+      .where(
+        (task) =>
+            task.title.toLowerCase().contains(_query.trim().toLowerCase()),
+      )
+      .toList();
 
   Future<void> _loadReadingBooks() async {
     if (mounted) {
@@ -160,11 +140,16 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     }
     try {
       final books = await widget.library.listBooks();
+      final tasks = await (await LearningSpaceStore.open()).tasks();
+      final addedBooks = tasks
+          .map((task) => task.bookId)
+          .whereType<int>()
+          .toSet();
       if (!mounted) return;
       setState(() {
-        _libraryBooks = books;
+        _topics = tasks.where((task) => task.bookId == null).toList();
         _readingBooks = books
-            .where((item) => item.isInReadingSpace)
+            .where((item) => addedBooks.contains(item.book.id))
             .toList(growable: false);
         _loading = false;
         _loadError = null;
@@ -185,11 +170,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
       _closeTaskMenu();
       return;
     }
-    final composerKeyboardIsOpen =
-        widget.composerFocusNode.hasFocus && _currentKeyboardInset > 0;
-    if (!composerKeyboardIsOpen) {
-      widget.composerFocusNode.unfocus();
-    }
+    widget.composerFocusNode.unfocus();
     _searchOriginRect = null;
     _searchKeyboardWasVisible = false;
     _searchTransitionStarted = false;
@@ -198,16 +179,28 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     _searchTransitionController.value = 1;
     _taskMenu = OverlayEntry(builder: _buildTaskOverlay);
     Overlay.of(context, rootOverlay: true).insert(_taskMenu!);
+    if (ModalRoute.of(context) case final route?) {
+      final history = LocalHistoryEntry(
+        impliesAppBarDismissal: false,
+        onRemove: () {
+          _taskMenuHistory = null;
+          _closeTaskMenu();
+        },
+      );
+      _taskMenuHistory = history;
+      route.addLocalHistoryEntry(history);
+    }
     unawaited(_loadReadingBooks());
   }
 
   void _closeTaskMenu() {
-    if (_searchFocusNode.hasFocus) _searchFocusNode.unfocus();
-    _searchKeyboardWasVisible = false;
-    _searchTransitionStarted = false;
     final entry = _taskMenu;
     if (entry == null) return;
     _taskMenu = null;
+    _taskMenuHistory?.remove();
+    if (_searchFocusNode.hasFocus) _searchFocusNode.unfocus();
+    _searchKeyboardWasVisible = false;
+    _searchTransitionStarted = false;
     entry.remove();
     entry.dispose();
     if (mounted) setState(() {});
@@ -269,10 +262,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
         .max(_taskMenuMinHeight, math.min(430.0, size.height * .58))
         .toDouble();
     final books = _filteredBooks;
-    final bookListHeight = !_loading && _loadError == null && books.isNotEmpty
-        ? books.length * (_taskBookRowHeight + _taskBookRowGap) -
-              _taskBookRowGap
-        : _taskBookRowHeight;
+    final topics = _filteredTopics;
+    final headingCount = (books.isEmpty ? 0 : 1) + (topics.isEmpty ? 0 : 1);
+    final bookListHeight = math.max(
+      _taskBookRowHeight,
+      28.0 * headingCount + (books.length + topics.length) * _taskBookRowHeight,
+    );
     final listHeight = math
         .min(bookListHeight, maxHeight - _taskMenuChromeHeight)
         .toDouble();
@@ -284,21 +279,19 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
         keyboardInset == 0) {
       _searchKeyboardWasVisible = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _searchFocusNode.hasFocus) _searchFocusNode.unfocus();
+        if (mounted && _searchFocusNode.hasFocus && _query.isEmpty) {
+          _searchFocusNode.unfocus();
+        }
       });
     }
     final searchQuery = _query.trim();
     final hasSearchQuery = searchQuery.isNotEmpty;
-    final resultListHeight = books.isNotEmpty && !_loading && _loadError == null
-        ? books.length * (_taskBookRowHeight + _taskBookRowGap) -
-              _taskBookRowGap
-        : 42.0;
     final searchResultsHeight = hasSearchQuery
         ? math
               .min(
                 300.0,
                 math.min(
-                  resultListHeight + 20,
+                  bookListHeight + 20,
                   math.max(0.0, size.height - keyboardInset - 72),
                 ),
               )
@@ -335,7 +328,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 key: _searchFieldKey,
                 controller: _searchController,
                 focusNode: _searchFocusNode,
-                hintText: '搜索阅读任务',
+                hintText: '搜索学习任务',
                 height: 46,
                 expanded: true,
                 onChanged: (value) {
@@ -379,7 +372,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
             key: _searchFieldKey,
             controller: _searchController,
             focusNode: _searchFocusNode,
-            hintText: '搜索阅读任务',
+            hintText: '搜索学习任务',
             onChanged: (value) {
               _query = value;
               _taskMenu?.markNeedsBuild();
@@ -393,15 +386,15 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
           ),
           _TaskActionRow(
             icon: 'assets/images/reading_task_plus.svg',
-            label: '新建阅读任务',
+            label: '新建学习任务',
             onTap: () {
               _closeTaskMenu();
-              unawaited(_showNewTaskDialog());
+              widget.onCreateTask();
             },
           ),
           _TaskActionRow(
-            icon: 'assets/images/home_new_conversation_icon.svg',
-            label: '不关联书籍',
+            icon: 'assets/icons/extension_market/detail/chat-dots.svg',
+            label: '直接聊天',
             onTap: () {
               _closeTaskMenu();
               widget.onStartIndependent();
@@ -416,7 +409,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     if (_loading) {
       return const Center(
         child: Text(
-          '正在整理在读书籍…',
+          '正在读取学习任务…',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(color: _mutedInk, fontSize: 13),
@@ -435,67 +428,79 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
         ),
       );
     }
-    if (books.isEmpty) {
-      return Center(
-        child: Text(
-          _query.trim().isEmpty ? '还没有在读书籍' : '没有找到相关书籍',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: _mutedInk, fontSize: 13),
+    if (books.isNotEmpty || _filteredTopics.isNotEmpty) {
+      return Material(
+        type: MaterialType.transparency,
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            if (_filteredTopics.isNotEmpty) ...[
+              const Padding(
+                padding: EdgeInsets.fromLTRB(8, 3, 8, 4),
+                child: Text('主题任务', style: TextStyle(color: _mutedInk)),
+              ),
+              for (final task in _filteredTopics)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: Text(
+                    task.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Text(
+                    '在这里聊',
+                    style: TextStyle(color: _mutedInk),
+                  ),
+                  selected: task.id == widget.selectedTask?.id,
+                  onTap: () {
+                    _closeTaskMenu();
+                    widget.onSelectTask(task);
+                  },
+                ),
+            ],
+            if (books.isNotEmpty) ...[
+              const Padding(
+                padding: EdgeInsets.fromLTRB(8, 3, 8, 4),
+                child: Text('阅读任务', style: TextStyle(color: _mutedInk)),
+              ),
+              for (final item in books)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                  title: Text(
+                    item.book.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: const Text(
+                    '打开伴读 ›',
+                    style: TextStyle(color: _mutedInk),
+                  ),
+                  onTap: () {
+                    _closeTaskMenu();
+                    widget.onSelectBook(item);
+                  },
+                ),
+            ],
+          ],
         ),
       );
     }
-    return ListView.separated(
-      padding: EdgeInsets.zero,
-      itemCount: books.length,
-      separatorBuilder: (_, _) => const SizedBox(height: _taskBookRowGap),
-      itemBuilder: (context, index) {
-        final item = books[index];
-        final selected = _isSelected(item);
-        return _TaskBookRow(
-          item: item,
-          selected: selected,
-          onTap: () {
-            _closeTaskMenu();
-            if (selected) {
-              widget.onOpenBookMaterials(item);
-            } else {
-              widget.onSelectBook(item);
-            }
-          },
-        );
-      },
+    return Center(
+      child: Text(
+        _query.trim().isEmpty ? '还没有学习任务' : '没有找到学习任务',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: _mutedInk, fontSize: 13),
+      ),
     );
-  }
-
-  bool _isSelected(BookLibraryItem item) {
-    if (widget.selectedBookId != null) {
-      return item.book.id == widget.selectedBookId;
-    }
-    return widget.selectedBookName.trim().isNotEmpty &&
-        item.book.title.trim() == widget.selectedBookName.trim();
-  }
-
-  Future<void> _showNewTaskDialog() async {
-    widget.composerFocusNode.unfocus();
-    final selected = await showNewReadingTaskDialog(
-      context,
-      library: widget.library,
-      selectedBookId: widget.selectedBookId,
-      onSearchFocusChanged: widget.onSearchFocusChanged,
-      onAddBook: widget.onAddBook,
-    );
-    if (!mounted) return;
-    widget.composerFocusNode.unfocus();
-    if (selected != null) widget.onSelectBook(selected);
   }
 
   @override
   Widget build(BuildContext context) {
     final expanded = _taskMenu != null;
-    final title = widget.selectedBookName.trim().isEmpty
-        ? '阅读任务'
-        : '《${widget.selectedBookName.trim()}》';
+    final title = widget.selectedTask?.title ?? '学习任务';
     final maxWidth = math
         .max(
           1.0,
@@ -513,7 +518,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
             child: Semantics(
               button: true,
               expanded: expanded,
-              label: '$title，切换阅读任务',
+              label: '$title，切换学习任务',
               child: Material(
                 type: MaterialType.transparency,
                 child: InkWell(
@@ -582,451 +587,6 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   }
 }
 
-class _NewReadingTaskDialog extends StatefulWidget {
-  const _NewReadingTaskDialog({
-    required this.library,
-    required this.selectedBookId,
-    required this.onSearchFocusChanged,
-    required this.onSelectBook,
-    required this.onAddBook,
-  });
-
-  final BookLibraryService library;
-  final int? selectedBookId;
-  final ValueChanged<bool> onSearchFocusChanged;
-  final ValueChanged<BookLibraryItem> onSelectBook;
-  final Future<BookLibraryItem?> Function(BuildContext) onAddBook;
-
-  @override
-  State<_NewReadingTaskDialog> createState() => _NewReadingTaskDialogState();
-}
-
-class _NewReadingTaskDialogState extends State<_NewReadingTaskDialog> {
-  final _searchController = TextEditingController();
-  final _searchFocusNode = FocusNode();
-  final _booksScrollController = ScrollController();
-  List<BookLibraryItem> _books = const [];
-  bool _loading = true;
-  bool _addingBook = false;
-  String? _loadError;
-  String _query = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _searchFocusNode.addListener(_onSearchFocusChanged);
-    unawaited(_loadBooks());
-  }
-
-  @override
-  void dispose() {
-    _searchFocusNode.removeListener(_onSearchFocusChanged);
-    if (_searchFocusNode.hasFocus) widget.onSearchFocusChanged(false);
-    _searchFocusNode.dispose();
-    _searchController.dispose();
-    _booksScrollController.dispose();
-    super.dispose();
-  }
-
-  void _onSearchFocusChanged() {
-    widget.onSearchFocusChanged(_searchFocusNode.hasFocus);
-  }
-
-  Future<void> _loadBooks() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
-    try {
-      final books = await widget.library.listBooks();
-      if (!mounted) return;
-      setState(() {
-        _books = books;
-        _loading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _loadError = '书库暂时无法读取';
-      });
-    }
-  }
-
-  List<BookLibraryItem> get _filteredBooks {
-    return _filterBooksByQuery(_books, _query);
-  }
-
-  Future<void> _addBook() async {
-    if (_addingBook) return;
-    _searchFocusNode.unfocus();
-    _addingBook = true;
-    try {
-      final item = await widget.onAddBook(context);
-      if (item != null &&
-          mounted &&
-          ModalRoute.of(context)?.isCurrent == true) {
-        widget.onSelectBook(item);
-      }
-    } finally {
-      _addingBook = false;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final viewportSize = MediaQuery.sizeOf(context);
-    final maxHeight = math
-        .max(
-          220.0,
-          math.min(viewportSize.height * .82, viewportSize.height - 32),
-        )
-        .toDouble();
-    final width = math
-        .max(180.0, math.min(560.0, viewportSize.width - 32))
-        .toDouble();
-    final books = _filteredBooks;
-    final coverWidth = ((width - 36 - 24) / 4).clamp(30.0, 106.0).toDouble();
-    final coverHeight = coverWidth * 1.3;
-    final rowExtent = coverHeight + 50;
-    const gridRowSpacing = 10.0;
-    final gridMaxHeight = math.max(76.0, maxHeight - 232).toDouble();
-    final gridHeight = math
-        .min(rowExtent * 2 + gridRowSpacing, gridMaxHeight)
-        .toDouble();
-
-    return Material(
-      type: MaterialType.transparency,
-      child: SafeArea(
-        maintainBottomViewPadding: true,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: width, maxHeight: maxHeight),
-            child: SizedBox(
-              width: width,
-              child: _GlassPanel(
-                radius: 20,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            '新建阅读任务',
-                            style: TextStyle(
-                              color: _ink,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: Icon(
-                            PhosphorIconsRegular.x,
-                            size: 18,
-                            color: _mutedInk,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 48,
-                            height: 48,
-                          ),
-                          padding: EdgeInsets.zero,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    _SearchField(
-                      controller: _searchController,
-                      focusNode: _searchFocusNode,
-                      hintText: '搜索书库中的书',
-                      onChanged: (value) => setState(() => _query = value),
-                    ),
-                    const SizedBox(height: 12),
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        '从书库选择',
-                        style: TextStyle(
-                          color: _mutedInk,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (_loading)
-                      SizedBox(
-                        height: gridHeight,
-                        child: Center(
-                          child: Text(
-                            '正在整理书库…',
-                            style: TextStyle(color: _mutedInk, fontSize: 13),
-                          ),
-                        ),
-                      )
-                    else if (_loadError != null)
-                      SizedBox(
-                        height: gridHeight,
-                        child: Center(
-                          child: TextButton(
-                            onPressed: () => unawaited(_loadBooks()),
-                            child: Text(_loadError!),
-                          ),
-                        ),
-                      )
-                    else if (books.isEmpty)
-                      SizedBox(
-                        height: gridHeight,
-                        child: Center(
-                          child: Text(
-                            _query.isEmpty ? '当前暂无书籍' : '没有找到符合条件的书',
-                            style: const TextStyle(
-                              color: _mutedInk,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      )
-                    else
-                      SizedBox(
-                        height: gridHeight,
-                        child: ScrollbarTheme(
-                          data: ScrollbarThemeData(
-                            thumbColor: const WidgetStatePropertyAll<Color?>(
-                              Color(0x80949CA3),
-                            ),
-                            trackColor: const WidgetStatePropertyAll<Color?>(
-                              Colors.transparent,
-                            ),
-                            trackBorderColor:
-                                const WidgetStatePropertyAll<Color?>(
-                                  Colors.transparent,
-                                ),
-                            thickness: const WidgetStatePropertyAll<double?>(4),
-                            radius: const Radius.circular(4),
-                          ),
-                          child: Scrollbar(
-                            controller: _booksScrollController,
-                            thumbVisibility: false,
-                            trackVisibility: false,
-                            interactive: true,
-                            child: GridView.builder(
-                              controller: _booksScrollController,
-                              padding: EdgeInsets.zero,
-                              itemCount: books.length,
-                              gridDelegate:
-                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                    crossAxisCount: 4,
-                                    crossAxisSpacing: 8,
-                                    mainAxisSpacing: gridRowSpacing,
-                                    mainAxisExtent: rowExtent,
-                                  ),
-                              itemBuilder: (context, index) {
-                                final item = books[index];
-                                final selected =
-                                    widget.selectedBookId == item.book.id;
-                                return _BookGridTile(
-                                  item: item,
-                                  selected: selected,
-                                  coverWidth: coverWidth * .78,
-                                  coverHeight: coverHeight,
-                                  onTap: () => widget.onSelectBook(item),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                      ),
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Divider(height: 1, color: Color(0x557D858F)),
-                    ),
-                    const SizedBox(height: 8),
-                    _AddBookButton(onPressed: _addBook),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BookGridTile extends StatelessWidget {
-  const _BookGridTile({
-    required this.item,
-    required this.selected,
-    required this.coverWidth,
-    required this.coverHeight,
-    required this.onTap,
-  });
-
-  final BookLibraryItem item;
-  final bool selected;
-  final double coverWidth;
-  final double coverHeight;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '${item.book.title}，${item.book.authorLabel}',
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(9),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-            child: Column(
-              children: [
-                SizedBox(
-                  width: coverWidth,
-                  height: coverHeight,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      BookCover(
-                        book: item.book,
-                        borderRadius: 6,
-                        builtInSpineShading: false,
-                      ),
-                      if (selected)
-                        Align(
-                          alignment: Alignment.topRight,
-                          child: Container(
-                            margin: const EdgeInsets.all(3),
-                            width: 18,
-                            height: 18,
-                            decoration: const BoxDecoration(
-                              color: Color(0xEFFFFFFF),
-                              shape: BoxShape.circle,
-                            ),
-                            child: SvgPicture.asset(
-                              'assets/images/reading_task_check.svg',
-                              width: 16,
-                              height: 16,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  item.book.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: _ink,
-                    fontSize: 11,
-                    height: 1.15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  item.book.authorLabel.isEmpty
-                      ? '作者未知'
-                      : item.book.authorLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: _mutedInk,
-                    fontSize: 9,
-                    height: 1.1,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TaskBookRow extends StatelessWidget {
-  const _TaskBookRow({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final BookLibraryItem item;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: selected
-          ? '查看《${item.book.title}》的关联资料'
-          : '切换到《${item.book.title}》',
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
-          child: Container(
-            height: _taskBookRowHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-            decoration: BoxDecoration(
-              color: selected ? const Color(0x56DCE1E7) : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 30,
-                  height: 42,
-                  child: BookCover(
-                    book: item.book,
-                    borderRadius: 4,
-                    builtInSpineShading: false,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    item.book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: _ink,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-                if (selected)
-                  SvgPicture.asset(
-                    'assets/images/reading_task_check.svg',
-                    width: 20,
-                    height: 20,
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _TaskActionRow extends StatelessWidget {
   const _TaskActionRow({
     required this.icon,
@@ -1062,7 +622,7 @@ class _TaskActionRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: _ink,
-                      fontSize: 13,
+                      fontSize: 14,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -1142,16 +702,12 @@ class _SearchField extends StatelessWidget {
                     controller: controller,
                     focusNode: focusNode,
                     onChanged: onChanged,
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: expanded ? 14 : 12,
-                      height: 1.2,
-                    ),
+                    style: TextStyle(color: _ink, fontSize: 14, height: 1.2),
                     decoration: InputDecoration(
                       hintText: hintText,
                       hintStyle: TextStyle(
                         color: _mutedInk,
-                        fontSize: expanded ? 14 : 12,
+                        fontSize: 14,
                         height: 1.2,
                       ),
                       isCollapsed: true,
@@ -1160,57 +716,6 @@ class _SearchField extends StatelessWidget {
                   ),
                 ),
               ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddBookButton extends StatelessWidget {
-  const _AddBookButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: '添加新书',
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(15),
-          onTap: onPressed,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 5),
-            child: Container(
-              height: 38,
-              decoration: BoxDecoration(
-                color: const Color(0x55FFFFFF),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(color: const Color(0xAFFFFFFF)),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  SvgPicture.asset(
-                    'assets/images/reading_task_plus.svg',
-                    width: 18,
-                    height: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    '添加新书',
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
         ),
