@@ -66,8 +66,53 @@ class MessageSelectionActionCard extends StatelessWidget {
   );
 
   @override
+  Widget build(BuildContext context) => MessageSelectionActionSurface(
+    dark: dark,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      textDirection: copyFirst ? TextDirection.rtl : null,
+      children: [
+        _actionButton(
+          label: primaryLabel,
+          asset: primaryAsset,
+          onPressed: onPrimaryAction,
+          enabled: primaryEnabled,
+        ),
+        if (onCopy != null) ...[
+          if (onAnnotate != null) ...[
+            const SizedBox(width: 8),
+            _actionButton(
+              label: '注释',
+              asset: 'assets/icons/chat_annotations/comment.svg',
+              onPressed: onAnnotate!,
+            ),
+          ],
+          const SizedBox(width: 8),
+          _actionButton(
+            label: '复制',
+            asset: 'assets/images/home_reply_copy.svg',
+            onPressed: onCopy!,
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+class MessageSelectionActionSurface extends StatelessWidget {
+  const MessageSelectionActionSurface({
+    super.key,
+    required this.dark,
+    required this.child,
+  });
+
+  final bool dark;
+  final Widget child;
+
+  @override
   Widget build(BuildContext context) => Material(
     color: dark ? const Color(0xFF222426) : Colors.white,
+    surfaceTintColor: Colors.transparent,
     elevation: 5,
     shadowColor: const Color(0x26000000),
     shape: RoundedRectangleBorder(
@@ -77,36 +122,57 @@ class MessageSelectionActionCard extends StatelessWidget {
       ),
     ),
     clipBehavior: Clip.antiAlias,
-    child: Padding(
-      padding: const EdgeInsets.all(4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        textDirection: copyFirst ? TextDirection.rtl : null,
-        children: [
-          _actionButton(
-            label: primaryLabel,
-            asset: primaryAsset,
-            onPressed: onPrimaryAction,
-            enabled: primaryEnabled,
-          ),
-          if (onCopy != null) ...[
-            if (onAnnotate != null) ...[
-              const SizedBox(width: 8),
-              _actionButton(
-                label: '注释',
-                asset: 'assets/icons/chat_annotations/comment.svg',
-                onPressed: onAnnotate!,
-              ),
-            ],
-            const SizedBox(width: 8),
-            _actionButton(
-              label: '复制',
-              asset: 'assets/images/home_reply_copy.svg',
-              onPressed: onCopy!,
+    child: Padding(padding: const EdgeInsets.all(4), child: child),
+  );
+}
+
+Widget messageTextFieldSelectionMenu(
+  BuildContext context,
+  EditableTextState editable, {
+  required bool dark,
+}) {
+  final anchors = editable.contextMenuAnchors;
+  return TextSelectionToolbar(
+    anchorAbove: anchors.primaryAnchor,
+    anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
+    toolbarBuilder: (_, child) => child,
+    children: [
+      TextFieldTapRegion(
+        groupId: editable.widget.groupId,
+        child: MessageSelectionActionSurface(
+          dark: dark,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width - 16,
             ),
-          ],
-        ],
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final item in editable.contextMenuButtonItems)
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: dark
+                            ? const Color(0xFFE6E3DC)
+                            : const Color(0xFF2B2F36),
+                        minimumSize: const Size(48, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: item.onPressed,
+                      child: Text(
+                        AdaptiveTextSelectionToolbar.getButtonLabel(
+                          context,
+                          item,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
-    ),
+    ],
   );
 }

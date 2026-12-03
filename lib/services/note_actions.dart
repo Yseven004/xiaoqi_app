@@ -69,7 +69,7 @@ class NoteActions {
       final safeName = title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
       final directory = await getTemporaryDirectory();
       final file = File(p.join(directory.path, '$safeName.md'));
-      final body = _shareBody(note);
+      final body = _editorMarkdown(note.contentDelta) ?? _shareBody(note);
       await file.writeAsString('# $title\n\n$body\n', flush: true);
       await SharePlus.instance.share(
         ShareParams(
@@ -104,5 +104,79 @@ class NoteActions {
       }
     }
     return note.content.trim();
+  }
+
+  static String? _editorMarkdown(String encodedDelta) {
+    if (!encodedDelta.contains('pi_note_')) return null;
+    final Object? parts;
+    try {
+      parts = jsonDecode(encodedDelta);
+    } on FormatException {
+      return null;
+    }
+    if (parts is! List) return null;
+    final body = StringBuffer();
+    var hasEmbed = false;
+    for (final part in parts.whereType<Map>()) {
+      final insert = part['insert'];
+      if (insert is String) {
+        body.write(insert);
+      } else if (insert is Map) {
+        final block = _embedMarkdown(insert);
+        if (block == null) continue;
+        hasEmbed = true;
+        body
+          ..writeln()
+          ..writeln(block);
+      }
+    }
+    return hasEmbed ? body.toString().trim() : null;
+  }
+
+  static String? _embedMarkdown(Map<dynamic, dynamic> embed) {
+    Object? decode(String key) {
+      final source = embed[key];
+      if (source is! String) return null;
+      try {
+        return jsonDecode(source);
+      } on FormatException {
+        return null;
+      }
+    }
+
+    final rows = decode('pi_note_table');
+    if (rows is List && rows.isNotEmpty && rows.first is List) {
+      final headers = rows.first as List;
+      if (headers.isEmpty ||
+          rows.any((row) => row is! List || row.length != headers.length)) {
+        return null;
+      }
+      String markdownRow(List<dynamic> row) =>
+          '| ${row.map((cell) => cell.toString().replaceAll(r'\', r'\\').replaceAll('|', r'\|').replaceAll('\n', ' ')).join(' | ')} |';
+      return [
+        markdownRow(headers),
+        markdownRow(List.filled(headers.length, '---')),
+        ...rows.skip(1).whereType<List>().map(markdownRow),
+      ].join('\n');
+    }
+    final media = decode('pi_note_media_link');
+    if (media is Map) {
+      final url = Uri.tryParse(media['url']?.toString() ?? '');
+      if (url != null &&
+          const ['http', 'https'].contains(url.scheme) &&
+          url.host.isNotEmpty &&
+          url.userInfo.isEmpty) {
+        return '[${media['kind'] == 'audio' ? '音频' : '视频'}](<$url>)';
+      }
+    }
+    final visual = decode('pi_note_visualization');
+    if (visual is Map && visual['items'] is List) {
+      return [
+        '**${visual['title']}**',
+        for (final item in (visual['items'] as List).whereType<Map>())
+          '- ${item['label']}${item['value'] == null ? '' : ' · ${item['value']}'}',
+      ].join('\n');
+    }
+    return null;
   }
 }

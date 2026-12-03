@@ -394,14 +394,30 @@ class CapabilityCloudSync {
     return method == 'email' && token?.isNotEmpty == true;
   }
 
-  Future<Map<String, String>> authenticatedHeaders() async {
+  Future<Map<String, String>> authenticatedHeaders() async =>
+      _headers(await _authenticatedEmailToken());
+
+  Future<String> _authenticatedEmailToken({
+    String? expectedAuthorization,
+    bool verifyContract = true,
+  }) async {
+    final revision = _emailSessionRevision.value;
+    _checkCapabilitySession(revision);
     final method = await _secureStorage.read(key: _authMethodKey);
     final token = await _secureStorage.read(key: _tokenKey);
     if (method != 'email' || token == null || token.isEmpty) {
       throw StateError('请先登录个人账号');
     }
-    await _verifyContract();
-    return _headers(token);
+    if (expectedAuthorization != null &&
+        expectedAuthorization != 'Bearer $token') {
+      throw const AttachmentCloudException(
+        '账号已变更，请重新发送问题',
+        code: 'account_changed',
+      );
+    }
+    if (verifyContract) await _verifyContract();
+    _checkCapabilitySession(revision);
+    return token;
   }
 
   Future<String> emailForAuthorization(String authorization) async {
@@ -776,17 +792,11 @@ class CapabilityCloudSync {
 
   Future<Map<String, String>> _attachmentHeaders(
     String? expectedAuthorization,
-  ) async {
-    final headers = await authenticatedHeaders();
-    if (expectedAuthorization != null &&
-        headers['Authorization'] != expectedAuthorization) {
-      throw const AttachmentCloudException(
-        '账号已变更，请重新发送问题',
-        code: 'account_changed',
-      );
-    }
-    return headers;
-  }
+  ) async => _headers(
+    await _authenticatedEmailToken(
+      expectedAuthorization: expectedAuthorization,
+    ),
+  );
 
   Map<String, dynamic> _checkedAttachment(http.Response response) {
     if (response.statusCode >= 200 && response.statusCode < 300)
@@ -1236,9 +1246,12 @@ class CapabilityCloudSync {
     required String reasoningLevel,
     required Map<String, Object?>? capability,
     String? taskId,
+    String? expectedAuthorization,
     List<Map<String, Object?>> materials = const [],
   }) async {
-    final token = await _requireToken();
+    final headers = expectedAuthorization == null
+        ? _headers(await _requireToken())
+        : await _attachmentHeaders(expectedAuthorization);
     final requestBody = jsonEncode({
       'task_id': taskId ?? newTaskId(),
       'messages': messages,
@@ -1259,11 +1272,11 @@ class CapabilityCloudSync {
     });
     late http.Response response;
     try {
-      response = await _postAgentTask(token, requestBody);
+      response = await _postAgentTask(headers, requestBody);
     } on TimeoutException {
-      response = await _postAgentTask(token, requestBody);
+      response = await _postAgentTask(headers, requestBody);
     } on http.ClientException {
-      response = await _postAgentTask(token, requestBody);
+      response = await _postAgentTask(headers, requestBody);
     }
     final decoded = _decode(response);
     if (response.statusCode != 202 && response.statusCode != 200) {
@@ -1298,24 +1311,29 @@ class CapabilityCloudSync {
     headers: () => _attachmentHeaders(authorization),
   );
 
-  Future<http.Response> _postAgentTask(String token, String body) => _client
-      .post(
-        Uri.parse('$_baseUrl/agent/tasks'),
-        headers: _headers(token),
-        body: body,
-      )
+  Future<http.Response> _postAgentTask(
+    Map<String, String> headers,
+    String body,
+  ) => _client
+      .post(Uri.parse('$_baseUrl/agent/tasks'), headers: headers, body: body)
       .timeout(const Duration(seconds: 25));
 
-  Future<Map<String, dynamic>> getTask(String taskId) async =>
-      (await findTask(taskId)) ?? (throw StateError('任务不存在'));
+  Future<Map<String, dynamic>> getTask(
+    String taskId, {
+    String? expectedAuthorization,
+  }) async =>
+      (await findTask(taskId, expectedAuthorization: expectedAuthorization)) ??
+      (throw StateError('任务不存在'));
 
-  Future<Map<String, dynamic>?> findTask(String taskId) async {
-    final token = await _requireToken();
+  Future<Map<String, dynamic>?> findTask(
+    String taskId, {
+    String? expectedAuthorization,
+  }) async {
+    final headers = expectedAuthorization == null
+        ? _headers(await _requireToken())
+        : await _attachmentHeaders(expectedAuthorization);
     final response = await _client
-        .get(
-          Uri.parse('$_baseUrl/agent/tasks/$taskId'),
-          headers: _headers(token),
-        )
+        .get(Uri.parse('$_baseUrl/agent/tasks/$taskId'), headers: headers)
         .timeout(const Duration(seconds: 20));
     return response.statusCode == 404 ? null : _checked(response);
   }
@@ -1337,12 +1355,18 @@ class CapabilityCloudSync {
     return result['task_id'] as String;
   }
 
-  Future<Map<String, dynamic>> getTaskEvents(String taskId, int after) async {
-    final token = await _requireToken();
+  Future<Map<String, dynamic>> getTaskEvents(
+    String taskId,
+    int after, {
+    String? expectedAuthorization,
+  }) async {
+    final headers = expectedAuthorization == null
+        ? _headers(await _requireToken())
+        : await _attachmentHeaders(expectedAuthorization);
     final response = await _client
         .get(
           Uri.parse('$_baseUrl/agent/tasks/$taskId/events?after=$after'),
-          headers: _headers(token),
+          headers: headers,
         )
         .timeout(const Duration(seconds: 20));
     return _checked(response);
@@ -1351,6 +1375,7 @@ class CapabilityCloudSync {
   Stream<Map<String, dynamic>> watchTask(
     String taskId, {
     bool imageGeneration = false,
+    String? expectedAuthorization,
   }) async* {
     var cursor = -1;
     final started = DateTime.now();
@@ -1363,7 +1388,11 @@ class CapabilityCloudSync {
     while (DateTime.now().difference(started) < const Duration(minutes: 20)) {
       late final Map<String, dynamic> response;
       try {
-        response = await getTaskEvents(taskId, cursor);
+        response = await getTaskEvents(
+          taskId,
+          cursor,
+          expectedAuthorization: expectedAuthorization,
+        );
         consecutiveNetworkFailures = 0;
         disconnectedAt = null;
         connectingPublished = false;
@@ -1419,6 +1448,7 @@ class CapabilityCloudSync {
               event['message'],
               event,
               imageGeneration,
+              expectedAuthorization,
             );
           }
           yield event;
@@ -1446,7 +1476,10 @@ class CapabilityCloudSync {
             (status == 'completed' ||
                 status == 'succeeded' ||
                 status == 'partially_completed')) {
-          final task = await getTask(taskId);
+          final task = await getTask(
+            taskId,
+            expectedAuthorization: expectedAuthorization,
+          );
           yield {
             'type': 'completed',
             'status': status,
@@ -1458,13 +1491,17 @@ class CapabilityCloudSync {
             'artifacts': task['artifacts'] ?? const [],
           };
         } else if (status == 'failed' && !errorReceived) {
-          final task = await getTask(taskId);
+          final task = await getTask(
+            taskId,
+            expectedAuthorization: expectedAuthorization,
+          );
           if (task['error'] != null) {
             yield await _detailedTaskErrorEvent(
               taskId,
               task['error'],
               task,
               imageGeneration,
+              expectedAuthorization,
             );
           }
         } else if (status == 'waiting_for_user') {
@@ -1482,6 +1519,7 @@ class CapabilityCloudSync {
     Object? reportedMessage,
     Map<String, dynamic> reported,
     bool imageGeneration,
+    String? expectedAuthorization,
   ) async {
     final message = reportedMessage?.toString().trim() ?? '';
     final generic =
@@ -1489,7 +1527,10 @@ class CapabilityCloudSync {
     Map<String, dynamic> task = reported;
     if (generic || message.isEmpty) {
       try {
-        task = await getTask(taskId);
+        task = await getTask(
+          taskId,
+          expectedAuthorization: expectedAuthorization,
+        );
       } on Object {
         // Preserve the original event when the follow-up detail request fails.
       }
@@ -1522,8 +1563,14 @@ class CapabilityCloudSync {
     String taskId,
     String artifactId, {
     bool cacheImage = false,
+    String? expectedAuthorization,
   }) async {
-    final token = await _requireToken(verifyContract: !cacheImage);
+    final token = expectedAuthorization == null
+        ? await _requireToken(verifyContract: !cacheImage)
+        : await _authenticatedEmailToken(
+            expectedAuthorization: expectedAuthorization,
+            verifyContract: !cacheImage,
+          );
     Future<Uint8List> download() async {
       if (cacheImage) await _verifyContract();
       final response = await _client

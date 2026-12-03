@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:xiaoqi_app/config/api_config.dart';
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/services/task_artifact_image_cache.dart';
@@ -262,6 +263,59 @@ void main() {
     expect(checks, 1);
     expect(images, 2);
   });
+
+  test(
+    'account-bound downloads reuse the existing cache key offline',
+    () async {
+      const bearer = 'Bearer account-a-token';
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.capabilities.device_token.v1': 'account-a-token',
+      });
+      final baseUrl = ApiConfig.capabilitiesBaseUrl.trim().replaceFirst(
+        RegExp(r'/$'),
+        '',
+      );
+      await load(scope: jsonEncode([baseUrl, 'account-a-token']));
+      var requests = 0;
+      final cloud = CapabilityCloudSync.forTesting(
+        MockClient((_) async {
+          requests++;
+          throw StateError('offline');
+        }),
+        imageCache: TaskArtifactImageCache(diskCache: disk),
+      );
+      expect(
+        await cloud.downloadTaskArtifact(
+          'task-a',
+          'image-a',
+          cacheImage: true,
+          expectedAuthorization: bearer,
+        ),
+        [1, 2, 3],
+      );
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.capabilities.device_token.v1': 'account-b-token',
+      });
+      await expectLater(
+        cloud.downloadTaskArtifact(
+          'task-a',
+          'image-a',
+          cacheImage: true,
+          expectedAuthorization: bearer,
+        ),
+        throwsA(
+          isA<AttachmentCloudException>().having(
+            (error) => error.code,
+            'code',
+            'account_changed',
+          ),
+        ),
+      );
+      expect(requests, 0);
+    },
+  );
 
   test(
     'changing the cloud account cannot reuse another account image',

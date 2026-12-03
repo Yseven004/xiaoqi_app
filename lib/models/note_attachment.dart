@@ -6,6 +6,7 @@ class NoteAttachment {
     required this.relativePath,
     required this.kind,
     this.mimeType,
+    this.isInline = false,
     required this.position,
     required this.createdAt,
   });
@@ -16,6 +17,7 @@ class NoteAttachment {
   final String relativePath;
   final String kind;
   final String? mimeType;
+  final bool isInline;
   final int position;
   final String createdAt;
 
@@ -27,6 +29,7 @@ class NoteAttachment {
       relativePath: map['relative_path'] as String? ?? '',
       kind: map['kind'] as String? ?? 'file',
       mimeType: map['mime_type'] as String?,
+      isInline: map['is_inline'] == 1,
       position: map['position'] as int? ?? 0,
       createdAt: map['created_at'] as String? ?? '',
     );
@@ -39,19 +42,25 @@ class NoteAttachment {
     'relative_path': relativePath,
     'kind': kind,
     'mime_type': mimeType,
+    'is_inline': isInline ? 1 : 0,
     'position': position,
     'created_at': createdAt,
   };
 
-  NoteAttachment copyWith({int? id, int? noteId, int? position}) =>
-      NoteAttachment(
-        id: id ?? this.id,
-        noteId: noteId ?? this.noteId,
-        name: name,
-        relativePath: relativePath,
-        kind: kind,
-        mimeType: mimeType,
-        position: position ?? this.position,
-        createdAt: createdAt,
-      );
+  NoteAttachment copyWith({
+    int? id,
+    int? noteId,
+    int? position,
+    bool? isInline,
+  }) => NoteAttachment(
+    id: id ?? this.id,
+    noteId: noteId ?? this.noteId,
+    name: name,
+    relativePath: relativePath,
+    kind: kind,
+    mimeType: mimeType,
+    isInline: isInline ?? this.isInline,
+    position: position ?? this.position,
+    createdAt: createdAt,
+  );
 }

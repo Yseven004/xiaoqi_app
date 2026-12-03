@@ -13,6 +13,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_quill/quill_delta.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -20,7 +21,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../config/agent_surface_theme.dart';
 import '../config/notebook_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';
@@ -28,16 +32,20 @@ import '../models/note_attachment.dart';
 import '../models/chat_note_capture.dart';
 import '../models/note_editor_result.dart';
 import '../models/notebook.dart';
-import '../services/ai_service.dart';
 import '../services/database_service.dart';
 import '../services/learning_notes_service.dart';
 import '../services/note_actions.dart';
+import '../services/note_editor_ai.dart';
 import '../services/speech_recognition_service.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/companion_note_origin.dart';
-import '../widgets/companion_annotation_sheet.dart';
 import '../widgets/message_selection_action_card.dart';
 import '../widgets/notebook_cover.dart';
+import '../widgets/note_editor_controls.dart';
+import '../widgets/note_editor_history.dart';
+import '../widgets/note_editor_table.dart';
+import '../widgets/note_editor_thread.dart';
+import '../widgets/note_editor_visualization.dart';
 
 class NoteEditorPage extends StatefulWidget {
   const NoteEditorPage({
@@ -67,16 +75,9 @@ class NoteEditorPage extends StatefulWidget {
 
 enum _SaveState { pending, saved, saving, failed }
 
-enum _EditorToolPanel { format, voice, add }
-
-const _formatMenuAccent = Color(0xFFE1B617);
-
 class _NoteEditorPageState extends State<NoteEditorPage>
     with WidgetsBindingObserver {
-  static const _fontSizes = <int>[30, 24, 20, 18, 16, 14, 12];
-
   final _db = DatabaseService();
-  final _ai = AiService();
   final _picker = ImagePicker();
   final _speechService = SpeechRecognitionService.instance;
   final _inlineAudioPlayer = AudioPlayer();
@@ -87,8 +88,29 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       GlobalKey<quill.EditorState>();
   final _editorScroll = ScrollController();
   final _pageScroll = ScrollController();
-  final _fontSizeAnchorKey = GlobalKey();
-  final _textColorAnchorKey = GlobalKey();
+  final _composer = TextEditingController();
+  final _insertComposer = TextEditingController();
+  final _composerFocus = FocusNode();
+  bool _editing = false;
+  bool _inputFocusedOnCanvasDown = false;
+  int? _armedBlockOffset;
+  TextSelection? _longPressWord;
+  final _inlineAttachmentPathsSeen = <String>{};
+  NoteEditorPanelKind? _insertPanel;
+  NoteEditorPanelKind? _lastInsertKind;
+  bool _panelPrompt = false;
+  bool _panelBusy = false;
+  bool _dictatingPrompt = false;
+  int? _panelOffset;
+  TextSelection? _threadRange;
+  NoteEditorThread? _thread;
+  bool _threadOpen = false;
+  NoteEditingAgent? _noteAgent;
+  List<NoteBodyVersion>? _historyVersions;
+  String? _historyError;
+  bool _historyLoading = false;
+  bool _historyRestoring = false;
+  int _historyRequest = 0;
   final _emailSessionRevision =
       CapabilityCloudSync.instance.emailSessionRevision;
   late final int _initialAccountRevision = _emailSessionRevision.value;
@@ -103,7 +125,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   List<Notebook> _notebooks = const [];
   Timer? _saveTimer;
   Future<Note?>? _pendingSave;
-  Timer? _voiceTimer;
   Timer? _chatSourcePromptTimer;
   Timer? _chatSourceDoubleTapTimer;
   StreamSubscription<PlayerState>? _inlineAudioStateSubscription;
@@ -116,34 +137,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   String _sourceType = 'text_note';
   List<NoteAttachment> _attachments = const [];
   final List<NoteAttachment> _pendingAttachments = [];
-  _EditorToolPanel? _activeToolPanel;
   TextSelection? _mediaInsertionSelection;
-  String? _activeVoiceRecordingPath;
   String? _activeInlineAudioPath;
   PlayerState _inlineAudioState = PlayerState.stopped;
   Duration _inlineAudioPosition = Duration.zero;
   Duration _inlineAudioDuration = Duration.zero;
   ChatNoteSourceRecord? _pendingChatSource;
   _SaveState _saveState = _SaveState.saved;
-  bool _nightMode = false;
-  bool _isListening = false;
-  bool _isVoicePaused = false;
-  bool _isStartingVoice = false;
-  bool _isTranscribing = false;
-  bool _isSavingVoice = false;
-  bool _voiceNeedsRetry = false;
-  bool _voiceHasInsertedAudio = false;
-  bool _isProcessing = false;
-  bool _fontSizeMenuOpen = false;
-  bool _textColorMenuOpen = false;
+  bool get _nightMode =>
+      MediaQuery.platformBrightnessOf(context) == Brightness.dark;
   bool _allowPop = false;
   bool _finishInProgress = false;
   bool _didChange = false;
-  int _voiceSeconds = 0;
-  int _voiceInsertionStart = 0;
-  String? _voiceFailureMessage;
-  List<double> _voiceLevels = List<double>.filled(24, 0.16);
-  int _editorFocusRequestRevision = 0;
   double _lastKeyboardInset = 0;
   bool _initialChatSourcePromptPending = false;
   bool _allowDoubleTapChatSourcePrompt = false;
@@ -188,7 +193,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       ? NotebookTheme.nightInk
       : NotebookTheme.lightInk;
   Color get _muted => widget.isBottomSheet && !_nightMode
-      ? const Color(0xFF7B8087)
+      ? const Color(0xFF555B62)
       : _nightMode
       ? NotebookTheme.nightMuted
       : NotebookTheme.lightMuted;
@@ -206,10 +211,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   @override
   void initState() {
     super.initState();
+    _emailSessionRevision.addListener(_handleEditorAccountChange);
     if (widget.existingNote?.privateAccountScope.isNotEmpty == true) {
       _privateNoteUnavailable = true;
       final revision = _initialAccountRevision;
-      _emailSessionRevision.addListener(_closePrivateNoteOnSessionChange);
       unawaited(_checkPrivateNoteAccess(revision));
     }
     WidgetsBinding.instance.addObserver(this);
@@ -232,7 +237,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       document: initialDocument,
       selection: const TextSelection.collapsed(offset: 0),
       onSelectionChanged: _onEditorSelectionChanged,
+      onReplaceText: _beforeEditorReplaceText,
     );
+    _inlineAttachmentPathsSeen.addAll(_inlineAttachmentPaths());
     _lastObservedEditorSelection = _quillController.selection;
     _initialBodySignature = jsonEncode(
       _quillController.document.toDelta().toJson(),
@@ -291,13 +298,221 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     });
   }
 
+  void _handleEditorAccountChange() {
+    if (!mounted) return;
+    _noteAgent?.dispose();
+    _noteAgent = null;
+    _composer.clear();
+    _insertComposer.clear();
+    setState(() {
+      _thread = null;
+      _threadRange = null;
+      _panelBusy = false;
+      _historyRequest++;
+      _historyVersions = null;
+      _historyLoading = false;
+    });
+    _dismissCanvasPanel();
+    if (widget.existingNote?.privateAccountScope.isNotEmpty == true) {
+      _closePrivateNoteOnSessionChange();
+    }
+  }
+
   void _onEditorSelectionChanged(TextSelection selection) {
+    if (selection != _lastObservedEditorSelection &&
+        (_caretEmbed(selection) != null ||
+            _caretEmbed(_lastObservedEditorSelection) != null)) {
+      setState(() {});
+    }
+    final block = _armedBlockOffset;
+    if (block != null && !_isBlockSelection(selection, block)) {
+      _armedBlockOffset = null;
+    }
     if (!widget.isBottomSheet || selection.isCollapsed) return;
     _quillController.skipRequestKeyboard = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_quillController.skipRequestKeyboard) return;
+      if (!mounted || _quillController.selection != selection) return;
       _quillController.skipRequestKeyboard = false;
+      if (!_editorFocus.hasFocus) return;
+      final editor = _quillEditorKey.currentState;
+      if (_armedBlockOffset != null) {
+        editor?.hideToolbar(false);
+        editor?.selectionOverlay?.setHandlesVisible(false);
+        editor?.selectionOverlay?.hideHandles();
+      } else if (_longPressWord == null) {
+        editor?.showToolbar();
+      }
     });
+  }
+
+  static bool _isBlockSelection(TextSelection selection, int offset) =>
+      selection.start == offset && selection.end == offset + 1;
+
+  Object? _editorUnit(Delta delta, int offset) {
+    if (offset < 0) return null;
+    final unit = delta.slice(offset, offset + 1);
+    return unit.isEmpty ? null : unit.first.data;
+  }
+
+  bool _beforeEditorReplaceText(int index, int length, Object? data) {
+    if (length == 0 || data != '' || !_editorFocus.hasFocus) return true;
+    final controller = _quillController;
+    final selection = controller.selection;
+    if (!selection.isValid) return true;
+    final delta = controller.document.toDelta();
+    final target = _editorUnit(delta, index);
+    if (_isBlockSelection(selection, index) &&
+        target is Map &&
+        (length == 1 ||
+            (length == 2 && _editorUnit(delta, index + 1) == '\n'))) {
+      _deleteEmbeddedBlock(index, delta);
+      return false;
+    }
+    if (!selection.isCollapsed || length != 1) return true;
+    var offset = index;
+    if (target == '\n') {
+      if (index == selection.extentOffset - 1) {
+        offset = index - 1;
+      } else if (index == selection.extentOffset) {
+        offset = index + 1;
+      }
+    }
+    if (_editorUnit(delta, offset) is! Map) return true;
+    _armedBlockOffset = offset;
+    _withoutEditorKeyboardRequest(() {
+      controller.updateSelection(
+        TextSelection(baseOffset: offset, extentOffset: offset + 1),
+        quill.ChangeSource.local,
+      );
+    });
+    return false;
+  }
+
+  void _deleteEmbeddedBlock(int index, Delta delta) {
+    final controller = _quillController;
+    _armedBlockOffset = null;
+    final ownsLine =
+        (index == 0 || _editorUnit(delta, index - 1) == '\n') &&
+        _editorUnit(delta, index + 1) == '\n';
+    final deleteLength = ownsLine && index + 1 < controller.document.length - 1
+        ? 2
+        : 1;
+    _withoutEditorKeyboardRequest(() {
+      controller.compose(
+        Delta()
+          ..retain(index)
+          ..delete(deleteLength),
+        controller.selection,
+        quill.ChangeSource.local,
+      );
+      controller.updateSelection(
+        TextSelection.collapsed(offset: index),
+        quill.ChangeSource.local,
+      );
+    });
+  }
+
+  void _withoutEditorKeyboardRequest(VoidCallback change) {
+    final controller = _quillController;
+    final ignoring = controller.ignoreFocusOnTextChange;
+    controller.ignoreFocusOnTextChange = true;
+    try {
+      change();
+    } finally {
+      controller.ignoreFocusOnTextChange = ignoring;
+    }
+  }
+
+  TextSelection? _wordAt(Offset globalPosition) {
+    final render = _quillEditorKey.currentState?.renderEditor;
+    if (render == null) return null;
+    final position = render.getPositionForOffset(globalPosition);
+    final line = _quillController.document
+        .querySegmentLeafNode(position.offset)
+        .line;
+    if (line == null) return null;
+    final text = line.toPlainText();
+    final local = position.offset - line.documentOffset;
+    final word = render.getWordBoundary(position);
+    final start = word.start - line.documentOffset;
+    final end = word.end - line.documentOffset;
+    if (start >= 0 && end > start && end <= text.length) {
+      final value = text.substring(start, end);
+      if (value.trim().isNotEmpty && !value.contains('\uFFFC')) {
+        return TextSelection(baseOffset: word.start, extentOffset: word.end);
+      }
+    }
+    var offset = 0;
+    TextSelection? previous;
+    for (final character in text.characters) {
+      final next = offset + character.length;
+      if (character != '\uFFFC' && character.trim().isNotEmpty) {
+        final range = TextSelection(
+          baseOffset: line.documentOffset + offset,
+          extentOffset: line.documentOffset + next,
+        );
+        if (local < next) return range;
+        previous = range;
+      }
+      offset = next;
+    }
+    return previous;
+  }
+
+  bool _beginBodyLongPress(LongPressStartDetails details) {
+    final word = _wordAt(details.globalPosition);
+    if (word == null) return true;
+    _dismissChatSourcePromptForOtherAction();
+    _longPressWord = word;
+    if (!_editorFocus.hasFocus) {
+      _editorFocus.requestFocus();
+      _editorFocus.consumeKeyboardToken();
+    }
+    _updateLongPressSelection(word);
+    return true;
+  }
+
+  bool _extendBodyLongPress(LongPressMoveUpdateDetails details) {
+    final start = _longPressWord;
+    if (start == null) return true;
+    if (details.offsetFromOrigin.distance <= kTouchSlop) {
+      _updateLongPressSelection(start);
+      return true;
+    }
+    final word = _wordAt(details.globalPosition);
+    if (word == null) return true;
+    final backward = word.start < start.start;
+    _updateLongPressSelection(
+      TextSelection(
+        baseOffset: backward ? start.end : start.start,
+        extentOffset: backward ? word.start : max(start.end, word.end),
+      ),
+    );
+    return true;
+  }
+
+  void _updateLongPressSelection(TextSelection selection) {
+    if (_quillController.selection == selection) return;
+    _withoutEditorKeyboardRequest(() {
+      _quillController.updateSelection(selection, quill.ChangeSource.local);
+    });
+  }
+
+  bool _finishBodyLongPress() {
+    if (_longPressWord == null) return true;
+    _longPressWord = null;
+    _quillController.onSelectionCompleted?.call();
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_editorFocus.hasFocus ||
+          _quillController.selection.isCollapsed) {
+        return;
+      }
+      _quillEditorKey.currentState?.showToolbar();
+    });
+    binding.ensureVisualUpdate();
+    return true;
   }
 
   Future<void> _loadNoteAttachments() async {
@@ -324,16 +539,16 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _lastKeyboardInset = keyboardInset;
     if (keyboardInset > 0) {
       _showChatNoteToolbarIfNeeded();
-      if (_activeToolPanel != null) {
-        unawaited(_closeToolPanel());
-      }
     }
-    if (keyboardWasVisible &&
-        keyboardInset <= 0 &&
-        (_titleFocus.hasFocus || _editorFocus.hasFocus)) {
-      if (!_editorFocus.hasFocus || _quillController.selection.isCollapsed) {
-        _dismissChatSourcePromptForOtherAction();
-        _unfocusEditorInputs();
+    if (keyboardWasVisible && keyboardInset <= 0) {
+      if (_composerFocus.hasFocus && _activeComposer.text.isEmpty) {
+        _composerFocus.unfocus();
+      }
+      if (_titleFocus.hasFocus && _titleController.text.isEmpty) {
+        _titleFocus.unfocus();
+      }
+      if (_editorFocus.hasFocus && !_hasBodyContent()) {
+        _editorFocus.unfocus();
       }
     }
   }
@@ -368,7 +583,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   void _onChatInputFocusChanged() {
     if (!mounted) return;
-    setState(() {});
+    if (_armedBlockOffset case final offset? when !_editorFocus.hasFocus) {
+      _armedBlockOffset = null;
+      _withoutEditorKeyboardRequest(() {
+        _quillController.updateSelection(
+          TextSelection.collapsed(offset: offset),
+          quill.ChangeSource.local,
+        );
+      });
+    }
+    setState(() {
+      if (_titleFocus.hasFocus || _editorFocus.hasFocus) _editing = true;
+    });
     if (_editorFocus.hasFocus) {
       _showChatNoteToolbarIfNeeded();
     } else if (_chatSourcePromptShowing ||
@@ -451,14 +677,16 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     BuildContext context,
     quill.QuillRawEditorState editorState,
   ) {
+    final selection = _quillController.selection;
+    if (selection.isValid && !selection.isCollapsed) {
+      if (_armedBlockOffset != null) return const SizedBox.shrink();
+      return _buildSelectionToolbar(editorState, selection);
+    }
     if (_chatSourceDoubleTapPending || _chatSourcePromptWaitingForKeyboard) {
       return const SizedBox.shrink();
     }
     if (!_canShowChatSourceActions || !_chatSourcePromptRequested) {
-      return quill.QuillRawEditorConfig.defaultContextMenuBuilder(
-        context,
-        editorState,
-      );
+      return const SizedBox.shrink();
     }
 
     final insertionOffset =
@@ -503,6 +731,234 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         ),
       ],
     );
+  }
+
+  Widget _buildSelectionToolbar(
+    quill.QuillRawEditorState editorState,
+    TextSelection selection,
+  ) {
+    final render = editorState.renderEditor;
+    final first = render.getLocalRectForCaret(
+      TextPosition(offset: selection.start),
+    );
+    final last = render.getLocalRectForCaret(
+      TextPosition(offset: selection.end),
+    );
+    final start = render.localToGlobal(first.topLeft);
+    final end = render.localToGlobal(last.bottomRight);
+    final centerX = (start.dx + end.dx) / 2;
+    final style = _quillController.getSelectionStyle();
+    NoteEditorAction format(
+      IconData icon,
+      String label,
+      quill.Attribute<dynamic> attribute,
+    ) {
+      return NoteEditorAction(
+        icon: icon,
+        label: label,
+        showLabel: false,
+        onPressed: () {
+          _toggleAttribute(attribute);
+          editorState.hideToolbar();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_quillController.selection.isCollapsed) {
+              editorState.showToolbar();
+            }
+          });
+        },
+      );
+    }
+
+    return TextSelectionToolbar(
+      anchorAbove: Offset(
+        centerX,
+        start.dy + (MediaQuery.sizeOf(context).width >= 600 ? 11 : -4),
+      ),
+      anchorBelow: Offset(centerX, end.dy + 4),
+      toolbarBuilder: (_, child) => child,
+      children: [
+        TextFieldTapRegion(
+          child: Theme(
+            data: noteEditorInteractionTheme(
+              agentSurfaceTheme(
+                context,
+                brightness: _nightMode ? Brightness.dark : Brightness.light,
+              ),
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: min(520, MediaQuery.sizeOf(context).width - 16),
+              ),
+              child: MessageSelectionActionSurface(
+                dark: _nightMode,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (MediaQuery.sizeOf(context).width < 510)
+                        NoteEditorAction(
+                          label: '问 π',
+                          onPressed: () => _openThread(selection),
+                        ),
+                      format(PhosphorIcons.textB, '加粗', quill.Attribute.bold),
+                      format(
+                        PhosphorIcons.textItalic,
+                        '斜体',
+                        quill.Attribute.italic,
+                      ),
+                      format(
+                        PhosphorIcons.textUnderline,
+                        '下划线',
+                        quill.Attribute.underline,
+                      ),
+                      format(
+                        PhosphorIcons.textStrikethrough,
+                        '删除线',
+                        quill.Attribute.strikeThrough,
+                      ),
+                      format(
+                        PhosphorIcons.code,
+                        '行内代码',
+                        quill.Attribute.inlineCode,
+                      ),
+                      NoteEditorAction(
+                        icon: PhosphorIcons.linkSimple,
+                        label: '添加链接',
+                        showLabel: false,
+                        onPressed: () =>
+                            unawaited(_editSelectionLink(selection)),
+                      ),
+                      NoteEditorAction(
+                        icon: PhosphorIcons.copy,
+                        label: '复制',
+                        showLabel: false,
+                        onPressed: () async {
+                          final plain = _quillController.document
+                              .toDelta()
+                              .slice(selection.start, selection.end)
+                              .toJson()
+                              .map((entry) => entry['insert'])
+                              .whereType<String>()
+                              .join();
+                          await Clipboard.setData(ClipboardData(text: plain));
+                          if (mounted) {
+                            editorState.hideToolbar();
+                            AppToast.show(context, '已复制');
+                          }
+                        },
+                      ),
+                      NoteEditorAction(
+                        label: switch (style.attributes['header']?.value) {
+                          1 => '标题 1',
+                          2 => '标题 2',
+                          3 => '标题 3',
+                          _ => '正文',
+                        },
+                        showCaret: true,
+                        onShowMenu: (anchor) =>
+                            _showSelectionBlockMenu(anchor, selection),
+                      ),
+                      if (MediaQuery.sizeOf(context).width >= 510)
+                        NoteEditorAction(
+                          label: '问 π',
+                          onPressed: () => _openThread(selection),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _showSelectionBlockMenu(
+    BuildContext anchor,
+    TextSelection selection,
+  ) async {
+    final style = _quillController.getSelectionStyle().attributes;
+    final active = switch (style['header']?.value) {
+      1 => 1,
+      2 => 2,
+      3 => 3,
+      _ => switch (style['list']?.value) {
+        'bullet' => 4,
+        'ordered' => 5,
+        _ => style.containsKey(quill.Attribute.blockQuote.key) ? 6 : 0,
+      },
+    };
+    final value = await showNoteEditorBlockMenu(anchor, active: active);
+    if (!mounted ||
+        value == null ||
+        selection.end >= _quillController.document.length) {
+      return;
+    }
+    _withoutEditorKeyboardRequest(() {
+      if (_quillController.selection != selection) {
+        _quillController.updateSelection(selection, quill.ChangeSource.local);
+      }
+      _applyBlock(switch (value) {
+        1 => quill.Attribute.h1,
+        2 => quill.Attribute.h2,
+        3 => quill.Attribute.h3,
+        4 => quill.Attribute.ul,
+        5 => quill.Attribute.ol,
+        6 => quill.Attribute.blockQuote,
+        _ => null,
+      });
+    });
+  }
+
+  Future<void> _editSelectionLink(TextSelection range) async {
+    final controller = TextEditingController(
+      text:
+          _quillController.getSelectionStyle().attributes['link']?.value
+              as String?,
+    );
+    try {
+      final link = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('添加链接'),
+          content: TextField(
+            controller: controller,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(labelText: '链接地址'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, controller.text.trim()),
+              child: const Text('完成'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || link == null) return;
+      final uri = Uri.tryParse(link);
+      if (link.isNotEmpty &&
+          (uri == null ||
+              uri.host.isEmpty ||
+              !['http', 'https'].contains(uri.scheme) ||
+              uri.userInfo.isNotEmpty)) {
+        AppToast.show(context, '请输入有效的 HTTP 或 HTTPS 链接');
+        return;
+      }
+      _quillController.formatText(
+        range.start,
+        range.end - range.start,
+        quill.LinkAttribute(link.isEmpty ? null : link),
+      );
+    } finally {
+      controller.dispose();
+    }
   }
 
   void _closeChatSourcePrompt() {
@@ -577,8 +1033,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
     final renderEditor = _quillEditorKey.currentState?.renderEditor;
     if (renderEditor == null) return;
-    final localPosition = renderEditor.globalToLocal(event.position);
-    final textPosition = renderEditor.getPositionForOffset(localPosition);
+    final textPosition = renderEditor.getPositionForOffset(event.position);
     _chatSourcePromptInsertionOffset = textPosition.offset.clamp(
       0,
       _quillController.document.length - 1,
@@ -704,13 +1159,17 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   void _unfocusEditorInputs() {
     _dismissChatSourcePromptForOtherAction();
-    _editorFocusRequestRevision++;
     _titleFocus.unfocus();
     _editorFocus.unfocus();
     FocusScope.of(context).unfocus();
   }
 
   void _hideKeyboardForBack() {
+    if (_composerFocus.hasFocus) {
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      if (_activeComposer.text.isEmpty) _composerFocus.unfocus();
+      return;
+    }
     if (_editorFocus.hasFocus && !_quillController.selection.isCollapsed) {
       SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
       return;
@@ -719,40 +1178,32 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   void _handleEditorSurfaceTap() {
-    if (_isProcessing) return;
-    if (MediaQuery.viewInsetsOf(context).bottom > 0) {
-      _unfocusEditorInputs();
+    if (_threadOpen || _insertPanel != null) {
+      _dismissCanvasPanel();
       return;
     }
 
+    final hadFocus =
+        _inputFocusedOnCanvasDown ||
+        _editorFocus.hasFocus ||
+        _titleFocus.hasFocus;
+    if (hadFocus) {
+      _unfocusEditorInputs();
+      return;
+    }
     final endOffset = _quillController.document.length - 1;
     _quillController.updateSelection(
       TextSelection.collapsed(offset: endOffset),
       quill.ChangeSource.local,
     );
-    _unfocusEditorInputs();
-    final focusRevision = _editorFocusRequestRevision;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && focusRevision == _editorFocusRequestRevision) {
-        _editorFocus.requestFocus();
-      }
-    });
+    _editorFocus.requestFocus();
   }
 
   Future<void> _runChatEditorTool(Future<void> Function() action) async {
     if (!mounted) return;
     _unfocusEditorInputs();
-    try {
-      if (widget.isBottomSheet) {
-        while (mounted && _currentKeyboardInset > 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 16));
-        }
-      }
-      if (!mounted) return;
-      await action();
-    } finally {
-      if (mounted) _unfocusEditorInputs();
-    }
+    _composerFocus.unfocus();
+    await action();
   }
 
   void _invokeChatEditorTool(Future<void> Function() action) {
@@ -817,12 +1268,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       _dismissChatSourcePromptForOtherAction();
     }
     if (signature == _lastObservedSignature) {
-      if (selectionChanged && _activeToolPanel == _EditorToolPanel.format) {
-        setState(() {});
-      }
       return;
     }
     _lastObservedSignature = signature;
+    _inlineAttachmentPathsSeen.addAll(_inlineAttachmentPaths());
     if (_editorFocus.hasFocus &&
         _currentKeyboardInset > 0 &&
         (_initialChatSourcePromptPending ||
@@ -834,7 +1283,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _didChange = true;
     _saveTimer?.cancel();
     setState(() => _saveState = _SaveState.saving);
-    _saveTimer = Timer(const Duration(milliseconds: 620), _save);
+    if (!_historyRestoring) {
+      _saveTimer = Timer(const Duration(milliseconds: 620), _save);
+    }
   }
 
   String _plainText() {
@@ -856,8 +1307,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (!widget.isBottomSheet ||
         _titleController.text.trim().isNotEmpty ||
         _sourcePhotoPath.trim().isNotEmpty ||
-        _attachments.isNotEmpty ||
-        _pendingAttachments.isNotEmpty ||
+        _nonInlineAttachments.isNotEmpty ||
         _hasBodyContent()) {
       return false;
     }
@@ -931,8 +1381,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         title.isEmpty &&
         content.isEmpty &&
         _sourcePhotoPath.isEmpty &&
-        _attachments.isEmpty &&
-        _pendingAttachments.isEmpty &&
+        _nonInlineAttachments.isEmpty &&
         !_hasBodyContent()) {
       if (mounted) setState(() => _saveState = _SaveState.saved);
       _lastSavedSignature = signature;
@@ -965,10 +1414,17 @@ class _NoteEditorPageState extends State<NoteEditorPage>
             );
     try {
       final attachmentsToSave = List<NoteAttachment>.of(_pendingAttachments);
+      final inlinePathsToMark = {
+        for (final item in _attachments)
+          if (!item.isInline &&
+              _inlineAttachmentPathsSeen.contains(item.relativePath))
+            item.relativePath,
+      };
       final result = await _db.saveNoteEditorSnapshot(
         value,
         source: _pendingChatSource,
         newAttachments: attachmentsToSave,
+        inlineAttachmentPaths: inlinePathsToMark,
         autoNotebookBookId: widget.autoNotebookBookId,
         supplementalBookId:
             _pendingChatSource != null && widget.existingNote != null
@@ -981,6 +1437,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       _notebookId = _note!.notebookId;
       unawaited(_loadNotebookContext());
       _pendingChatSource = null;
+      if (inlinePathsToMark.isNotEmpty) {
+        _attachments = [
+          for (final item in _attachments)
+            inlinePathsToMark.contains(item.relativePath)
+                ? item.copyWith(isInline: true)
+                : item,
+        ];
+      }
       if (attachmentsToSave.isNotEmpty) {
         final savedPaths = attachmentsToSave
             .map((item) => item.relativePath)
@@ -1016,7 +1480,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               : _SaveState.saved,
         );
       }
-      if (changedWhileSaving) {
+      if (changedWhileSaving && !_historyRestoring) {
         _saveTimer?.cancel();
         _saveTimer = Timer(const Duration(milliseconds: 80), _save);
       }
@@ -1030,22 +1494,22 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
-  Future<void> _finish() async {
-    if (_finishInProgress) return;
-    _finishInProgress = true;
-    if (_activeToolPanel != null) await _closeToolPanel();
-    if (!mounted) return;
-    _unfocusEditorInputs();
+  Future<bool> _flushEditorChanges() async {
     _saveTimer?.cancel();
-
-    // Flush edits made during an earlier autosave before disposing the editor.
     while (_pendingSave != null || _signature() != _lastSavedSignature) {
       await (_pendingSave ?? _save(force: true));
-      if (!mounted) return;
-      if (_saveState == _SaveState.failed) {
-        _finishInProgress = false;
-        return;
-      }
+      if (!mounted || _saveState == _SaveState.failed) return false;
+    }
+    return mounted;
+  }
+
+  Future<void> _finish() async {
+    if (_finishInProgress || _historyRestoring || !mounted) return;
+    _finishInProgress = true;
+    _unfocusEditorInputs();
+    if (!await _flushEditorChanges() || !mounted) {
+      _finishInProgress = false;
+      return;
     }
     final saved = _note;
     if (_isEmptyChatNote) {
@@ -1124,1781 +1588,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     return TextSelection.collapsed(offset: offset);
   }
 
-  void _showToolPanel(_EditorToolPanel panel) {
-    final previous = _activeToolPanel;
-    if (previous == panel) {
-      unawaited(_closeToolPanel());
-      return;
-    }
-    if (previous == _EditorToolPanel.voice) {
-      unawaited(_cancelVoiceSession());
-    }
-    if (panel == _EditorToolPanel.add || panel == _EditorToolPanel.voice) {
-      _mediaInsertionSelection = _captureMediaInsertionSelection();
-    }
-    _unfocusEditorInputs();
-    setState(() => _activeToolPanel = panel);
-  }
-
-  Future<void> _closeToolPanel() async {
-    final previous = _activeToolPanel;
-    if (previous == null) return;
-    setState(() => _activeToolPanel = null);
-    if (previous == _EditorToolPanel.voice) await _cancelVoiceSession();
-  }
-
-  Future<void> _cancelVoiceSession() async {
-    _voiceTimer?.cancel();
-    await _speechService.cancelSession(this);
-    final partialPath = _activeVoiceRecordingPath;
-    _activeVoiceRecordingPath = null;
-    if (partialPath != null) await _deleteStoredAttachment(partialPath);
-    if (!mounted) return;
-    setState(() {
-      _isListening = false;
-      _isVoicePaused = false;
-      _isStartingVoice = false;
-      _isTranscribing = false;
-      _isSavingVoice = false;
-      _voiceNeedsRetry = false;
-      _voiceHasInsertedAudio = false;
-      _voiceFailureMessage = null;
-      _voiceSeconds = 0;
-      _voiceLevels = List<double>.filled(24, 0.16);
-    });
-  }
-
-  Future<void> _startChatVoice() async {
-    if (_isStartingVoice || _isListening || _isSavingVoice) return;
-    if (_speechService.ownsSession(this)) {
-      await _speechService.cancelSession(this);
-    }
-    if (!_speechService.acquireSession(this)) {
-      AppToast.show(context, '上一轮语音识别仍在结束，请稍后重试');
-      return;
-    }
-    setState(() {
-      _isStartingVoice = true;
-      _voiceNeedsRetry = false;
-      _voiceFailureMessage = null;
-    });
-    try {
-      await _speechService.initialize(owner: this);
-      if (!mounted) {
-        unawaited(_speechService.cancelSession(this));
-        return;
-      }
-      final recording = await _createVoiceRecordingFile();
-      if (!mounted || !_speechService.ownsSession(this)) {
-        await _deleteStoredAttachment(recording.$1);
-        return;
-      }
-      _activeVoiceRecordingPath = recording.$1;
-      _voiceInsertionStart =
-          _mediaInsertionSelection?.extentOffset ??
-          _quillController.selection.extentOffset;
-      await _speechService.startAudioFileRecording(
-        owner: this,
-        path: recording.$2,
-        onSoundLevel: _onVoiceSoundLevel,
-      );
-      if (!mounted || !_speechService.ownsSession(this)) return;
-      setState(() {
-        _isStartingVoice = false;
-        _isListening = true;
-        _isVoicePaused = false;
-        _voiceSeconds = 0;
-      });
-      _startVoiceTimer();
-    } catch (error) {
-      await _speechService.cancelSession(this);
-      if (!mounted) return;
-      setState(() {
-        _isStartingVoice = false;
-        _isListening = false;
-        _isVoicePaused = false;
-      });
-      final partialPath = _activeVoiceRecordingPath;
-      _activeVoiceRecordingPath = null;
-      if (partialPath != null) await _deleteStoredAttachment(partialPath);
-      AppToast.show(context, '录音无法启动，请检查麦克风权限后重试');
-    }
-  }
-
-  void _onVoiceSoundLevel(double decibels) {
-    if (!mounted || !_isListening || _isVoicePaused) return;
-    final level = ((decibels + 58) / 58).clamp(0.08, 1.0).toDouble();
-    setState(() {
-      _voiceLevels = [..._voiceLevels.skip(1), level];
-    });
-  }
-
-  void _startVoiceTimer() {
-    _voiceTimer?.cancel();
-    _voiceTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _isListening && !_isVoicePaused) {
-        setState(() => _voiceSeconds++);
-      }
-    });
-  }
-
-  Future<void> _pauseOrResumeChatVoice() async {
-    if (!_isListening || _isStartingVoice || _isSavingVoice) return;
-    try {
-      if (_isVoicePaused) {
-        await _speechService.resumeRecording(this);
-        if (!mounted) return;
-        setState(() => _isVoicePaused = false);
-        _startVoiceTimer();
-      } else {
-        await _speechService.pauseRecording(this);
-        _voiceTimer?.cancel();
-        if (mounted) setState(() => _isVoicePaused = true);
-      }
-    } catch (error) {
-      if (mounted) AppToast.show(context, '录音状态切换失败，请重试');
-    }
-  }
-
-  Future<void> _stopChatVoice() async {
-    if (!_isListening || _isSavingVoice) return;
-    _voiceTimer?.cancel();
-    setState(() {
-      _isListening = false;
-      _isVoicePaused = false;
-      _isSavingVoice = true;
-      _voiceFailureMessage = null;
-    });
-    try {
-      final outputPath = await _speechService.stopAudioFileRecording(this);
-      if (!mounted || !_speechService.ownsSession(this)) return;
-      final relativePath = _activeVoiceRecordingPath;
-      final path =
-          outputPath ??
-          (relativePath == null
-              ? null
-              : await _attachmentAbsolutePath(relativePath));
-      if (path == null ||
-          !await File(path).exists() ||
-          await File(path).length() == 0) {
-        setState(() {
-          _isSavingVoice = false;
-          _voiceNeedsRetry = true;
-          _voiceFailureMessage = '录音没有保存成功，请重新录制';
-        });
-        return;
-      }
-      final attachmentPath =
-          relativePath ??
-          p.relative(
-            path,
-            from: (await getApplicationDocumentsDirectory()).path,
-          );
-      final attachment = NoteAttachment(
-        name: '语音录音.m4a',
-        relativePath: attachmentPath,
-        kind: 'audio',
-        mimeType: 'audio/mp4',
-        position: [..._attachments, ..._pendingAttachments].length,
-        createdAt: DateTime.now().toIso8601String(),
-      );
-      _pendingAttachments.add(attachment);
-      if (_sourceType == 'text_note') _sourceType = 'voice';
-      _insertAttachmentEmbed(attachment, durationSeconds: _voiceSeconds);
-      _activeVoiceRecordingPath = null;
-      _speechService.releaseSession(this);
-      setState(() {
-        _isSavingVoice = false;
-        _voiceNeedsRetry = false;
-        _voiceHasInsertedAudio = true;
-        _voiceFailureMessage = null;
-      });
-      _onContentChanged();
-    } catch (error) {
-      _speechService.reportException(this, error);
-      if (!mounted || !_speechService.ownsSession(this)) return;
-      setState(() {
-        _isSavingVoice = false;
-        _voiceNeedsRetry = true;
-        _voiceFailureMessage = '录音保存失败，请重试';
-      });
-    }
-  }
-
-  bool _selectionHasAttribute(String key) =>
-      _quillController.getSelectionStyle().attributes.containsKey(key);
-
-  bool _selectionHasBlockValue(String key, String? value) =>
-      _quillController.getSelectionStyle().attributes[key]?.value == value;
-
-  void _applyPanelFormat(VoidCallback action) {
-    final selection = _quillController.selection;
-    final previousIgnoreFocus = _quillController.ignoreFocusOnTextChange;
-    final previousSkipKeyboard = _quillController.skipRequestKeyboard;
-    _quillController
-      ..ignoreFocusOnTextChange = true
-      ..skipRequestKeyboard = true;
-    try {
-      action();
-      if (!selection.isCollapsed &&
-          selection.end <= _quillController.document.length - 1) {
-        _quillController.skipRequestKeyboard = true;
-        _quillController.updateSelection(selection, quill.ChangeSource.local);
-      }
-    } finally {
-      _quillController
-        ..ignoreFocusOnTextChange = previousIgnoreFocus
-        ..skipRequestKeyboard = previousSkipKeyboard;
-    }
-    if (_activeToolPanel == _EditorToolPanel.format) setState(() {});
-  }
-
-  Widget _toolPanelShell({required String title, required Widget content}) {
-    return Material(
-      key: ValueKey(_activeToolPanel),
-      color: _surface,
-      elevation: 0,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-      child: Container(
-        decoration: BoxDecoration(
-          color: _surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-          border: Border.all(color: const Color(0xFFF0F0F1)),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x18000000),
-              blurRadius: 20,
-              offset: Offset(0, -5),
-            ),
-          ],
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 8, 18, 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 48,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFD8D9DC),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-              ),
-              const SizedBox(height: 7),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 760),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              color: _ink,
-                              fontSize: 21,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '关闭',
-                          onPressed: _closeToolPanel,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 48,
-                            height: 48,
-                          ),
-                          icon: SvgPicture.asset(
-                            'assets/icons/note_format/close.svg',
-                            width: 24,
-                            height: 24,
-                            colorFilter: ColorFilter.mode(
-                              _ink,
-                              BlendMode.srcIn,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(context).height * 0.56,
-                      ),
-                      child: SingleChildScrollView(child: content),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFormatPanel() {
-    final styles = <({String label, double size, String? header, bool quote})>[
-      (label: '标题', size: 27, header: '1', quote: false),
-      (label: '副标题', size: 19, header: '2', quote: false),
-      (label: '小标题', size: 17, header: '3', quote: false),
-      (label: '正文', size: 17, header: null, quote: false),
-      (label: '注释', size: 15, header: null, quote: true),
-    ];
-    final currentHeader = _quillController
-        .getSelectionStyle()
-        .attributes[quill.Attribute.header.key]
-        ?.value
-        ?.toString();
-    return _toolPanelShell(
-      title: '格式',
-      content: Column(
-        children: [
-          SizedBox(
-            height: 64,
-            child: Row(
-              children: [
-                for (final style in styles)
-                  Expanded(
-                    child: _StyleChoice(
-                      label: style.label,
-                      fontSize: style.size,
-                      selected: style.quote
-                          ? _selectionHasAttribute(
-                              quill.Attribute.blockQuote.key,
-                            )
-                          : currentHeader == style.header &&
-                                !_selectionHasAttribute(
-                                  quill.Attribute.blockQuote.key,
-                                ),
-                      onTap: () => _applyPanelFormat(() {
-                        if (style.quote) {
-                          _applyBlock(quill.Attribute.blockQuote);
-                        } else if (style.header == null) {
-                          _applyBlock(null);
-                        } else {
-                          _applyBlock(switch (style.header) {
-                            '1' => quill.Attribute.h1,
-                            '2' => quill.Attribute.h2,
-                            _ => quill.Attribute.h3,
-                          });
-                        }
-                      }),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const _PanelDivider(),
-          const SizedBox(height: 12),
-          _TactileGroup(
-            children: [
-              Expanded(
-                child: _tactileIcon(
-                  'format_bold',
-                  '加粗',
-                  selected: _selectionHasAttribute(quill.Attribute.bold.key),
-                  onTap: () => _applyPanelFormat(
-                    () => _toggleAttribute(quill.Attribute.bold),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: _tactileIcon(
-                  'format_italic',
-                  '斜体',
-                  selected: _selectionHasAttribute(quill.Attribute.italic.key),
-                  onTap: () => _applyPanelFormat(
-                    () => _toggleAttribute(quill.Attribute.italic),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: _tactileIcon(
-                  'format_underlined',
-                  '下划线',
-                  selected: _selectionHasAttribute(
-                    quill.Attribute.underline.key,
-                  ),
-                  onTap: () => _applyPanelFormat(
-                    () => _toggleAttribute(quill.Attribute.underline),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: _tactileIcon(
-                  'strikethrough_s',
-                  '删除线',
-                  selected: _selectionHasAttribute(
-                    quill.Attribute.strikeThrough.key,
-                  ),
-                  onTap: () => _applyPanelFormat(
-                    () => _toggleAttribute(quill.Attribute.strikeThrough),
-                  ),
-                ),
-              ),
-              Expanded(child: _buildFontSizePicker()),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const _PanelDivider(),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _TactileGroup(
-                  children: [
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_list_bulleted',
-                        '项目符号',
-                        selected: _selectionHasBlockValue(
-                          quill.Attribute.list.key,
-                          quill.Attribute.ul.value,
-                        ),
-                        onTap: () => _applyPanelFormat(
-                          () => _toggleAttribute(quill.Attribute.ul),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_list_numbered',
-                        '编号列表',
-                        selected: _selectionHasBlockValue(
-                          quill.Attribute.list.key,
-                          quill.Attribute.ol.value,
-                        ),
-                        onTap: () => _applyPanelFormat(
-                          () => _toggleAttribute(quill.Attribute.ol),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _TactileGroup(
-                  children: [
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_indent_decrease',
-                        '减少缩进',
-                        onTap: () => _applyPanelFormat(
-                          () => _quillController.indentSelection(false),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_indent_increase',
-                        '增加缩进',
-                        onTap: () => _applyPanelFormat(
-                          () => _quillController.indentSelection(true),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const _PanelDivider(),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _TactileGroup(
-                  children: [
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_align_left',
-                        '左对齐',
-                        selected: _selectionHasBlockValue(
-                          quill.Attribute.align.key,
-                          quill.Attribute.leftAlignment.value,
-                        ),
-                        onTap: () => _applyPanelFormat(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.leftAlignment,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_align_center',
-                        '居中',
-                        selected: _selectionHasBlockValue(
-                          quill.Attribute.align.key,
-                          quill.Attribute.centerAlignment.value,
-                        ),
-                        onTap: () => _applyPanelFormat(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.centerAlignment,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: _tactileIcon(
-                        'format_align_right',
-                        '右对齐',
-                        selected: _selectionHasBlockValue(
-                          quill.Attribute.align.key,
-                          quill.Attribute.rightAlignment.value,
-                        ),
-                        onTap: () => _applyPanelFormat(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.rightAlignment,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              _tactileIcon(
-                'highlight_marker',
-                '高亮',
-                colored: true,
-                selected: _selectionHasAttribute(
-                  quill.Attribute.background.key,
-                ),
-                onTap: () => _applyPanelFormat(
-                  () => _toggleAttribute(
-                    const quill.BackgroundAttribute('#F4D72C'),
-                  ),
-                ),
-                width: 62,
-              ),
-              const SizedBox(width: 10),
-              _buildTextColorPicker(),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
-    );
-  }
-
-  Widget _tactileIcon(
-    String asset,
-    String label, {
-    required VoidCallback onTap,
-    bool selected = false,
-    bool colored = false,
-    double width = double.infinity,
-  }) => _TactileIconButton(
-    asset: asset,
-    label: label,
-    onTap: onTap,
-    selected: selected,
-    colored: colored,
-    width: width,
-    ink: _ink,
-  );
-
-  Widget _buildFontSizePicker() {
-    final rawSize = _quillController
-        .getSelectionStyle()
-        .attributes[quill.Attribute.size.key]
-        ?.value;
-    final currentSize = rawSize is num
-        ? rawSize.round()
-        : int.tryParse(rawSize?.toString() ?? '') ?? 16;
-    return Tooltip(
-      message: '字体大小',
-      child: Semantics(
-        button: true,
-        label: '字体大小，当前$currentSize',
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: _openFontSizeMenu,
-            child: SizedBox(
-              key: _fontSizeAnchorKey,
-              height: 54,
-              child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$currentSize',
-                      style: TextStyle(color: _ink, fontSize: 18),
-                    ),
-                    const SizedBox(width: 4),
-                    Transform.rotate(
-                      angle: _fontSizeMenuOpen ? pi : 0,
-                      child: SvgPicture.asset(
-                        'assets/icons/note_format/arrow_drop_down.svg',
-                        width: 18,
-                        height: 18,
-                        colorFilter: ColorFilter.mode(_ink, BlendMode.srcIn),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTextColorPicker() {
-    return Tooltip(
-      message: '文字颜色',
-      child: Semantics(
-        button: true,
-        label: '文字颜色',
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: _openTextColorMenu,
-            child: SizedBox(
-              key: _textColorAnchorKey,
-              width: 62,
-              height: 60,
-              child: _TactileSurface(
-                width: 62,
-                height: 60,
-                selected: _textColorMenuOpen,
-                flat: true,
-                child: SvgPicture.asset(
-                  'assets/icons/note_format/color_palette.svg',
-                  width: 27,
-                  height: 27,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<T?> _showAnchoredFormatMenu<T>({
-    required GlobalKey anchorKey,
-    required double width,
-    required double height,
-    required List<PopupMenuEntry<T>> items,
-  }) {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final inheritedThemes = InheritedTheme.capture(
-      from: context,
-      to: navigator.context,
-    );
-    final transitionDuration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 220);
-    return showGeneralDialog<T>(
-      context: context,
-      useRootNavigator: true,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: Colors.transparent,
-      requestFocus: false,
-      transitionDuration: transitionDuration,
-      transitionBuilder: (_, _, _, child) => child,
-      pageBuilder: (menuContext, animation, _) {
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final anchorObject = anchorKey.currentContext?.findRenderObject();
-            final overlayObject = navigator.overlay?.context.findRenderObject();
-            if (anchorObject is! RenderBox || overlayObject is! RenderBox) {
-              return const SizedBox.shrink();
-            }
-            final anchorOrigin = anchorObject.localToGlobal(
-              Offset.zero,
-              ancestor: overlayObject,
-            );
-            final anchorRect = anchorOrigin & anchorObject.size;
-            final menuWidth = min(min(width, 280.0), constraints.maxWidth / 2);
-            final safeTop = MediaQuery.viewPaddingOf(context).top + 8;
-            final menuBottom = anchorRect.top - 8;
-            final availableAboveAnchor = min(
-              menuBottom - safeTop,
-              constraints.maxHeight - safeTop - 8,
-            );
-            final menuHeight = min(height, max(0.0, availableAboveAnchor));
-            final left = (anchorRect.right - menuWidth)
-                .clamp(8.0, max(8.0, constraints.maxWidth - menuWidth - 8))
-                .toDouble();
-            final top = menuBottom - menuHeight;
-            final menuAnimation = CurvedAnimation(
-              parent: animation,
-              curve: Curves.easeOutCubic,
-              reverseCurve: Curves.easeInCubic,
-            );
-            return inheritedThemes.wrap(
-              Stack(
-                children: [
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => Navigator.of(menuContext).pop(),
-                      child: const SizedBox.expand(),
-                    ),
-                  ),
-                  Positioned(
-                    left: left,
-                    top: top,
-                    width: menuWidth,
-                    height: menuHeight,
-                    child: FadeTransition(
-                      opacity: menuAnimation,
-                      child: ScaleTransition(
-                        scale: Tween<double>(
-                          begin: 0.12,
-                          end: 1,
-                        ).animate(menuAnimation),
-                        alignment: Alignment.bottomRight,
-                        child: Material(
-                          color: _surface,
-                          elevation: 10,
-                          shadowColor: Colors.black26,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: SingleChildScrollView(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: items,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
-  double _formatMenuWidth() {
-    final overlayObject = Navigator.of(
-      context,
-      rootNavigator: true,
-    ).overlay?.context.findRenderObject();
-    final viewportWidth = overlayObject is RenderBox
-        ? overlayObject.size.width
-        : MediaQuery.sizeOf(context).width;
-    return min(280.0, viewportWidth / 2);
-  }
-
-  Future<void> _openFontSizeMenu() async {
-    if (_fontSizeMenuOpen) return;
-    final rawSize = _quillController
-        .getSelectionStyle()
-        .attributes[quill.Attribute.size.key]
-        ?.value;
-    final currentSize = rawSize is num
-        ? rawSize.round()
-        : int.tryParse(rawSize?.toString() ?? '') ?? 16;
-    setState(() => _fontSizeMenuOpen = true);
-    int? selectedSize;
-    try {
-      final menuWidth = _formatMenuWidth();
-      selectedSize = await _showAnchoredFormatMenu<int>(
-        anchorKey: _fontSizeAnchorKey,
-        width: menuWidth,
-        height: _fontSizes.length * 54.0,
-        items: [
-          for (final size in _fontSizes)
-            PopupMenuItem<int>(
-              value: size,
-              height: 54,
-              padding: EdgeInsets.symmetric(
-                horizontal: menuWidth < 120 ? 10 : 16,
-              ),
-              child: Container(
-                height: 54,
-                decoration: BoxDecoration(
-                  border: size == _fontSizes.last
-                      ? null
-                      : Border(bottom: BorderSide(color: _divider)),
-                ),
-                child: Row(
-                  children: [
-                    Text('$size', style: TextStyle(color: _ink, fontSize: 18)),
-                    const Spacer(),
-                    if (size == currentSize)
-                      const Icon(
-                        Icons.check,
-                        color: _formatMenuAccent,
-                        size: 22,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      );
-    } finally {
-      if (mounted) setState(() => _fontSizeMenuOpen = false);
-    }
-    if (selectedSize != null && mounted) {
-      _applyPanelFormat(
-        () => _quillController.formatSelection(
-          quill.SizeAttribute('$selectedSize'),
-        ),
-      );
-    }
-  }
-
-  Future<void> _openTextColorMenu() async {
-    if (_textColorMenuOpen) return;
-    const colors = <({String label, String value, Color swatch})>[
-      (label: '默认', value: '', swatch: Color(0xFF191919)),
-      (label: '灰色', value: '#757575', swatch: Color(0xFF757575)),
-      (label: '红色', value: '#DA382B', swatch: Color(0xFFDA382B)),
-      (label: '橙色', value: '#EB6E00', swatch: Color(0xFFEB6E00)),
-      (label: '黄色', value: '#DC9902', swatch: Color(0xFFDC9902)),
-      (label: '绿色', value: '#019910', swatch: Color(0xFF019910)),
-      (label: '蓝色', value: '#0166FF', swatch: Color(0xFF0166FF)),
-    ];
-    final currentColor =
-        _quillController
-            .getSelectionStyle()
-            .attributes[quill.Attribute.color.key]
-            ?.value
-            ?.toString() ??
-        '';
-    setState(() => _textColorMenuOpen = true);
-    String? selectedColor;
-    try {
-      final menuWidth = _formatMenuWidth();
-      final compactMenu = menuWidth < 150;
-      selectedColor = await _showAnchoredFormatMenu<String>(
-        anchorKey: _textColorAnchorKey,
-        width: menuWidth,
-        height: colors.length * 58.0,
-        items: [
-          for (final color in colors)
-            PopupMenuItem<String>(
-              value: color.value,
-              height: 58,
-              padding: EdgeInsets.symmetric(horizontal: compactMenu ? 4 : 16),
-              child: Container(
-                height: 58,
-                decoration: BoxDecoration(
-                  border: color == colors.last
-                      ? null
-                      : Border(bottom: BorderSide(color: _divider)),
-                ),
-                child: Row(
-                  children: [
-                    CircleAvatar(backgroundColor: color.swatch, radius: 13),
-                    SizedBox(width: compactMenu ? 4 : 14),
-                    Expanded(
-                      child: Text(
-                        color.label,
-                        style: TextStyle(
-                          color: _ink,
-                          fontSize: compactMenu ? 15 : 17,
-                        ),
-                      ),
-                    ),
-                    if (currentColor.toUpperCase() == color.value.toUpperCase())
-                      Icon(
-                        Icons.check,
-                        color: _formatMenuAccent,
-                        size: compactMenu ? 16 : 22,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      );
-    } finally {
-      if (mounted) setState(() => _textColorMenuOpen = false);
-    }
-    if (selectedColor != null && mounted) {
-      _applyPanelFormat(
-        () => _quillController.formatSelection(
-          quill.ColorAttribute(selectedColor!.isEmpty ? null : selectedColor),
-        ),
-      );
-    }
-  }
-
-  Widget _buildAddPanel() {
-    return _toolPanelShell(
-      title: '添加内容',
-      content: Padding(
-        padding: const EdgeInsets.only(bottom: 12, top: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _AddPanelAction(
-                    asset: 'image',
-                    label: '图片',
-                    onTap: () {
-                      unawaited(_closeToolPanel());
-                      unawaited(_pickImageAttachments(camera: false));
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _AddPanelAction(
-                    asset: 'add_a_photo',
-                    label: '拍照上传',
-                    onTap: () {
-                      unawaited(_closeToolPanel());
-                      unawaited(_pickImageAttachments(camera: true));
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _AddPanelAction(
-                    asset: 'attach_file',
-                    label: '文件上传',
-                    onTap: () {
-                      unawaited(_closeToolPanel());
-                      unawaited(_pickFileAttachments());
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            _MoreTile(
-              label: '引用笔记',
-              icon: Icons.menu_book_outlined,
-              svgAsset: 'book-open-text',
-              color: _ink,
-              onTap: () async {
-                await _closeToolPanel();
-                if (mounted) await _pickNoteReference();
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildVoicePanel() {
-    final minutes = (_voiceSeconds ~/ 60).toString().padLeft(2, '0');
-    final seconds = (_voiceSeconds % 60).toString().padLeft(2, '0');
-    final active = _isListening || _isStartingVoice || _isSavingVoice;
-    return _toolPanelShell(
-      title: '语音输入',
-      content: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_isListening) ...[
-              const SizedBox(height: 5),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (final level in _voiceLevels)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 100),
-                        width: 4,
-                        height: 9 + level * 32,
-                        decoration: BoxDecoration(
-                          color: _isVoicePaused
-                              ? const Color(0xFFB9BBC0)
-                              : const Color(0xFF33363A),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '$minutes:$seconds',
-                style: TextStyle(
-                  color: _ink,
-                  fontSize: 24,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              Text(
-                _isVoicePaused ? '已暂停' : '正在录音 · 保存为正文音频',
-                style: TextStyle(color: _muted, fontSize: 13),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: _TactileTextButton(
-                      label: _isVoicePaused ? '继续录音' : '暂停',
-                      iconAsset: _isVoicePaused ? 'play_arrow' : 'pause',
-                      onTap: _pauseOrResumeChatVoice,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _TactileTextButton(
-                      label: '完成并插入正文',
-                      iconAsset: 'stop',
-                      onTap: _stopChatVoice,
-                    ),
-                  ),
-                ],
-              ),
-            ] else if (_isSavingVoice || _isStartingVoice) ...[
-              const SizedBox(height: 20),
-              SizedBox.square(
-                dimension: 20,
-                child: CircularProgressIndicator(
-                  color: _accent,
-                  strokeWidth: 2,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _isStartingVoice ? '正在准备麦克风…' : '正在保存录音…',
-                style: TextStyle(color: _muted),
-              ),
-              const SizedBox(height: 20),
-            ] else if (_voiceNeedsRetry) ...[
-              const SizedBox(height: 8),
-              Text(
-                _voiceFailureMessage ?? '录音保存失败，请重新录制',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: _muted, fontSize: 14),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _TactileTextButton(
-                      label: '重新录音',
-                      iconAsset: 'mic',
-                      onTap: _startChatVoice,
-                    ),
-                  ),
-                ],
-              ),
-            ] else ...[
-              const SizedBox(height: 7),
-              SvgPicture.asset(
-                'assets/icons/note_format/mic.svg',
-                width: 30,
-                height: 30,
-                colorFilter: ColorFilter.mode(_muted, BlendMode.srcIn),
-              ),
-              const SizedBox(height: 8),
-              if (_voiceHasInsertedAudio)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    '已插入正文 · 点击音频块可播放',
-                    style: TextStyle(color: _muted),
-                  ),
-                ),
-              _TactileTextButton(
-                label: _voiceHasInsertedAudio ? '继续录音' : '开始录音',
-                iconAsset: 'mic',
-                onTap: _startChatVoice,
-                fullWidth: true,
-              ),
-            ],
-            if (!active && !_voiceNeedsRetry) const SizedBox(height: 4),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildActiveToolPanel() {
-    return switch (_activeToolPanel) {
-      _EditorToolPanel.format => _buildFormatPanel(),
-      _EditorToolPanel.voice => _buildVoicePanel(),
-      _EditorToolPanel.add => _buildAddPanel(),
-      null => const SizedBox.shrink(key: ValueKey('no-tool-panel')),
-    };
-  }
-
-  Future<void> _showFormatSheet() async {
-    if (widget.isBottomSheet) {
-      _showToolPanel(_EditorToolPanel.format);
-      return;
-    }
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: _surface,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          void run(VoidCallback action) {
-            action();
-            setSheetState(() {});
-          }
-
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              12,
-              16,
-              MediaQuery.viewInsetsOf(context).bottom + 18,
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _SheetHeader(
-                    title: '文字格式',
-                    color: _ink,
-                    onClose: () => Navigator.pop(sheetContext),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _FormatChip(
-                        label: '标题',
-                        onTap: () => run(() => _applyBlock(quill.Attribute.h1)),
-                        color: _accent,
-                      ),
-                      _FormatChip(
-                        label: '副标题',
-                        onTap: () => run(() => _applyBlock(quill.Attribute.h2)),
-                        color: _accent,
-                      ),
-                      _FormatChip(
-                        label: '小标题',
-                        onTap: () => run(() => _applyBlock(quill.Attribute.h3)),
-                        color: _accent,
-                      ),
-                      _FormatChip(
-                        label: '正文',
-                        onTap: () => run(() => _applyBlock(null)),
-                        color: _accent,
-                      ),
-                      _FormatChip(
-                        label: '注释',
-                        onTap: () =>
-                            run(() => _applyBlock(quill.Attribute.blockQuote)),
-                        color: _accent,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  GridView.count(
-                    crossAxisCount: 5,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 1.08,
-                    children: [
-                      _ToolTile(
-                        icon: Icons.format_bold,
-                        tooltip: '加粗',
-                        onTap: () =>
-                            run(() => _toggleAttribute(quill.Attribute.bold)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_italic,
-                        tooltip: '斜体',
-                        onTap: () =>
-                            run(() => _toggleAttribute(quill.Attribute.italic)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_underlined,
-                        tooltip: '下划线',
-                        onTap: () => run(
-                          () => _toggleAttribute(quill.Attribute.underline),
-                        ),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_strikethrough,
-                        tooltip: '删除线',
-                        onTap: () => run(
-                          () => _toggleAttribute(quill.Attribute.strikeThrough),
-                        ),
-                        color: _ink,
-                      ),
-                      _FontSizeButton(
-                        values: _fontSizes,
-                        color: _ink,
-                        accent: _accent,
-                        onSelected: (size) => run(
-                          () => _quillController.formatSelection(
-                            quill.SizeAttribute('$size'),
-                          ),
-                        ),
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_list_bulleted,
-                        tooltip: '项目符号',
-                        onTap: () =>
-                            run(() => _toggleAttribute(quill.Attribute.ul)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_list_numbered,
-                        tooltip: '编号列表',
-                        onTap: () =>
-                            run(() => _toggleAttribute(quill.Attribute.ol)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_indent_increase,
-                        tooltip: '增加缩进',
-                        onTap: () =>
-                            run(() => _quillController.indentSelection(true)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_indent_decrease,
-                        tooltip: '减少缩进',
-                        onTap: () =>
-                            run(() => _quillController.indentSelection(false)),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_align_left,
-                        tooltip: '左对齐',
-                        onTap: () => run(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.leftAlignment,
-                          ),
-                        ),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_align_center,
-                        tooltip: '居中',
-                        onTap: () => run(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.centerAlignment,
-                          ),
-                        ),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.format_align_right,
-                        tooltip: '右对齐',
-                        onTap: () => run(
-                          () => _quillController.formatSelection(
-                            quill.Attribute.rightAlignment,
-                          ),
-                        ),
-                        color: _ink,
-                      ),
-                      _ToolTile(
-                        icon: Icons.border_color_outlined,
-                        tooltip: '高亮',
-                        onTap: () => run(
-                          () => _quillController.formatSelection(
-                            const quill.BackgroundAttribute('#FFF1A8'),
-                          ),
-                        ),
-                        color: _ink,
-                      ),
-                      _TextColorButton(
-                        color: _ink,
-                        onSelected: (value) => run(
-                          () => _quillController.formatSelection(
-                            quill.ColorAttribute(value),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Future<void> _showAiSheet() async {
-    const actions = <({String label, IconData icon})>[
-      (label: '智能排版', icon: Icons.auto_fix_high_outlined),
-      (label: '语句修正', icon: Icons.spellcheck_outlined),
-      (label: '润色', icon: Icons.palette_outlined),
-      (label: '续写', icon: Icons.edit_note_outlined),
-      (label: '扩充篇幅', icon: Icons.unfold_more_outlined),
-      (label: '缩短篇幅', icon: Icons.unfold_less_outlined),
-      (label: '正式化', icon: Icons.business_center_outlined),
-      (label: '口语化', icon: Icons.sentiment_satisfied_alt_outlined),
-    ];
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: _surface,
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _SheetHeader(
-              title: 'AI 笔记助手',
-              color: _ink,
-              onClose: () => Navigator.pop(sheetContext),
-            ),
-            Text(
-              '有选中文字时只处理选区，否则处理整篇正文',
-              style: TextStyle(color: _muted, fontSize: 13),
-            ),
-            const SizedBox(height: 14),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 2.35,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-              ),
-              itemCount: actions.length,
-              itemBuilder: (_, index) {
-                final action = actions[index];
-                return Material(
-                  color: _background,
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      _runAiAction(action.label);
-                    },
-                    child: Row(
-                      children: [
-                        const SizedBox(width: 14),
-                        Icon(action.icon, color: _accent),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            action.label,
-                            style: TextStyle(
-                              color: _ink,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _runAiAction(String action) async {
-    final selection = _quillController.selection;
-    final wholeText = _plainText();
-    final hasSelection = selection.isValid && !selection.isCollapsed;
-    final start = hasSelection ? selection.start : 0;
-    final length = hasSelection
-        ? selection.end - selection.start
-        : wholeText.length;
-    final source = hasSelection
-        ? wholeText.substring(selection.start, selection.end)
-        : wholeText;
-    if (source.trim().isEmpty) {
-      AppToast.show(context, '请先输入需要处理的文字');
-      return;
-    }
-    setState(() => _isProcessing = true);
-    try {
-      final result = await _ai.rewriteText(action: action, text: source);
-      if (!mounted) return;
-      _quillController.replaceText(
-        start,
-        length,
-        result,
-        TextSelection.collapsed(offset: start),
-      );
-      AppToast.show(context, '已完成“$action”，可使用撤销恢复');
-    } catch (error) {
-      if (mounted) {
-        AppToast.show(
-          context,
-          error is AiException ? error.message : 'AI处理失败，请稍后重试',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isProcessing = false);
-    }
-  }
-
-  Future<void> _toggleVoice() async {
-    if (_isStartingVoice || _isTranscribing) return;
-    if (_isListening) {
-      _voiceTimer?.cancel();
-      setState(() {
-        _isListening = false;
-        _isTranscribing = true;
-      });
-      try {
-        final words = await _speechService.stopAndRecognize(this);
-        if (!mounted || !_speechService.ownsSession(this)) return;
-        if (words.isEmpty) {
-          AppToast.show(context, '没有检测到有效语音，本次未插入；请说话后松开重试');
-          return;
-        }
-        _quillController.replaceText(
-          _voiceInsertionStart,
-          0,
-          words,
-          TextSelection.collapsed(offset: _voiceInsertionStart + words.length),
-        );
-        _speechService.releaseSession(this);
-      } catch (error) {
-        _speechService.reportException(this, error);
-        if (mounted) {
-          AppToast.show(context, _speechService.messageForException(error));
-        }
-      } finally {
-        await _speechService.cancelSession(this);
-        if (mounted) setState(() => _isTranscribing = false);
-      }
-      return;
-    }
-    if (!_speechService.acquireSession(this)) {
-      AppToast.show(context, '上一轮语音识别仍在结束，请稍后重试');
-      return;
-    }
-    setState(() => _isStartingVoice = true);
-    try {
-      await _speechService.initialize(owner: this);
-      if (!mounted) {
-        unawaited(_speechService.cancelSession(this));
-        return;
-      }
-      _voiceInsertionStart = _quillController.selection.start.clamp(
-        0,
-        _quillController.document.length - 1,
-      );
-      await _speechService.startRecording(owner: this);
-      if (!mounted || !_speechService.ownsSession(this)) return;
-      setState(() {
-        _isStartingVoice = false;
-        _isListening = true;
-        _voiceSeconds = 0;
-        _sourceType = _sourceType == 'text_note' ? 'voice' : _sourceType;
-      });
-      _voiceTimer?.cancel();
-      _voiceTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted && _isListening) {
-          setState(() => _voiceSeconds++);
-        }
-      });
-    } catch (error) {
-      _voiceTimer?.cancel();
-      _speechService.reportException(this, error);
-      await _speechService.cancelSession(this);
-      if (mounted) {
-        setState(() {
-          _isStartingVoice = false;
-          _isListening = false;
-        });
-        AppToast.show(context, _speechService.messageForException(error));
-      }
-    }
-  }
-
-  Future<void> _showVoiceSheet() async {
-    if (widget.isBottomSheet) {
-      _showToolPanel(_EditorToolPanel.voice);
-      return;
-    }
-    Timer? refreshTimer;
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      backgroundColor: _surface,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          refreshTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-            if (sheetContext.mounted) setSheetState(() {});
-          });
-          final minutes = (_voiceSeconds ~/ 60).toString().padLeft(2, '0');
-          final seconds = (_voiceSeconds % 60).toString().padLeft(2, '0');
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _SheetHeader(
-                  title: '语音输入',
-                  color: _ink,
-                  onClose: () => Navigator.pop(sheetContext),
-                ),
-                const SizedBox(height: 18),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  width: 84,
-                  height: 84,
-                  decoration: BoxDecoration(
-                    color: _isListening
-                        ? Colors.redAccent.withValues(alpha: 0.12)
-                        : _accent.withValues(alpha: 0.12),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    _isListening ? Icons.graphic_eq : Icons.mic_none,
-                    size: 38,
-                    color: _isListening ? Colors.redAccent : _accent,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '$minutes:$seconds',
-                  style: TextStyle(
-                    color: _ink,
-                    fontSize: 30,
-                    fontWeight: FontWeight.w800,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  _isTranscribing
-                      ? '正在本机识别…'
-                      : _isStartingVoice
-                      ? '正在准备麦克风…'
-                      : _isListening
-                      ? '正在录音；停止后本机识别并插入光标处'
-                      : '松开后在本机识别，文字插入光标处',
-                  style: TextStyle(color: _muted),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton.icon(
-                    onPressed: _isStartingVoice || _isTranscribing
-                        ? null
-                        : () async {
-                            final operation = _toggleVoice();
-                            if (sheetContext.mounted) setSheetState(() {});
-                            await operation;
-                            if (sheetContext.mounted) setSheetState(() {});
-                          },
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _isListening
-                          ? Colors.redAccent
-                          : _accent,
-                    ),
-                    icon: _isTranscribing
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(_isListening ? Icons.stop : Icons.mic),
-                    label: Text(
-                      _isTranscribing
-                          ? '本机识别中'
-                          : _isStartingVoice
-                          ? '正在准备麦克风'
-                          : _isListening
-                          ? '停止录音'
-                          : '开始录音',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-    refreshTimer?.cancel();
-    if (_isStartingVoice || _isListening || _isTranscribing) {
-      _voiceTimer?.cancel();
-      await _speechService.cancelSession(this);
-      if (mounted) {
-        setState(() {
-          _isStartingVoice = false;
-          _isListening = false;
-          _isTranscribing = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _showAddSheet() async {
-    if (widget.isBottomSheet) {
-      _showToolPanel(_EditorToolPanel.add);
-      return;
-    }
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: _surface,
-      builder: (sheetContext) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _SheetHeader(
-              title: '添加内容',
-              color: _ink,
-              onClose: () => Navigator.pop(sheetContext),
-            ),
-            _AddTile(
-              icon: Icons.link_rounded,
-              title: '引用笔记',
-              subtitle: '插入稳定的笔记链接',
-              color: _ink,
-              onTap: () {
-                Navigator.pop(sheetContext);
-                unawaited(_pickNoteReference());
-              },
-            ),
-            _AddTile(
-              icon: Icons.format_quote_outlined,
-              title: '引用',
-              subtitle: '插入引用段落',
-              color: _ink,
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _insertText('引用内容\n');
-                _quillController.formatSelection(quill.Attribute.blockQuote);
-              },
-            ),
-            _AddTile(
-              icon: Icons.image_outlined,
-              title: '图片',
-              subtitle: '添加一张图片作为笔记来源',
-              color: _ink,
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _pickImageAttachment();
-              },
-            ),
-            _AddTile(
-              icon: Icons.horizontal_rule,
-              title: '分隔线',
-              subtitle: '分隔不同主题的内容',
-              color: _ink,
-              onTap: () {
-                Navigator.pop(sheetContext);
-                _insertText('\n────────────\n');
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _pickNoteReference() async {
-    final currentId = _note?.id;
-    final currentScope = _note?.privateAccountScope ?? '';
-    final revision = _emailSessionRevision.value;
-    final notes = (await _db.queryAllNotes())
-        .where(
-          (item) =>
-              item.id != null &&
-              item.id != currentId &&
-              (item.privateAccountScope.isEmpty ||
-                  item.privateAccountScope == currentScope),
-        )
-        .toList(growable: false);
-    if (!mounted || notes.isEmpty) {
-      if (mounted) AppToast.show(context, '暂无可引用的其他笔记');
-      return;
-    }
-    final selected = await showModalBottomSheet<Note>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (sheetContext) => guardPrivateAnnotationContent(
-        revision,
-        ListView(
-          shrinkWrap: true,
-          children: notes
-              .map(
-                (item) => ListTile(
-                  title: Text(item.title.trim().isEmpty ? '未命名笔记' : item.title),
-                  subtitle: Text(
-                    item.bookName.trim().isEmpty ? '无来源' : item.bookName,
-                  ),
-                  onTap: () => Navigator.pop(sheetContext, item),
-                ),
-              )
-              .toList(),
-        ),
-      ),
-    );
-    if (!mounted ||
-        selected?.id == null ||
-        revision != _emailSessionRevision.value)
-      return;
-    final selection = _quillController.selection;
-    final start = selection.start.clamp(
-      0,
-      _quillController.document.length - 1,
-    );
-    final length = selection.isValid ? selection.end - selection.start : 0;
-    final label =
-        '[[${selected!.title.trim().isEmpty ? '未命名笔记' : selected.title}]]';
-    _quillController.replaceText(
-      start,
-      length,
-      label,
-      TextSelection.collapsed(offset: start + label.length),
-    );
-    _quillController.formatText(
-      start,
-      label.length,
-      quill.LinkAttribute('note://${selected.id}'),
-    );
-    _onContentChanged();
-  }
-
-  Future<File> _persistImage(XFile image) async {
-    final documents = await getApplicationDocumentsDirectory();
-    final directory = Directory(p.join(documents.path, 'note_sources'));
-    await directory.create(recursive: true);
-    final extension = p.extension(image.path).isEmpty
-        ? '.jpg'
-        : p.extension(image.path);
-    final target = p.join(
-      directory.path,
-      'source_${DateTime.now().microsecondsSinceEpoch}$extension',
-    );
-    return File(image.path).copy(target);
-  }
-
   Future<void> _pickImageAttachments({required bool camera}) async {
     try {
       final images = camera
@@ -2923,9 +1612,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
-  Future<void> _pickFileAttachments() async {
+  Future<void> _pickFileAttachments({FileType type = FileType.any}) async {
     try {
-      final files = await FilePicker.pickFiles(type: FileType.any);
+      final files = await FilePicker.pickFiles(type: type);
       if (files.isEmpty) return;
       for (final picked in files) {
         final stream = picked.readAsByteStream();
@@ -2951,6 +1640,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     required String name,
     required Stream<List<int>> bytes,
     String? mimeType,
+    bool isInline = true,
   }) async {
     final documents = await getApplicationDocumentsDirectory();
     final directory = Directory(p.join(documents.path, 'note_attachments'));
@@ -2983,6 +1673,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       relativePath: relativePath,
       kind: _attachmentKind(mime, extension),
       mimeType: mime,
+      isInline: isInline,
       position:
           [..._attachments, ..._pendingAttachments].fold<int>(
             -1,
@@ -2995,56 +1686,34 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   List<NoteAttachment> get _nonInlineAttachments {
-    final inlinePaths = _inlineAttachmentPaths();
     return [..._attachments, ..._pendingAttachments]
-        .where((attachment) => !inlinePaths.contains(attachment.relativePath))
+        .where(
+          (attachment) =>
+              !attachment.isInline &&
+              !_inlineAttachmentPathsSeen.contains(attachment.relativePath),
+        )
         .toList(growable: false);
   }
 
-  Future<(String, String)> _createVoiceRecordingFile() async {
-    final documents = await getApplicationDocumentsDirectory();
-    final directory = Directory(p.join(documents.path, 'note_attachments'));
-    await directory.create(recursive: true);
-    final name =
-        'voice_${DateTime.now().microsecondsSinceEpoch}_'
-        '${Random.secure().nextInt(1 << 32).toRadixString(16)}.m4a';
-    final relativePath = p.join('note_attachments', name);
-    return (relativePath, p.join(documents.path, relativePath));
-  }
-
-  void _insertAttachmentEmbed(
-    NoteAttachment attachment, {
-    int? durationSeconds,
-  }) {
-    final maximum = max(0, _quillController.document.length - 1);
-    final insertionSelection =
-        _mediaInsertionSelection ?? _captureMediaInsertionSelection();
-    final offset = insertionSelection.extentOffset.clamp(0, maximum);
+  void _insertAttachmentEmbed(NoteAttachment attachment) {
+    _inlineAttachmentPathsSeen.add(attachment.relativePath);
     final data = <String, Object?>{
       'relativePath': attachment.relativePath,
       'name': attachment.name,
       'kind': attachment.kind,
       'mimeType': attachment.mimeType,
-      if (durationSeconds != null) 'durationSeconds': durationSeconds,
     };
-    _quillController.skipRequestKeyboard = true;
-    _quillController.replaceText(
-      offset,
-      0,
+    _insertCanvasBlock(
       quill.BlockEmbed.custom(
         quill.CustomBlockEmbed('note_attachment', jsonEncode(data)),
       ),
-      TextSelection.collapsed(offset: offset + 1),
     );
-    _mediaInsertionSelection = TextSelection.collapsed(offset: offset + 1);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _quillController.skipRequestKeyboard = false;
-    });
   }
 
-  Set<String> _inlineAttachmentPaths() {
+  Set<String> _inlineAttachmentPaths([Iterable<dynamic>? operations]) {
     final paths = <String>{};
-    for (final operation in _quillController.document.toDelta().toJson()) {
+    final delta = operations ?? _quillController.document.toDelta().toJson();
+    for (final operation in delta.whereType<Map>()) {
       final insert = operation['insert'];
       if (insert is! Map || insert['custom'] is! String) continue;
       try {
@@ -3092,12 +1761,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       offset++;
     }
     for (final index in offsets.reversed) {
-      _quillController.replaceText(
-        index,
-        1,
-        '',
-        TextSelection.collapsed(offset: index),
-      );
+      _deleteEmbeddedBlock(index, _quillController.document.toDelta());
     }
   }
 
@@ -3302,26 +1966,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _onContentChanged();
   }
 
-  Future<void> _pickImageAttachment() async {
-    try {
-      final picked = await _picker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 95,
-      );
-      if (picked == null) return;
-      final file = await _persistImage(picked);
-      if (!mounted) return;
-      setState(() {
-        _sourcePhotoPath = file.path;
-        if (_sourceType == 'text_note') _sourceType = 'image_attachment';
-      });
-      _onContentChanged();
-      AppToast.show(context, '图片已添加');
-    } catch (_) {
-      if (mounted) AppToast.show(context, '图片添加失败');
-    }
-  }
-
   Future<void> _selectNotebook() async {
     if (_notebooks.isEmpty) return;
     final currentId = _notebookId;
@@ -3407,15 +2051,28 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   Future<void> _duplicate() async {
-    final saved = await _save(force: true);
-    if (saved == null) return;
-    final sourceNoteId = saved.id;
-    if (sourceNoteId == null) return;
+    if (!await _flushEditorChanges() || !mounted) return;
+    final saved = _note;
+    final sourceNoteId = saved?.id;
+    if (saved == null || sourceNoteId == null) return;
     final now = DateTime.now().toIso8601String();
     final copiedAttachments = <NoteAttachment>[];
     final copiedPaths = <String, String>{};
     try {
-      final sourceAttachments = await _db.queryNoteAttachments(sourceNoteId);
+      final activePaths = _inlineAttachmentPaths(
+        _initialDocument(saved).toDelta().toJson(),
+      );
+      final sourceAttachments = (await _db.queryNoteAttachments(sourceNoteId))
+          .where(
+            (item) => !item.isInline || activePaths.contains(item.relativePath),
+          )
+          .toList();
+      final availablePaths = {
+        for (final attachment in sourceAttachments) attachment.relativePath,
+      };
+      if (!availablePaths.containsAll(activePaths)) {
+        throw StateError('所选版本的附件已变化');
+      }
       for (var index = 0; index < sourceAttachments.length; index++) {
         final source = sourceAttachments[index];
         final sourceFile = File(
@@ -3428,6 +2085,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           name: source.name,
           bytes: sourceFile.openRead(),
           mimeType: source.mimeType,
+          isInline:
+              source.isInline || activePaths.contains(source.relativePath),
         );
         copiedAttachments.add(attachmentCopy.copyWith(position: index));
         copiedPaths[source.relativePath] = attachmentCopy.relativePath;
@@ -3451,7 +2110,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       if (mounted) AppToast.show(context, '已创建副本 #$id');
     } catch (_) {
       for (final attachment in copiedAttachments) {
-        await _deleteStoredAttachment(attachment.relativePath);
+        await _deleteStoredAttachment(
+          attachment.relativePath,
+          requireAccount: false,
+        );
       }
       if (mounted) AppToast.show(context, '复制笔记失败，请重试');
     }
@@ -3515,166 +2177,12 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       }
       return;
     }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('删除这篇笔记？'),
-        content: const Text('删除后将不再显示在笔记本目录中。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: TextButton.styleFrom(foregroundColor: NotebookTheme.danger),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+    final confirmed = await showNoteEditorRecycleConfirmation(context);
+    if (!confirmed || !mounted) return;
     await _db.softDelete(note!.id!);
     if (!mounted) return;
     setState(() => _allowPop = true);
     Navigator.pop(context, NoteEditorResult.deleted(note));
-  }
-
-  Future<void> _showMoreMenu() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      backgroundColor: _surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (sheetContext) => Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  '保存到：${_selectedNotebook?.name ?? widget.bookName}',
-                  style: TextStyle(color: _ink),
-                ),
-                subtitle: Text(
-                  _bookId == null ? '不关联书籍' : '关联书籍：$_bookName',
-                  style: TextStyle(color: _muted),
-                ),
-              ),
-              SwitchListTile(
-                secondary: widget.isBottomSheet
-                    ? _ChatNoteIcon(_nightMode ? 'sun' : 'moon', color: _ink)
-                    : Icon(
-                        _nightMode
-                            ? Icons.dark_mode
-                            : Icons.light_mode_outlined,
-                        color: _ink,
-                      ),
-                title: Text('夜间模式', style: TextStyle(color: _ink)),
-                subtitle: Text(
-                  _nightMode ? '当前：夜间阅读风格' : '当前：纯净便签风格',
-                  style: TextStyle(color: _muted),
-                ),
-                value: _nightMode,
-                activeThumbColor: _accent,
-                onChanged: (value) {
-                  Navigator.pop(sheetContext);
-                  setState(() => _nightMode = value);
-                },
-              ),
-              if (widget.isBottomSheet) ...[
-                _MoreTile(
-                  icon: Icons.undo,
-                  svgAsset: 'arrow-counter-clockwise',
-                  label: '撤销',
-                  color: _ink,
-                  enabled: _quillController.hasUndo,
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    if (_quillController.hasUndo) {
-                      setState(_quillController.undo);
-                    }
-                  },
-                ),
-                _MoreTile(
-                  icon: Icons.redo,
-                  svgAsset: 'arrow-clockwise',
-                  label: '重做',
-                  color: _ink,
-                  enabled: _quillController.hasRedo,
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-                    if (_quillController.hasRedo) {
-                      setState(_quillController.redo);
-                    }
-                  },
-                ),
-                Divider(height: 1, color: _divider),
-              ],
-              _MoreTile(
-                icon: Icons.drive_file_move_outline,
-                svgAsset: widget.isBottomSheet ? 'book-open-text' : null,
-                label: '移动到其他笔记本',
-                color: _ink,
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _selectNotebook();
-                },
-              ),
-              _MoreTile(
-                icon: Icons.ios_share_outlined,
-                svgAsset: widget.isBottomSheet ? 'share-network' : null,
-                label: '分享',
-                color: _ink,
-                onTap: () async {
-                  Navigator.pop(sheetContext);
-                  final note = await _save(force: true);
-                  if (note != null && mounted) {
-                    await NoteActions.share(context, note);
-                  }
-                },
-              ),
-              _MoreTile(
-                icon: Icons.description_outlined,
-                svgAsset: widget.isBottomSheet ? 'export' : null,
-                label: '导出 Markdown',
-                color: _ink,
-                onTap: () async {
-                  Navigator.pop(sheetContext);
-                  final note = await _save(force: true);
-                  if (note != null && mounted) {
-                    await NoteActions.exportMarkdown(context, note);
-                  }
-                },
-              ),
-              _MoreTile(
-                icon: Icons.copy_outlined,
-                svgAsset: widget.isBottomSheet ? 'copy' : null,
-                label: '创建副本',
-                color: _ink,
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _duplicate();
-                },
-              ),
-              _MoreTile(
-                icon: Icons.delete_outline,
-                svgAsset: widget.isBottomSheet ? 'trash' : null,
-                label: '删除笔记',
-                color: NotebookTheme.danger,
-                onTap: () {
-                  Navigator.pop(sheetContext);
-                  _delete();
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   String get _saveLabel => switch (_saveState) {
@@ -3686,25 +2194,12 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   @override
   void dispose() {
-    _emailSessionRevision.removeListener(_closePrivateNoteOnSessionChange);
+    _emailSessionRevision.removeListener(_handleEditorAccountChange);
     LearningNotesService.instance.endEditing(_note?.id);
     WidgetsBinding.instance.removeObserver(this);
     _saveTimer?.cancel();
     _chatSourcePromptTimer?.cancel();
     _chatSourceDoubleTapTimer?.cancel();
-    _voiceTimer?.cancel();
-    final partialVoicePath = _activeVoiceRecordingPath;
-    _activeVoiceRecordingPath = null;
-    unawaited(
-      _speechService.cancelSession(this).then((_) async {
-        if (partialVoicePath != null) {
-          await _deleteStoredAttachment(
-            partialVoicePath,
-            requireAccount: false,
-          );
-        }
-      }),
-    );
     _inlineAudioStateSubscription?.cancel();
     _inlineAudioPositionSubscription?.cancel();
     _inlineAudioDurationSubscription?.cancel();
@@ -3737,827 +2232,1321 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _editorFocus.dispose();
     _editorScroll.dispose();
     _pageScroll.dispose();
+    unawaited(_speechService.cancelSession(_composer));
+    _composer.dispose();
+    _insertComposer.dispose();
+    _composerFocus.dispose();
+    _noteAgent?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     if (_privateNoteUnavailable) return const SizedBox.shrink();
-    final keyboardHidden = MediaQuery.viewInsetsOf(context).bottom <= 0;
     return PopScope<NoteEditorResult>(
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (_activeToolPanel != null) {
-          unawaited(_closeToolPanel());
-          return;
-        }
-        if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+        if (didPop || _historyRestoring) return;
+        if (_historyVersions != null) {
+          _closeHistory();
+        } else if (_currentKeyboardInset > 0) {
           _hideKeyboardForBack();
-          return;
+        } else if (_threadOpen || _insertPanel != null) {
+          _dismissCanvasPanel();
+        } else if (_editing) {
+          final caret = _quillController.selection.extentOffset.clamp(
+            0,
+            _quillController.document.length - 1,
+          );
+          _quillController.updateSelection(
+            TextSelection.collapsed(offset: caret),
+            quill.ChangeSource.local,
+          );
+          _unfocusEditorInputs();
+          setState(() => _editing = false);
+        } else {
+          unawaited(_finish());
         }
-        _finish();
       },
       child: Theme(
-        data: Theme.of(context).copyWith(
-          brightness: _nightMode ? Brightness.dark : Brightness.light,
-          scaffoldBackgroundColor: _background,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _accent,
+        data: noteEditorInteractionTheme(
+          agentSurfaceTheme(
+            context,
             brightness: _nightMode ? Brightness.dark : Brightness.light,
-            surface: _surface,
           ),
-          bottomSheetTheme: BottomSheetThemeData(backgroundColor: _surface),
         ),
         child: Scaffold(
           backgroundColor: _background,
-          resizeToAvoidBottomInset: true,
-          appBar: null,
           body: SafeArea(
-            child: Stack(
-              clipBehavior: Clip.none,
+            child: Column(
               children: [
-                Column(
-                  children: [
-                    SizedBox(
-                      height: 56,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Row(
-                          children: [
-                            _ChatNoteIcon('note-pencil', size: 22, color: _ink),
-                            const SizedBox(width: 9),
-                            Text(
-                              '笔记',
-                              style: TextStyle(
-                                color: _ink,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const Spacer(),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 106),
-                              child: Semantics(
-                                button: _saveState == _SaveState.failed,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: _saveState == _SaveState.failed
-                                      ? () => _save(force: true)
-                                      : null,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 8,
-                                    ),
-                                    child: Text(
-                                      _saveLabel,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.right,
-                                      style: TextStyle(
-                                        color: _saveState == _SaveState.failed
-                                            ? NotebookTheme.danger
-                                            : _muted,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '更多',
-                              onPressed: () =>
-                                  _invokeChatEditorTool(_showMoreMenu),
-                              visualDensity: VisualDensity.compact,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 48,
-                                height: 48,
-                              ),
-                              icon: _ChatNoteIcon(
-                                'dots-three-vertical',
-                                size: 22,
-                                color: _ink,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '返回笔记列表',
-                              onPressed: _finish,
-                              visualDensity: VisualDensity.compact,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 48,
-                                height: 48,
-                              ),
-                              icon: _ChatNoteIcon(
-                                'undo',
-                                size: 22,
-                                color: _ink,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Divider(height: 1, color: _divider),
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.translucent,
-                        onTap: _handleEditorSurfaceTap,
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: widget.isBottomSheet
-                                  ? 840
-                                  : double.infinity,
-                            ),
-                            child: Stack(
-                              children: [
-                                ListView(
-                                  controller: _pageScroll,
-                                  padding: EdgeInsets.fromLTRB(
-                                    22,
-                                    22,
-                                    22,
-                                    widget.isBottomSheet ? 24 : 120,
-                                  ),
-                                  children: [
-                                    if ((_note
-                                                ?.privateAccountScope
-                                                .isNotEmpty ??
-                                            false) &&
-                                        _note?.id != null)
-                                      CompanionNoteOrigin(noteId: _note!.id!),
-                                    TextField(
-                                      key: const Key('note_title_field'),
-                                      controller: _titleController,
-                                      focusNode: _titleFocus,
-                                      showCursor: _titleFocus.hasFocus,
-                                      maxLines: null,
-                                      textCapitalization:
-                                          TextCapitalization.sentences,
-                                      style: TextStyle(
-                                        color: _ink,
-                                        fontSize: 30,
-                                        height: 1.2,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                      decoration: InputDecoration.collapsed(
-                                        hintText: widget.isBottomSheet
-                                            ? '请输入标题'
-                                            : '标题',
-                                        hintStyle: TextStyle(
-                                          color: _muted.withValues(alpha: 0.55),
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ),
-                                    if (_sourcePhotoPath.isNotEmpty) ...[
-                                      const SizedBox(height: 18),
-                                      _SourceCard(
-                                        path: _sourcePhotoPath,
-                                        color: _surface,
-                                        ink: _ink,
-                                        muted: _muted,
-                                        accent: _accent,
-                                        onRemove: () {
-                                          setState(() {
-                                            _sourcePhotoPath = '';
-                                            if (_sourceType ==
-                                                    'photo_analysis' ||
-                                                _sourceType ==
-                                                    'image_attachment') {
-                                              _sourceType = 'text_note';
-                                            }
-                                          });
-                                          _onContentChanged();
-                                        },
-                                      ),
-                                    ],
-                                    for (final attachment
-                                        in _nonInlineAttachments) ...[
-                                      const SizedBox(height: 10),
-                                      _NoteAttachmentTile(
-                                        attachment: attachment,
-                                        pending: attachment.id == null,
-                                        ink: _ink,
-                                        muted: _muted,
-                                        onTap: () =>
-                                            _openAttachment(attachment),
-                                        onRemove: () =>
-                                            _removeAttachment(attachment),
-                                      ),
-                                    ],
-                                    const SizedBox(height: 20),
-                                    DefaultTextStyle(
-                                      style: TextStyle(
-                                        color: _ink,
-                                        fontSize: 17,
-                                        height: 1.7,
-                                      ),
-                                      child: Listener(
-                                        onPointerDown:
-                                            _handleChatNoteEditorPointerDown,
-                                        onPointerMove:
-                                            _handleChatNoteEditorPointerMove,
-                                        onPointerUp:
-                                            _handleChatNoteEditorPointerUp,
-                                        onPointerCancel:
-                                            _handleChatNoteEditorPointerCancel,
-                                        child: quill.QuillEditor.basic(
-                                          key: const Key('note_body_editor'),
-                                          controller: _quillController,
-                                          focusNode: _editorFocus,
-                                          scrollController: _editorScroll,
-                                          config: quill.QuillEditorConfig(
-                                            editorKey: _quillEditorKey,
-                                            contextMenuBuilder:
-                                                _buildChatNoteContextMenu,
-                                            scrollable: false,
-                                            expands: false,
-                                            showCursor: _editorFocus.hasFocus,
-                                            padding: EdgeInsets.zero,
-                                            placeholder: '开始记录…',
-                                            textCapitalization:
-                                                TextCapitalization.sentences,
-                                            embedBuilders: [
-                                              _NoteAttachmentEmbedBuilder(
-                                                resolvePath:
-                                                    _attachmentAbsolutePath,
-                                                onOpen: _openInlineAttachment,
-                                                onAudioTap: _toggleInlineAudio,
-                                                isAudioPlaying:
-                                                    _isInlineAudioPlaying,
-                                                audioPosition:
-                                                    _inlineAudioPositionFor,
-                                                audioDuration:
-                                                    _inlineAudioDurationFor,
-                                                onRemove:
-                                                    _removeInlineAttachment,
-                                                ink: _ink,
-                                                muted: _muted,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                if (_isProcessing)
-                                  Positioned.fill(
-                                    child: ColoredBox(
-                                      color: _background.withValues(
-                                        alpha: 0.72,
-                                      ),
-                                      child: Center(
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 22,
-                                            vertical: 18,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: _surface,
-                                            borderRadius: BorderRadius.circular(
-                                              16,
-                                            ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              SizedBox(
-                                                width: 22,
-                                                height: 22,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2.5,
-                                                      color: _accent,
-                                                    ),
-                                              ),
-                                              const SizedBox(width: 14),
-                                              Text(
-                                                '正在处理内容…',
-                                                style: TextStyle(
-                                                  color: _ink,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
+                _buildEditorHeader(),
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: ExcludeFocus(
+                          excluding: _historyRestoring,
+                          child: IgnorePointer(
+                            ignoring: _historyRestoring,
+                            child: _buildEditorCanvas(),
                           ),
                         ),
                       ),
-                    ),
-                    _BottomEditorBar(
-                      background: _surface,
-                      divider: _divider,
-                      ink: _ink,
-                      accent: _accent,
-                      listening: _isListening || _isSavingVoice,
-                      phosphorStyle: widget.isBottomSheet,
-                      onAi: () => _invokeChatEditorTool(_showAiSheet),
-                      onFormat: () => _invokeChatEditorTool(_showFormatSheet),
-                      onVoice: () {
-                        if (widget.isBottomSheet && _isSavingVoice) return;
-                        if (widget.isBottomSheet && _isListening) {
-                          unawaited(_stopChatVoice());
-                        } else {
-                          _invokeChatEditorTool(_showVoiceSheet);
-                        }
-                      },
-                      onAdd: () => _invokeChatEditorTool(_showAddSheet),
-                    ),
-                  ],
+                      if (_historyVersions != null)
+                        Positioned.fill(
+                          top: 56,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _closeHistory,
+                          ),
+                        ),
+                      if (_historyVersions case final versions?)
+                        Positioned.fill(
+                          top: 56,
+                          child: NoteEditorHistory(
+                            current: _note!,
+                            versions: versions,
+                            loading: _historyLoading,
+                            restoring: _historyRestoring,
+                            error: _historyError,
+                            onClose: _closeHistory,
+                            onPreview: (version) => _db.previewNoteBodyVersion(
+                              _note!.id!,
+                              version.id,
+                            ),
+                            onRestore: _restoreHistory,
+                            previewBuilder: (context, note) => LayoutBuilder(
+                              builder: (context, constraints) =>
+                                  _NoteDocumentPreview(
+                                    delta: _initialDocument(
+                                      note,
+                                    ).toDelta().toJson(),
+                                    config: _canvasEditorConfig(
+                                      constraints.maxWidth,
+                                      projection: true,
+                                    ),
+                                  ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-                if (widget.isBottomSheet && keyboardHidden)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: -_currentKeyboardInset,
-                    child: AnimatedSwitcher(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 260),
-                      reverseDuration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 210),
-                      transitionBuilder: (child, animation) {
-                        final curve = CurvedAnimation(
-                          parent: animation,
-                          curve: Curves.easeOutCubic,
-                          reverseCurve: Curves.easeInCubic,
-                        );
-                        return FadeTransition(
-                          opacity: curve,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0, 1),
-                              end: Offset.zero,
-                            ).animate(curve),
-                            child: child,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEditorHeader() {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: _divider, width: .75)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 53),
+          child: Row(
+            children: [
+              Semantics(
+                button: true,
+                enabled: !_historyRestoring,
+                label: '返回笔记列表',
+                child: InkWell(
+                  onTap: _historyRestoring ? null : _finish,
+                  child: ExcludeSemantics(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Row(
+                        children: [
+                          _ChatNoteIcon('note-pencil', size: 19, color: _ink),
+                          const SizedBox(width: 7),
+                          Text(
+                            '笔记',
+                            style: TextStyle(
+                              color: _ink,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        );
-                      },
-                      child: IgnorePointer(
-                        key: ValueKey(_activeToolPanel ?? 'closed'),
-                        ignoring: _activeToolPanel == null,
-                        child: _buildActiveToolPanel(),
+                        ],
                       ),
                     ),
                   ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BottomEditorBar extends StatelessWidget {
-  const _BottomEditorBar({
-    required this.background,
-    required this.divider,
-    required this.ink,
-    required this.accent,
-    required this.listening,
-    required this.onAi,
-    required this.onFormat,
-    required this.onVoice,
-    required this.onAdd,
-    required this.phosphorStyle,
-  });
-
-  final Color background;
-  final Color divider;
-  final Color ink;
-  final Color accent;
-  final bool listening;
-  final VoidCallback onAi;
-  final VoidCallback onFormat;
-  final VoidCallback onVoice;
-  final VoidCallback onAdd;
-  final bool phosphorStyle;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: background,
-        border: Border(top: BorderSide(color: divider)),
-      ),
-      child: SafeArea(
-        top: false,
-        minimum: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          children: [
-            _BottomAction(
-              icon: Icons.auto_awesome_outlined,
-              svgAsset: phosphorStyle ? 'sparkle' : null,
-              label: 'AI助手',
-              color: accent,
-              onTap: onAi,
-            ),
-            _BottomAction(
-              icon: Icons.format_size,
-              svgAsset: phosphorStyle ? 'text-aa' : null,
-              label: '格式',
-              color: ink,
-              onTap: onFormat,
-            ),
-            _BottomAction(
-              icon: listening ? Icons.stop_circle_outlined : Icons.mic_none,
-              svgAsset: phosphorStyle
-                  ? listening
-                        ? 'stop-circle'
-                        : 'microphone'
-                  : null,
-              label: listening ? '停止' : '语音',
-              color: listening ? Colors.redAccent : ink,
-              onTap: onVoice,
-            ),
-            _BottomAction(
-              icon: Icons.add_circle_outline,
-              svgAsset: phosphorStyle ? 'plus-circle' : null,
-              label: '添加',
-              color: ink,
-              onTap: onAdd,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _BottomAction extends StatelessWidget {
-  const _BottomAction({
-    required this.icon,
-    this.svgAsset,
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String? svgAsset;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Semantics(
-        button: true,
-        label: label,
-        child: InkWell(
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 58),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                svgAsset == null
-                    ? Icon(icon, color: color, size: 24)
-                    : _ChatNoteIcon(svgAsset!, color: color, size: 24),
-                const SizedBox(height: 2),
-                Text(label, style: TextStyle(color: color, fontSize: 12)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PanelDivider extends StatelessWidget {
-  const _PanelDivider();
-
-  @override
-  Widget build(BuildContext context) =>
-      const Divider(height: 1, thickness: 1, color: Color(0xFFE8E9EB));
-}
-
-class _StyleChoice extends StatelessWidget {
-  const _StyleChoice({
-    required this.label,
-    required this.fontSize,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final double fontSize;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: label,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
-        child: Material(
-          color: selected ? const Color(0xFFF1F2F3) : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(10),
-            child: Center(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: TextStyle(
-                  color: selected ? Colors.black : const Color(0xFF696C70),
-                  fontSize: fontSize,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  decoration: selected ? TextDecoration.underline : null,
-                  decorationThickness: 2,
                 ),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TactileGroup extends StatelessWidget {
-  const _TactileGroup({required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 60,
-      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF1F2F3),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: [
-          for (var index = 0; index < children.length; index++) ...[
-            if (index > 0) Container(width: 1, height: 42, color: Colors.white),
-            children[index],
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _TactileSurface extends StatelessWidget {
-  const _TactileSurface({
-    required this.width,
-    required this.selected,
-    required this.child,
-    this.height = 60,
-    this.flat = false,
-  });
-
-  final double width;
-  final bool selected;
-  final Widget child;
-  final double height;
-  final bool flat;
-
-  @override
-  Widget build(BuildContext context) {
-    if (flat) {
-      return Container(
-        width: width,
-        height: height,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFE3E5E8) : const Color(0xFFF1F2F3),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: child,
-      );
-    }
-    return Container(
-      width: width,
-      height: height,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: selected
-              ? const [Color(0xFFF0F1F2), Color(0xFFE9EAEC)]
-              : const [Colors.white, Color(0xFFFAFAFB)],
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: selected ? const Color(0xFFCFD1D4) : const Color(0xFFE0E2E5),
-        ),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x12000000),
-            blurRadius: 4,
-            offset: Offset(0, 2),
-          ),
-          BoxShadow(color: Colors.white, blurRadius: 1, offset: Offset(0, -1)),
-        ],
-      ),
-      child: child,
-    );
-  }
-}
-
-class _TactileIconButton extends StatelessWidget {
-  const _TactileIconButton({
-    required this.asset,
-    required this.label,
-    required this.onTap,
-    required this.selected,
-    required this.colored,
-    required this.width,
-    required this.ink,
-  });
-
-  final String asset;
-  final String label;
-  final VoidCallback onTap;
-  final bool selected;
-  final bool colored;
-  final double width;
-  final Color ink;
-
-  @override
-  Widget build(BuildContext context) {
-    final face = Container(
-      width: width,
-      height: width == double.infinity ? 52 : 56,
-      margin: const EdgeInsets.symmetric(horizontal: 1),
-      decoration: BoxDecoration(
-        color: width == double.infinity
-            ? selected
-                  ? _formatMenuAccent
-                  : Colors.transparent
-            : selected
-            ? (colored ? const Color(0xFFE3E5E8) : _formatMenuAccent)
-            : const Color(0xFFF1F2F3),
-        borderRadius: BorderRadius.circular(9),
-      ),
-      alignment: Alignment.center,
-      child: SvgPicture.asset(
-        'assets/icons/note_format/$asset.svg',
-        width: 27,
-        height: 27,
-        colorFilter: colored
-            ? null
-            : ColorFilter.mode(selected ? Colors.white : ink, BlendMode.srcIn),
-      ),
-    );
-    final content = face;
-    return Tooltip(
-      message: label,
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: label,
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(9),
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(9),
-            child: content,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TactileTextButton extends StatelessWidget {
-  const _TactileTextButton({
-    required this.label,
-    required this.iconAsset,
-    required this.onTap,
-    this.fullWidth = false,
-  });
-
-  final String label;
-  final String iconAsset;
-  final VoidCallback onTap;
-  final bool fullWidth;
-
-  @override
-  Widget build(BuildContext context) {
-    final child = Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      mainAxisSize: fullWidth ? MainAxisSize.max : MainAxisSize.min,
-      children: [
-        SvgPicture.asset(
-          'assets/icons/note_format/$iconAsset.svg',
-          width: 22,
-          height: 22,
-          colorFilter: const ColorFilter.mode(
-            Color(0xFF25272A),
-            BlendMode.srcIn,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFF25272A),
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ],
-    );
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: _TactileSurface(
-          width: fullWidth ? double.infinity : double.infinity,
-          selected: false,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddPanelAction extends StatelessWidget {
-  const _AddPanelAction({
-    required this.asset,
-    required this.label,
-    required this.onTap,
-  });
-
-  final String asset;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: _TactileSurface(
-          width: double.infinity,
-          height: 86,
-          selected: false,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              SvgPicture.asset(
-                'assets/icons/note_format/$asset.svg',
-                width: 24,
-                height: 24,
-                colorFilter: const ColorFilter.mode(
-                  Color(0xFF242629),
-                  BlendMode.srcIn,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFF242629),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+              const Spacer(),
+              if (_saveState == _SaveState.failed)
+                TextButton(
+                  onPressed: _historyRestoring
+                      ? null
+                      : () => _save(force: true),
+                  child: Text(
+                    _saveLabel,
+                    style: TextStyle(color: NotebookTheme.danger),
+                  ),
+                )
+              else if (_editing)
+                Text(_saveLabel, style: TextStyle(color: _ink, fontSize: 16)),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Widget _buildEditorCanvas() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = min(constraints.maxWidth, 840.0);
+        final wide = width >= 600;
+        final gutter = (width * .064).clamp(20.0, 52.0);
+        final toolInset = (width * .033).clamp(12.0, 26.0);
+        return Center(
+          child: SizedBox(
+            width: width,
+            child: Listener(
+              onPointerDown: (_) {
+                _inputFocusedOnCanvasDown =
+                    _editorFocus.hasFocus ||
+                    _titleFocus.hasFocus ||
+                    _composerFocus.hasFocus;
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _handleEditorSurfaceTap,
+                child: ListView(
+                  controller: _pageScroll,
+                  padding: const EdgeInsets.only(bottom: 32),
+                  children: [
+                    if (_editing)
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          toolInset,
+                          6,
+                          toolInset,
+                          0,
+                        ),
+                        child: NoteEditorControls(
+                          onImage: () =>
+                              _showCanvasPanel(NoteEditorPanelKind.image),
+                          onTable: _insertTable,
+                          onInsert: (value) => _showCanvasPanel(switch (value) {
+                            NoteEditorInsert.visualization =>
+                              NoteEditorPanelKind.visualization,
+                            NoteEditorInsert.video => NoteEditorPanelKind.video,
+                            NoteEditorInsert.audio => NoteEditorPanelKind.audio,
+                            NoteEditorInsert.file => NoteEditorPanelKind.file,
+                          }),
+                          onHistory: _openHistory,
+                          onMenu: _runNoteMenuAction,
+                          onShare: () => _invokeChatEditorTool(_shareNote),
+                        ),
+                      ),
+                    Padding(
+                      key: const ValueKey('note_canvas_content'),
+                      padding: EdgeInsets.fromLTRB(
+                        gutter,
+                        wide ? (_editing ? 46 : 72) : (_editing ? 26 : 34),
+                        gutter,
+                        12,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if ((_note?.privateAccountScope.isNotEmpty ??
+                                  false) &&
+                              _note?.id != null)
+                            CompanionNoteOrigin(noteId: _note!.id!),
+                          TextField(
+                            key: const Key('note_title_field'),
+                            controller: _titleController,
+                            focusNode: _titleFocus,
+                            contextMenuBuilder: (context, state) =>
+                                messageTextFieldSelectionMenu(
+                                  context,
+                                  state,
+                                  dark: _nightMode,
+                                ),
+                            onTapOutside: (_) => _titleFocus.unfocus(),
+                            onTap: () {
+                              if (_threadOpen || _insertPanel != null) {
+                                _dismissCanvasPanel();
+                              }
+                            },
+                            maxLines: null,
+                            cursorHeight:
+                                MediaQuery.textScalerOf(
+                                  context,
+                                ).scale(wide ? 36 : 26) *
+                                1.10,
+                            textCapitalization: TextCapitalization.sentences,
+                            style: TextStyle(
+                              color: _ink,
+                              fontSize: wide ? 36 : 26,
+                              height: 1.25,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            decoration: InputDecoration.collapsed(
+                              hintText: '请输入标题',
+                              hintStyle: TextStyle(
+                                color: _muted,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (_sourcePhotoPath.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            _SourceCard(
+                              path: _sourcePhotoPath,
+                              color: _surface,
+                              ink: _ink,
+                              muted: _muted,
+                              accent: _accent,
+                              onRemove: !_editing
+                                  ? null
+                                  : () {
+                                      setState(() {
+                                        _sourcePhotoPath = '';
+                                        if (_sourceType == 'photo_analysis' ||
+                                            _sourceType == 'image_attachment') {
+                                          _sourceType = 'text_note';
+                                        }
+                                      });
+                                      _onContentChanged();
+                                    },
+                            ),
+                          ],
+                          for (final attachment in _nonInlineAttachments) ...[
+                            const SizedBox(height: 8),
+                            _NoteAttachmentTile(
+                              attachment: attachment,
+                              pending: attachment.id == null,
+                              ink: _ink,
+                              muted: _muted,
+                              onTap: () => _openAttachment(attachment),
+                              onRemove: !_editing
+                                  ? null
+                                  : () => unawaited(
+                                      _removeAttachment(attachment),
+                                    ),
+                            ),
+                          ],
+                          SizedBox(height: wide ? 36 : 18),
+                          if (_threadOpen || _insertPanel != null)
+                            _buildPanelDocument(width)
+                          else
+                            _buildLiveEditor(width),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  quill.QuillEditorConfig _canvasEditorConfig(
+    double width, {
+    bool projection = false,
+  }) {
+    final wide = width >= 600;
+    final bodySize = wide ? 23.0 : 16.0;
+    final caretEmbed = projection
+        ? null
+        : _caretEmbed(_quillController.selection);
+    final caretInsets = _embedCaretInsets(caretEmbed, width);
+    const lineHeight = 1.30;
+    quill.DefaultTextBlockStyle style(
+      double size,
+      FontWeight weight,
+      double after, {
+      double before = 0,
+    }) {
+      final spacing =
+          MediaQuery.textScalerOf(context).scale(size) * (1.5 - lineHeight) / 2;
+      return quill.DefaultTextBlockStyle(
+        TextStyle(
+          color: _ink,
+          fontSize: size,
+          height: lineHeight,
+          fontWeight: weight,
+        ),
+        const quill.HorizontalSpacing(0, 0),
+        quill.VerticalSpacing(before + spacing, after + spacing),
+        const quill.VerticalSpacing(0, 0),
+        null,
+      );
+    }
+
+    return quill.QuillEditorConfig(
+      editorKey: projection ? null : _quillEditorKey,
+      contextMenuBuilder: projection
+          ? (_, _) => const SizedBox.shrink()
+          : _buildChatNoteContextMenu,
+      onTapOutside: (_, focus) => focus.unfocus(),
+      onTapUp: projection
+          ? null
+          : (_, _) {
+              if (!_editing) setState(() => _editing = true);
+              return false;
+            },
+      onSingleLongTapStart: projection
+          ? null
+          : (details, _) => _beginBodyLongPress(details),
+      onSingleLongTapMoveUpdate: projection
+          ? null
+          : (details, _) => _extendBodyLongPress(details),
+      onSingleLongTapEnd: projection ? null : (_, _) => _finishBodyLongPress(),
+      scrollable: false,
+      expands: false,
+      showCursor:
+          !projection && _editorFocus.hasFocus && caretInsets.vertical == 0,
+      paintCursorAboveText: caretEmbed != null ? true : null,
+      padding: EdgeInsets.zero,
+      placeholder: projection ? null : '开始记录…',
+      textCapitalization: TextCapitalization.sentences,
+      customStyles: quill.DefaultStyles(
+        paragraph: style(bodySize, FontWeight.w400, wide ? 30 : 16),
+        h1: style(
+          wide ? 28 : 23,
+          FontWeight.w700,
+          wide ? 14 : 10,
+          before: wide ? 14 : 0,
+        ),
+        h2: style(
+          wide ? 25 : 20,
+          FontWeight.w700,
+          wide ? 12 : 8,
+          before: wide ? 14 : 0,
+        ),
+        h3: style(wide ? 23 : 18, FontWeight.w700, wide ? 12 : 8),
+        placeHolder: style(bodySize, FontWeight.normal, 0).copyWith(
+          style: TextStyle(
+            color: _muted,
+            fontSize: bodySize,
+            height: lineHeight,
+          ),
+        ),
+      ),
+      embedBuilders: [
+        _NoteAttachmentEmbedBuilder(
+          resolvePath: _attachmentAbsolutePath,
+          onOpen: _openInlineAttachment,
+          onAudioTap: _toggleInlineAudio,
+          isAudioPlaying: _isInlineAudioPlaying,
+          audioPosition: _inlineAudioPositionFor,
+          audioDuration: _inlineAudioDurationFor,
+          onRemove: !_editing || projection ? null : _removeInlineAttachment,
+          ink: _ink,
+          muted: _muted,
+        ),
+        NoteEditorTableEmbedBuilder(
+          surface: _surface,
+          ink: _ink,
+          divider: _divider,
+          onEnterEditing: projection
+              ? null
+              : () {
+                  if (!_editing) setState(() => _editing = true);
+                },
+        ),
+        const _NoteMediaLinkEmbedBuilder(),
+        const NoteVisualizationEmbedBuilder(),
+      ],
+      unknownEmbedBuilder: _UnknownNoteEmbedBuilder(),
+    );
+  }
+
+  Widget _buildPanelDocument(double width) {
+    final delta = _quillController.document.toDelta();
+    final length = _quillController.document.length;
+    final offset = (_panelOffset ?? length).clamp(0, length);
+    final before = delta.slice(0, offset).toJson();
+    final after = delta.slice(offset, length).toJson();
+    final thread = _threadOpen ? _thread : null;
+    final range = thread == null ? null : _threadRange;
+    final config = _canvasEditorConfig(width, projection: true);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (before.isNotEmpty)
+          _NoteDocumentPreview(
+            key: const ValueKey('before_note_panel'),
+            delta: before,
+            config: config,
+            highlight: range,
+            highlightColor: _nightMode ? '#FF46474A' : '#FFE2E4E7',
+            onTap: _dismissCanvasPanel,
+          ),
+        if (thread != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: SizedBox(
+              width: width < 540
+                  ? null
+                  : thread.exchanges.isEmpty
+                  ? (width * .52).clamp(300, 460.0)
+                  : (width * .70).clamp(0, 580.0),
+              child: NoteEditorThreadCard(
+                thread: thread,
+                controller: _composer,
+                focusNode: _composerFocus,
+                recording: _dictatingPrompt,
+                onSend: _sendThreadMessage,
+                onVoice: () => unawaited(_togglePromptDictation()),
+                onCollapse: _dismissCanvasPanel,
+                onRetry: _retryThreadMessage,
+                onReplace: _applyThreadReplacement,
+                onReaction: (exchange, icon) => setState(() {
+                  exchange.reaction = exchange.reaction == icon ? null : icon;
+                }),
+                onEdit: (exchange) =>
+                    _removeThreadEntry(exchange, restoreDraft: true),
+                onDelete: _removeThreadEntry,
+              ),
+            ),
+          )
+        else
+          _buildInsertPanel(),
+        if (after.isNotEmpty &&
+            !(after.length == 1 && after.first['insert'] == '\n'))
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: _NoteDocumentPreview(
+              key: const ValueKey('after_note_panel'),
+              delta: after,
+              config: config,
+              onTap: _dismissCanvasPanel,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildInsertPanel() {
+    final kind = _insertPanel!;
+    final generates =
+        kind == NoteEditorPanelKind.image ||
+        kind == NoteEditorPanelKind.visualization;
+    final links =
+        kind == NoteEditorPanelKind.video || kind == NoteEditorPanelKind.audio;
+    return NoteEditorInsertPanel(
+      kind: kind,
+      onAdd: !_panelPrompt && kind != NoteEditorPanelKind.visualization
+          ? () => unawaited(_pickCanvasAttachment(kind))
+          : null,
+      onGenerate: !_panelPrompt && generates ? _openPanelPrompt : null,
+      onLink: !_panelPrompt && links ? _openPanelPrompt : null,
+      status: _panelBusy ? '正在生成…' : null,
+      prompt: _panelPrompt
+          ? NoteEditorPromptBar(
+              controller: _insertComposer,
+              focusNode: _composerFocus,
+              hint: switch (kind) {
+                NoteEditorPanelKind.image => '描述你想生成的图片',
+                NoteEditorPanelKind.visualization => '描述你想创建的可视化',
+                _ => '粘贴或输入链接',
+              },
+              leading: links ? PhosphorIcons.linkSimple : null,
+              busy: _panelBusy,
+              onSubmit: (value) => unawaited(_submitPanel(kind, value)),
+            )
+          : null,
+    );
+  }
+
+  int _paragraphEnd(int offset) {
+    final text = _quillController.document.toPlainText();
+    final index = text.indexOf('\n', offset.clamp(0, text.length));
+    return index < 0 ? _quillController.document.length : index + 1;
+  }
+
+  void _showCanvasPanel(NoteEditorPanelKind kind) {
+    if (_panelBusy) return;
+    final selection = _captureMediaInsertionSelection();
+    if (_threadOpen) _dismissCanvasPanel();
+    _unfocusEditorInputs();
+    if (kind != _lastInsertKind) _insertComposer.clear();
+    _lastInsertKind = kind;
+    setState(() {
+      _threadOpen = false;
+      _panelPrompt = kind == NoteEditorPanelKind.visualization;
+      _panelOffset = _paragraphEnd(selection.extentOffset);
+      _mediaInsertionSelection = TextSelection.collapsed(
+        offset: _panelOffset!.clamp(0, _quillController.document.length - 1),
+      );
+      _insertPanel = kind;
+    });
+  }
+
+  void _openPanelPrompt() {
+    setState(() => _panelPrompt = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panelPrompt) _composerFocus.requestFocus();
+    });
+  }
+
+  TextEditingController get _activeComposer =>
+      _threadOpen ? _composer : _insertComposer;
+
+  void _dismissCanvasPanel() {
+    _composerFocus.unfocus();
+    if (_dictatingPrompt) {
+      unawaited(_speechService.cancelSession(_composer));
+      _dictatingPrompt = false;
+    }
+    setState(() {
+      _threadOpen = false;
+      if (!_panelBusy) {
+        _insertPanel = null;
+        _panelPrompt = false;
+        _panelOffset = null;
+        _mediaInsertionSelection = null;
+      }
+    });
+  }
+
+  void _insertTable() {
+    if (_panelBusy) return;
+    _dismissCanvasPanel();
+    _unfocusEditorInputs();
+    insertNoteEditorTable(_quillController);
+  }
+
+  Future<void> _pickCanvasAttachment(NoteEditorPanelKind kind) async {
+    final selection = _mediaInsertionSelection;
+    if (kind == NoteEditorPanelKind.image) {
+      await _pickImageAttachments(camera: false);
+    } else {
+      await _pickFileAttachments(
+        type: switch (kind) {
+          NoteEditorPanelKind.video => FileType.video,
+          NoteEditorPanelKind.audio => FileType.audio,
+          _ => FileType.any,
+        },
+      );
+    }
+    if (mounted && _mediaInsertionSelection != selection) _dismissCanvasPanel();
+  }
+
+  Future<void> _submitPanel(NoteEditorPanelKind kind, String value) async {
+    if (_panelBusy) return;
+    if (kind == NoteEditorPanelKind.audio ||
+        kind == NoteEditorPanelKind.video) {
+      final uri = Uri.tryParse(value.trim());
+      if (uri == null ||
+          !['http', 'https'].contains(uri.scheme) ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty) {
+        AppToast.show(context, '请输入有效的 HTTP 或 HTTPS 链接');
+        return;
+      }
+      _insertCanvasEmbed(
+        _NoteMediaLinkEmbedBuilder.type,
+        jsonEncode({'kind': kind.name, 'url': uri.toString()}),
+      );
+      _insertComposer.clear();
+      _dismissCanvasPanel();
+      return;
+    }
+    final account = _emailSessionRevision.value;
+    setState(() => _panelBusy = true);
+    var success = false;
+    try {
+      if (kind == NoteEditorPanelKind.visualization) {
+        final result = await generateNoteVisualization(
+          request: value,
+          source: noteVisualizationSource(
+            jsonEncode(_quillController.document.toDelta().toJson()),
+            _plainText(),
+          ),
+          isCurrent: () => mounted && account == _emailSessionRevision.value,
+        );
+        if (!mounted || account != _emailSessionRevision.value) return;
+        _insertCanvasEmbed(NoteVisualizationEmbedBuilder.embedKey, result);
+      } else if (kind == NoteEditorPanelKind.image) {
+        final asset = await generateNoteImage(
+          request: value,
+          isCurrent: () => mounted && account == _emailSessionRevision.value,
+        );
+        if (!mounted || account != _emailSessionRevision.value) return;
+        final attachment = await _persistAttachment(
+          name: asset.name,
+          bytes: Stream.value(asset.bytes),
+          mimeType: asset.mimeType,
+        );
+        if (!mounted || account != _emailSessionRevision.value) {
+          await _deleteStoredAttachment(
+            attachment.relativePath,
+            requireAccount: false,
+          );
+          return;
+        }
+        _pendingAttachments.add(attachment);
+        _insertAttachmentEmbed(attachment);
+        _onContentChanged();
+      }
+      success = true;
+    } catch (error) {
+      if (mounted && account == _emailSessionRevision.value) {
+        AppToast.show(context, noteEditorAiError(error, '生成失败，请重试'));
+      }
+    } finally {
+      if (mounted && account == _emailSessionRevision.value) {
+        setState(() => _panelBusy = false);
+        if (success) {
+          _insertComposer.clear();
+          _dismissCanvasPanel();
+        }
+      }
+    }
+  }
+
+  void _insertCanvasEmbed(String kind, String value) {
+    _insertCanvasBlock(quill.BlockEmbed(kind, value));
+  }
+
+  void _insertCanvasBlock(quill.BlockEmbed block) {
+    final document = _quillController.document;
+    final end = document.length - 1;
+    final requested = (_mediaInsertionSelection?.extentOffset ?? end).clamp(
+      0,
+      end,
+    );
+    final text = document.toPlainText();
+    final isLineStart = requested == 0 || text[requested - 1] == '\n';
+    final index = isLineStart
+        ? requested
+        : _paragraphEnd(requested).clamp(0, end);
+    final appendLine = index == end && !isLineStart;
+    final delta = Delta()..retain(index);
+    if (appendLine) {
+      final line = document.querySegmentLeafNode(index).line;
+      delta.insert('\n', line?.style.toJson());
+    }
+    delta
+      ..insert(block.toJson())
+      ..insert('\n');
+    final wasIgnoringFocus = _quillController.ignoreFocusOnTextChange;
+    _quillController.ignoreFocusOnTextChange = true;
+    try {
+      _quillController.compose(
+        delta,
+        _quillController.selection,
+        quill.ChangeSource.local,
+      );
+      final next = TextSelection.collapsed(
+        offset: index + (appendLine ? 3 : 2),
+      );
+      _quillController.updateSelection(next, quill.ChangeSource.local);
+      _mediaInsertionSelection = next;
+    } finally {
+      _quillController.ignoreFocusOnTextChange = wasIgnoringFocus;
+    }
+  }
+
+  void _openThread(TextSelection range) {
+    final values = _quillController.document
+        .toDelta()
+        .slice(range.start, range.end)
+        .toJson();
+    if (values.any((entry) => entry['insert'] is! String)) {
+      AppToast.show(context, '请选择一段正文');
+      return;
+    }
+    final quote = values.map((entry) => entry['insert'] as String).join();
+    if (quote.trim().isEmpty) return;
+    _quillEditorKey.currentState?.hideToolbar();
+    _unfocusEditorInputs();
+    final canReopen = _threadRange == range && _thread?.quote == quote;
+    if (!canReopen && _thread?.busy == true) {
+      AppToast.show(context, '上一段对话仍在处理中');
+      return;
+    }
+    if (!canReopen) {
+      _noteAgent?.dispose();
+      _noteAgent = null;
+      _composer.clear();
+    }
+    setState(() {
+      _insertPanel = null;
+      _thread = canReopen ? _thread : NoteEditorThread(quote);
+      _threadRange = range;
+      _threadOpen = true;
+      _panelOffset = _paragraphEnd(range.end - 1);
+    });
+    if (_thread!.exchanges.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _threadOpen) _composerFocus.requestFocus();
+      });
+    }
+  }
+
+  void _sendThreadMessage(String message) {
+    final thread = _thread;
+    if (thread == null || thread.busy) return;
+    _composer.clear();
+    final exchange = NoteEditorExchange(message, _noteAgent?.snapshotId);
+    thread.exchanges.add(exchange);
+    unawaited(_runThreadExchange(thread, exchange));
+  }
+
+  void _retryThreadMessage() {
+    final thread = _thread;
+    final exchange = thread?.exchanges.lastOrNull;
+    if (thread == null || exchange == null || thread.busy) return;
+    _noteAgent?.branchFrom(exchange.parentSnapshotId);
+    unawaited(_runThreadExchange(thread, exchange));
+  }
+
+  void _removeThreadEntry(
+    NoteEditorExchange exchange, {
+    bool restoreDraft = false,
+  }) {
+    final thread = _thread;
+    if (thread == null ||
+        thread.busy ||
+        thread.exchanges.lastOrNull != exchange) {
+      return;
+    }
+    _noteAgent?.branchFrom(exchange.parentSnapshotId);
+    setState(() => thread.exchanges.removeLast());
+    if (restoreDraft) {
+      _composer.text = exchange.question;
+      _composer.selection = TextSelection.collapsed(
+        offset: exchange.question.length,
+      );
+      _composerFocus.requestFocus();
+    }
+  }
+
+  Future<void> _runThreadExchange(
+    NoteEditorThread thread,
+    NoteEditorExchange exchange,
+  ) async {
+    final revision = _emailSessionRevision.value;
+    final quote = thread.quote;
+    setState(() {
+      thread.busy = true;
+      exchange.error = null;
+    });
+    final api = _noteAgent ??= NoteEditingAgent();
+    try {
+      final result = await api.send(
+        question: exchange.question,
+        quote: quote,
+        isCurrent: () => mounted && revision == _emailSessionRevision.value,
+      );
+      if (!mounted || revision != _emailSessionRevision.value) return;
+      setState(() {
+        exchange.answer = result.answer;
+        exchange.replacement = result.replacement;
+        exchange.replacementSourceQuote = quote;
+      });
+    } catch (error) {
+      if (mounted && revision == _emailSessionRevision.value) {
+        setState(() => exchange.error = noteEditorAiError(error, '没有收到回复，请重试'));
+      }
+    } finally {
+      if (mounted) setState(() => thread.busy = false);
+    }
+  }
+
+  void _applyThreadReplacement(NoteEditorExchange exchange) {
+    final thread = _thread;
+    final range = _threadRange;
+    final replacement = exchange.replacement;
+    if (thread == null || thread.busy || range == null || replacement == null) {
+      return;
+    }
+    final applied = exchange.appliedReplacement;
+    if (applied != null
+        ? !identical(exchange, thread.latestApplied)
+        : !identical(exchange, thread.exchanges.lastOrNull)) {
+      return;
+    }
+    _composerFocus.unfocus();
+    final current = _quillController.document.toDelta();
+    final currentDocument = jsonEncode(current.toJson());
+    if (applied != null) {
+      if (currentDocument != applied.afterDocument) {
+        AppToast.show(context, '正文已变化，可从历史版本恢复');
+        return;
+      }
+      _quillController.document = quill.Document.fromJson(
+        jsonDecode(applied.beforeDocument) as List,
+      );
+      _threadRange = applied.originalRange;
+      thread.quote = applied.originalQuote;
+      exchange.appliedReplacement = null;
+    } else {
+      final actual = current.slice(range.start, range.end).toJson();
+      if (exchange.replacementSourceQuote != thread.quote ||
+          actual.any((entry) => entry['insert'] is! String) ||
+          actual.map((entry) => entry['insert']).join() != thread.quote) {
+        AppToast.show(context, '原文已经改变，请重新选中文字');
+        return;
+      }
+      final wasSkippingKeyboard = _quillController.skipRequestKeyboard;
+      _quillController.skipRequestKeyboard = true;
+      try {
+        _quillController.replaceText(
+          range.start,
+          range.end - range.start,
+          replacement,
+          TextSelection.collapsed(offset: range.start + replacement.length),
+        );
+      } finally {
+        _quillController.skipRequestKeyboard = wasSkippingKeyboard;
+      }
+      exchange.appliedReplacement = (
+        beforeDocument: currentDocument,
+        afterDocument: jsonEncode(_quillController.document.toDelta().toJson()),
+        originalQuote: thread.quote,
+        originalRange: range,
+      );
+      _threadRange = TextSelection(
+        baseOffset: range.start,
+        extentOffset: range.start + replacement.length,
+      );
+      thread.quote = replacement;
+    }
+    _onContentChanged();
+    setState(() {
+      _panelOffset = _paragraphEnd(_threadRange!.end - 1);
+    });
+  }
+
+  Future<void> _togglePromptDictation() async {
+    if (_dictatingPrompt) {
+      try {
+        final text = await _speechService.stopAndRecognize(_composer);
+        if (mounted && _threadOpen && text.trim().isNotEmpty) {
+          final value = _composer.text;
+          _composer.text = value.isEmpty ? text : '$value $text';
+          _composer.selection = TextSelection.collapsed(
+            offset: _composer.text.length,
+          );
+        }
+      } catch (_) {
+        if (mounted) AppToast.show(context, '语音识别失败，请重试');
+      } finally {
+        _speechService.releaseSession(_composer);
+        if (mounted) setState(() => _dictatingPrompt = false);
+      }
+      return;
+    }
+    _composerFocus.unfocus();
+    if (!_speechService.acquireSession(_composer)) return;
+    try {
+      await _speechService.initialize(owner: _composer);
+      if (!mounted || !_threadOpen) {
+        await _speechService.cancelSession(_composer);
+        return;
+      }
+      await _speechService.startRecording(owner: _composer);
+      if (mounted && _threadOpen && _speechService.ownsSession(_composer)) {
+        setState(() => _dictatingPrompt = true);
+      } else {
+        await _speechService.cancelSession(_composer);
+      }
+    } catch (_) {
+      await _speechService.cancelSession(_composer);
+      if (mounted) AppToast.show(context, '无法开启录音，请检查麦克风权限');
+    }
+  }
+
+  Future<void> _shareNote() async {
+    final note = await _save(force: true);
+    if (note != null && mounted) await NoteActions.share(context, note);
+  }
+
+  void _openHistory() {
+    if (_panelBusy || _finishInProgress || _historyRestoring) return;
+    final request = ++_historyRequest;
+    _dismissCanvasPanel();
+    _invokeChatEditorTool(() async {
+      if (!await _flushEditorChanges() ||
+          !mounted ||
+          request != _historyRequest ||
+          _finishInProgress) {
+        return;
+      }
+      final noteId = _note?.id;
+      if (noteId == null) {
+        AppToast.show(context, '笔记保存后可查看历史版本');
+        return;
+      }
+      setState(() {
+        _historyVersions = [];
+        _historyLoading = true;
+        _historyError = null;
+      });
+      try {
+        final versions = await _db.queryNoteBodyVersions(noteId);
+        if (mounted && request == _historyRequest) {
+          setState(() => _historyVersions = versions);
+        }
+      } catch (_) {
+        if (mounted && request == _historyRequest) {
+          setState(() => _historyError = '历史版本读取失败');
+        }
+      } finally {
+        if (mounted && request == _historyRequest) {
+          setState(() => _historyLoading = false);
+        }
+      }
+    });
+  }
+
+  void _closeHistory() {
+    if (_historyRestoring) return;
+    setState(() {
+      _historyRequest++;
+      _historyVersions = null;
+      _historyLoading = false;
+      _historyError = null;
+    });
+  }
+
+  Future<void> _restoreHistory(NoteBodyVersion version) async {
+    if (_historyRestoring || _finishInProgress || _historyVersions == null) {
+      return;
+    }
+    final revision = _emailSessionRevision.value;
+    setState(() => _historyRestoring = true);
+    _unfocusEditorInputs();
+    try {
+      if (!await _flushEditorChanges()) throw StateError('当前笔记保存失败');
+      if (!mounted || revision != _emailSessionRevision.value) return;
+      final note = _note!;
+      final signature = _signature();
+      final restored = await _db.restoreNoteBodyVersion(
+        note.id!,
+        version.id,
+        currentUpdatedAt: note.updatedAt,
+      );
+      if (!mounted || revision != _emailSessionRevision.value) return;
+      final draftChanged = _signature() != signature;
+      _note = restored;
+      _learningNotesBaseline = restored.updatedAt;
+      if (!draftChanged) {
+        _titleController.removeListener(_onContentChanged);
+        _quillController.removeListener(_onContentChanged);
+        _titleController.text = restored.title;
+        _quillController.document = _initialDocument(restored);
+        _inlineAttachmentPathsSeen.addAll(_inlineAttachmentPaths());
+        _quillController.updateSelection(
+          const TextSelection.collapsed(offset: 0),
+          quill.ChangeSource.remote,
+        );
+        _titleController.addListener(_onContentChanged);
+        _quillController.addListener(_onContentChanged);
+        _lastObservedSignature = _lastSavedSignature = _signature();
+      }
+      setState(() {
+        _saveState = draftChanged ? _SaveState.saving : _SaveState.saved;
+        _didChange = true;
+        _historyVersions = null;
+        _thread = null;
+        _threadRange = null;
+      });
+      _noteAgent?.dispose();
+      _noteAgent = null;
+      AppToast.show(context, draftChanged ? '已保留恢复期间的新修改' : '已恢复此版本');
+    } finally {
+      if (mounted) {
+        setState(() => _historyRestoring = false);
+        if (revision == _emailSessionRevision.value &&
+            _saveState != _SaveState.failed &&
+            _signature() != _lastSavedSignature) {
+          _saveTimer?.cancel();
+          _saveTimer = Timer(const Duration(milliseconds: 80), _save);
+        }
+      }
+    }
+  }
+
+  void _runNoteMenuAction(NoteEditorMenu action) {
+    _invokeChatEditorTool(() async {
+      switch (action) {
+        case NoteEditorMenu.move:
+          await _selectNotebook();
+        case NoteEditorMenu.exportMarkdown:
+          final note = await _save(force: true);
+          if (note != null && mounted) {
+            await NoteActions.exportMarkdown(context, note);
+          }
+        case NoteEditorMenu.duplicate:
+          await _duplicate();
+        case NoteEditorMenu.delete:
+          await _delete();
+      }
+    });
+  }
+
+  quill.Embed? _caretEmbed(TextSelection? selection) {
+    if (selection == null ||
+        !selection.isValid ||
+        !selection.isCollapsed ||
+        selection.extentOffset >= _quillController.document.length) {
+      return null;
+    }
+    final line = _quillController.document
+        .querySegmentLeafNode(selection.extentOffset)
+        .line;
+    if (line == null || line.children.length != 1) return null;
+    final child = line.children.first;
+    return child is quill.Embed ? child : null;
+  }
+
+  EdgeInsets _embedCaretInsets(quill.Embed? embed, double width) {
+    switch (embed?.value.type) {
+      case null:
+        return EdgeInsets.zero;
+      case NoteEditorTableEmbedBuilder.type:
+        return NoteEditorTableEmbedBuilder.gridInsets(width);
+      case NoteVisualizationEmbedBuilder.embedKey:
+        return NoteVisualizationEmbedBuilder.cardInsets;
+      case _NoteMediaLinkEmbedBuilder.type:
+        return _NoteMediaLinkEmbedBuilder.cardInsets;
+      case quill.BlockEmbed.customType:
+        try {
+          final custom = quill.CustomBlockEmbed.fromJsonString(
+            embed!.value.data as String,
+          );
+          if (custom.type == _NoteAttachmentEmbedBuilder.type) {
+            final data = jsonDecode(custom.data as String);
+            return data is Map && data['kind'] != 'image'
+                ? _NoteAttachmentEmbedBuilder.cardInsets
+                : EdgeInsets.zero;
+          }
+        } catch (_) {
+          return EdgeInsets.zero;
+        }
+    }
+    return _UnknownNoteEmbedBuilder.cardInsets;
+  }
+
+  Widget _buildLiveEditor(double width) {
+    final selection = _quillController.selection;
+    final insets = _embedCaretInsets(_caretEmbed(selection), width);
+    return Listener(
+      onPointerDown: _handleChatNoteEditorPointerDown,
+      onPointerMove: _handleChatNoteEditorPointerMove,
+      onPointerUp: _handleChatNoteEditorPointerUp,
+      onPointerCancel: (event) {
+        _longPressWord = null;
+        _handleChatNoteEditorPointerCancel(event);
+      },
+      child: CustomPaint(
+        key: const ValueKey('note_body_caret'),
+        foregroundPainter: _editorFocus.hasFocus && insets.vertical > 0
+            ? _NoteEmbedCaretPainter(
+                _quillEditorKey,
+                selection.extent,
+                insets,
+                _ink,
+              )
+            : null,
+        child: quill.QuillEditor.basic(
+          key: const Key('note_body_editor'),
+          controller: _quillController,
+          focusNode: _editorFocus,
+          scrollController: _editorScroll,
+          config: _canvasEditorConfig(width),
+        ),
+      ),
+    );
+  }
+}
+
+class _NoteEmbedCaretPainter extends CustomPainter {
+  const _NoteEmbedCaretPainter(
+    this.editorKey,
+    this.position,
+    this.insets,
+    this.color,
+  );
+
+  final GlobalKey<quill.EditorState> editorKey;
+  final TextPosition position;
+  final EdgeInsets insets;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // The live editor has zero padding. Its caret rect includes the space
+    // around the embed, which is excluded from the visible item height.
+    final render = editorKey.currentState?.renderEditor;
+    if (render == null || !render.attached || !render.hasSize) return;
+    final bounds = render.getLocalRectForCaret(position);
+    if (bounds.height <= insets.vertical) return;
+    canvas.drawRect(
+      Rect.fromLTRB(
+        bounds.left,
+        bounds.top + insets.top,
+        bounds.right,
+        bounds.bottom - insets.bottom,
+      ),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _NoteEmbedCaretPainter oldDelegate) =>
+      position != oldDelegate.position ||
+      insets != oldDelegate.insets ||
+      color != oldDelegate.color;
+}
+
+class _NoteDocumentPreview extends StatefulWidget {
+  const _NoteDocumentPreview({
+    super.key,
+    required this.delta,
+    required this.config,
+    this.highlight,
+    this.highlightColor,
+    this.onTap,
+  });
+
+  final List<Map<String, dynamic>> delta;
+  final quill.QuillEditorConfig config;
+  final TextSelection? highlight;
+  final String? highlightColor;
+  final VoidCallback? onTap;
+
+  @override
+  State<_NoteDocumentPreview> createState() => _NoteDocumentPreviewState();
+}
+
+class _NoteDocumentPreviewState extends State<_NoteDocumentPreview> {
+  final _focus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  final _scroll = ScrollController();
+  late final _controller = quill.QuillController(
+    document: _document(),
+    selection: const TextSelection.collapsed(offset: 0),
+    readOnly: true,
+  );
+
+  quill.Document _document() {
+    final document = quill.Document.fromJson(widget.delta);
+    final highlight = widget.highlight;
+    if (highlight != null &&
+        highlight.start >= 0 &&
+        highlight.end < document.length &&
+        !highlight.isCollapsed) {
+      document.format(
+        highlight.start,
+        highlight.end - highlight.start,
+        quill.BackgroundAttribute(widget.highlightColor),
+      );
+    }
+    return document;
+  }
+
+  @override
+  void didUpdateWidget(covariant _NoteDocumentPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.highlight != widget.highlight ||
+        oldWidget.highlightColor != widget.highlightColor ||
+        jsonEncode(oldWidget.delta) != jsonEncode(widget.delta)) {
+      _controller.document = _document();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => quill.QuillEditor.basic(
+    controller: _controller,
+    focusNode: _focus,
+    scrollController: _scroll,
+    config: widget.config.copyWith(
+      enableInteractiveSelection: false,
+      onTapUp: widget.onTap == null
+          ? null
+          : (_, _) {
+              widget.onTap!();
+              return true;
+            },
+    ),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+}
+
+class _NoteMediaLinkEmbedBuilder extends quill.EmbedBuilder {
+  const _NoteMediaLinkEmbedBuilder();
+
+  static const type = 'pi_note_media_link';
+  static const cardInsets = EdgeInsets.symmetric(vertical: 8);
+
+  @override
+  String get key => type;
+
+  @override
+  Widget build(BuildContext context, quill.EmbedContext embedContext) {
+    final Object? data;
+    try {
+      data = jsonDecode(embedContext.node.value.data as String);
+    } catch (_) {
+      return const Text('媒体链接不可用');
+    }
+    if (data is! Map) return const Text('媒体链接不可用');
+    final uri = Uri.tryParse(data['url']?.toString() ?? '');
+    if (uri == null ||
+        !['https', 'http'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return const Text('媒体链接不可用');
+    }
+    final isAudio = data['kind'] == 'audio';
+    return Padding(
+      padding: cardInsets,
+      child: OutlinedButton.icon(
+        icon: Icon(
+          isAudio ? PhosphorIcons.musicNotes : PhosphorIcons.videoCamera,
+          size: 18,
+        ),
+        label: Text('${isAudio ? '音频' : '视频'} · ${uri.host}'),
+        onPressed: () async {
+          try {
+            if (await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+              return;
+            }
+          } catch (_) {
+            // A device may have no app registered to open web links.
+          }
+          if (context.mounted) AppToast.show(context, '无法打开媒体链接');
+        },
+      ),
+    );
+  }
+}
+
+class _UnknownNoteEmbedBuilder extends quill.EmbedBuilder {
+  static const cardInsets = EdgeInsets.symmetric(vertical: 8);
+
+  @override
+  String get key => 'unsupported_note_embed';
+
+  @override
+  Widget build(BuildContext context, quill.EmbedContext embedContext) {
+    return const Padding(padding: cardInsets, child: Text('此内容暂不支持预览'));
   }
 }
 
@@ -4574,18 +3563,21 @@ class _NoteAttachmentEmbedBuilder extends quill.EmbedBuilder {
     required this.muted,
   });
 
+  static const type = 'note_attachment';
+  static const cardInsets = EdgeInsets.symmetric(vertical: 5);
+
   final Future<String> Function(String relativePath) resolvePath;
   final Future<void> Function(String relativePath) onOpen;
   final Future<void> Function(String relativePath) onAudioTap;
   final bool Function(String relativePath) isAudioPlaying;
   final Duration Function(String relativePath) audioPosition;
   final Duration Function(String relativePath) audioDuration;
-  final Future<void> Function(String relativePath) onRemove;
+  final Future<void> Function(String relativePath)? onRemove;
   final Color ink;
   final Color muted;
 
   @override
-  String get key => 'note_attachment';
+  String get key => type;
 
   @override
   Widget build(BuildContext context, quill.EmbedContext embedContext) {
@@ -4643,7 +3635,7 @@ class _NoteAttachmentEmbedBuilder extends quill.EmbedBuilder {
                       ),
                     ),
                   ),
-                  if (!embedContext.readOnly)
+                  if (onRemove != null)
                     Padding(
                       padding: const EdgeInsets.all(6),
                       child: Material(
@@ -4652,7 +3644,7 @@ class _NoteAttachmentEmbedBuilder extends quill.EmbedBuilder {
                         child: IconButton(
                           tooltip: '移除图片',
                           visualDensity: VisualDensity.compact,
-                          onPressed: () => unawaited(onRemove(relativePath)),
+                          onPressed: () => unawaited(onRemove!(relativePath)),
                           icon: Icon(Icons.close, size: 18, color: muted),
                         ),
                       ),
@@ -4683,7 +3675,7 @@ class _NoteAttachmentEmbedBuilder extends quill.EmbedBuilder {
                 : '点击播放'
           : '文件 · 点击打开';
       return Container(
-        margin: const EdgeInsets.symmetric(vertical: 5),
+        margin: cardInsets,
         decoration: BoxDecoration(
           color: const Color(0xFFFAFAFB),
           borderRadius: BorderRadius.circular(14),
@@ -4746,10 +3738,10 @@ class _NoteAttachmentEmbedBuilder extends quill.EmbedBuilder {
                     ],
                   ),
                 ),
-                if (!embedContext.readOnly)
+                if (onRemove != null)
                   IconButton(
                     tooltip: '移除附件',
-                    onPressed: () => unawaited(onRemove(relativePath)),
+                    onPressed: () => unawaited(onRemove!(relativePath)),
                     constraints: const BoxConstraints.tightFor(
                       width: 44,
                       height: 44,
@@ -4782,10 +3774,11 @@ class _NoteAttachmentTile extends StatelessWidget {
   final Color ink;
   final Color muted;
   final VoidCallback onTap;
-  final VoidCallback onRemove;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(14),
@@ -4795,9 +3788,9 @@ class _NoteAttachmentTile extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
           decoration: BoxDecoration(
-            color: const Color(0xFFFAFAFB),
+            color: colors.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFE5E6E8)),
+            border: Border.all(color: colors.outlineVariant),
           ),
           child: Row(
             children: [
@@ -4830,20 +3823,21 @@ class _NoteAttachmentTile extends StatelessWidget {
                   ],
                 ),
               ),
-              IconButton(
-                tooltip: '移除附件',
-                onPressed: onRemove,
-                constraints: const BoxConstraints.tightFor(
-                  width: 44,
-                  height: 44,
+              if (onRemove != null)
+                IconButton(
+                  tooltip: '移除附件',
+                  onPressed: onRemove,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 44,
+                    height: 44,
+                  ),
+                  icon: SvgPicture.asset(
+                    'assets/icons/note_format/close.svg',
+                    width: 20,
+                    height: 20,
+                    colorFilter: ColorFilter.mode(muted, BlendMode.srcIn),
+                  ),
                 ),
-                icon: SvgPicture.asset(
-                  'assets/icons/note_format/close.svg',
-                  width: 20,
-                  height: 20,
-                  colorFilter: ColorFilter.mode(muted, BlendMode.srcIn),
-                ),
-              ),
             ],
           ),
         ),
@@ -4887,187 +3881,6 @@ class _SheetHeader extends StatelessWidget {
   }
 }
 
-class _FormatChip extends StatelessWidget {
-  const _FormatChip({
-    required this.label,
-    required this.onTap,
-    required this.color,
-  });
-
-  final String label;
-  final VoidCallback onTap;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return ActionChip(
-      label: Text(label),
-      onPressed: onTap,
-      side: BorderSide(color: color.withValues(alpha: 0.25)),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-    );
-  }
-}
-
-class _ToolTile extends StatelessWidget {
-  const _ToolTile({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: color.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Icon(icon, color: color),
-        ),
-      ),
-    );
-  }
-}
-
-class _FontSizeButton extends StatelessWidget {
-  const _FontSizeButton({
-    required this.values,
-    required this.color,
-    required this.accent,
-    required this.onSelected,
-  });
-
-  final List<int> values;
-  final Color color;
-  final Color accent;
-  final ValueChanged<int> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<int>(
-      tooltip: '字体大小',
-      onSelected: onSelected,
-      itemBuilder: (_) => values
-          .map(
-            (value) => PopupMenuItem<int>(
-              value: value,
-              height: 52,
-              child: Row(
-                children: [
-                  Text('$value', style: TextStyle(color: color, fontSize: 17)),
-                  const Spacer(),
-                  if (value == 16) Icon(Icons.check, color: accent),
-                ],
-              ),
-            ),
-          )
-          .toList(),
-      child: Material(
-        color: color.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(10),
-        child: Center(
-          child: Text(
-            '16',
-            style: TextStyle(color: color, fontWeight: FontWeight.w600),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TextColorButton extends StatelessWidget {
-  const _TextColorButton({required this.color, required this.onSelected});
-
-  final Color color;
-  final ValueChanged<String> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    const colors = <String, Color>{
-      '#24211E': Color(0xFF24211E),
-      '#9A6544': Color(0xFF9A6544),
-      '#B5473D': Color(0xFFB5473D),
-      '#365C9A': Color(0xFF365C9A),
-    };
-    return PopupMenuButton<String>(
-      tooltip: '文字颜色',
-      onSelected: onSelected,
-      itemBuilder: (_) => colors.entries
-          .map(
-            (entry) => PopupMenuItem<String>(
-              value: entry.key,
-              child: Row(
-                children: [
-                  CircleAvatar(backgroundColor: entry.value, radius: 10),
-                  const SizedBox(width: 12),
-                  Text(entry.key),
-                ],
-              ),
-            ),
-          )
-          .toList(),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Center(
-          child: Container(
-            width: 25,
-            height: 25,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              color: Color(0xFF24211E),
-              border: Border.fromBorderSide(
-                BorderSide(color: Colors.white, width: 2),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _AddTile extends StatelessWidget {
-  const _AddTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.color,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color color;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      minTileHeight: 64,
-      leading: Icon(icon, color: color),
-      title: Text(title, style: TextStyle(color: color)),
-      subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: onTap,
-    );
-  }
-}
-
 class _ChatNoteIcon extends StatelessWidget {
   const _ChatNoteIcon(this.name, {required this.color, this.size = 24});
 
@@ -5082,38 +3895,6 @@ class _ChatNoteIcon extends StatelessWidget {
       width: size,
       height: size,
       colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-    );
-  }
-}
-
-class _MoreTile extends StatelessWidget {
-  const _MoreTile({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-    this.svgAsset,
-    this.enabled = true,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-  final String? svgAsset;
-  final bool enabled;
-
-  @override
-  Widget build(BuildContext context) {
-    final iconColor = enabled ? color : Theme.of(context).disabledColor;
-    return ListTile(
-      minTileHeight: 54,
-      enabled: enabled,
-      leading: svgAsset == null
-          ? Icon(icon, color: iconColor)
-          : _ChatNoteIcon(svgAsset!, color: iconColor),
-      title: Text(label, style: TextStyle(color: iconColor)),
-      onTap: enabled ? onTap : null,
     );
   }
 }
@@ -5133,7 +3914,7 @@ class _SourceCard extends StatelessWidget {
   final Color ink;
   final Color muted;
   final Color accent;
-  final VoidCallback onRemove;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -5176,11 +3957,12 @@ class _SourceCard extends StatelessWidget {
               ],
             ),
           ),
-          IconButton(
-            tooltip: '移除图片来源',
-            onPressed: onRemove,
-            icon: const Icon(Icons.close),
-          ),
+          if (onRemove != null)
+            IconButton(
+              tooltip: '移除图片来源',
+              onPressed: onRemove,
+              icon: const Icon(Icons.close),
+            ),
         ],
       ),
     );
