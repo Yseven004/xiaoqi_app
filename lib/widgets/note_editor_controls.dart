@@ -210,6 +210,7 @@ class NoteEditorAction extends StatefulWidget {
     this.icon,
     this.onPressed,
     this.onShowMenu,
+    this.expanded,
     this.showLabel = true,
     this.showCaret = false,
     this.wide = false,
@@ -224,13 +225,15 @@ class NoteEditorAction extends StatefulWidget {
     this.showLabel = true,
     this.showCaret = false,
     this.wide = false,
-  }) : icon = null;
+  }) : icon = null,
+       expanded = null;
 
   final IconData? icon;
   final _NoteToolbarSymbol? _symbol;
   final String label;
   final VoidCallback? onPressed;
   final Future<void> Function(BuildContext anchor)? onShowMenu;
+  final bool? expanded;
   final bool showLabel;
   final bool showCaret;
   final bool wide;
@@ -257,6 +260,8 @@ class _NoteEditorActionState extends State<NoteEditorAction> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final tap = widget.onShowMenu != null ? _showMenu : widget.onPressed;
+    final expanded =
+        widget.expanded ?? (widget.onShowMenu != null ? _expanded : null);
     final color = tap == null
         ? colors.onSurface.withValues(alpha: .38)
         : _pressed
@@ -265,7 +270,7 @@ class _NoteEditorActionState extends State<NoteEditorAction> {
     final control = Semantics(
       button: true,
       enabled: tap != null,
-      expanded: widget.onShowMenu != null ? _expanded : null,
+      expanded: expanded,
       label: widget.showLabel ? null : widget.label,
       child: InkWell(
         onTap: tap,
@@ -312,7 +317,7 @@ class _NoteEditorActionState extends State<NoteEditorAction> {
                   if (widget.showCaret) ...[
                     SizedBox(width: widget.wide ? 6 : 4),
                     RotatedBox(
-                      quarterTurns: _expanded ? 2 : 0,
+                      quarterTurns: expanded == true ? 2 : 0,
                       child: Icon(
                         PhosphorIconsBold.caretDown,
                         size: widget.wide ? 17 : 15,
@@ -468,11 +473,21 @@ Future<NoteEditorAxisAction?> showNoteEditorTableMenu(
   );
 }
 
-Future<int?> showNoteEditorBlockMenu(
-  BuildContext anchor, {
-  required int active,
-}) {
-  const styles = [
+class NoteEditorBlockFormatMenu extends StatelessWidget {
+  const NoteEditorBlockFormatMenu({
+    required this.label,
+    required this.active,
+    required this.controller,
+    required this.onSelected,
+    super.key,
+  });
+
+  final String label;
+  final int active;
+  final MenuController controller;
+  final ValueChanged<int> onSelected;
+
+  static const _styles = [
     (label: '正文', icon: PhosphorIconsRegular.textAlignLeft),
     (label: '标题 1', icon: PhosphorIconsRegular.textHOne),
     (label: '标题 2', icon: PhosphorIconsRegular.textHTwo),
@@ -481,21 +496,76 @@ Future<int?> showNoteEditorBlockMenu(
     (label: '有序列表', icon: PhosphorIconsRegular.listNumbers),
     (label: '引用', icon: PhosphorIconsRegular.quotes),
   ];
-  return _showEditorMenu<int>(
-    anchor,
-    label: '段落格式',
-    requestFocus: false,
-    widthFraction: .34,
-    entries: [
-      for (var index = 0; index < styles.length; index++)
-        _MenuAction(
-          index,
-          styles[index].label,
-          styles[index].icon,
-          selected: index == active,
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final colors = Theme.of(context).colorScheme;
+    final minimumWidth = media.textScaler.scale(15) > 18 ? 264.0 : 188.0;
+    final width = (media.size.width * .34).clamp(minimumWidth, 312.0);
+    final availableHeight =
+        media.size.height - media.padding.vertical - media.viewInsets.vertical;
+    // Leave room on at least one side of the 48dp trigger even with the IME open.
+    final maximumHeight = ((availableHeight - 68) / 2).clamp(55.0, 364.0);
+    return MenuAnchor(
+      controller: controller,
+      alignmentOffset: Offset(-width / 2, 2),
+      style: MenuStyle(
+        alignment: const AlignmentDirectional(0, 1),
+        visualDensity: VisualDensity.standard,
+        fixedSize: WidgetStatePropertyAll(Size.fromWidth(width)),
+        maximumSize: WidgetStatePropertyAll(
+          Size(double.infinity, maximumHeight),
         ),
-    ],
-  );
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+        ),
+        backgroundColor: WidgetStatePropertyAll(colors.surface),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        shadowColor: WidgetStatePropertyAll(
+          colors.shadow.withValues(alpha: .22),
+        ),
+        elevation: const WidgetStatePropertyAll(7),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(13),
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+        ),
+      ),
+      builder: (context, menu, _) => NoteEditorAction(
+        label: label,
+        showCaret: true,
+        expanded: menu.isOpen,
+        onPressed: menu.isOpen ? menu.close : menu.open,
+      ),
+      menuChildren: [
+        for (var index = 0; index < _styles.length; index++)
+          SizedBox(
+            width: width - 8,
+            child: TextFieldTapRegion(
+              child: MenuItemButton(
+                requestFocusOnHover: false,
+                style: const ButtonStyle(
+                  minimumSize: WidgetStatePropertyAll(Size(0, 48)),
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => onSelected(index),
+                child: _MenuActionLabel(
+                  _styles[index].label,
+                  _styles[index].icon,
+                  selected: index == active,
+                  danger: false,
+                  enabled: true,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 Future<T?> _showEditorMenu<T>(
@@ -505,7 +575,6 @@ Future<T?> _showEditorMenu<T>(
   bool startAligned = false,
   double widthFraction = .32,
   bool pointer = false,
-  bool? requestFocus,
 }) {
   final overlay =
       Navigator.of(anchor).overlay!.context.findRenderObject() as RenderBox;
@@ -536,7 +605,6 @@ Future<T?> _showEditorMenu<T>(
   return showMenu<T>(
     context: anchor,
     position: initialPosition,
-    requestFocus: requestFocus,
     semanticLabel: label,
     items: entries,
     constraints: BoxConstraints(minWidth: width, maxWidth: width),
@@ -633,20 +701,11 @@ class _MenuAction<T> extends PopupMenuItem<T> {
     String label,
     IconData icon, {
     bool danger = false,
-    bool? selected,
     super.enabled,
   }) : super(
          value: value,
-         padding: selected == null
-             ? const EdgeInsets.symmetric(horizontal: 12, vertical: 4)
-             : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-         child: _MenuActionLabel(
-           label,
-           icon,
-           danger: danger,
-           enabled: enabled,
-           selected: selected,
-         ),
+         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+         child: _MenuActionLabel(label, icon, danger: danger, enabled: enabled),
        );
 }
 
@@ -656,7 +715,7 @@ class _MenuActionLabel extends StatelessWidget {
     this.icon, {
     required this.danger,
     required this.enabled,
-    required this.selected,
+    this.selected,
   });
 
   final String label;

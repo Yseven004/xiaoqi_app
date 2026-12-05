@@ -9,8 +9,23 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'note_editor_controls.dart';
 import 'message_selection_action_card.dart';
 
+const _axisHandleTarget = 48.0;
+const _axisHandleGap = 6.0;
+
 /// Inserts a table after the current paragraph, preserving any selected text.
 void insertNoteEditorTable(quill.QuillController controller) {
+  insertNoteEditorBlock(
+    controller,
+    NoteEditorTableEmbedBuilder.embed(
+      List.generate(3, (_) => List.filled(3, '')),
+    ),
+  );
+}
+
+void insertNoteEditorBlock(
+  quill.QuillController controller,
+  quill.BlockEmbed block,
+) {
   if (controller.readOnly) return;
 
   final document = controller.document;
@@ -28,11 +43,7 @@ void insertNoteEditorTable(quill.QuillController controller) {
     delta.insert('\n', paragraph.style.toJson());
   }
   delta
-    ..insert(
-      NoteEditorTableEmbedBuilder.embed(
-        List.generate(3, (_) => List.filled(3, '')),
-      ).toJson(),
-    )
+    ..insert(block.toJson())
     ..insert('\n');
 
   final wasIgnoringFocus = controller.ignoreFocusOnTextChange;
@@ -59,17 +70,22 @@ class NoteEditorTableEmbedBuilder extends quill.EmbedBuilder {
     required this.ink,
     required this.divider,
     this.onEnterEditing,
+    this.showHandles = true,
   });
 
   final Color surface;
   final Color ink;
   final Color divider;
   final VoidCallback? onEnterEditing;
+  final bool showHandles;
 
   static const type = 'pi_note_table';
 
-  static EdgeInsets gridInsets(double width) =>
-      EdgeInsets.only(top: width >= 600 ? 8 : 20, bottom: 8);
+  static EdgeInsets gridInsets(double width) => const EdgeInsets.only(
+    left: _axisHandleTarget,
+    top: _axisHandleTarget,
+    bottom: 8,
+  );
 
   static quill.BlockEmbed embed(List<List<String>> rows) =>
       quill.BlockEmbed(type, jsonEncode(rows));
@@ -99,6 +115,7 @@ class NoteEditorTableEmbedBuilder extends quill.EmbedBuilder {
         ink: ink,
         divider: divider,
         onEnterEditing: onEnterEditing,
+        showHandles: showHandles,
       );
     } on FormatException {
       return Text('表格内容无法显示', style: TextStyle(color: ink));
@@ -118,6 +135,7 @@ class _NoteEditorTable extends StatefulWidget {
     required this.ink,
     required this.divider,
     required this.onEnterEditing,
+    required this.showHandles,
   });
 
   final quill.EmbedContext embedContext;
@@ -126,6 +144,7 @@ class _NoteEditorTable extends StatefulWidget {
   final Color ink;
   final Color divider;
   final VoidCallback? onEnterEditing;
+  final bool showHandles;
 
   @override
   State<_NoteEditorTable> createState() => _NoteEditorTableState();
@@ -137,6 +156,8 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
   late quill.Embed _node = widget.embedContext.node;
   ({int row, int column})? _activeCell;
   ({_TableAxis axis, int index})? _activeMenu;
+  final _rowHandleAnchor = GlobalKey();
+  final _columnHandleAnchor = GlobalKey();
   FocusNode? _cellFocus;
   var _keyboardInset = 0.0;
 
@@ -165,6 +186,7 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
     _rows = widget.rows;
     final cell = _activeCell;
     if (widget.embedContext.readOnly ||
+        (oldWidget.showHandles && !widget.showHandles) ||
         (cell != null &&
             (cell.row >= _rows.length || cell.column >= _rows.first.length))) {
       _activeCell = null;
@@ -234,6 +256,7 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
     _TableAxis axis,
     int index,
   ) async {
+    if (_activeMenu != null) return;
     final isRow = axis == _TableAxis.row;
     final axisSize = isRow ? _rows.length : _rows.first.length;
     _cellFocus?.unfocus();
@@ -276,27 +299,50 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
   }
 
   Widget _handle(_TableAxis axis, int index) {
-    final label = axis == _TableAxis.row ? '行操作' : '列操作';
-    return Builder(
-      builder: (anchor) => SizedBox.square(
-        dimension: 48,
-        child: IconButton(
-          tooltip: label,
-          padding: EdgeInsets.zero,
-          onPressed: () => _openMenu(anchor, axis, index),
-          icon: Container(
-            width: 27,
-            height: 18,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: widget.surface,
-              border: Border.all(color: widget.divider),
-              borderRadius: BorderRadius.circular(12),
+    final isRow = axis == _TableAxis.row;
+    final anchorKey = isRow ? _rowHandleAnchor : _columnHandleAnchor;
+    return SizedBox.square(
+      dimension: _axisHandleTarget,
+      child: IconButton(
+        tooltip: isRow ? '行操作' : '列操作',
+        style: const ButtonStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+          splashFactory: NoSplash.splashFactory,
+          overlayColor: WidgetStatePropertyAll(Colors.transparent),
+        ),
+        onPressed: () {
+          final anchor = anchorKey.currentContext;
+          if (anchor != null) _openMenu(anchor, axis, index);
+        },
+        icon: SizedBox.square(
+          dimension: _axisHandleTarget,
+          child: Padding(
+            padding: EdgeInsets.only(
+              right: isRow ? _axisHandleGap : 0,
+              bottom: isRow ? 0 : _axisHandleGap,
             ),
-            child: Icon(
-              PhosphorIcons.dotsThreeBold,
-              size: 17,
-              color: widget.ink,
+            child: Align(
+              alignment: isRow ? Alignment.centerRight : Alignment.bottomCenter,
+              child: Container(
+                key: anchorKey,
+                width: isRow ? 24 : 32,
+                height: isRow ? 32 : 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Color.alphaBlend(
+                    widget.ink.withValues(alpha: 0.085),
+                    widget.surface,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  isRow
+                      ? PhosphorIcons.dotsThreeVerticalBold
+                      : PhosphorIcons.dotsThreeBold,
+                  size: 20,
+                  color: widget.ink,
+                ),
+              ),
             ),
           ),
         ),
@@ -314,6 +360,11 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
       height: 1.4,
     );
     final menu = _activeMenu;
+    final cellSelected =
+        !readOnly &&
+        widget.showHandles &&
+        menu == null &&
+        _activeCell == (row: row, column: column);
     final rowSelected = menu?.axis == _TableAxis.row && menu?.index == row;
     final columnSelected =
         menu?.axis == _TableAxis.column && menu?.index == column;
@@ -327,20 +378,23 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
       constraints: BoxConstraints(minHeight: readOnly && !wide ? 36 : 48),
       foregroundDecoration: BoxDecoration(
         border: Border(
-          top: rowSelected || (columnSelected && row == 0)
+          top: cellSelected || rowSelected || (columnSelected && row == 0)
               ? selectedEdge
               : row == 0
               ? normalEdge
               : BorderSide.none,
-          bottom: rowSelected || (columnSelected && row == _rows.length - 1)
+          bottom:
+              cellSelected ||
+                  rowSelected ||
+                  (columnSelected && row == _rows.length - 1)
               ? selectedEdge
               : normalEdge,
-          left: columnSelected || (rowSelected && firstColumn)
+          left: cellSelected || columnSelected || (rowSelected && firstColumn)
               ? selectedEdge
               : firstColumn
               ? normalEdge
               : BorderSide.none,
-          right: columnSelected || (rowSelected && lastColumn)
+          right: cellSelected || columnSelected || (rowSelected && lastColumn)
               ? selectedEdge
               : normalEdge,
         ),
@@ -382,11 +436,16 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
 
   @override
   Widget build(BuildContext context) {
-    final cell = widget.embedContext.readOnly ? null : _activeCell;
+    final cell = widget.embedContext.readOnly || !widget.showHandles
+        ? null
+        : _activeCell;
     final menu = _activeMenu;
     final rowCount = _rows.length;
     final columnCount = _rows.first.length;
     final keyboardScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final insets = NoteEditorTableEmbedBuilder.gridInsets(
+      MediaQuery.sizeOf(context).width,
+    );
     return Semantics(
       container: true,
       label: '表格',
@@ -397,7 +456,7 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
         child: LayoutBuilder(
           builder: (context, constraints) {
             final tableWidth = math.max(
-              columnCount * 76 * keyboardScale,
+              columnCount * 76 * keyboardScale + insets.horizontal,
               constraints.hasBoundedWidth ? constraints.maxWidth : 0.0,
             );
             return SingleChildScrollView(
@@ -407,8 +466,9 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
                 child: Stack(
                   children: [
                     Padding(
-                      padding: NoteEditorTableEmbedBuilder.gridInsets(
-                        MediaQuery.sizeOf(context).width,
+                      padding: EdgeInsets.only(
+                        top: insets.top,
+                        bottom: insets.bottom,
                       ),
                       child: Column(
                         key: const ValueKey('note_table_grid'),
@@ -416,21 +476,24 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
                           for (var row = 0; row < rowCount; row++)
                             Stack(
                               children: [
-                                IntrinsicHeight(
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      for (
-                                        var column = 0;
-                                        column < columnCount;
-                                        column++
-                                      )
-                                        Expanded(
-                                          flex: _columnFlex(column),
-                                          child: _cell(row, column),
-                                        ),
-                                    ],
+                                Padding(
+                                  padding: EdgeInsets.only(left: insets.left),
+                                  child: IntrinsicHeight(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        for (
+                                          var column = 0;
+                                          column < columnCount;
+                                          column++
+                                        )
+                                          Expanded(
+                                            flex: _columnFlex(column),
+                                            child: _cell(row, column),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                                 if (row == cell?.row &&
@@ -450,8 +513,8 @@ class _NoteEditorTableState extends State<_NoteEditorTable>
                     ),
                     if (cell != null && menu?.axis != _TableAxis.row)
                       Positioned(
-                        top: -4,
-                        left: 0,
+                        top: 0,
+                        left: insets.left,
                         right: 0,
                         child: Row(
                           children: [

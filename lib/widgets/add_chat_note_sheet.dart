@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../models/chat_note_capture.dart';
 import '../models/note.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
@@ -19,12 +18,10 @@ class AddChatNoteSheet extends StatefulWidget {
   const AddChatNoteSheet({
     super.key,
     required this.notebooks,
-    required this.defaultNotebook,
-    required this.onSelect,
+    required this.onOpenNote,
     this.bookId,
     this.bookName = '',
     this.initialNotebookId,
-    this.captureMode = true,
     this.active = true,
     this.expanded = false,
     this.scrollController,
@@ -39,12 +36,10 @@ class AddChatNoteSheet extends StatefulWidget {
   });
 
   final List<Notebook> notebooks;
-  final Notebook defaultNotebook;
-  final Future<void> Function(ChatNoteCaptureSelection) onSelect;
+  final Future<void> Function(Note) onOpenNote;
   final int? bookId;
   final String bookName;
   final int? initialNotebookId;
-  final bool captureMode;
   final bool active;
   final bool expanded;
   final ScrollController? scrollController;
@@ -76,7 +71,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
   bool _loading = true;
   bool _failed = false;
   bool _openingNotebookEditor = false;
-  bool _openingEditor = false;
+  bool _openingNoteAction = false;
   bool _searchOpen = false;
   bool _filterAutomaticNotebook = false;
 
@@ -133,12 +128,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     }
     try {
       final notebooks = await _db.queryNotebooks();
-      final notes = widget.captureMode
-          ? await _db.queryNotesForChatCapture(
-              preferredBookId: widget.bookId,
-              notebookId: _filteredNotebookId,
-            )
-          : await _db.queryAllNotes(notebookId: _filteredNotebookId);
+      final notes = await _db.queryAllNotes(notebookId: _filteredNotebookId);
       if (!mounted || revision != _loadRevision) return;
       setState(() {
         _notebooks = [
@@ -172,7 +162,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
   }
 
   Future<void> _openNotebookEditor([Notebook? notebook]) async {
-    if (_openingEditor ||
+    if (_openingNoteAction ||
         _openingNotebookEditor ||
         notebook?.isDefault == true) {
       return;
@@ -218,23 +208,6 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     _loadNotes();
   }
 
-  Notebook _notebookFor(Note note) => _notebooks.firstWhere(
-    (notebook) => notebook.id == note.notebookId,
-    orElse: () => widget.defaultNotebook,
-  );
-
-  Notebook get _newNoteNotebook => _filterAutomaticNotebook
-      ? _notebooks.firstWhere((item) => item.bookId == widget.bookId)
-      : _filteredNotebookId == null
-      ? _notebooks.firstWhere(
-          (item) => widget.bookId != null && item.bookId == widget.bookId,
-          orElse: () => widget.defaultNotebook,
-        )
-      : _notebooks.firstWhere(
-          (notebook) => notebook.id == _filteredNotebookId,
-          orElse: () => widget.defaultNotebook,
-        );
-
   void _selectNotebook(Notebook notebook) {
     setState(() {
       _filterAutomaticNotebook = notebook.id == null;
@@ -248,62 +221,31 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     _loadNotes();
   }
 
-  Future<void> _openEditor(ChatNoteCaptureSelection selection) async {
-    if (_openingEditor) return;
-    setState(() => _openingEditor = true);
+  Future<void> _runNoteAction(Future<void> Function() action) async {
+    if (_openingNoteAction) return;
+    setState(() => _openingNoteAction = true);
     try {
-      await widget.onSelect(selection);
+      await action();
     } finally {
       if (mounted) {
-        setState(() => _openingEditor = false);
+        setState(() => _openingNoteAction = false);
         unawaited(_loadNotes(showLoading: false));
       }
     }
   }
 
-  void _selectNew() {
-    unawaited(
-      _openEditor(
-        ChatNoteCaptureSelection(
-          notebook: _newNoteNotebook,
-          keepBookAssociation: _newNoteNotebook.bookId != null,
-        ),
-      ),
-    );
-  }
-
-  void _selectExisting(Note note) {
-    unawaited(
-      _openEditor(
-        ChatNoteCaptureSelection(
-          notebook: _notebookFor(note),
-          keepBookAssociation: note.bookId != null,
-          existingNote: note,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showNoteActions(Note note) async {
-    if (_openingEditor) return;
-    setState(() => _openingEditor = true);
-    try {
-      await widget.onNoteActions?.call(note);
-    } finally {
-      if (mounted) {
-        setState(() => _openingEditor = false);
-        await _loadNotes(showLoading: false);
-      }
-    }
+  void _showNoteActions(Note note) {
+    final action = widget.onNoteActions;
+    if (action != null) unawaited(_runNoteAction(() => action(note)));
   }
 
   Future<void> _openTrash() async {
-    if (_openingEditor) return;
-    setState(() => _openingEditor = true);
+    if (_openingNoteAction) return;
+    setState(() => _openingNoteAction = true);
     try {
       await widget.onOpenTrash?.call();
     } finally {
-      if (mounted) setState(() => _openingEditor = false);
+      if (mounted) setState(() => _openingNoteAction = false);
     }
   }
 
@@ -344,29 +286,23 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     },
     child: SafeArea(
       top: false,
-      child: Stack(
-        fit: StackFit.expand,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onVerticalDragStart: widget.onHeaderDragStart,
-                onVerticalDragUpdate: widget.onHeaderDragUpdate,
-                onVerticalDragEnd: widget.onHeaderDragEnd,
-                child: Column(
-                  children: [
-                    if (widget.onToggleExpanded != null) _buildDragHandle(),
-                    _buildHeader(),
-                  ],
-                ),
-              ),
-              _buildNotebookRail(),
-              Expanded(child: _buildNoteList()),
-            ],
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onVerticalDragStart: widget.onHeaderDragStart,
+            onVerticalDragUpdate: widget.onHeaderDragUpdate,
+            onVerticalDragEnd: widget.onHeaderDragEnd,
+            child: Column(
+              children: [
+                if (widget.onToggleExpanded != null) _buildDragHandle(),
+                _buildHeader(),
+              ],
+            ),
           ),
-          Positioned(right: 22, bottom: 34, child: _buildAddButton()),
+          _buildNotebookRail(),
+          Expanded(child: _buildNoteList()),
         ],
       ),
     ),
@@ -405,10 +341,10 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
               ),
             ),
           Expanded(
-            child: Text(
-              widget.captureMode ? '添加到笔记' : '笔记',
+            child: const Text(
+              '笔记',
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 color: _sheetInk,
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
@@ -418,7 +354,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
           if (widget.onOpenTrash != null)
             IconButton(
               tooltip: '回收站',
-              onPressed: _openingEditor ? null : _openTrash,
+              onPressed: _openingNoteAction ? null : _openTrash,
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               icon: SvgPicture.asset(
                 'assets/icons/chat_note_editor/trash.svg',
@@ -738,8 +674,10 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
   );
 
   Widget _noteTile(Note note, {bool pinned = false}) => InkWell(
-    onTap: _openingEditor ? null : () => _selectExisting(note),
-    onLongPress: widget.onNoteActions == null || _openingEditor
+    onTap: _openingNoteAction
+        ? null
+        : () => _runNoteAction(() => widget.onOpenNote(note)),
+    onLongPress: widget.onNoteActions == null || _openingNoteAction
         ? null
         : () => _showNoteActions(note),
     child: Padding(
@@ -773,7 +711,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
               if (widget.onNoteActions != null)
                 IconButton(
                   tooltip: '笔记操作',
-                  onPressed: _openingEditor
+                  onPressed: _openingNoteAction
                       ? null
                       : () => _showNoteActions(note),
                   constraints: const BoxConstraints(
@@ -806,55 +744,6 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
             ),
           ],
         ],
-      ),
-    ),
-  );
-
-  Widget _buildAddButton() => Semantics(
-    button: true,
-    label: '新建笔记',
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xFF111111),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x23000000),
-            blurRadius: 24,
-            offset: Offset(0, 12),
-          ),
-          BoxShadow(
-            color: Color(0x12000000),
-            blurRadius: 6,
-            offset: Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: _openingEditor ? null : _selectNew,
-          child: SizedBox(
-            width: 56,
-            height: 56,
-            child: Tooltip(
-              message: '新建笔记',
-              child: Center(
-                child: SvgPicture.asset(
-                  'assets/images/reading_task_plus.svg',
-                  width: 24,
-                  height: 24,
-                  colorFilter: const ColorFilter.mode(
-                    Colors.white,
-                    BlendMode.srcIn,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
       ),
     ),
   );

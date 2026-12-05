@@ -4,15 +4,15 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
-import '../models/chat_note_capture.dart';
 import '../models/note.dart';
-import '../models/note_editor_result.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
 import '../widgets/add_chat_note_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/companion_annotation_sheet.dart';
-import 'note_editor_page.dart';
+import 'ai_note_detail_page.dart';
+import 'photo_note_detail_page.dart';
+import 'text_note_detail_page.dart';
 
 /// One note panel: a resizable dialog in chat, or expanded inside the library.
 class NoteManagementPage extends StatefulWidget {
@@ -21,7 +21,6 @@ class NoteManagementPage extends StatefulWidget {
     this.initialBookId,
     this.initialBookName = '',
     this.initialNotebookId,
-    this.chatSource,
     this.asPanel = false,
     this.active = true,
     this.onClose,
@@ -30,7 +29,6 @@ class NoteManagementPage extends StatefulWidget {
   final int? initialBookId;
   final String initialBookName;
   final int? initialNotebookId;
-  final ChatNoteSourceRecord? chatSource;
   final bool asPanel;
   final bool active;
   final VoidCallback? onClose;
@@ -151,42 +149,31 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     );
   }
 
-  Future<void> _openEditor(ChatNoteCaptureSelection selection) async {
-    final existing = selection.existingNote;
+  Future<void> _openNote(Note note) async {
+    final id = note.id;
+    if (id == null) return;
+    final revision = _accountRevision.value;
+    FocusManager.instance.primaryFocus?.unfocus();
     try {
-      await showModalBottomSheet<NoteEditorResult>(
-        context: context,
-        isScrollControlled: true,
-        isDismissible: false,
-        enableDrag: false,
-        useRootNavigator: true,
-        useSafeArea: true,
-        backgroundColor: Colors.white,
-        barrierColor: Colors.transparent,
-        elevation: 0,
-        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width),
-        builder: (_) => SizedBox.expand(
-          child: NoteEditorPage(
-            notebookId: existing?.notebookId ?? selection.notebook.id,
-            autoNotebookBookId:
-                existing == null && selection.notebook.id == null
-                ? selection.notebook.bookId
-                : null,
-            existingNote: existing,
-            bookId: widget.initialBookId ?? existing?.bookId,
-            bookName: widget.initialBookId != null
-                ? widget.initialBookName
-                : existing?.bookName ?? '',
-            chatSource: widget.chatSource,
-          ),
+      final current = await _db.getNoteById(id);
+      if (!mounted || revision != _accountRevision.value) return;
+      if (current == null || current.isDeleted != 0) {
+        _reload();
+        return;
+      }
+      final detail = switch (current.type) {
+        'photo' => PhotoNoteDetailPage(note: current),
+        'annotated_note' when current.photoPath.isNotEmpty =>
+          PhotoNoteDetailPage(note: current),
+        'ai_generated' => AiNoteDetailPage(note: current),
+        _ => TextNoteDetailPage(note: current),
+      };
+      await Navigator.of(context, rootNavigator: true).push<void>(
+        MaterialPageRoute(
+          builder: (_) => guardPrivateAnnotationContent(revision, detail),
         ),
       );
-      if (mounted)
-        setState(() {
-          _notebooksFuture = _loadNotebooks();
-          _reloadToken++;
-        });
+      _reload();
     } catch (_) {
       if (mounted) AppToast.show(context, '笔记暂时无法打开，请重试');
     }
@@ -199,7 +186,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     _reload();
   }
 
-  Future<void> _noteActions(Note note, List<Notebook> notebooks) async {
+  Future<void> _noteActions(Note note) async {
     final action = await showModalBottomSheet<String>(
       context: context,
       useSafeArea: true,
@@ -253,7 +240,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           }
           break;
         case 'sources':
-          await _showSources(note, notebooks);
+          await _showSources(note);
           break;
         case 'delete':
           final confirmed = await showDialog<bool>(
@@ -281,7 +268,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     }
   }
 
-  Future<void> _showSources(Note note, List<Notebook> notebooks) async {
+  Future<void> _showSources(Note note) async {
     final revision = _accountRevision.value;
     final notes = await _db.queryAllNotes();
     if (!mounted || revision != _accountRevision.value) return;
@@ -298,20 +285,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               key: ValueKey(_reloadToken),
               note: note,
               database: _db,
-              onOpenNote: () async {
-                Navigator.pop(sheetContext);
-                await _openEditor(
-                  ChatNoteCaptureSelection(
-                    notebook: notebooks.firstWhere(
-                      (item) => item.id == note.notebookId,
-                      orElse: () => notebooks.first,
-                    ),
-                    keepBookAssociation: note.bookId != null,
-                    existingNote: note,
-                  ),
-                );
-                _reload();
-              },
               onAddRelation: () async {
                 await _addRelation(note, notes);
                 if (sheetContext.mounted) refresh(() => _reloadToken++);
@@ -395,18 +368,11 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
                 );
               }
               if (!snapshot.hasData) return const _NotePagePlaceholder();
-              final notebooks = snapshot.data!;
-              final defaultNotebook = notebooks.firstWhere(
-                (item) => item.isDefault,
-                orElse: () => notebooks.first,
-              );
               return AddChatNoteSheet(
-                notebooks: notebooks,
-                defaultNotebook: defaultNotebook,
+                notebooks: snapshot.data!,
                 initialNotebookId: widget.initialNotebookId,
                 bookId: widget.initialBookId,
                 bookName: widget.initialBookName,
-                captureMode: widget.chatSource != null,
                 active: widget.active,
                 expanded: !widget.asPanel || _expanded,
                 scrollController: scrollController,
@@ -421,8 +387,8 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
                 onHeaderDragStart: widget.asPanel ? _beginHeaderDrag : null,
                 onHeaderDragEnd: widget.asPanel ? _endHeaderDrag : null,
                 onOpenTrash: _openTrash,
-                onSelect: _openEditor,
-                onNoteActions: (note) => _noteActions(note, notebooks),
+                onOpenNote: _openNote,
+                onNoteActions: _noteActions,
               );
             },
           ),
@@ -479,14 +445,12 @@ class _NoteDetail extends StatelessWidget {
     super.key,
     required this.note,
     required this.database,
-    required this.onOpenNote,
     required this.onAddRelation,
     required this.onRemoveRelation,
   });
 
   final Note note;
   final DatabaseService database;
-  final VoidCallback onOpenNote;
   final VoidCallback onAddRelation;
   final ValueChanged<Note> onRemoveRelation;
 
@@ -495,23 +459,9 @@ class _NoteDetail extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 96),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                note.title.trim().isEmpty ? '未命名笔记' : note.title,
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            OutlinedButton.icon(
-              onPressed: onOpenNote,
-              icon: const Icon(Icons.edit_outlined, size: 18),
-              label: const Text('编辑'),
-            ),
-          ],
+        Text(
+          note.title.trim().isEmpty ? '未命名笔记' : note.title,
+          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 12),
         Text(

@@ -1,16 +1,16 @@
-import 'dart:async';
-import '../widgets/app_toast.dart';
 import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+
 import '../config/colors.dart';
 import '../models/ai_analysis_result.dart';
 import '../models/note.dart';
 import '../services/database_service.dart';
 import '../widgets/action_chip.dart';
 import '../widgets/ai_analyze_button.dart';
+import '../widgets/app_toast.dart';
 import 'ai_analysis_result_page.dart';
-import 'note_editor_page.dart';
 
 class PhotoNoteDetailPage extends StatefulWidget {
   final Note note;
@@ -23,7 +23,7 @@ class PhotoNoteDetailPage extends StatefulWidget {
 
 class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
   final DatabaseService _db = DatabaseService();
-  late Note _note;
+  late final Note _note;
   bool _isDeleted = false;
 
   @override
@@ -113,32 +113,6 @@ class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
     );
   }
 
-  Future<void> _onEdit() async {
-    await Navigator.push(
-      context,
-      CupertinoPageRoute(
-        builder: (_) => NoteEditorPage(
-          notebookId: _note.notebookId ?? 1,
-          existingNote: _note,
-          bookId: _note.bookId,
-          bookName: _note.bookName,
-        ),
-      ),
-    );
-    if (mounted) {
-      final updated = await _db.getNoteById(_note.id!);
-      if (updated != null && updated.isDeleted == 0) {
-        setState(() => _note = updated);
-      } else {
-        if (mounted) {
-          setState(() => _isDeleted = true);
-          AppToast.show(context, '该笔记已删除');
-          Navigator.of(context).pop();
-        }
-      }
-    }
-  }
-
   Future<void> _onDelete() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -210,8 +184,6 @@ class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
             children: [
               const Text('笔记详情', style: TextStyle(fontSize: 16)),
               const SizedBox(width: 12),
-              InlineActionChip(label: '修改', onTap: _onEdit),
-              const SizedBox(width: 6),
               InlineActionChip(label: '删除', onTap: _onDelete, isDelete: true),
             ],
           ),

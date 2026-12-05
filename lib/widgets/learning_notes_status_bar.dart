@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
-import '../pages/note_editor_page.dart';
+
+import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../pages/text_note_detail_page.dart';
 import '../services/database_service.dart';
 import '../services/learning_notes_service.dart';
+import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
 
 class LearningNotesStatusBar extends StatelessWidget {
   const LearningNotesStatusBar({super.key, required this.conversationId});
@@ -40,20 +43,24 @@ class LearningNotesStatusBar extends StatelessWidget {
                     if (status.noteId != null)
                       TextButton(
                         onPressed: () async {
+                          final session =
+                              CapabilityCloudSync.instance.emailSessionRevision;
+                          final revision = session.value;
                           FocusManager.instance.primaryFocus?.unfocus();
                           final note = await DatabaseService().getNoteById(
                             status.noteId!,
                           );
                           if (!context.mounted ||
+                              revision != session.value ||
                               note == null ||
                               note.isDeleted != 0) {
                             return;
                           }
                           await Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (_) => NoteEditorPage(
-                                notebookId: note.notebookId,
-                                existingNote: note,
+                              builder: (_) => guardPrivateAnnotationContent(
+                                revision,
+                                TextNoteDetailPage(note: note),
                               ),
                             ),
                           );

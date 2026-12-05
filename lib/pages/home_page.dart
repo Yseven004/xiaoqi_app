@@ -53,7 +53,6 @@ import '../features/capabilities/presentation/skills_plugins_composer_controls.d
 import '../features/capabilities/presentation/mcp_app_card.dart';
 import '../models/book_library_item.dart';
 import '../models/book_source.dart';
-import '../models/chat_note_capture.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
@@ -8851,47 +8850,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _captureChatTextToNote(
-    AiConversationMessage message,
-    String text,
-    bool isSelection,
-  ) async {
-    if (message.isUser || message.isDeletedMarker || message.isIncomplete) {
-      return;
-    }
-    if (text.trim().isEmpty) {
-      AppToast.show(context, '没有可添加的文字');
-      return;
-    }
-    final conversation = _conversation;
-    if (conversation == null) {
-      AppToast.show(context, '暂时无法读取当前会话');
-      return;
-    }
-
-    final bookId = conversation.bookId ?? _selectedReadingTaskBookId;
-    final bookName = conversation.bookName.trim().isNotEmpty
-        ? conversation.bookName
-        : bookId == _selectedReadingTaskBookId
-        ? _selectedReadingTaskBookName
-        : '';
-    final request = ChatNoteCaptureRequest(
-      conversationId: conversation.id,
-      messageId: message.id,
-      kind: isSelection
-          ? ChatNoteCaptureKind.selection
-          : ChatNoteCaptureKind.fullReply,
-      text: text,
-      capturedAt: DateTime.now(),
-      bookId: bookId,
-      bookName: bookName,
-    );
-    await _openNotesPanel(
-      chatSource: ChatNoteSourceRecord.fromRequest(request),
-    );
-  }
-
-  Future<void> _openNotesPanel({ChatNoteSourceRecord? chatSource}) async {
+  Future<void> _openNotesPanel() async {
     if (_notePanelOpen) return;
     _notePanelOpen = true;
     final conversation = _conversation;
@@ -8907,7 +8866,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           asPanel: true,
           initialBookId: bookId,
           initialBookName: bookName,
-          chatSource: chatSource,
         ),
         slideFromBottom: true,
         safeArea: false,
@@ -11897,7 +11855,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                               onEditMessage: _beginMessageEdit,
                                               onFeedback:
                                                   _showReplyFeedbackForm,
-                                              onNote: _captureChatTextToNote,
                                               onShare: _shareReply,
                                               onDelete: _confirmDeleteReply,
                                               onRegenerate: _regenerateReply,
@@ -14927,7 +14884,6 @@ class _ConversationMessages extends StatefulWidget {
     required this.onCopySelectedText,
     required this.onEditMessage,
     required this.onFeedback,
-    required this.onNote,
     required this.onShare,
     required this.onDelete,
     required this.onRegenerate,
@@ -14973,7 +14929,6 @@ class _ConversationMessages extends StatefulWidget {
   final Future<void> Function(String) onCopySelectedText;
   final ValueChanged<AiConversationMessage> onEditMessage;
   final Future<void> Function(_ReplyFeedbackKind) onFeedback;
-  final void Function(AiConversationMessage, String, bool) onNote;
   final Future<void> Function(AiConversationMessage) onShare;
   final Future<void> Function(AiConversationMessage) onDelete;
   final Future<void> Function(String) onRegenerate;
@@ -16874,7 +16829,6 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         !widget.isSelectingVersion,
     onCopySelectedText: widget.onCopySelectedText,
     onEditMessage: widget.onEditMessage,
-    onNote: widget.onNote,
     annotationNumbers: {
       for (var i = 0; i < widget.annotations.length; i++)
         widget.annotations[i].id: i + 1,
@@ -16957,11 +16911,6 @@ class _ConversationMessagesState extends State<_ConversationMessages>
               : null,
           onCopy: () => unawaited(widget.onCopy(message)),
           onFeedback: (kind) => unawaited(widget.onFeedback(kind)),
-          onNote: () => widget.onNote(
-            message,
-            chatReplyPlainText(widget.record, message),
-            false,
-          ),
           onShare: () => unawaited(widget.onShare(message)),
           onDelete: () => unawaited(widget.onDelete(message)),
           onRegenerate:
@@ -17598,7 +17547,6 @@ class _MessageSelectionArea extends StatefulWidget {
     required this.editEnabled,
     required this.onCopySelectedText,
     required this.onEditMessage,
-    required this.onNote,
     required this.annotations,
     this.highlight,
     required this.annotationNumbers,
@@ -17611,7 +17559,6 @@ class _MessageSelectionArea extends StatefulWidget {
   final bool editEnabled;
   final Future<void> Function(String) onCopySelectedText;
   final ValueChanged<AiConversationMessage> onEditMessage;
-  final void Function(AiConversationMessage, String, bool) onNote;
   final List<ChatAnnotation> annotations;
   final ChatAnnotation? highlight;
   final Map<String, int> annotationNumbers;
@@ -17663,49 +17610,47 @@ class _MessageSelectionAreaState extends State<_MessageSelectionArea> {
     if (_selectedText.isEmpty) return const SizedBox.shrink();
 
     final anchors = region.contextMenuAnchors;
+    final isUserMessage = widget.message.isUser;
     return TextSelectionToolbar(
       anchorAbove: anchors.primaryAnchor,
       anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
       toolbarBuilder: (context, child) => child,
       children: [
-        _MessageSelectionActionCard(
-          isUserMessage: widget.message.isUser,
-          editEnabled: widget.editEnabled,
-          onAnnotate: widget.message.isUser
-              ? null
-              : () {
-                  final quote = _selectedText;
-                  final range = _selectionListener.registered
-                      ? _selectionListener.selection.range
-                      : null;
-                  final annotation = ChatAnnotation(
-                    id: 'text_${DateTime.now().microsecondsSinceEpoch}',
-                    messageId: widget.message.id,
-                    quote: quote,
-                    startOffset: range?.startOffset,
-                    endOffset: range?.endOffset,
-                    sourceHash: sha256
-                        .convert(utf8.encode(widget.message.text))
-                        .toString(),
-                  );
-                  region.hideToolbar();
-                  region.clearSelection();
-                  unawaited(
-                    _editAnnotation(
-                      annotation,
-                      anchors.secondaryAnchor ?? anchors.primaryAnchor,
-                    ),
-                  );
-                },
+        MessageSelectionActionCard(
+          primaryLabel: isUserMessage ? '修改' : '注释',
+          primaryAsset: isUserMessage
+              ? 'assets/images/home_message_edit.svg'
+              : 'assets/icons/chat_annotations/comment.svg',
+          primaryEnabled: !isUserMessage || widget.editEnabled,
           onPrimaryAction: () {
-            if (widget.message.isUser) {
+            if (isUserMessage) {
               region.hideToolbar();
               region.clearSelection();
               widget.onEditMessage(widget.message);
-            } else {
-              region.hideToolbar(false);
-              widget.onNote(widget.message, _selectedText, true);
+              return;
             }
+            final quote = _selectedText;
+            final range = _selectionListener.registered
+                ? _selectionListener.selection.range
+                : null;
+            final annotation = ChatAnnotation(
+              id: 'text_${DateTime.now().microsecondsSinceEpoch}',
+              messageId: widget.message.id,
+              quote: quote,
+              startOffset: range?.startOffset,
+              endOffset: range?.endOffset,
+              sourceHash: sha256
+                  .convert(utf8.encode(widget.message.text))
+                  .toString(),
+            );
+            region.hideToolbar();
+            region.clearSelection();
+            unawaited(
+              _editAnnotation(
+                annotation,
+                anchors.secondaryAnchor ?? anchors.primaryAnchor,
+              ),
+            );
           },
           onCopy: () {
             final selectedText = _selectedText;
@@ -17752,37 +17697,6 @@ class _MessageSelectionAreaState extends State<_MessageSelectionArea> {
   }
 }
 
-class _MessageSelectionActionCard extends StatelessWidget {
-  const _MessageSelectionActionCard({
-    required this.isUserMessage,
-    required this.editEnabled,
-    required this.onPrimaryAction,
-    required this.onCopy,
-    this.onAnnotate,
-  });
-
-  final bool isUserMessage;
-  final bool editEnabled;
-  final VoidCallback onPrimaryAction;
-  final VoidCallback onCopy;
-  final VoidCallback? onAnnotate;
-
-  @override
-  Widget build(BuildContext context) {
-    final primaryAsset = isUserMessage
-        ? 'assets/images/home_message_edit.svg'
-        : 'assets/images/home_reply_note.svg';
-    return MessageSelectionActionCard(
-      primaryLabel: isUserMessage ? '修改' : '做笔记',
-      primaryAsset: primaryAsset,
-      primaryEnabled: !isUserMessage || editEnabled,
-      onPrimaryAction: onPrimaryAction,
-      onCopy: onCopy,
-      onAnnotate: isUserMessage ? null : onAnnotate,
-    );
-  }
-}
-
 enum _ReplyFeedbackKind { helpful, improve }
 
 class _ReplyActionBar extends StatelessWidget {
@@ -17795,7 +17709,6 @@ class _ReplyActionBar extends StatelessWidget {
     required this.onSelectNext,
     required this.onCopy,
     required this.onFeedback,
-    required this.onNote,
     required this.onShare,
     required this.onDelete,
     required this.onRegenerate,
@@ -17809,7 +17722,6 @@ class _ReplyActionBar extends StatelessWidget {
   final VoidCallback? onSelectNext;
   final VoidCallback onCopy;
   final void Function(_ReplyFeedbackKind) onFeedback;
-  final VoidCallback onNote;
   final VoidCallback onShare;
   final VoidCallback onDelete;
   final VoidCallback? onRegenerate;
@@ -17900,13 +17812,6 @@ class _ReplyActionBar extends StatelessWidget {
           touchSize: touchSize,
           iconSize: iconSize,
           onPressed: () => onFeedback(_ReplyFeedbackKind.improve),
-        ),
-        _button(
-          asset: 'assets/images/home_reply_note.svg',
-          label: '做笔记',
-          touchSize: touchSize,
-          iconSize: iconSize,
-          onPressed: onNote,
         ),
         _button(
           asset: 'assets/images/home_message_share.svg',
