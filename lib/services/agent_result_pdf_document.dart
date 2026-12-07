@@ -109,7 +109,7 @@ pw.RichText _pdfText(List<AgentResultPdfRun> runs) => pw.RichText(
     style: const pw.TextStyle(color: _ink, fontSize: 11, lineSpacing: 3),
     children: [
       for (final run in runs)
-        if (_publicWebUrl(run.url) case final url?)
+        if (publicPdfWebUrl(run.url) case final url?)
           pw.TextSpan(
             text: run.text,
             style: const pw.TextStyle(color: _linkInk),
@@ -121,7 +121,7 @@ pw.RichText _pdfText(List<AgentResultPdfRun> runs) => pw.RichText(
   ),
 );
 
-String? _publicWebUrl(Uri? url) {
+String? publicPdfWebUrl(Uri? url) {
   if (url == null ||
       (url.scheme != 'http' && url.scheme != 'https') ||
       url.userInfo.isNotEmpty) {

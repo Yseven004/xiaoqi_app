@@ -1658,8 +1658,15 @@ class CapabilityCloudSync {
     if (response.statusCode != 200) throw StateError('面板取消状态未确认');
   }
 
-  Future<String?> cancelTask(String taskId) async {
-    final token = await _requireToken();
+  Future<String?> cancelTask(
+    String taskId, {
+    String? expectedAuthorization,
+  }) async {
+    final token = expectedAuthorization == null
+        ? await _requireToken()
+        : await _authenticatedEmailToken(
+            expectedAuthorization: expectedAuthorization,
+          );
     var response = await _client
         .post(
           Uri.parse('$_baseUrl/agent/tasks/$taskId/cancel'),
@@ -1705,6 +1712,7 @@ class CapabilityCloudSync {
       final state = await getTaskEvents(
         taskId,
         cursor,
+        expectedAuthorization: expectedAuthorization,
       ).timeout(const Duration(seconds: 20));
       final events = state['events'];
       if (events is List) {

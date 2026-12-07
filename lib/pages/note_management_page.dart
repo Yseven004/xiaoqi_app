@@ -5,12 +5,15 @@ import 'package:flutter/material.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';
+import '../models/note_editor_document.dart';
+import '../models/note_editor_result.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
 import '../widgets/add_chat_note_sheet.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/companion_annotation_sheet.dart';
 import 'ai_note_detail_page.dart';
+import 'note_editor_page.dart';
 import 'photo_note_detail_page.dart';
 import 'text_note_detail_page.dart';
 
@@ -161,6 +164,19 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
         _reload();
         return;
       }
+      if (canOpenNoteEditor(current)) {
+        final result = await Navigator.of(context, rootNavigator: true)
+            .push<NoteEditorResult>(
+              MaterialPageRoute(
+                builder: (_) => guardPrivateAnnotationContent(
+                  revision,
+                  NoteEditorPage(noteId: current.id),
+                ),
+              ),
+            );
+        if (result?.changed == true) _reload();
+        return;
+      }
       final detail = switch (current.type) {
         'photo' => PhotoNoteDetailPage(note: current),
         'annotated_note' when current.photoPath.isNotEmpty =>
@@ -176,6 +192,29 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
       _reload();
     } catch (_) {
       if (mounted) AppToast.show(context, '笔记暂时无法打开，请重试');
+    }
+  }
+
+  Future<void> _createNote({int? notebookId, int? bookId}) async {
+    final revision = _accountRevision.value;
+    FocusManager.instance.primaryFocus?.unfocus();
+    try {
+      final result = await Navigator.of(context, rootNavigator: true)
+          .push<NoteEditorResult>(
+            MaterialPageRoute(
+              builder: (_) => guardPrivateAnnotationContent(
+                revision,
+                NoteEditorPage(
+                  notebookId: notebookId,
+                  bookId: bookId,
+                  bookName: widget.initialBookName,
+                ),
+              ),
+            ),
+          );
+      if (result?.changed == true) _reload();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '编辑器暂时无法打开，请重试');
     }
   }
 
@@ -389,6 +428,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
                 onOpenTrash: _openTrash,
                 onOpenNote: _openNote,
                 onNoteActions: _noteActions,
+                onCreateNote: _createNote,
               );
             },
           ),

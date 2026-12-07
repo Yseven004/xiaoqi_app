@@ -129,11 +129,11 @@ const _builtinPlugins = <_BuiltinCapability>[
   ),
   _BuiltinCapability(
     'notes',
-    '笔记',
-    '把原文、划线或对话整理成带来源的笔记草稿。',
+    '笔记编辑器',
+    '编辑图文笔记，添加本地批注、恢复历史版本，在正文内创建可视化。',
     '笔记管理',
     ['把刚才的对话整理成读书笔记草稿', '把这份附件整理成带出处的读书笔记', '把几段划线按主题整理成笔记'],
-    skills: ['organize-reading-notes'],
+    skills: ['organize-reading-notes', 'note-visualize'],
     tools: [_readMaterial, _writeDraft],
     kind: ExtensionKind.plugin,
     asset: 'assets/icons/chat_note_editor/note-pencil.svg',
@@ -182,6 +182,15 @@ const _builtinSkills = <_BuiltinCapability>[
 ];
 
 const _builtinPluginSkills = <_BuiltinCapability>[
+  _BuiltinCapability(
+    'note-visualize',
+    '创建可视化',
+    '根据描述在笔记内创建可操作的图示，保存交互内容和静态预览。',
+    '笔记编辑器',
+    ['做一个可以调整人数的预算计算器'],
+    setting: 'note-visualize',
+    tools: [('write_task_text_file', '交付本次可视化文件')],
+  ),
   _BuiltinCapability(
     'organize-reading-notes',
     '整理读书笔记',

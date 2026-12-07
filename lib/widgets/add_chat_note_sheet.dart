@@ -30,6 +30,7 @@ class AddChatNoteSheet extends StatefulWidget {
     this.onClose,
     this.onOpenTrash,
     this.onNoteActions,
+    this.onCreateNote,
     this.onHeaderDragStart,
     this.onHeaderDragUpdate,
     this.onHeaderDragEnd,
@@ -48,6 +49,7 @@ class AddChatNoteSheet extends StatefulWidget {
   final VoidCallback? onClose;
   final Future<void> Function()? onOpenTrash;
   final Future<void> Function(Note)? onNoteActions;
+  final Future<void> Function({int? notebookId, int? bookId})? onCreateNote;
   final GestureDragStartCallback? onHeaderDragStart;
   final GestureDragUpdateCallback? onHeaderDragUpdate;
   final GestureDragEndCallback? onHeaderDragEnd;
@@ -488,7 +490,7 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     );
   }
 
-  Widget _buildNoteList() {
+  Widget _buildNoteListBody() {
     final slivers = <Widget>[];
     if (_loading) {
       slivers.add(
@@ -642,6 +644,51 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildNoteList() => Stack(
+    children: [
+      _buildNoteListBody(),
+      if (widget.onCreateNote != null)
+        Positioned(
+          right: 22,
+          bottom: 28 + MediaQuery.paddingOf(context).bottom,
+          child: _buildCreateButton(),
+        ),
+    ],
+  );
+
+  Widget _buildCreateButton() => Semantics(
+    button: true,
+    label: '新建笔记',
+    child: Material(
+      color: _sheetInk,
+      elevation: 3,
+      shadowColor: const Color(0x33000000),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: _openingNoteAction ? null : _createNote,
+        child: const SizedBox(
+          width: 56,
+          height: 56,
+          child: Icon(Icons.add, size: 26, color: Colors.white),
+        ),
+      ),
+    ),
+  );
+
+  void _createNote() {
+    final callback = widget.onCreateNote;
+    if (callback == null) return;
+    unawaited(
+      _runNoteAction(
+        () => callback(
+          notebookId: _filterAutomaticNotebook ? null : _filteredNotebookId,
+          bookId: _filterAutomaticNotebook ? widget.bookId : null,
+        ),
+      ),
     );
   }
 

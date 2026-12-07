@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
+import 'package:flutter_quill/quill_delta.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,9 @@ import '../models/notebook.dart';
 import '../models/user.dart';
 import 'companion_annotation_sync_schema.dart';
 import 'learning_space_schema.dart';
+import '../models/note_editor_document.dart';
+
+part 'note_editor_store.dart';
 
 class NoteBodyVersion {
   const NoteBodyVersion({required this.id, required this.updatedAt});
@@ -34,7 +38,7 @@ class DatabaseService {
 
   static Database? _database;
   static const String _dbName = 'xiaoqi.db';
-  static const int _dbVersion = 42;
+  static const int _dbVersion = 43;
   static const int homeNotebookLimit = 7;
   static const int pinnedNotebookLimit = 10;
   static const Duration deletedNotebookRetention = Duration(days: 30);
@@ -169,6 +173,7 @@ class DatabaseService {
     await _createLearningNoteTables(db);
     await _createNoteAttachmentTable(db);
     await _createNoteBodyVersions(db);
+    await _createNoteEditorTables(db);
     await _createNoteRelationTables(db);
     await db.execute(
       'ALTER TABLE note_book_references ADD COLUMN is_manual INTEGER NOT NULL DEFAULT 0',
@@ -756,6 +761,7 @@ class DatabaseService {
     if (oldVersion < 41 && newVersion >= 41) {
       await _createNoteBodyVersions(db);
     }
+    if (oldVersion < 43 && newVersion >= 43) await _createNoteEditorTables(db);
     if (oldVersion < 42 && newVersion >= 42) {
       final columns = await db.rawQuery('PRAGMA table_info(note_attachments)');
       if (!columns.any((column) => column['name'] == 'is_inline')) {
@@ -1662,11 +1668,13 @@ class DatabaseService {
     }
 
     final bookId = map['book_id'] as int?;
+    final otherBooks = bookId == null ? '' : ' AND book_id != ?';
+    final otherBookArgs = [noteId, ?bookId];
     await txn.delete(
       'note_book_references',
       where:
-          'note_id = ? AND is_primary = 1 AND is_manual = 0 AND (book_id != ? OR ? IS NULL)',
-      whereArgs: [noteId, bookId, bookId],
+          'note_id = ? AND is_primary = 1 AND is_manual = 0$otherBooks',
+      whereArgs: otherBookArgs,
     );
     await txn.update(
       'note_book_references',
@@ -1677,8 +1685,8 @@ class DatabaseService {
     await txn.update(
       'note_source_snapshots',
       {'is_primary': 0},
-      where: 'note_id = ? AND (book_id != ? OR ? IS NULL)',
-      whereArgs: [noteId, bookId, bookId],
+      where: 'note_id = ?$otherBooks',
+      whereArgs: otherBookArgs,
     );
     if (bookId == null) return;
     await txn.insert('note_book_references', {
@@ -2003,105 +2011,144 @@ class DatabaseService {
   }) async {
     final db = await database;
     final scope = await currentPrivateNoteScope();
-    return db.transaction((txn) async {
-      final existingId = note.id;
-      final current = existingId == null
-          ? null
-          : await _editorHistoryNote(txn, existingId, scope);
-      if (note.privateAccountScope.isNotEmpty &&
-          note.privateAccountScope != scope) {
-        throw StateError('笔记在当前账号不可用');
-      }
-      final map = note.toMap();
-      if (note.id != null &&
-          learningNotesBaseline != null &&
-          learningNotesBaseline.isNotEmpty) {
-        final additions = await txn.query(
-          'learning_note_queue',
-          columns: ['payload'],
-          where: 'note_id=? AND status=? AND applied_at>?',
-          whereArgs: [note.id, 'applied', learningNotesBaseline],
-          orderBy: 'applied_at, receipt_id',
+    return db.transaction(
+      (txn) => _writeEditorSnapshot(
+        txn,
+        scope,
+        note,
+        source: source,
+        newAttachments: newAttachments,
+        inlineAttachmentPaths: inlineAttachmentPaths,
+        autoNotebookBookId: autoNotebookBookId,
+        supplementalBookId: supplementalBookId,
+        supplementalBookName: supplementalBookName,
+        learningNotesBaseline: learningNotesBaseline,
+      ),
+    );
+  }
+
+  Future<(Note, List<NoteAttachment>)> _writeEditorSnapshot(
+    Transaction txn,
+    String? scope,
+    Note note, {
+    ChatNoteSourceRecord? source,
+    List<NoteAttachment> newAttachments = const [],
+    Set<String> inlineAttachmentPaths = const {},
+    int? autoNotebookBookId,
+    int? supplementalBookId,
+    String supplementalBookName = '',
+    String? learningNotesBaseline,
+    bool archive = true,
+    List<NoteAnnotationEdit> annotationEdits = const [],
+  }) async {
+    final existingId = note.id;
+    final current = existingId == null
+        ? null
+        : await _editorHistoryNote(txn, existingId, scope);
+    if (note.privateAccountScope.isNotEmpty &&
+        note.privateAccountScope != scope) {
+      throw StateError('笔记在当前账号不可用');
+    }
+    final map = note.toMap();
+    if (note.id != null &&
+        learningNotesBaseline != null &&
+        learningNotesBaseline.isNotEmpty) {
+      final additions = await txn.query(
+        'learning_note_queue',
+        columns: ['payload'],
+        where: 'note_id=? AND status=? AND applied_at>?',
+        whereArgs: [note.id, 'applied', learningNotesBaseline],
+        orderBy: 'applied_at, receipt_id',
+      );
+      for (final row in additions) {
+        final addition = LearningNoteDelta.fromJson(
+          Map<String, dynamic>.from(
+            jsonDecode(row['payload'] as String) as Map,
+          ),
         );
-        for (final row in additions) {
-          final addition = LearningNoteDelta.fromJson(
-            Map<String, dynamic>.from(
-              jsonDecode(row['payload'] as String) as Map,
-            ),
-          );
-          final merged = addition.append(
-            content: map['content'] as String,
-            delta: map['content_delta'] as String,
-            existing: true,
-          );
-          map['content'] = merged.content;
-          map['content_delta'] = merged.delta;
-        }
-      }
-      map['notebook_id'] ??= autoNotebookBookId != null
-          ? await _bookNotebookId(txn, autoNotebookBookId)
-          : await _defaultNotebookId(txn);
-      if (note.id == null) await _applyNotebookBook(txn, map);
-      final int noteId;
-      if (current == null) {
-        noteId = await txn.insert('notes', map);
-      } else {
-        if (current.title != map['title'] ||
-            current.content != map['content'] ||
-            current.contentDelta != map['content_delta']) {
-          await _archiveNoteBody(txn, current);
-        }
-        final updateMap = Map<String, dynamic>.from(map)..remove('id');
-        final changed = await txn.update(
-          'notes',
-          updateMap,
-          where: 'id = ? AND is_deleted = 0',
-          whereArgs: [note.id],
+        final merged = addition.append(
+          content: map['content'] as String,
+          delta: map['content_delta'] as String,
+          existing: true,
         );
-        if (changed != 1) throw StateError('目标笔记不存在或已删除');
-        noteId = note.id!;
+        map['content'] = merged.content;
+        map['content_delta'] = merged.delta;
       }
-      if (source != null) {
-        await txn.insert('note_chat_sources', source.toMap(noteId));
-      }
-      for (final path in inlineAttachmentPaths) {
-        await txn.update(
-          'note_attachments',
-          {'is_inline': 1},
-          where: 'note_id = ? AND relative_path = ? AND is_inline = 0',
-          whereArgs: [noteId, path],
+    }
+    map['notebook_id'] ??= autoNotebookBookId != null
+        ? await _bookNotebookId(txn, autoNotebookBookId)
+        : await _defaultNotebookId(txn);
+    if (note.id == null) await _applyNotebookBook(txn, map);
+    final int noteId;
+    if (current == null) {
+      noteId = await txn.insert('notes', map);
+    } else {
+      if (current.title != map['title'] ||
+          current.content != map['content'] ||
+          current.contentDelta != map['content_delta']) {
+        if (archive) await _archiveNoteBody(txn, current);
+        await _moveNoteComments(
+          txn,
+          current,
+          Note.fromMap(map),
+          localEdits: annotationEdits,
+        );
+        await _checkGenerationTargets(
+          txn,
+          current.id!,
+          map['content_delta'] as String,
         );
       }
-      final savedAttachments = <NoteAttachment>[];
-      for (final attachment in newAttachments) {
-        final attachmentId = await txn.insert(
-          'note_attachments',
-          attachment.toMap(forNoteId: noteId),
-        );
-        savedAttachments.add(
-          attachment.copyWith(id: attachmentId, noteId: noteId),
+      final updateMap = Map<String, dynamic>.from(map)..remove('id');
+      final changed = await txn.update(
+        'notes',
+        updateMap,
+        where: 'id = ? AND is_deleted = 0',
+        whereArgs: [note.id],
+      );
+      if (changed != 1) throw StateError('目标笔记不存在或已删除');
+      noteId = note.id!;
+    }
+    if (source != null) {
+      await txn.insert('note_chat_sources', source.toMap(noteId));
+    }
+    for (final path in inlineAttachmentPaths) {
+      await txn.update(
+        'note_attachments',
+        {'is_inline': 1},
+        where: 'note_id = ? AND relative_path = ? AND is_inline = 0',
+        whereArgs: [noteId, path],
+      );
+    }
+    final savedAttachments = <NoteAttachment>[];
+    for (final attachment in newAttachments) {
+      final attachmentId = await txn.insert(
+        'note_attachments',
+        attachment.toMap(forNoteId: noteId),
+      );
+      savedAttachments.add(
+        attachment.copyWith(id: attachmentId, noteId: noteId),
+      );
+    }
+    await _syncNoteRelations(txn, noteId, map);
+    if (supplementalBookId != null && supplementalBookId != map['book_id']) {
+      final notebook = await txn.query(
+        'notebooks',
+        columns: ['is_default'],
+        where: 'id = ?',
+        whereArgs: [map['notebook_id']],
+      );
+      if (notebook.first['is_default'] != 1) {
+        await _addManualBookReference(
+          txn,
+          noteId,
+          supplementalBookId,
+          supplementalBookName,
         );
       }
-      await _syncNoteRelations(txn, noteId, map);
-      if (supplementalBookId != null && supplementalBookId != map['book_id']) {
-        final notebook = await txn.query(
-          'notebooks',
-          columns: ['is_default'],
-          where: 'id = ?',
-          whereArgs: [map['notebook_id']],
-        );
-        if (notebook.first['is_default'] != 1) {
-          await _addManualBookReference(
-            txn,
-            noteId,
-            supplementalBookId,
-            supplementalBookName,
-          );
-        }
-      }
-      await _touchNotebook(txn, map['notebook_id'] as int?, note.updatedAt);
-      return (Note.fromMap({...map, 'id': noteId}), savedAttachments);
-    });
+    }
+    await _touchNotebook(txn, map['notebook_id'] as int?, note.updatedAt);
+    return (Note.fromMap({...map, 'id': noteId}), savedAttachments);
   }
 
   Future<List<NoteBodyVersion>> queryNoteBodyVersions(int noteId) async {
@@ -2162,6 +2209,9 @@ class DatabaseService {
         where: 'id = ?',
         whereArgs: [noteId],
       );
+      await _syncNoteRelations(txn, noteId, restored.toMap());
+      await _moveNoteComments(txn, current, restored);
+      await _invalidateNoteGenerations(txn, noteId);
       await _touchNotebook(txn, restored.notebookId, restored.updatedAt);
       if (revisions.value != revision) throw StateError('账号已切换');
       return restored;
@@ -2179,10 +2229,12 @@ class DatabaseService {
       whereArgs: [versionId, current.id],
     );
     if (rows.isEmpty) throw StateError('历史版本已不存在');
-    return _applyHistoricalBody(
-      current,
-      rows.single,
-      await _editorAttachmentPaths(db, current.id!),
+    final body = rows.single;
+    return current.copyWith(
+      title: body['title'] as String,
+      content: body['content'] as String,
+      contentDelta: body['content_delta'] as String,
+      updatedAt: body['updated_at'] as String,
     );
   }
 
@@ -2214,67 +2266,6 @@ class DatabaseService {
     });
   }
 
-  Future<Set<String>> _editorAttachmentPaths(
-    DatabaseExecutor db,
-    int noteId,
-  ) async {
-    final rows = await db.query(
-      'note_attachments',
-      columns: ['relative_path'],
-      where: 'note_id = ?',
-      whereArgs: [noteId],
-    );
-    return {for (final row in rows) row['relative_path'] as String};
-  }
-
-  Note _applyHistoricalBody(
-    Note current,
-    Map<String, Object?> version,
-    Set<String> attachmentPaths,
-  ) => current.copyWith(
-    title: version['title'] as String,
-    content: version['content'] as String,
-    contentDelta: _withoutMissingVersionAttachments(
-      version['content_delta'] as String,
-      attachmentPaths,
-    ),
-    updatedAt: version['updated_at'] as String,
-  );
-
-  String _withoutMissingVersionAttachments(
-    String contentDelta,
-    Set<String> attachmentPaths,
-  ) {
-    if (!contentDelta.contains('note_attachment')) return contentDelta;
-    try {
-      final operations = jsonDecode(contentDelta);
-      if (operations is! List) return contentDelta;
-      final retained = operations
-          .where((operation) {
-            if (operation is! Map || operation['insert'] is! Map) return true;
-            final custom = (operation['insert'] as Map)['custom'];
-            if (custom is! String) return true;
-            try {
-              final embed = jsonDecode(custom);
-              if (embed is! Map || embed['note_attachment'] is! String) {
-                return true;
-              }
-              final data = jsonDecode(embed['note_attachment'] as String);
-              if (data is! Map || data['relativePath'] is! String) return true;
-              return attachmentPaths.contains(data['relativePath'] as String);
-            } on FormatException {
-              return true;
-            }
-          })
-          .toList(growable: false);
-      return retained.length == operations.length
-          ? contentDelta
-          : jsonEncode(retained);
-    } on FormatException {
-      return contentDelta;
-    }
-  }
-
   Future<List<NoteAttachment>> queryNoteAttachments(int noteId) async {
     final db = await database;
     final rows = await db.rawQuery(
@@ -2285,16 +2276,48 @@ class DatabaseService {
     return rows.map(NoteAttachment.fromMap).toList(growable: false);
   }
 
-  Future<bool> deleteNoteAttachment(int attachmentId) async {
-    final db = await database;
-    return await db.delete(
+  Future<bool> deleteNoteAttachment(int attachmentId) => editorTransaction((
+    tx,
+    scope,
+  ) async {
+    final rows = await tx.query(
+      'note_attachments',
+      where: 'id=?',
+      whereArgs: [attachmentId],
+    );
+    if (rows.isEmpty) return false;
+    final resource = NoteAttachment.fromMap(rows.single);
+    final note = await _editorHistoryNote(tx, resource.noteId!, scope);
+    final bodies = await tx.query(
+      'note_body_versions',
+      columns: ['content_delta'],
+      where: 'note_id=?',
+      whereArgs: [note.id],
+    );
+    for (final delta in [
+      note.contentDelta,
+      ...bodies.map((r) => r['content_delta'] as String),
+    ]) {
+      try {
+        for (final op in noteOperations(delta)) {
+          if (op['insert'] case final Map insert) {
+            final data = noteEmbed(insert).value;
+            if (data is Map && data['relativePath'] == resource.relativePath) {
+              return false;
+            }
+          }
+        }
+      } on FormatException {
+        return false;
+      }
+    }
+    return await tx.delete(
           'note_attachments',
-          where:
-              'id = ? AND note_id IN (SELECT id FROM notes WHERE ${visibleNote('notes')})',
-          whereArgs: [attachmentId, await visibleNoteScope()],
+          where: 'id=?',
+          whereArgs: [attachmentId],
         ) ==
         1;
-  }
+  });
 
   Future<int> insertNoteWithCopiedChatSources(
     Note note, {

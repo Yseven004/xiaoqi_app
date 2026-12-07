@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show cos, max, min, pi, sin;
+import 'dart:math' show max, min, pi, sin;
 import 'dart:ui' show ImageByteFormat, ImageFilter;
 
 import 'package:flutter/foundation.dart'
@@ -89,6 +89,7 @@ import '../widgets/companion_annotation_sheet.dart'
     show guardPrivateAnnotationContent;
 import '../widgets/chat_annotation_navigation.dart';
 import '../widgets/chat_image_gallery.dart';
+import '../widgets/image_generation_glow.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
 import '../widgets/book_cover.dart';
@@ -17453,154 +17454,33 @@ class _ChatShareAction extends StatelessWidget {
   );
 }
 
-class _ImageGenerationProgress extends StatefulWidget {
+class _ImageGenerationProgress extends StatelessWidget {
   const _ImageGenerationProgress();
 
   @override
-  State<_ImageGenerationProgress> createState() =>
-      _ImageGenerationProgressState();
-}
-
-class _ImageGenerationProgressState extends State<_ImageGenerationProgress>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 10),
-    )..repeat();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AspectRatio(
-              aspectRatio: 3 / 4,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFAFAFB),
-                    border: Border.all(color: const Color(0xFFE3E5E9)),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(13),
-                    child: TickerMode(
-                      enabled: !MediaQuery.of(context).disableAnimations,
-                      child: AnimatedBuilder(
-                        animation: _controller,
-                        builder: (context, grid) {
-                          final phase = _controller.value * 2 * pi;
-                          final flowOpacity = 0.58 + sin(phase * 2) * 0.16;
-                          return Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              const DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      Color(0xFFDDEBFF),
-                                      Color(0xFFEEE5FF),
-                                      Color(0xFFDDF3EF),
-                                    ],
-                                    stops: [0, 0.52, 1],
-                                  ),
-                                ),
-                              ),
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: RadialGradient(
-                                    center: Alignment(
-                                      -0.32 + sin(phase) * 0.55,
-                                      -0.18 + cos(phase) * 0.4,
-                                    ),
-                                    radius: 1.05 + sin(phase * 2) * 0.1,
-                                    colors: [
-                                      Color(
-                                        0xFFAECFFF,
-                                      ).withValues(alpha: flowOpacity),
-                                      const Color(0x00AECFFF),
-                                    ],
-                                    stops: const [0, 1],
-                                  ),
-                                ),
-                              ),
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: RadialGradient(
-                                    center: Alignment(
-                                      0.38 + sin(phase + 2 * pi / 3) * 0.5,
-                                      0.12 + cos(phase + 2 * pi / 3) * 0.42,
-                                    ),
-                                    radius: 1.12 + sin(phase * 2 + 2) * 0.1,
-                                    colors: [
-                                      const Color(
-                                        0xFFCDB9F7,
-                                      ).withValues(alpha: flowOpacity),
-                                      const Color(0x00CDB9F7),
-                                    ],
-                                    stops: const [0, 1],
-                                  ),
-                                ),
-                              ),
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: RadialGradient(
-                                    center: Alignment(
-                                      0.02 + sin(phase + 4 * pi / 3) * 0.52,
-                                      0.5 + cos(phase + 4 * pi / 3) * 0.4,
-                                    ),
-                                    radius: 1.08 + sin(phase * 2 + 4) * 0.1,
-                                    colors: [
-                                      const Color(
-                                        0xFFAFE8E4,
-                                      ).withValues(alpha: flowOpacity),
-                                      const Color(0x00AFE8E4),
-                                    ],
-                                    stops: const [0, 1],
-                                  ),
-                                ),
-                              ),
-                              Positioned.fill(child: grid!),
-                            ],
-                          );
-                        },
-                        child: RepaintBoundary(
-                          child: SvgPicture.asset(
-                            'assets/images/image_generation_microgrid.svg',
-                            fit: BoxFit.fill,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.centerLeft,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 480),
+      child: AspectRatio(
+        aspectRatio: 3 / 4,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: const Color(0xFFFAFAFB),
+              border: Border.all(color: const Color(0xFFE3E5E9)),
+              borderRadius: BorderRadius.circular(14),
             ),
-          ],
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(13),
+              child: const ImageGenerationGlow(),
+            ),
+          ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _StreamingReplyDots extends StatefulWidget {
