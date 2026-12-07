@@ -52,6 +52,7 @@ import '../features/capabilities/presentation/created_skill_reply.dart';
 import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
 import '../features/capabilities/presentation/mcp_app_card.dart';
 import '../models/book_library_item.dart';
+import '../models/book_recognition.dart';
 import '../models/book_source.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/book_library_service.dart';
@@ -90,6 +91,7 @@ import '../widgets/chat_annotation_navigation.dart';
 import '../widgets/chat_image_gallery.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
+import '../widgets/book_cover.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_space_sidebar.dart';
@@ -11744,8 +11746,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     curve: Curves.easeInOut,
                                     opacity: hidden ? 0 : 1,
                                     child: _WelcomeCopy(
-                                      recentBookTitle:
-                                          _lastReadBook?.book.book.title,
+                                      recentBook: _lastReadBook?.book.book,
                                       onContinueReading: () {
                                         if (_lastReadBook case final recent?) {
                                           unawaited(
@@ -12495,9 +12496,9 @@ class _ReadingModeTransition extends StatelessWidget {
 }
 
 class _WelcomeCopy extends StatelessWidget {
-  const _WelcomeCopy({this.recentBookTitle, required this.onContinueReading});
+  const _WelcomeCopy({this.recentBook, required this.onContinueReading});
 
-  final String? recentBookTitle;
+  final BookRecord? recentBook;
   final VoidCallback onContinueReading;
 
   @override
@@ -12517,46 +12518,11 @@ class _WelcomeCopy extends StatelessWidget {
             letterSpacing: 0.1,
           ),
         ),
-        const SizedBox(height: 13),
-        if (recentBookTitle case final title?)
-          ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: (MediaQuery.sizeOf(context).width * .58)
-                  .clamp(192, 360)
-                  .toDouble(),
-            ),
-            child: Column(
-              children: [
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                  textColor: const Color(0xFF303134),
-                  leading: SvgPicture.asset(
-                    'assets/images/reading_task_book.svg',
-                    width: 24,
-                    height: 24,
-                    excludeFromSemantics: true,
-                  ),
-                  title: const Text('继续阅读'),
-                  subtitle: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Color(0xFF70747C)),
-                  ),
-                  trailing: SvgPicture.asset(
-                    'assets/icons/extension_market/detail/caret-right.svg',
-                    width: 16,
-                    height: 16,
-                    excludeFromSemantics: true,
-                  ),
-                  onTap: onContinueReading,
-                ),
-                const Divider(height: 1, color: Color(0xFFD5D8DE)),
-              ],
-            ),
-          )
-        else
+        if (recentBook case final book?) ...[
+          const SizedBox(height: 26),
+          _ContinueReadingCard(book: book, onTap: onContinueReading),
+        ] else ...[
+          const SizedBox(height: 13),
           const Text(
             '今天想一起做点什么？',
             textAlign: TextAlign.center,
@@ -12568,7 +12534,99 @@ class _WelcomeCopy extends StatelessWidget {
               fontWeight: FontWeight.w400,
             ),
           ),
+        ],
       ],
+    );
+  }
+}
+
+class _ContinueReadingCard extends StatelessWidget {
+  const _ContinueReadingCard({required this.book, required this.onTap});
+
+  final BookRecord book;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = (constraints.maxWidth - 16).clamp(0.0, 350.0);
+        final compact = width < 320;
+        return SizedBox(
+          width: width,
+          child: Semantics(
+            button: true,
+            child: Material(
+              color: const Color(0xFFFCFCFC),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: Color(0xFFDDDEE0)),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 12 : 16,
+                    vertical: compact ? 11 : 14,
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: compact ? 46 : 58,
+                        height: compact ? 62 : 78,
+                        child: ExcludeSemantics(
+                          child: BookCover(book: book, borderRadius: 5),
+                        ),
+                      ),
+                      SizedBox(width: compact ? 10 : 15),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              book.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: const Color(0xFF24272C),
+                                fontSize: compact ? 16.5 : 19,
+                                height: 1.25,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              '继续阅读',
+                              style: TextStyle(
+                                color: const Color(0xFF62656A),
+                                fontSize: compact ? 13 : 16,
+                                height: 1.2,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      SvgPicture.asset(
+                        'assets/icons/extension_market/detail/caret-right.svg',
+                        width: 16,
+                        height: 16,
+                        colorFilter: const ColorFilter.mode(
+                          Color(0xFF303134),
+                          BlendMode.srcIn,
+                        ),
+                        excludeFromSemantics: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -12678,7 +12736,7 @@ class _AnchoredSpaceMenuState extends State<_AnchoredSpaceMenu> {
       final padding = MediaQuery.paddingOf(Overlay.of(context).context);
       final leftEdge = padding.left + 8;
       final rightEdge = info.overlaySize.width - padding.right - 8;
-      final width = min(240.0, max(0.0, rightEdge - leftEdge));
+      final width = min(264.0, max(0.0, rightEdge - leftEdge));
       final left = (button.center.dx - width / 2)
           .clamp(leftEdge, max(leftEdge, rightEdge - width))
           .toDouble();
@@ -12720,7 +12778,7 @@ class _SpaceMenu extends StatelessWidget {
         padding: const EdgeInsets.all(6),
         decoration: BoxDecoration(
           color: dark ? const Color(0xFF242629) : Colors.white,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: dark ? const Color(0xFF3B3D40) : const Color(0xFFF0F0F1),
           ),
@@ -12737,14 +12795,16 @@ class _SpaceMenu extends StatelessWidget {
           children: [
             _SpaceMenuItem(
               title: '学习空间',
+              description: '阅读、研究、整理知识',
               dark: dark,
               selected: true,
               onTap: onClose,
             ),
             _SpaceMenuItem(
               title: '创作空间',
+              description: '构思、写作、打磨作品',
+              status: '暂未开放',
               dark: dark,
-              description: '暂未开放',
               onTap: onClose,
             ),
             if (onExitCompanion case final exit?)
@@ -12765,6 +12825,7 @@ class _SpaceMenuItem extends StatelessWidget {
   const _SpaceMenuItem({
     required this.title,
     this.description,
+    this.status,
     required this.onTap,
     required this.dark,
     this.icon,
@@ -12773,6 +12834,7 @@ class _SpaceMenuItem extends StatelessWidget {
 
   final String title;
   final String? description;
+  final String? status;
   final VoidCallback onTap;
   final bool dark;
   final IconData? icon;
@@ -12780,10 +12842,15 @@ class _SpaceMenuItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final secondaryInk = dark
+        ? const Color(0xFFB4B5B7)
+        : const Color(0xFF626468);
     return Semantics(
       button: true,
-      selected: description == null ? null : selected,
-      label: description == null ? title : '$title，$description',
+      selected: selected ? true : null,
+      label: [title, ?description, ?status].join('，'),
+      onTap: onTap,
+      excludeSemantics: true,
       child: Material(
         color: selected
             ? (dark ? const Color(0xFF36383B) : const Color(0xFFF1F2F3))
@@ -12794,7 +12861,7 @@ class _SpaceMenuItem extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: description == null ? 48 : 64,
+              minHeight: description == null ? 48 : 72,
             ),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(15, 9, 12, 9),
@@ -12812,28 +12879,52 @@ class _SpaceMenuItem extends StatelessWidget {
                             color: dark
                                 ? const Color(0xFFE6E3DC)
                                 : const Color(0xFF36383B),
-                            fontSize: 16.5,
-                            height: 1.05,
-                            fontWeight: FontWeight.w500,
+                            fontSize: description == null ? 16.5 : 19,
+                            height: 1.15,
+                            fontWeight: description == null
+                                ? FontWeight.w500
+                                : FontWeight.w700,
                           ),
                         ),
                         if (description case final detail?) ...[
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 3),
                           Text(
                             detail,
                             style: TextStyle(
-                              color: dark
-                                  ? const Color(0xFFB4B5B7)
-                                  : const Color(0xFF66686B),
-                              fontSize: 13.5,
-                              height: 1.05,
-                              fontWeight: FontWeight.w400,
+                              color: secondaryInk,
+                              fontSize: 14,
+                              height: 1.2,
                             ),
                           ),
                         ],
                       ],
                     ),
                   ),
+                  if (status case final availability?) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      constraints: const BoxConstraints(maxWidth: 108),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: dark
+                            ? const Color(0xFF36383B)
+                            : const Color(0xFFF1F2F3),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Text(
+                        availability,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: secondaryInk,
+                          fontSize: 13,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (selected || icon != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 12),

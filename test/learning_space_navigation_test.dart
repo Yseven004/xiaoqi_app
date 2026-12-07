@@ -15,6 +15,7 @@ import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
 import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
+import 'package:xiaoqi_app/widgets/book_cover.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 
 void main() {
@@ -86,6 +87,10 @@ void main() {
       final taskSearch = find.widgetWithText(TextField, '搜索学习任务');
       final continueReading = find.text('继续阅读');
       await _waitFor(tester, continueReading.hitTestable());
+      expect(
+        tester.widget<BookCover>(find.byType(BookCover)).book.title,
+        '动画手册',
+      );
       await tester.enterText(composer, draft);
       tester.view.viewInsets = const FakeViewPadding(bottom: 240);
       await tester.pumpAndSettle();
@@ -93,6 +98,28 @@ void main() {
       tester.view.resetViewInsets();
       await tester.pumpAndSettle();
       expect(continueReading.hitTestable(), findsOneWidget);
+
+      final spaceSwitcher = find.byWidgetPredicate(
+        (widget) =>
+            widget is Semantics && widget.properties.label == '切换空间，当前为学习空间',
+      );
+      await tester.tap(spaceSwitcher);
+      final learningDescription = find.text('阅读、研究、整理知识');
+      final creationDescription = find.text('构思、写作、打磨作品');
+      final unavailable = find.text('暂未开放');
+      await _waitFor(tester, unavailable);
+      expect(learningDescription, findsOneWidget);
+      expect(creationDescription, findsOneWidget);
+      expect(
+        tester.getTopLeft(unavailable).dx,
+        greaterThan(tester.getTopRight(creationDescription).dx),
+      );
+      expect(tester.widget<TextField>(composer).focusNode?.hasFocus, isFalse);
+      await tester.tap(unavailable);
+      await tester.pumpAndSettle();
+      expect(unavailable, findsNothing);
+      expect(tester.widget<TextField>(composer).controller!.text, draft);
+
       await tester.tap(tasks);
       await _waitFor(tester, taskSearch);
       await tester.binding.handlePopRoute();
@@ -140,13 +167,19 @@ void main() {
       );
       await tester.tap(taskChip(taskTitle));
       final topic = find.widgetWithText(ListTile, taskTitle);
-      final book = find.widgetWithText(ListTile, '打开伴读 ›');
+      final book = find.widgetWithText(ListTile, '动画手册');
       await _waitFor(tester, topic);
       await _waitFor(tester, book);
       expect(find.text('主题任务'), findsOneWidget);
       expect(find.text('阅读任务'), findsOneWidget);
-      expect(tester.widget<ListTile>(topic).leading, isNull);
-      expect(tester.widget<ListTile>(book).leading, isNull);
+      final topicTile = tester.widget<ListTile>(topic);
+      final bookTile = tester.widget<ListTile>(book);
+      expect(topicTile.selected, isTrue);
+      expect(topicTile.leading, isNull);
+      expect(topicTile.trailing, isNull);
+      expect(bookTile.leading, isNull);
+      expect(bookTile.trailing, isNull);
+      expect(tester.getSize(topic).width, lessThanOrEqualTo(256));
       await tester.tap(topic);
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(composer).controller!.text, draft);

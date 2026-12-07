@@ -13,7 +13,8 @@ import '../services/learning_space_store.dart';
 const _taskMenuChromeHeight = 172.0;
 const _taskMenuMinHeight = _taskMenuChromeHeight + 52.0;
 const _taskBookRowHeight = 52.0;
-const _taskMenuMaxWidth = 352.0;
+const _taskMenuMaxWidth = 256.0;
+const _taskTriggerMaxWidth = 352.0;
 
 List<BookLibraryItem> _filterBooksByQuery(
   List<BookLibraryItem> books,
@@ -440,18 +441,9 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 child: Text('主题任务', style: TextStyle(color: _mutedInk)),
               ),
               for (final task in _filteredTopics)
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: Text(
-                    task.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: const Text(
-                    '在这里聊',
-                    style: TextStyle(color: _mutedInk),
-                  ),
+                _TaskMenuRow(
+                  title: task.title,
+                  hint: '在当前对话中使用此任务',
                   selected: task.id == widget.selectedTask?.id,
                   onTap: () {
                     _closeTaskMenu();
@@ -465,18 +457,9 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 child: Text('阅读任务', style: TextStyle(color: _mutedInk)),
               ),
               for (final item in books)
-                ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                  title: Text(
-                    item.book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: const Text(
-                    '打开伴读 ›',
-                    style: TextStyle(color: _mutedInk),
-                  ),
+                _TaskMenuRow(
+                  title: item.book.title,
+                  hint: '打开这本书的伴读',
                   onTap: () {
                     _closeTaskMenu();
                     widget.onSelectBook(item);
@@ -504,7 +487,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     final maxWidth = math
         .max(
           1.0,
-          math.min(_taskMenuMaxWidth, MediaQuery.sizeOf(context).width - 24),
+          math.min(_taskTriggerMaxWidth, MediaQuery.sizeOf(context).width - 24),
         )
         .toDouble();
     return CompositedTransformTarget(
@@ -583,6 +566,59 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
           ),
         ),
       ),
+    );
+  }
+}
+
+class _TaskMenuRow extends StatelessWidget {
+  const _TaskMenuRow({
+    required this.title,
+    required this.hint,
+    required this.onTap,
+    this.selected = false,
+  });
+
+  static const _radius = BorderRadius.all(Radius.circular(10));
+
+  final String title;
+  final String hint;
+  final VoidCallback onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final tile = ListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+      shape: const RoundedRectangleBorder(borderRadius: _radius),
+      textColor: _ink,
+      selectedColor: _ink,
+      selectedTileColor: Colors.transparent,
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      selected: selected,
+      onTap: onTap,
+    );
+    return Semantics(
+      button: true,
+      hint: hint,
+      child: selected
+          ? Ink(
+              decoration: const BoxDecoration(
+                borderRadius: _radius,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Color(0xFFD3D3D3),
+                    Color(0xFFE7E7E7),
+                    Color(0xFFF0F0F0),
+                  ],
+                  stops: [0, .09, .22],
+                ),
+              ),
+              child: tile,
+            )
+          : tile,
     );
   }
 }
