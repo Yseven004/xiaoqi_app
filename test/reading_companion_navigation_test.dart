@@ -647,8 +647,10 @@ void main() {
     final taskMenu = find.byTooltip('参考书试读任务的操作');
     await _waitFor(tester, taskMenu);
     await tester.tap(taskMenu);
-    await _waitFor(tester, find.text('知识库'));
-    await tester.tap(find.text('知识库'));
+    await _waitFor(tester, find.text('切换知识库'));
+    await tester.tap(find.text('切换知识库'));
+    await _waitFor(tester, find.text('试读资料库').hitTestable());
+    await tester.tap(find.text('试读资料库').hitTestable());
     await _waitFor(tester, find.text('试读资料库'));
     Finder knowledgeBook(String title) => find
         .byWidgetPredicate(

@@ -56,6 +56,7 @@ class DatabaseService {
         version: _dbVersion,
         onCreate: _onCreate,
         onUpgrade: _onUpgrade,
+        onOpen: ensureLearningTaskManagementTable,
       );
     } catch (e) {
       debugPrint('[XiaoQi] DB: 数据库初始化失败: $e');

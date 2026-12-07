@@ -29,6 +29,7 @@ Future<int?> runBookAddFlow(
   BookMetadataPlugin? metadataPlugin,
   bool Function()? scopeIsCurrent,
   BookEditorRoutePresenter presentRoute = openBookEditorRoute,
+  PlatformFile? selectedFile,
 }) async {
   final session = CapabilityCloudSync.instance.emailSessionRevision;
   final revision = session.value;
@@ -61,6 +62,7 @@ Future<int?> runBookAddFlow(
           fromWechat: action == BookAddAction.importFromWechat,
           sameScope: sameScope,
           presentRoute: presentRoute,
+          initialFile: selectedFile,
         );
     }
   } catch (error) {
@@ -81,12 +83,13 @@ Future<int?> _importBookSource(
   required bool fromWechat,
   required bool Function() sameScope,
   required BookEditorRoutePresenter presentRoute,
+  PlatformFile? initialFile,
 }) async {
   bool canCommit() => context.mounted && sameScope();
   Future<PlatformFile?> pick() => fromWechat
       ? presentRoute(context, () => pickWechatBookSource(context))
-      : _pickBookSource(context);
-  var file = await pick();
+      : pickLocalBookFile(context);
+  var file = initialFile ?? await pick();
   while (canCommit() && file != null) {
     final selectedFile = file;
     final availableBooks = await library.listBooksWithoutBody();
@@ -167,7 +170,7 @@ Future<int?> _importBookSource(
   return null;
 }
 
-Future<PlatformFile?> _pickBookSource(BuildContext context) async {
+Future<PlatformFile?> pickLocalBookFile(BuildContext context) async {
   final file = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: supportedBookSourceFileExtensions,

@@ -93,6 +93,7 @@ import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/book_source_import.dart';
+import '../widgets/learning_task_dialog.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_space_sidebar.dart';
 import '../widgets/reading_task_switcher.dart';
@@ -3482,9 +3483,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     bool sameAccount() => sendRevision == sessionRevision.value;
     if (scopedDraft?.learningTaskId case final taskId?) {
       setState(() => _isPreparingToSend = true);
-      bool owned;
+      LearningTaskMembership membership;
       try {
-        owned = await (await LearningSpaceStore.open()).ownsTask(taskId);
+        final store = await LearningSpaceStore.open();
+        membership = await store.taskMembership(taskId);
       } catch (_) {
         if (mounted) _showReplyError('暂时无法确认学习任务，请重试');
         return;
@@ -3496,9 +3498,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !identical(scopedDraft, _conversation)) {
         return;
       }
-      if (!owned) {
+      if (membership == LearningTaskMembership.absent) {
         _leaveForeignLearningTask(scopedDraft!);
         return;
+      }
+      if (membership == LearningTaskMembership.removed) {
+        _onLearningTasksRemoved({taskId});
       }
     }
     if (_attachments.any((a) => a.annotationSnapshotDirty)) {
@@ -4365,11 +4370,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<List<Map<String, Object?>>> _learningKnowledgeMaterials(
+    LearningSpaceStore store,
     int taskId, {
     required bool Function() isCurrent,
     required List<Map<String, String>> issues,
   }) async {
-    final store = await LearningSpaceStore.open();
     final sources = await store.materials(taskId: taskId);
     if (sources.isEmpty || !isCurrent()) return const [];
     final ready = <(int, Map<String, Object?>)>[];
@@ -4599,8 +4604,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ? _selectedReadingTaskBookId
             : null);
     final resumesBookTask = resumeTaskId != null && bookId != null;
-    final resumesLearningTask =
-        resumeTaskId != null && conversation?.learningTaskId != null;
+    var learningTaskId = conversation?.learningTaskId;
+    final resumesLearningTask = resumeTaskId != null && learningTaskId != null;
     final hasExplanationImages = question.annotations.any(
       (annotation) => annotation.explanationImageIds.isNotEmpty,
     );
@@ -4666,17 +4671,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
     ];
     final readingMaterialIssues = <Map<String, String>>[];
-    if (conversation?.learningTaskId case final taskId?
-        when resumeTaskId == null) {
+    if (learningTaskId case final taskId? when resumeTaskId == null) {
       try {
-        materials.addAll(
-          await _learningKnowledgeMaterials(
-            taskId,
-            isCurrent: isCurrent,
-            issues: readingMaterialIssues,
-          ),
-        );
+        final store = await LearningSpaceStore.open();
+        switch (await store.taskMembership(taskId)) {
+          case LearningTaskMembership.active:
+            materials.addAll(
+              await _learningKnowledgeMaterials(
+                store,
+                taskId,
+                isCurrent: isCurrent,
+                issues: readingMaterialIssues,
+              ),
+            );
+          case LearningTaskMembership.removed:
+            learningTaskId = null;
+          case LearningTaskMembership.absent:
+            throw const AiException('这条会话不在当前账号的学习任务中');
+        }
       } on StateError {
+        learningTaskId = null;
         if (isCurrent()) _showReplyError('暂时无法读取任务知识库');
       }
     }
@@ -4870,8 +4884,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : capability['selected_mcp_connections'] ??
                 (capability['type'] == 'mcp' ? [capability] : const []),
       'materials': materials,
-      if (conversation?.learningTaskId case final learningTaskId?)
-        'learning_task_id': learningTaskId,
+      if (learningTaskId != null) 'learning_task_id': learningTaskId,
       if (readingContext.isNotEmpty) 'reading_context': readingContext,
       if (readingMaterialIssues.isNotEmpty)
         'reading_material_issues': readingMaterialIssues,
@@ -10352,15 +10365,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _selectLearningTask(null);
   }
 
-  Future<void> _createLearningTask() async {
+  Future<bool> _createLearningTask() async {
     _dismissComposerFocus();
     try {
       final store = await LearningSpaceStore.open();
-      if (!mounted || _learningTaskEditorOpen) return;
+      if (!mounted || _learningTaskEditorOpen) return false;
       setState(() => _learningTaskEditorOpen = true);
       final LearningTask? task;
       try {
-        task = await showLearningTaskDialog(context, store);
+        task = await showLearningTaskDialog(context, store, _bookLibrary);
       } finally {
         if (mounted) {
           setState(() {
@@ -10372,12 +10385,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
         }
       }
-      if (!mounted || task == null) return;
+      if (!mounted || task == null) return false;
+      if (task.bookId != null) return true;
       if (_messages.isNotEmpty) await _startNewConversation();
       if (mounted) _selectLearningTask(task);
     } catch (_) {
       if (mounted) _showReplyError('创建学习任务失败，请重试');
     }
+    return false;
   }
 
   void _selectLearningTask(LearningTask? task) {
@@ -10428,6 +10443,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(_refreshLastReadBook());
   }
 
+  void _onLearningTasksRemoved(Set<int> ids) {
+    if (!mounted) return;
+    setState(() {
+      if (ids.contains(_selectedLearningTask?.id)) _selectedLearningTask = null;
+      final current = _conversation;
+      // Existing history keeps its account association via the original task.
+      if (current != null &&
+          current.nodes.isEmpty &&
+          ids.contains(current.learningTaskId)) {
+        _conversation = current.copyWith(clearLearningTask: true);
+        _learningTaskChoiceDraftId = null;
+      }
+      if (ids.contains(_learningReaderTaskId)) _learningReaderTaskId = null;
+    });
+  }
+
   Future<void> _revalidateLearningTask(AiConversationRecord record) async {
     final taskId = record.learningTaskId;
     if (taskId == null) return;
@@ -10435,14 +10466,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final account = revision.value;
     try {
       final store = await LearningSpaceStore.open();
-      final owned = await store.ownsTask(taskId);
+      final membership = await store.taskMembership(taskId);
       final current = _conversation;
-      if (!owned &&
-          mounted &&
-          revision.value == account &&
-          current?.id == record.id &&
-          current?.learningTaskId == taskId) {
+      if (!mounted ||
+          revision.value != account ||
+          current?.id != record.id ||
+          current?.learningTaskId != taskId) {
+        return;
+      }
+      if (membership == LearningTaskMembership.absent) {
         _leaveForeignLearningTask(current!);
+      } else if (membership == LearningTaskMembership.removed) {
+        _onLearningTasksRemoved({taskId});
       }
     } catch (_) {
       // Sending rechecks task ownership if the account is temporarily changing.
@@ -11192,7 +11227,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 Navigator.of(dialogContext).pop();
               },
               onCreateLearningTask: () {
-                actionAfterClose = _createLearningTask;
+                actionAfterClose = () async {
+                  if (await _createLearningTask() && mounted) {
+                    await _openReadingSidebar();
+                  }
+                };
                 Navigator.of(dialogContext).pop();
               },
               onOpenTaskKnowledge: (task) {
@@ -11200,6 +11239,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     _openBookLibraryFromSidebar(task: task);
                 Navigator.of(dialogContext).pop();
               },
+              onTasksRemoved: _onLearningTasksRemoved,
               onOpenBook: (item) {
                 actionAfterClose = _readingCompanionOpen
                     ? () => _openBookFromSidebar(item)
@@ -11537,20 +11577,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final revision = CapabilityCloudSync.instance.emailSessionRevision;
     final account = revision.value;
     bool sameAccount() => mounted && revision.value == account;
-    if (record.learningTaskId case final taskId?) {
-      try {
-        final store = await LearningSpaceStore.open();
-        final owned = await store.ownsTask(taskId);
-        if (!sameAccount()) return;
-        if (!owned) {
-          _showReplyError('这条会话不在当前账号的学习任务中');
-          return;
-        }
-      } catch (_) {
-        if (sameAccount()) _showReplyError('无法确认会话归属，请重试');
-        return;
-      }
-    }
     if (!record.isReadingCompanion) {
       if (_readingCompanionOpen) return;
       _flushAgentQuestionDraft();
@@ -11558,7 +11584,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!sameAccount()) return;
       final latest = await _historyService.get(record.id);
       if (!sameAccount()) return;
-      _openConversationFromSidebar(latest ?? record, messageId: messageId);
+      record = latest ?? record;
+    }
+    int? activeTaskId;
+    if (record.learningTaskId case final taskId?) {
+      try {
+        final store = await LearningSpaceStore.open();
+        final membership = await store.taskMembership(taskId);
+        if (!sameAccount()) return;
+        if (membership == LearningTaskMembership.absent) {
+          _showReplyError('这条会话不在当前账号的学习任务中');
+          return;
+        }
+        if (membership == LearningTaskMembership.active) activeTaskId = taskId;
+      } catch (_) {
+        if (sameAccount()) _showReplyError('无法确认会话归属，请重试');
+        return;
+      }
+    }
+    if (!record.isReadingCompanion) {
+      _openConversationFromSidebar(record, messageId: messageId);
       return;
     }
     final bookId = record.bookId;
@@ -11584,7 +11629,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         record.bookName,
         target,
         history: record,
-        taskId: record.learningTaskId,
+        taskId: activeTaskId,
       );
       _showCompanionChatAfterBuild(messageId: messageId);
       await _markCompanionOpened(record.id);
@@ -12017,6 +12062,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     _messages.isEmpty,
                                                 onSelectLearningTask:
                                                     _selectLearningTask,
+                                                onLearningTasksRemoved:
+                                                    _onLearningTasksRemoved,
                                                 onCreateLearningTask:
                                                     _createLearningTask,
                                                 onReadingTaskSearchFocusChanged:
@@ -12973,6 +13020,7 @@ class _HomeComposer extends StatefulWidget {
     required this.learningTask,
     required this.showLearningTasks,
     required this.onSelectLearningTask,
+    required this.onLearningTasksRemoved,
     required this.onCreateLearningTask,
     required this.bookLibrary,
     required this.onSelectReadingBook,
@@ -13030,7 +13078,8 @@ class _HomeComposer extends StatefulWidget {
   final LearningTask? learningTask;
   final bool showLearningTasks;
   final ValueChanged<LearningTask> onSelectLearningTask;
-  final VoidCallback onCreateLearningTask;
+  final ValueChanged<Set<int>> onLearningTasksRemoved;
+  final Future<bool> Function() onCreateLearningTask;
   final BookLibraryService bookLibrary;
   final ValueChanged<BookLibraryItem> onSelectReadingBook;
   final ValueChanged<bool> onReadingTaskSearchFocusChanged;
@@ -13697,6 +13746,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                     onStartIndependent: widget.onStartIndependent,
                     selectedTask: widget.learningTask,
                     onSelectTask: widget.onSelectLearningTask,
+                    onTasksRemoved: widget.onLearningTasksRemoved,
                     onCreateTask: widget.onCreateLearningTask,
                   )
                 : null,

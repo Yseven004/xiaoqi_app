@@ -32,16 +32,6 @@ import 'book_sources_page.dart';
 import 'discover_empty_page.dart';
 import 'note_management_page.dart';
 
-Future<LearningTask?> showLearningTaskDialog(
-  BuildContext context,
-  LearningSpaceStore store,
-) => _showEditor<LearningTask>(
-  context,
-  title: '新建学习任务',
-  action: '创建',
-  save: (name, _, _) => store.createTask(name),
-);
-
 Future<T?> _showEditor<T>(
   BuildContext context, {
   required String title,
@@ -52,7 +42,7 @@ Future<T?> _showEditor<T>(
   KnowledgeBase? base,
   bool knowledge = false,
   bool url = false,
-  _LibraryRoutes? routes,
+  BookEditorRoutes? routes,
 }) {
   Future<T?> open() => showBookEditorDialog<T>(
     context: context,
@@ -69,53 +59,6 @@ Future<T?> _showEditor<T>(
     ),
   );
   return routes == null ? open() : routes.show(context, open);
-}
-
-class _LibraryRoutes {
-  final _owned = <Route<dynamic>>{};
-
-  static Route<dynamic>? _top(NavigatorState navigator) {
-    Route<dynamic>? top;
-    navigator.popUntil((route) {
-      top = route;
-      return true;
-    });
-    return top;
-  }
-
-  void track(Route<dynamic> route) {
-    if (!_owned.add(route)) return;
-    unawaited(
-      route.popped.then<void>((_) {
-        _owned.remove(route);
-      }),
-    );
-  }
-
-  bool ownsTop(Route<dynamic> shelf, NavigatorState navigator) {
-    final top = _top(navigator);
-    return identical(top, shelf) || _owned.contains(top);
-  }
-
-  Future<T> show<T>(BuildContext context, Future<T> Function() open) {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final previous = _top(navigator);
-    final result = open();
-    final route = _top(navigator);
-    if (route != null && !identical(route, previous)) track(route);
-    return result;
-  }
-
-  Future<T?> push<T>(BuildContext context, Route<T> route) {
-    track(route);
-    return Navigator.of(context).push(route);
-  }
-
-  void close() {
-    for (final route in _owned.toList().reversed) {
-      if (route.isActive) route.navigator?.removeRoute(route);
-    }
-  }
 }
 
 class _LearningEditor<T> extends StatefulWidget {
@@ -579,7 +522,7 @@ class _LearningMaterialLibraryPageState
     extends State<LearningMaterialLibraryPage>
     with WidgetsBindingObserver, BookEditorInputFocus {
   final _sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
-  final _routes = _LibraryRoutes();
+  final _routes = BookEditorRoutes();
   Future<LearningSpaceStore>? _openingStore;
   String? _ownerScope;
   OverlayEntry? _scopeCover;
@@ -636,7 +579,7 @@ class _LearningMaterialLibraryPageState
     _sessionRevision.addListener(_accountChanged);
     final task = widget.task;
     if (task == null) unawaited(_restoreViewMode());
-    if ((widget.initialBaseId ?? task?.knowledgeBaseId) case final id?) {
+    if (widget.initialBaseId case final id?) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openBase(id, closeOnReturn: true);
       });
@@ -893,7 +836,7 @@ class _LearningMaterialLibraryPageState
       titleSpacing: 0,
       title: Text(
         widget.task?.knowledgeBaseId != null
-            ? '知识库'
+            ? '切换知识库'
             : widget.task == null
             ? '资料库'
             : '关联知识库',
@@ -1235,7 +1178,7 @@ class _KnowledgeDetail extends StatefulWidget {
   });
   final LearningSpaceStore store;
   final int id;
-  final _LibraryRoutes routes;
+  final BookEditorRoutes routes;
   final bool Function() canUseScope;
   final Future<void> Function(BuildContext, int) onReadBook;
   final Future<LearningWebLinkResult> Function(String)? fetchLink;
@@ -1254,7 +1197,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
   final _preparation = LearningMaterialPreparation.instance;
 
   bool get _canUseScope => mounted && widget.canUseScope();
-  _LibraryRoutes get _routes => widget.routes;
+  BookEditorRoutes get _routes => widget.routes;
 
   @override
   void initState() {
@@ -2046,7 +1989,7 @@ class _MaterialChooserState extends State<_MaterialChooser>
 
 Future<bool> _confirmDeletion(
   BuildContext context,
-  _LibraryRoutes routes,
+  BookEditorRoutes routes,
   Iterable<String> names,
 ) async =>
     await routes.show<bool?>(
@@ -2075,7 +2018,7 @@ Future<void> _openMaterial(
   BuildContext context,
   LearningMaterial item,
   LearningSpaceStore store,
-  _LibraryRoutes routes,
+  BookEditorRoutes routes,
   bool Function() canUseScope,
   Future<void> Function(BuildContext, int) onReadBook,
 ) async {

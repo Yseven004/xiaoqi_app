@@ -98,7 +98,7 @@ Future<BookAddAction?> showBookAddSourceSheet(
                   width: width,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(maxHeight: maxBottom - top),
-                    child: _BookAddSourceCard(
+                    child: BookAddSourceCard(
                       fromLibrary: fromLibrary,
                       forExistingBook: forExistingBook,
                       pointerCenter: (anchor.center.dx - left)
@@ -117,7 +117,7 @@ Future<BookAddAction?> showBookAddSourceSheet(
             child: Center(
               child: SizedBox(
                 width: width,
-                child: _BookAddSourceCard(
+                child: BookAddSourceCard(
                   fromLibrary: fromLibrary,
                   forExistingBook: forExistingBook,
                 ),
@@ -180,25 +180,32 @@ class BookPdfImportSelection {
   final bool shouldReselect;
 }
 
-class _BookAddSourceCard extends StatefulWidget {
-  const _BookAddSourceCard({
-    required this.fromLibrary,
+class BookAddSourceCard extends StatefulWidget {
+  const BookAddSourceCard({
+    super.key,
+    this.fromLibrary = false,
     this.forExistingBook = false,
     this.pointerCenter,
+    this.onSelected,
   });
 
   final bool fromLibrary;
   final bool forExistingBook;
   final double? pointerCenter;
+  final ValueChanged<BookAddAction?>? onSelected;
 
   @override
-  State<_BookAddSourceCard> createState() => _BookAddSourceCardState();
+  State<BookAddSourceCard> createState() => _BookAddSourceCardState();
 }
 
-class _BookAddSourceCardState extends State<_BookAddSourceCard> {
+class _BookAddSourceCardState extends State<BookAddSourceCard> {
   void _finish([BookAddAction? action]) {
     if (ModalRoute.of(context)?.isCurrent == true) {
-      Navigator.of(context).pop(action);
+      if (widget.onSelected case final select?) {
+        select(action);
+      } else {
+        Navigator.of(context).pop(action);
+      }
     }
   }
 

@@ -9,6 +9,8 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import '../models/book_library_item.dart';
 import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
+import 'app_toast.dart';
+import 'learning_task_actions.dart';
 
 const _taskMenuChromeHeight = 172.0;
 const _taskMenuMinHeight = _taskMenuChromeHeight + 52.0;
@@ -42,6 +44,7 @@ class ReadingTaskSwitcher extends StatefulWidget {
     this.selectedTask,
     required this.onSelectTask,
     required this.onCreateTask,
+    required this.onTasksRemoved,
   });
 
   final BookLibraryService library;
@@ -51,7 +54,8 @@ class ReadingTaskSwitcher extends StatefulWidget {
   final VoidCallback onStartIndependent;
   final LearningTask? selectedTask;
   final ValueChanged<LearningTask> onSelectTask;
-  final VoidCallback onCreateTask;
+  final Future<bool> Function() onCreateTask;
+  final ValueChanged<Set<int>> onTasksRemoved;
 
   @override
   State<ReadingTaskSwitcher> createState() => _ReadingTaskSwitcherState();
@@ -65,9 +69,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   final _searchFieldKey = GlobalKey();
   late final AnimationController _searchTransitionController;
   Rect? _searchOriginRect;
-  OverlayEntry? _taskMenu;
+  final _taskMenu = OverlayPortalController();
   LocalHistoryEntry? _taskMenuHistory;
   List<BookLibraryItem> _readingBooks = const [];
+  Map<int, LearningTask> _readingTasks = const {};
+  LearningSpaceStore? _store;
+  int _loadGeneration = 0;
   bool _loading = false;
   bool _searchTransitionStarted = false;
   bool _searchKeyboardWasVisible = false;
@@ -82,7 +89,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
       vsync: this,
       value: 1,
       duration: const Duration(milliseconds: 240),
-    )..addListener(() => _taskMenu?.markNeedsBuild());
+    );
     _searchFocusNode.addListener(_onSearchFocusChanged);
   }
 
@@ -90,10 +97,9 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _searchFocusNode.removeListener(_onSearchFocusChanged);
-    _taskMenu?.remove();
-    _taskMenu?.dispose();
-    _taskMenu = null;
-    _taskMenuHistory?.remove();
+    final history = _taskMenuHistory;
+    _taskMenuHistory = null;
+    history?.remove();
     _searchTransitionController.dispose();
     _searchFocusNode.dispose();
     _searchController.dispose();
@@ -102,13 +108,14 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
 
   @override
   void didChangeMetrics() {
+    if (!_taskMenu.isShowing) return;
     if (_searchFocusNode.hasFocus &&
         _currentKeyboardInset > 0 &&
         !_searchTransitionStarted) {
       _searchTransitionStarted = true;
       _searchTransitionController.forward(from: 0);
     }
-    _taskMenu?.markNeedsBuild();
+    setState(() {});
   }
 
   double get _currentKeyboardInset {
@@ -132,42 +139,80 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
       .toList();
 
   Future<void> _loadReadingBooks() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _loading = true;
         _loadError = null;
       });
-      _taskMenu?.markNeedsBuild();
     }
     try {
+      final store = await LearningSpaceStore.open();
       final books = await widget.library.listBooks();
-      final tasks = await (await LearningSpaceStore.open()).tasks();
-      final addedBooks = tasks
-          .map((task) => task.bookId)
-          .whereType<int>()
-          .toSet();
-      if (!mounted) return;
+      final tasks = await store.tasks();
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
+        _store = store;
         _topics = tasks.where((task) => task.bookId == null).toList();
-        _readingBooks = books
-            .where((item) => addedBooks.contains(item.book.id))
-            .toList(growable: false);
+        _readingTasks = {for (final task in tasks) ?task.bookId: task};
+        _readingBooks = orderedReadingTaskBooks(books, tasks);
         _loading = false;
         _loadError = null;
       });
-      _taskMenu?.markNeedsBuild();
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _loadError = '暂时无法读取书籍';
       });
-      _taskMenu?.markNeedsBuild();
+    }
+  }
+
+  Future<void> _showRemoveMenu(BuildContext anchor, LearningTask task) async {
+    final store = _store;
+    if (store == null) return;
+    final overlay =
+        Navigator.of(anchor).overlay!.context.findRenderObject() as RenderBox;
+    final row = anchor.findRenderObject()! as RenderBox;
+    final origin = row.localToGlobal(Offset.zero, ancestor: overlay);
+    final position = RelativeRect.fromSize(
+      Rect.fromLTWH(
+        origin.dx + row.size.width / 2,
+        origin.dy + row.size.height,
+        0,
+        0,
+      ),
+      overlay.size,
+    );
+    _searchFocusNode.unfocus();
+    final remove = await showMenu<bool>(
+      context: anchor,
+      requestFocus: false,
+      position: position,
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      menuPadding: const EdgeInsets.symmetric(vertical: 4),
+      items: const [
+        PopupMenuItem(
+          value: true,
+          child: Text('删除任务', style: TextStyle(color: learningTaskDeleteColor)),
+        ),
+      ],
+    );
+    if (!mounted || !_taskMenu.isShowing || remove != true) return;
+    try {
+      await store.removeTasks([task.id]);
+      if (!mounted) return;
+      widget.onTasksRemoved({task.id});
+      if (_taskMenu.isShowing) await _loadReadingBooks();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '删除任务失败，请重试');
     }
   }
 
   void _toggleTaskMenu() {
-    if (_taskMenu != null) {
+    if (_taskMenu.isShowing) {
       _closeTaskMenu();
       return;
     }
@@ -178,12 +223,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     _query = '';
     _searchController.clear();
     _searchTransitionController.value = 1;
-    _taskMenu = OverlayEntry(builder: _buildTaskOverlay);
-    Overlay.of(context, rootOverlay: true).insert(_taskMenu!);
+    _taskMenu.show();
     if (ModalRoute.of(context) case final route?) {
       final history = LocalHistoryEntry(
         impliesAppBarDismissal: false,
         onRemove: () {
+          if (_taskMenuHistory == null) return;
           _taskMenuHistory = null;
           _closeTaskMenu();
         },
@@ -195,15 +240,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   }
 
   void _closeTaskMenu() {
-    final entry = _taskMenu;
-    if (entry == null) return;
-    _taskMenu = null;
+    if (!_taskMenu.isShowing) return;
+    _taskMenu.hide();
     _taskMenuHistory?.remove();
     if (_searchFocusNode.hasFocus) _searchFocusNode.unfocus();
     _searchKeyboardWasVisible = false;
     _searchTransitionStarted = false;
-    entry.remove();
-    entry.dispose();
     if (mounted) setState(() {});
   }
 
@@ -231,7 +273,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
       _searchTransitionStarted = false;
       widget.onSearchFocusChanged(false);
     }
-    _taskMenu?.markNeedsBuild();
+    if (_taskMenu.isShowing) setState(() {});
   }
 
   Rect _floatingSearchRect(Size size, double keyboardInset) {
@@ -255,7 +297,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
   Widget _buildTaskOverlay(BuildContext overlayContext) {
     final media = MediaQuery.of(overlayContext);
     final size = media.size;
-    final keyboardInset = media.viewInsets.bottom;
+    final keyboardInset = _currentKeyboardInset;
     final width = math
         .max(1.0, math.min(_taskMenuMaxWidth, size.width - 24))
         .toDouble();
@@ -332,10 +374,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 hintText: '搜索学习任务',
                 height: 46,
                 expanded: true,
-                onChanged: (value) {
-                  _query = value;
-                  _taskMenu?.markNeedsBuild();
-                },
+                onChanged: (value) => setState(() => _query = value),
               ),
             ),
           ] else
@@ -374,10 +413,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
             controller: _searchController,
             focusNode: _searchFocusNode,
             hintText: '搜索学习任务',
-            onChanged: (value) {
-              _query = value;
-              _taskMenu?.markNeedsBuild();
-            },
+            onChanged: (value) => setState(() => _query = value),
           ),
           const SizedBox(height: 8),
           SizedBox(height: listHeight, child: _buildTaskBookList(books)),
@@ -388,9 +424,13 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
           _TaskActionRow(
             icon: 'assets/images/reading_task_plus.svg',
             label: '新建学习任务',
-            onTap: () {
+            onTap: () async {
               _closeTaskMenu();
-              widget.onCreateTask();
+              if (await widget.onCreateTask() &&
+                  mounted &&
+                  !_taskMenu.isShowing) {
+                _toggleTaskMenu();
+              }
             },
           ),
           _TaskActionRow(
@@ -445,6 +485,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                   title: task.title,
                   hint: '在当前对话中使用此任务',
                   selected: task.id == widget.selectedTask?.id,
+                  onLongPress: (anchor) => _showRemoveMenu(anchor, task),
                   onTap: () {
                     _closeTaskMenu();
                     widget.onSelectTask(task);
@@ -457,14 +498,16 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 child: Text('阅读任务', style: TextStyle(color: _mutedInk)),
               ),
               for (final item in books)
-                _TaskMenuRow(
-                  title: item.book.title,
-                  hint: '打开这本书的伴读',
-                  onTap: () {
-                    _closeTaskMenu();
-                    widget.onSelectBook(item);
-                  },
-                ),
+                if (_readingTasks[item.book.id] case final task?)
+                  _TaskMenuRow(
+                    title: item.book.title,
+                    hint: '打开这本书的伴读',
+                    onLongPress: (anchor) => _showRemoveMenu(anchor, task),
+                    onTap: () {
+                      _closeTaskMenu();
+                      widget.onSelectBook(item);
+                    },
+                  ),
             ],
           ],
         ),
@@ -482,7 +525,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
 
   @override
   Widget build(BuildContext context) {
-    final expanded = _taskMenu != null;
+    final expanded = _taskMenu.isShowing;
     final title = widget.selectedTask?.title ?? '学习任务';
     final maxWidth = math
         .max(
@@ -490,7 +533,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
           math.min(_taskTriggerMaxWidth, MediaQuery.sizeOf(context).width - 24),
         )
         .toDouble();
-    return CompositedTransformTarget(
+    final trigger = CompositedTransformTarget(
       link: _anchorLink,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -567,6 +610,14 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
         ),
       ),
     );
+    return OverlayPortal(
+      controller: _taskMenu,
+      overlayChildBuilder: (context) => ListenableBuilder(
+        listenable: _searchTransitionController,
+        builder: (context, _) => _buildTaskOverlay(context),
+      ),
+      child: trigger,
+    );
   }
 }
 
@@ -575,6 +626,7 @@ class _TaskMenuRow extends StatelessWidget {
     required this.title,
     required this.hint,
     required this.onTap,
+    required this.onLongPress,
     this.selected = false,
   });
 
@@ -583,6 +635,7 @@ class _TaskMenuRow extends StatelessWidget {
   final String title;
   final String hint;
   final VoidCallback onTap;
+  final ValueChanged<BuildContext> onLongPress;
   final bool selected;
 
   @override
@@ -597,6 +650,7 @@ class _TaskMenuRow extends StatelessWidget {
       title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       selected: selected,
       onTap: onTap,
+      onLongPress: () => onLongPress(context),
     );
     return Semantics(
       button: true,

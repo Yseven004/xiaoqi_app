@@ -19,6 +19,7 @@ import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
 import 'package:xiaoqi_app/widgets/book_metadata_form_sheet.dart';
 import 'package:xiaoqi_app/widgets/book_source_import.dart';
+import 'package:xiaoqi_app/widgets/learning_task_dialog.dart';
 
 class _Picker extends FilePickerPlatform {
   PlatformFile? selection;
@@ -171,6 +172,144 @@ Future<void> _awaitUi(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets(
+    'reading task switches to Add Book and commits a selected file once',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      sqfliteFfiInit();
+      final (db, store, bookId) = (await tester.runAsync(() async {
+        final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+        DatabaseService().useDatabaseForTesting(db);
+        await DatabaseService().createForTesting(db);
+        final id = await BookLibraryService().saveBook(
+          BookRecord(title: '阅读任务用书'),
+        );
+        return (db, await LearningSpaceStore.open(), id);
+      }))!;
+      final directory = Directory.systemTemp.createTempSync(
+        'reading-task-file-',
+      );
+      final file = File('${directory.path}/source.epub')
+        ..writeAsStringSync('fixture');
+      final previousPicker = FilePickerPlatform.instance;
+      final picker = _Picker();
+      FilePickerPlatform.instance = picker;
+      addTearDown(() async {
+        FilePickerPlatform.instance = previousPicker;
+        DatabaseService().useDatabaseForTesting(null);
+        await db.close();
+        file.deleteSync();
+        directory.deleteSync();
+      });
+      final library = _Library();
+      LearningTask? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showLearningTaskDialog(
+                    context,
+                    store,
+                    library,
+                  );
+                },
+                child: const Text('打开新建弹窗'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开新建弹窗'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '主题名称草稿');
+      await tester.tap(find.text('阅读任务'));
+      await tester.pumpAndSettle();
+      final existingLabel = find.text('选择已有书籍');
+      final importLabel = find.text('导入书籍文件');
+      final existingRow = find.widgetWithText(ListTile, '选择已有书籍');
+      final importRow = find.widgetWithText(ListTile, '导入书籍文件');
+      expect(
+        tester.getTopLeft(existingLabel).dx,
+        tester.getTopLeft(importLabel).dx,
+      );
+      for (final (row, label) in [
+        (existingRow, existingLabel),
+        (importRow, importLabel),
+      ]) {
+        final icon = find.byWidget(tester.widget<ListTile>(row).leading!);
+        expect(
+          tester.getTopLeft(label).dx - tester.getTopRight(icon).dx,
+          closeTo(8, .5),
+        );
+        expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
+      }
+      final importTile = tester.widget<ListTile>(importRow);
+      final rowCenter = tester.getCenter(importRow).dy;
+      final icon = (importTile.leading! as Transform).child!;
+      final arrow = (importTile.trailing! as Transform).child!;
+      for (final content in [
+        find.byWidget(icon),
+        importLabel,
+        find.byWidget(arrow),
+      ]) {
+        expect(tester.getCenter(content).dy - rowCenter, closeTo(3, .5));
+      }
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '创建'))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester.getCenter(find.text('取消')).dx,
+        lessThan(tester.getCenter(find.text('创建')).dx),
+      );
+      await tester.tap(find.text('导入书籍文件'));
+      await tester.pumpAndSettle();
+      expect(find.text('新建学习任务'), findsNothing);
+      expect(find.text('添加图书'), findsOneWidget);
+      for (final label in ['扫描/输入 ISBN', '本机导入', '微信导入', '网上找书']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await tester.tap(find.text('本机导入'));
+      await tester.pumpAndSettle();
+      expect(find.text('添加图书'), findsOneWidget);
+      expect(library.importedBook, isNull);
+
+      picker.selection = _PickedSource(file);
+      await tester.tap(find.text('本机导入'));
+      await _awaitUi(tester, find.text('本机资料.epub'));
+      expect(picker.extensions, ['pdf', 'epub']);
+      expect(library.importedBook, isNull);
+      expect(await tester.runAsync(store.tasks), isEmpty);
+      await tester.tap(find.text('主题任务'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '主题名称草稿',
+      );
+      await tester.tap(find.text('阅读任务'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机资料.epub'), findsOneWidget);
+      await tester.tap(find.text('创建'));
+      final confirm = find.text('确认关联并导入');
+      await _awaitUi(tester, confirm);
+      await tester.tap(confirm);
+      final localOnly = find.text('仅保存在本机');
+      await _awaitUi(tester, localOnly);
+      await tester.tap(localOnly);
+      await _awaitUi(tester, find.text('打开新建弹窗').hitTestable());
+      expect(library.importedBook, bookId);
+      expect(library.sources, hasLength(1));
+      expect(result?.bookId, bookId);
+      expect((await tester.runAsync(store.tasks))!.single.bookId, bookId);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('local picker cancel leaves the book ready for another import', (
     tester,
   ) async {

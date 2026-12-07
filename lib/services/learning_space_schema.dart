@@ -46,4 +46,14 @@ Future<void> createLearningSpaceTables(DatabaseExecutor db) async {
       PRIMARY KEY (knowledge_base_id, material_id)
     )
   ''');
+  await ensureLearningTaskManagementTable(db);
 }
+
+Future<void> ensureLearningTaskManagementTable(DatabaseExecutor db) =>
+    db.execute('''
+      CREATE TABLE IF NOT EXISTS learning_task_management (
+        task_id INTEGER PRIMARY KEY,
+        pinned_at INTEGER,
+        removed INTEGER NOT NULL DEFAULT 0
+      )
+    ''');

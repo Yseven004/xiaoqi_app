@@ -12,11 +12,15 @@ import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/conversation_sidebar_status.dart';
 import 'app_toast.dart';
+import 'book_source_import.dart';
+import 'learning_task_actions.dart';
 
 export '../services/conversation_sidebar_status.dart'
     show SidebarConversationStatus;
 
 enum _ConversationAction { rename, select, delete }
+
+enum _LearningTaskAction { manageMaterial, pin, delete }
 
 DateTime _historyDate(AiConversationRecord record) =>
     record.isReadingCompanion ? record.companionLastUsedAt : record.updatedAt;
@@ -56,6 +60,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.currentBookTitle = '',
     this.onCreateLearningTask,
     this.onOpenTaskKnowledge,
+    this.onTasksRemoved,
   });
 
   final VoidCallback onNewConversation;
@@ -82,6 +87,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final String currentBookTitle;
   final VoidCallback? onCreateLearningTask;
   final ValueChanged<LearningTask>? onOpenTaskKnowledge;
+  final ValueChanged<Set<int>>? onTasksRemoved;
 
   @override
   State<ReadingSpaceSidebar> createState() => _ReadingSpaceSidebarState();
@@ -92,6 +98,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   static const _mutedInk = Color(0xFF737A84);
   static const _line = Color(0xFFE9EBEE);
   static const _selected = Color(0xFFF1F3F5);
+  static const _taskControlSize = 48.0;
+  static const _taskFooterHeight = 38.0;
   static final _dialogShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(18),
     side: const BorderSide(color: Color(0xFFE6E8EB)),
@@ -108,7 +116,13 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   List<AiConversationRecord> _independentConversations = const [];
   List<AiConversationRecord> _learningSearchRecords = const [];
   List<LearningTask> _learningTasks = const [];
+  Set<int> _removedTaskIds = const {};
+  LearningSpaceStore? _taskStore;
   final _expandedTopics = <int>{};
+  final _taskScrollController = ScrollController();
+  final _selectedTaskIds = <int>{};
+  bool _selectingTasks = false;
+  bool _taskActionPending = false;
   bool get _scopedTasks => widget.onCreateLearningTask != null;
   bool get _learningMode =>
       !widget.companionMode && widget.onCreateLearningTask != null;
@@ -133,6 +147,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     unawaited(_load());
   }
 
+  @override
+  void dispose() {
+    _taskScrollController.dispose();
+    super.dispose();
+  }
+
   Future<void> _load({bool showLoading = true}) async {
     final generation = ++_loadGeneration;
     if (mounted && showLoading) {
@@ -142,32 +162,32 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       });
     }
     try {
-      final results = await Future.wait<Object>([
+      final store = _scopedTasks ? await LearningSpaceStore.open() : null;
+      final (allBooks, history, directory) = await (
         _library.listBooks(),
         _history.list(
           allBooks: true,
           companionMode: _learningMode ? null : widget.companionMode,
         ),
-        if (_scopedTasks) (await LearningSpaceStore.open()).tasks(),
-      ]);
+        store?.taskDirectory() ??
+            Future.value((
+              tasks: const <LearningTask>[],
+              removedIds: const <int>{},
+            )),
+      ).wait;
+      await store?.checkAccount();
       if (!mounted || generation != _loadGeneration) return;
-      final allBooks = results[0] as List<BookLibraryItem>;
-      final tasks = _scopedTasks
-          ? results[2] as List<LearningTask>
-          : const <LearningTask>[];
+      final tasks = directory.tasks;
       final taskIds = tasks.map((task) => task.id).toSet();
-      final readingBookIds = tasks
-          .map((task) => task.bookId)
-          .whereType<int>()
-          .toSet();
-      final records = (results[1] as List<AiConversationRecord>)
-          .where(
-            (record) =>
-                !_scopedTasks ||
-                record.learningTaskId == null ||
-                taskIds.contains(record.learningTaskId),
-          )
-          .toList();
+      final removedIds = directory.removedIds;
+      final records = <AiConversationRecord>[
+        for (final record in history)
+          if (!_scopedTasks ||
+              record.learningTaskId == null ||
+              taskIds.contains(record.learningTaskId) ||
+              removedIds.contains(record.learningTaskId))
+            record,
+      ];
       final byId = <int, List<AiConversationRecord>>{};
       final byTitle = <String, int>{
         for (final item in allBooks)
@@ -177,7 +197,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       final independent = <AiConversationRecord>[];
       for (final record in records) {
         if (_learningMode) {
-          if (!record.isReadingCompanion && record.learningTaskId == null) {
+          if (!record.isReadingCompanion &&
+              (record.learningTaskId == null ||
+                  removedIds.contains(record.learningTaskId))) {
             independent.add(record);
           }
           continue;
@@ -194,24 +216,15 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       }
       independent.sort(_compareHistory);
       setState(() {
-        _books = allBooks
-            .where(
-              (item) => _learningMode
-                  ? readingBookIds.contains(item.book.id)
-                  : byId.containsKey(item.book.id),
-            )
-            .toList(growable: false);
+        _books = _learningMode
+            ? orderedReadingTaskBooks(allBooks, tasks)
+            : allBooks.where((item) => byId.containsKey(item.book.id)).toList();
+        _taskStore = store;
         _learningTasks = tasks;
-        _learningSearchRecords = _learningMode
-            ? records
-                  .where(
-                    (record) => record.learningTaskId != null
-                        ? taskIds.contains(record.learningTaskId)
-                        : record.isReadingCompanion ||
-                              independent.contains(record),
-                  )
-                  .toList()
-            : const [];
+        _removedTaskIds = removedIds;
+        _selectedTaskIds.retainAll(taskIds);
+        _expandedTopics.retainAll(taskIds);
+        _learningSearchRecords = _learningMode ? records : const [];
         _bookNamesById = {
           for (final item in allBooks)
             if (item.book.id != null && item.book.title.trim().isNotEmpty)
@@ -249,12 +262,16 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     return byId.values.toList(growable: false);
   }
 
+  int? _activeTaskId(AiConversationRecord record) =>
+      _removedTaskIds.contains(record.learningTaskId)
+      ? null
+      : record.learningTaskId;
+
   String _searchBookName(AiConversationRecord record) {
-    if (_learningMode &&
-        !record.isReadingCompanion &&
-        record.learningTaskId != null) {
+    final taskId = _activeTaskId(record);
+    if (_learningMode && !record.isReadingCompanion && taskId != null) {
       return _learningTasks
-              .where((task) => task.id == record.learningTaskId)
+              .where((task) => task.id == taskId)
               .firstOrNull
               ?.title ??
           '';
@@ -350,10 +367,13 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     required int? bookId,
     required String groupTitle,
   }) {
+    if (_taskActionPending) return;
     setState(() {
+      _selectingTasks = false;
+      _selectedTaskIds.clear();
       _selectionMode = true;
       _selectionBookId = bookId;
-      _selectionTaskId = _learningMode ? record.learningTaskId : null;
+      _selectionTaskId = _learningMode ? _activeTaskId(record) : null;
       _selectionTitle = groupTitle;
       _selectedConversationIds
         ..clear()
@@ -601,8 +621,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             ],
           );
     return PopScope<void>(
-      canPop: !_selectionMode,
+      canPop: !_selectionMode && !_selectingTasks,
       onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectingTasks) _exitTaskSelection();
         if (!didPop && _selectionMode) _exitSelection();
       },
       child: Material(
@@ -707,23 +728,25 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }
 
   Widget _buildBody() {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(11, 0, 11, 120),
-      children: [
-        _buildQuickActions(),
-        const Divider(height: 1, color: _line),
-        if (_loading)
-          _buildLoadingSkeleton()
-        else if (_error != null)
-          _buildErrorState()
-        else if (_learningMode) ...[
-          _buildLearningTasks(),
-          _buildCurrentConversationSection(),
-        ] else ...[
-          _buildCompanionHistory(),
-          _buildCurrentConversationSection(),
+    return LayoutBuilder(
+      builder: (context, constraints) => ListView(
+        padding: const EdgeInsets.fromLTRB(11, 0, 11, 120),
+        children: [
+          _buildQuickActions(),
+          const Divider(height: 1, color: _line),
+          if (_loading)
+            _buildLoadingSkeleton()
+          else if (_error != null)
+            _buildErrorState()
+          else if (_learningMode) ...[
+            _buildLearningTasks(constraints.maxHeight),
+            _buildCurrentConversationSection(),
+          ] else ...[
+            _buildCompanionHistory(),
+            _buildCurrentConversationSection(),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -755,29 +778,194 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildLearningTasks() => _buildSection(
-    title: '学习任务',
-    trailing: _SmallAction(
-      label: '新建学习任务',
-      icon: PhosphorIconsRegular.plus,
-      onTap: widget.onCreateLearningTask!,
-    ),
-    children: [
-      for (final task in _learningTasks.where((task) => task.bookId == null))
-        _buildTopicTask(task),
-      for (final item in _books)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: _SidebarTaskRow(
-            title: _bookTitle(item.book),
-            cover: _SidebarCover.book(item.book),
-            onOpen: () => widget.onOpenBook(item),
+  Widget _buildLearningTasks(double availableHeight) {
+    final taskAreaHeight = (availableHeight * .36).clamp(0.0, 360.0);
+    final listHeight = _selectingTasks
+        ? (taskAreaHeight - _taskFooterHeight).clamp(0.0, 360.0)
+        : taskAreaHeight;
+    final topics = _learningTasks.where((task) => task.bookId == null);
+    final reading = {for (final task in _learningTasks) ?task.bookId: task};
+    return _buildSection(
+      title: '学习任务',
+      headerHeight: _taskControlSize,
+      bottomPadding: _selectingTasks ? 0 : 5,
+      trailing: _selectingTasks
+          ? TextButton(
+              onPressed: _taskActionPending ? null : _exitTaskSelection,
+              style: _taskTextButtonStyle(_ink, height: _taskControlSize),
+              child: const Text('取消'),
+            )
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _taskIconButton(
+                  tooltip: '多选学习任务',
+                  onPressed: topics.isEmpty && _books.isEmpty
+                      ? null
+                      : _enterTaskSelection,
+                  color: _mutedInk,
+                  icon: PhosphorIconsBold.dotsThree,
+                  isMenu: true,
+                ),
+                _taskIconButton(
+                  tooltip: '新建学习任务',
+                  color: _mutedInk,
+                  icon: PhosphorIconsRegular.plus,
+                  onPressed: widget.onCreateLearningTask,
+                ),
+              ],
+            ),
+      children: [
+        const Divider(height: 9, color: _line),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: listHeight),
+          // Ink in the rows paints on this surface, within the task viewport.
+          child: Material(
+            type: MaterialType.transparency,
+            clipBehavior: Clip.hardEdge,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(
+                context,
+              ).copyWith(scrollbars: false),
+              child: Scrollbar(
+                controller: _taskScrollController,
+                thumbVisibility: true,
+                trackVisibility: true,
+                thickness: 4,
+                radius: const Radius.circular(3),
+                child: ListView(
+                  key: const ValueKey('sidebar-learning-tasks'),
+                  controller: _taskScrollController,
+                  primary: false,
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    if (topics.isNotEmpty) ...[
+                      _taskGroupLabel('主题任务'),
+                      for (final task in topics) _buildTopicTask(task),
+                    ],
+                    if (_books.isNotEmpty) ...[
+                      if (topics.isNotEmpty)
+                        const Divider(height: 13, color: _line),
+                      _taskGroupLabel('阅读任务'),
+                      for (final item in _books)
+                        _buildLearningTaskRow(
+                          reading[item.book.id]!,
+                          item: item,
+                        ),
+                    ],
+                    if (topics.isEmpty && _books.isEmpty)
+                      _EmptyRow(
+                        text: '还没有学习任务',
+                        icon: PhosphorIconsRegular.calendarBlank,
+                      ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
-      if (_learningTasks.isEmpty)
-        _EmptyRow(text: '还没有学习任务', icon: PhosphorIconsRegular.calendarBlank),
-    ],
+        if (_selectingTasks) _buildTaskSelectionActions(),
+      ],
+    );
+  }
+
+  Widget _taskGroupLabel(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(9, 4, 9, 4),
+    child: Text(title, style: const TextStyle(color: _mutedInk, fontSize: 14)),
   );
+
+  Widget _taskIconButton({
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback? onPressed,
+    bool isMenu = false,
+  }) => SizedBox.square(
+    dimension: _taskControlSize,
+    child: IconButton(
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      color: color,
+      icon: Icon(icon),
+      style: isMenu
+          ? ButtonStyle(
+              splashFactory: NoSplash.splashFactory,
+              overlayColor: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.pressed)
+                    ? Colors.transparent
+                    : null,
+              ),
+            )
+          : null,
+      onPressed: onPressed,
+    ),
+  );
+
+  ButtonStyle _taskTextButtonStyle(
+    Color color, {
+    double height = _taskFooterHeight,
+  }) => TextButton.styleFrom(
+    foregroundColor: color,
+    minimumSize: Size(_taskControlSize, height),
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    visualDensity: VisualDensity.standard,
+  );
+
+  void _enterTaskSelection() {
+    if (_selectionMode) _exitSelection();
+    setState(() => _selectingTasks = true);
+  }
+
+  void _exitTaskSelection() {
+    if (_taskActionPending) return;
+    setState(() {
+      _selectingTasks = false;
+      _selectedTaskIds.clear();
+    });
+  }
+
+  Widget _buildTaskSelectionActions() {
+    final selected = _learningTasks
+        .where((task) => _selectedTaskIds.contains(task.id))
+        .toList();
+    final enabled = selected.isNotEmpty && !_taskActionPending;
+    return Material(
+      key: const ValueKey('sidebar-task-selection-actions'),
+      color: Colors.white,
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          border: Border(top: BorderSide(color: _line)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 9),
+                child: Text(
+                  '已选 ${selected.length} 项',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: _mutedInk),
+                ),
+              ),
+            ),
+            TextButton(
+              style: _taskTextButtonStyle(_ink),
+              onPressed: enabled ? () => _editTasks(selected, pin: true) : null,
+              child: const Text('置顶'),
+            ),
+            TextButton(
+              style: _taskTextButtonStyle(learningTaskDeleteColor),
+              onPressed: enabled ? () => _editTasks(selected) : null,
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _buildTopicTask(LearningTask task) {
     final expanded = _expandedTopics.contains(task.id);
@@ -789,23 +977,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _SidebarTaskRow(
-            title: task.title,
-            cover: const _SidebarCover(title: '课'),
-            expanded: expanded,
-            onOpen: toggle,
-            onToggle: toggle,
-            action: widget.onOpenTaskKnowledge == null
-                ? null
-                : Builder(
-                    builder: (anchor) => IconButton(
-                      tooltip: '${task.title}的操作',
-                      icon: Icon(PhosphorIconsBold.dotsThree, color: _ink),
-                      onPressed: () => _showTaskKnowledgeMenu(anchor, task),
-                    ),
-                  ),
-          ),
-          if (expanded)
+          _buildLearningTaskRow(task, expanded: expanded, onToggle: toggle),
+          if (expanded && !_selectingTasks)
             Padding(
               padding: const EdgeInsets.only(left: 30),
               child: Column(children: _buildTopicConversations(task)),
@@ -815,21 +988,120 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Future<void> _showTaskKnowledgeMenu(
+  Widget _buildLearningTaskRow(
+    LearningTask task, {
+    BookLibraryItem? item,
+    bool expanded = false,
+    VoidCallback? onToggle,
+  }) {
+    final selected = _selectedTaskIds.contains(task.id);
+    void toggleSelection() {
+      if (_taskActionPending) return;
+      setState(() {
+        if (!_selectedTaskIds.add(task.id)) _selectedTaskIds.remove(task.id);
+      });
+    }
+
+    final title = item == null ? task.title : _bookTitle(item.book);
+    final row = _SidebarTaskRow(
+      key: ValueKey(task.id),
+      title: title,
+      cover: item == null
+          ? const _SidebarCover(title: '课')
+          : _SidebarCover.book(item.book),
+      pinned: task.isPinned,
+      expanded: expanded,
+      showCaret: !_selectingTasks && item == null,
+      caretWidth: _taskControlSize,
+      onOpen: _selectingTasks
+          ? toggleSelection
+          : onToggle ?? () => widget.onOpenBook(item!),
+      onToggle: _selectingTasks ? null : onToggle,
+      selected: _selectingTasks ? selected : null,
+      action: _selectingTasks
+          ? SizedBox.square(
+              dimension: _taskControlSize,
+              child: Checkbox(
+                value: selected,
+                activeColor: _ink,
+                semanticLabel: '选择$title',
+                onChanged: _taskActionPending ? null : (_) => toggleSelection(),
+              ),
+            )
+          : Builder(
+              builder: (anchor) => _taskIconButton(
+                tooltip: '$title的操作',
+                icon: PhosphorIconsBold.dotsThree,
+                color: _ink,
+                isMenu: true,
+                onPressed: _taskActionPending
+                    ? null
+                    : () => _showLearningTaskMenu(anchor, task, item),
+              ),
+            ),
+    );
+    return item == null
+        ? row
+        : Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+  }
+
+  Future<void> _showLearningTaskMenu(
     BuildContext anchor,
     LearningTask task,
+    BookLibraryItem? book,
   ) async {
+    final store = _taskStore;
+    if (store == null) return;
+    final bookId = book?.book.id;
+    String? materialAction;
+    try {
+      if (!await store.ownsTask(task.id) || !anchor.mounted) return;
+      if (bookId == null && widget.onOpenTaskKnowledge != null) {
+        materialAction = task.knowledgeBaseId == null ? '关联知识库' : '切换知识库';
+      } else if (bookId != null && !await _library.hasBookBody(bookId)) {
+        materialAction = '导入书籍';
+      }
+      await store.checkAccount();
+    } catch (_) {
+      _showActionError('暂时无法读取任务，请重试');
+      return;
+    }
+    if (!mounted || !anchor.mounted || ModalRoute.isCurrentOf(anchor) != true) {
+      return;
+    }
     const width = 144.0;
     const itemHeight = 48.0;
     const menuPadding = EdgeInsets.symmetric(vertical: 4);
+    final items = [
+      if (materialAction != null)
+        PopupMenuItem(
+          value: _LearningTaskAction.manageMaterial,
+          height: itemHeight,
+          child: Text(materialAction, style: const TextStyle(color: _ink)),
+        ),
+      PopupMenuItem(
+        value: _LearningTaskAction.pin,
+        height: itemHeight,
+        child: Text(
+          task.isPinned ? '取消置顶' : '置顶',
+          style: const TextStyle(color: _ink),
+        ),
+      ),
+      const PopupMenuItem(
+        value: _LearningTaskAction.delete,
+        height: itemHeight,
+        child: Text('删除', style: TextStyle(color: learningTaskDeleteColor)),
+      ),
+    ];
     RelativeRect position() => _menuPosition(
       anchor,
       menuWidth: width,
-      menuHeight: itemHeight + menuPadding.vertical,
+      menuHeight: items.length * itemHeight + menuPadding.vertical,
     );
     var lastPosition = position();
-    final open = await showMenu<bool>(
+    final action = await showMenu<_LearningTaskAction>(
       context: anchor,
+      requestFocus: false,
       positionBuilder: (_, _) =>
           anchor.mounted ? (lastPosition = position()) : lastPosition,
       constraints: const BoxConstraints.tightFor(width: width),
@@ -840,18 +1112,59 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         side: const BorderSide(color: _line),
       ),
       menuPadding: menuPadding,
-      items: [
-        PopupMenuItem<bool>(
-          value: true,
-          height: itemHeight,
-          child: Text(
-            task.knowledgeBaseId == null ? '关联知识库' : '知识库',
-            style: const TextStyle(color: _ink),
-          ),
-        ),
-      ],
+      items: items,
     );
-    if (mounted && open == true) widget.onOpenTaskKnowledge?.call(task);
+    if (!mounted || action == null || _taskStore != store) return;
+    switch (action) {
+      case _LearningTaskAction.manageMaterial:
+        try {
+          if (!await store.ownsTask(task.id) || !mounted) return;
+          if (bookId == null) {
+            widget.onOpenTaskKnowledge?.call(task);
+          } else {
+            await showExistingBookSourceImport(
+              context,
+              library: _library,
+              bookId: bookId,
+              bookTitle: book!.book.title,
+            );
+          }
+        } catch (_) {
+          _showActionError('暂时无法打开任务资料，请重试');
+        }
+      case _LearningTaskAction.pin:
+        await _editTasks([task], pin: !task.isPinned);
+      case _LearningTaskAction.delete:
+        await _editTasks([task]);
+    }
+  }
+
+  Future<void> _editTasks(List<LearningTask> tasks, {bool? pin}) async {
+    final store = _taskStore;
+    if (store == null || _taskActionPending) return;
+    setState(() => _taskActionPending = true);
+    try {
+      await store.checkAccount();
+      if (!mounted) return;
+      final ids = tasks.map((task) => task.id).toSet();
+      if (pin != null) {
+        await store.setTasksPinned(ids, pin);
+      } else {
+        await store.removeTasks(ids);
+        if (mounted) widget.onTasksRemoved?.call(ids);
+      }
+      if (!mounted) return;
+      await _load(showLoading: false);
+      if (!mounted) return;
+      setState(() {
+        _selectingTasks = false;
+        _selectedTaskIds.clear();
+      });
+    } catch (_) {
+      _showActionError('任务操作失败，请重试');
+    } finally {
+      if (mounted) setState(() => _taskActionPending = false);
+    }
   }
 
   List<Widget> _buildTopicConversations(LearningTask task) {
@@ -900,6 +1213,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     return _buildSection(
       title: title,
       dividerBefore: true,
+      dividerGap: !_learningMode ? 13 : (_selectingTasks ? 0 : 9),
       children: [
         if (selecting) _buildSelectionHeader(),
         if (records.isEmpty)
@@ -955,10 +1269,13 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     required List<Widget> children,
     Widget? trailing,
     bool dividerBefore = false,
+    double dividerGap = 13,
+    double headerHeight = 44,
+    double bottomPadding = 5,
   }) {
     return Container(
-      margin: EdgeInsets.only(top: dividerBefore ? 13 : 0),
-      padding: EdgeInsets.only(top: dividerBefore ? 13 : 13, bottom: 5),
+      margin: EdgeInsets.only(top: dividerBefore ? dividerGap : 0),
+      padding: EdgeInsets.only(top: 13, bottom: bottomPadding),
       decoration: BoxDecoration(
         border: dividerBefore
             ? const Border(top: BorderSide(color: _line))
@@ -968,7 +1285,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            height: 44,
+            height: headerHeight,
             child: Row(
               children: [
                 Expanded(
@@ -1114,7 +1431,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }) {
     final selecting = _isSelectingConversationGroup(
       bookId,
-      taskId: record.learningTaskId,
+      taskId: _activeTaskId(record),
     );
     final selected = _selectedConversationIds.contains(record.id);
     final active = !_selectionMode && record.id == widget.activeConversationId;
@@ -2063,12 +2380,17 @@ String _bookTitle(BookRecord book) =>
 
 class _SidebarTaskRow extends StatelessWidget {
   const _SidebarTaskRow({
+    super.key,
     required this.title,
     required this.cover,
     required this.onOpen,
     this.onToggle,
     this.expanded = false,
     this.action,
+    this.showCaret = true,
+    this.caretWidth = 36,
+    this.pinned = false,
+    this.selected,
   });
 
   final String title;
@@ -2077,12 +2399,16 @@ class _SidebarTaskRow extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback? onToggle;
   final Widget? action;
+  final bool showCaret;
+  final double caretWidth;
+  final bool pinned;
+  final bool? selected;
 
   @override
   Widget build(BuildContext context) {
     final toggle = onToggle;
     final caret = SizedBox(
-      width: 36,
+      width: caretWidth,
       height: 48,
       child: Icon(
         expanded
@@ -2092,7 +2418,13 @@ class _SidebarTaskRow extends StatelessWidget {
         color: const Color(0xFF737A84),
       ),
     );
-    return SizedBox(
+    return Ink(
+      decoration: selected == true
+          ? BoxDecoration(
+              color: _ReadingSpaceSidebarState._selected,
+              borderRadius: BorderRadius.circular(10),
+            )
+          : null,
       height: 60,
       child: Row(
         children: [
@@ -2100,6 +2432,8 @@ class _SidebarTaskRow extends StatelessWidget {
             child: Semantics(
               button: true,
               label: title,
+              selected: selected,
+              hint: pinned ? '已置顶' : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: onOpen,
@@ -2125,7 +2459,15 @@ class _SidebarTaskRow extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (toggle == null) caret,
+                      if (pinned) ...[
+                        const SizedBox(width: 6),
+                        Icon(
+                          PhosphorIconsRegular.pushPin,
+                          color: _ReadingSpaceSidebarState._mutedInk,
+                          size: 14,
+                        ),
+                      ],
+                      if (showCaret && toggle == null) caret,
                     ],
                   ),
                 ),
@@ -2133,7 +2475,7 @@ class _SidebarTaskRow extends StatelessWidget {
             ),
           ),
           if (action case final button?) button,
-          if (toggle != null)
+          if (showCaret && toggle != null)
             Semantics(
               button: true,
               expanded: expanded,

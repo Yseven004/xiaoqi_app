@@ -121,11 +121,15 @@ Widget marketButton(
   double fontSize = 15,
   Color? primaryColor,
   String? fontFamily,
+  EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
+    horizontal: 18,
+    vertical: 10,
+  ),
 }) => TextButton(
   onPressed: onPressed,
   style: TextButton.styleFrom(
     minimumSize: Size(0, height),
-    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+    padding: padding,
     foregroundColor: primary ? Colors.white : marketInk,
     disabledForegroundColor: primary ? Colors.white : marketMuted,
     disabledBackgroundColor: primary ? const Color(0xFFA3A3A3) : null,
@@ -168,6 +172,10 @@ Widget marketDialogButton(
   double height = 48,
   double fontSize = 15,
   Color? primaryColor,
+  EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
+    horizontal: 18,
+    vertical: 10,
+  ),
 }) => marketButton(
   label,
   onPressed,
@@ -180,7 +188,124 @@ Widget marketDialogButton(
   fontSize: fontSize,
   primaryColor: primaryColor,
   fontFamily: 'NotoSansCJKSC',
+  padding: padding,
 );
+
+double marketSegmentScale(BuildContext context) =>
+    (MediaQuery.textScalerOf(context).scale(17) / 17)
+        .clamp(1.0, double.infinity)
+        .toDouble();
+
+Widget marketSegmentedSwitch(
+  BuildContext context, {
+  required List<String> labels,
+  required int selectedIndex,
+  required ValueChanged<int>? onSelected,
+  required double width,
+  double height = 48,
+}) {
+  final scale = marketSegmentScale(context);
+  // The market artwork defines these proportions at 48 dp high. Keep the
+  // corners and inset proportional to height when the dialog is wider.
+  final proportions = height * scale / 48;
+  final outerRadius = BorderRadius.circular(13 * proportions);
+  final innerRadius = BorderRadius.circular(10 * proportions);
+  return SizedBox(
+    width: width * scale,
+    height: height * scale,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: outerRadius,
+        border: Border.all(color: const Color(0xFFE7E7E7)),
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xD9ECECEC), Color(0xA6E7E7E7)],
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: outerRadius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Align(
+              alignment: selectedIndex == 0
+                  ? Alignment.centerLeft
+                  : Alignment.centerRight,
+              child: FractionallySizedBox(
+                widthFactor: .5,
+                heightFactor: 1,
+                child: Padding(
+                  padding: EdgeInsets.all(4 * proportions),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: innerRadius,
+                      border: Border.all(
+                        color: const Color(0xFFE5E5E5),
+                        width: .6,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0x12000000),
+                          offset: Offset(0, 1.5 * proportions),
+                          blurRadius: 2 * proportions,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                for (var index = 0; index < labels.length; index++)
+                  Expanded(
+                    child: Semantics(
+                      selected: selectedIndex == index,
+                      child: TextButton(
+                        onPressed: onSelected == null
+                            ? null
+                            : () => onSelected(index),
+                        style:
+                            TextButton.styleFrom(
+                              minimumSize: Size.zero,
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: selectedIndex == index
+                                  ? marketInk
+                                  : marketMuted,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: innerRadius,
+                              ),
+                              textStyle: TextStyle(
+                                fontSize: 17,
+                                fontFamilyFallback: const ['NotoSansCJKSC'],
+                                fontWeight: selectedIndex == index
+                                    ? FontWeight.w500
+                                    : FontWeight.w400,
+                              ),
+                              animationDuration: Duration.zero,
+                              splashFactory: NoSplash.splashFactory,
+                            ).copyWith(
+                              overlayColor: WidgetStateProperty.resolveWith(
+                                (states) => states.contains(WidgetState.pressed)
+                                    ? Colors.transparent
+                                    : null,
+                              ),
+                            ),
+                        child: Center(child: Text(labels[index])),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 List<String> marketUploadExtensions({
   required bool skill,

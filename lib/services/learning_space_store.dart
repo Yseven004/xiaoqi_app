@@ -10,19 +10,29 @@ import 'package:sqflite/sqflite.dart';
 import '../models/book_recognition.dart';
 import 'database_service.dart';
 
+enum LearningTaskMembership { active, removed, absent }
+
 class LearningTask {
-  const LearningTask(this.id, this.title, this.bookId, this.knowledgeBaseId);
+  const LearningTask(
+    this.id,
+    this.title,
+    this.bookId,
+    this.knowledgeBaseId, {
+    this.isPinned = false,
+  });
 
   final int id;
   final String title;
   final int? bookId;
   final int? knowledgeBaseId;
+  final bool isPinned;
 
   factory LearningTask.fromRow(Map<String, Object?> row) => LearningTask(
     row['id'] as int,
     row['title'] as String,
     row['book_id'] as int?,
     row['knowledge_base_id'] as int?,
+    isPinned: row['pinned_at'] != null,
   );
 }
 
@@ -110,6 +120,7 @@ class LearningSpaceStore {
   const LearningSpaceStore._(this._db, this.scope);
 
   static const _tasks = 'learning_tasks';
+  static const _taskManagement = 'learning_task_management';
   static const _bases = 'learning_knowledge_bases';
   static const _materials = 'learning_materials';
   static const _links = 'learning_knowledge_materials';
@@ -208,28 +219,85 @@ class LearningSpaceStore {
   }
 
   Future<bool> ownsTask(int id) async {
-    await checkAccount();
-    final rows = await _db.query(
-      _tasks,
-      columns: ['id'],
-      where: 'id = ? AND scope = ?',
-      whereArgs: [id, scope],
-      limit: 1,
-    );
-    await checkAccount();
-    return rows.isNotEmpty;
+    return await taskMembership(id) == LearningTaskMembership.active;
   }
 
-  Future<List<LearningTask>> tasks() async {
+  Future<LearningTaskMembership> taskMembership(int id) async {
     await checkAccount();
-    final rows = await _db.query(
-      _tasks,
-      where: 'scope = ?',
-      whereArgs: [scope],
-      orderBy: 'id DESC',
+    final rows = await _db.rawQuery(
+      '''
+      SELECT m.removed FROM $_tasks t
+      LEFT JOIN $_taskManagement m ON m.task_id = t.id
+      WHERE t.id = ? AND t.scope = ?
+    ''',
+      [id, scope],
     );
     await checkAccount();
-    return rows.map(LearningTask.fromRow).toList();
+    if (rows.isEmpty) return LearningTaskMembership.absent;
+    return rows.single['removed'] == 1
+        ? LearningTaskMembership.removed
+        : LearningTaskMembership.active;
+  }
+
+  Future<List<LearningTask>> tasks() async => (await taskDirectory()).tasks;
+
+  Future<({List<LearningTask> tasks, Set<int> removedIds})>
+  taskDirectory() async {
+    await checkAccount();
+    final rows = await _db.rawQuery(
+      '''
+      SELECT t.*, m.pinned_at, m.removed FROM $_tasks t
+      LEFT JOIN $_taskManagement m ON m.task_id = t.id
+      WHERE t.scope = ?
+      ORDER BY m.pinned_at DESC, t.id DESC
+    ''',
+      [scope],
+    );
+    await checkAccount();
+    return (
+      tasks: [
+        for (final row in rows)
+          if (row['removed'] != 1) LearningTask.fromRow(row),
+      ],
+      removedIds: {
+        for (final row in rows)
+          if (row['removed'] == 1) row['id'] as int,
+      },
+    );
+  }
+
+  Future<void> setTasksPinned(Iterable<int> ids, bool pinned) =>
+      _updateTaskManagement(
+        ids,
+        pinnedAt: pinned ? DateTime.now().microsecondsSinceEpoch : null,
+      );
+
+  Future<void> removeTasks(Iterable<int> ids) =>
+      _updateTaskManagement(ids, removed: true);
+
+  Future<void> _updateTaskManagement(
+    Iterable<int> ids, {
+    int? pinnedAt,
+    bool removed = false,
+  }) async {
+    await checkAccount();
+    await _db.transaction((db) async {
+      await checkAccount();
+      final batch = db.batch();
+      for (final id in ids.toSet()) {
+        batch.rawInsert(
+          '''
+          INSERT OR REPLACE INTO $_taskManagement (task_id, pinned_at, removed)
+          SELECT t.id, ?, ? FROM $_tasks t
+          LEFT JOIN $_taskManagement m ON m.task_id = t.id
+          WHERE t.id = ? AND t.scope = ? AND COALESCE(m.removed, 0) = 0
+        ''',
+          [pinnedAt, removed ? 1 : 0, id, scope],
+        );
+      }
+      await batch.commit(noResult: true);
+      await checkAccount();
+    });
   }
 
   Future<LearningTask> createTask(String title) async {
@@ -243,19 +311,32 @@ class LearningSpaceStore {
   Future<bool> setReadingTask(int bookId) async {
     await checkAccount();
     return _db.transaction((db) async {
+      await checkAccount();
       final book = await _book(db, bookId);
-      final existing = await db.query(
-        _tasks,
-        columns: ['id'],
-        where: 'scope = ? AND book_id = ?',
-        whereArgs: [scope, bookId],
+      final existing = await db.rawQuery(
+        '''
+        SELECT t.id, m.removed FROM $_tasks t
+        LEFT JOIN $_taskManagement m ON m.task_id = t.id
+        WHERE t.scope = ? AND t.book_id = ?
+      ''',
+        [scope, bookId],
       );
-      if (existing.isNotEmpty) return false;
+      if (existing.isNotEmpty) {
+        if (existing.single['removed'] != 1) return false;
+        await db.delete(
+          _taskManagement,
+          where: 'task_id = ?',
+          whereArgs: [existing.single['id']],
+        );
+        await checkAccount();
+        return true;
+      }
       await db.insert(_tasks, {
         'scope': scope,
         'title': book['title'],
         'book_id': bookId,
       });
+      await checkAccount();
       return true;
     });
   }
@@ -330,7 +411,13 @@ class LearningSpaceStore {
     if (await db.update(
           _tasks,
           {'knowledge_base_id': baseId},
-          where: 'id = ? AND scope = ?',
+          where:
+              '''
+            id = ? AND scope = ? AND NOT EXISTS (
+              SELECT 1 FROM $_taskManagement m
+              WHERE m.task_id = $_tasks.id AND m.removed = 1
+            )
+          ''',
           whereArgs: [taskId, scope],
         ) !=
         1) {
@@ -366,6 +453,8 @@ class LearningSpaceStore {
           SELECT 1 FROM $_tasks t JOIN $_links l
           ON l.knowledge_base_id = t.knowledge_base_id
           WHERE t.scope = m.scope AND t.id = ? AND l.material_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM $_taskManagement d
+              WHERE d.task_id = t.id AND d.removed = 1)
         )'''}
         ${baseId == null ? '' : '''AND EXISTS (
           SELECT 1 FROM $_links l WHERE l.knowledge_base_id = ? AND l.material_id = m.id

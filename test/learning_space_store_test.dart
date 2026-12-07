@@ -54,6 +54,75 @@ void main() {
   });
 
   test(
+    'task management is durable, account scoped, and preserves materials',
+    () async {
+      final store = await LearningSpaceStore.open();
+      final first = await store.createTask('旧主题');
+      final second = await store.createTask('新主题');
+      final base = await store.saveKnowledgeBase(
+        title: '保留资料',
+        description: '',
+        taskId: first.id,
+      );
+      final bookId = await addBook();
+      expect(await store.setReadingTask(bookId), isTrue);
+      final reading = (await store.tasks()).singleWhere(
+        (task) => task.bookId == bookId,
+      );
+
+      await store.setTasksPinned([first.id, reading.id], true);
+      final reopened = await LearningSpaceStore.open();
+      expect((await reopened.tasks()).map((task) => task.id), [
+        reading.id,
+        first.id,
+        second.id,
+      ]);
+      await reopened.setTasksPinned([first.id], false);
+      expect((await reopened.tasks()).last.id, first.id);
+
+      signIn('bob@example.test');
+      final other = await LearningSpaceStore.open();
+      await other.removeTasks([first.id, reading.id]);
+      await other.setTasksPinned([second.id], true);
+      expect(await other.tasks(), isEmpty);
+      expect(
+        await other.taskMembership(first.id),
+        LearningTaskMembership.absent,
+      );
+      await expectLater(store.removeTasks([first.id]), throwsStateError);
+
+      signIn('alice@example.test');
+      expect(await store.ownsTask(first.id), isTrue);
+      await store.removeTasks([first.id, reading.id]);
+      await store.removeTasks([reading.id]);
+      await store.setTasksPinned([first.id], true);
+      final directory = await store.taskDirectory();
+      expect(directory.tasks.single.id, second.id);
+      expect(directory.tasks.single.isPinned, isFalse);
+      expect(directory.removedIds, {first.id, reading.id});
+      expect(
+        await store.taskMembership(first.id),
+        LearningTaskMembership.removed,
+      );
+      expect(await store.ownsTask(first.id), isFalse);
+      expect((await store.knowledgeBases()).single.id, base);
+      expect(
+        await db.query('books', where: 'id = ?', whereArgs: [bookId]),
+        hasLength(1),
+      );
+      await expectLater(store.associateTask(first.id, base), throwsStateError);
+
+      expect(await store.setReadingTask(bookId), isTrue);
+      final restored = (await store.tasks()).singleWhere(
+        (task) => task.bookId == bookId,
+      );
+      expect(restored.id, reading.id);
+      expect(restored.isPinned, isFalse);
+      expect(await store.setReadingTask(bookId), isFalse);
+    },
+  );
+
+  test(
     'WeChat return remains scoped and replay matching uses file contents',
     () async {
       final store = await LearningSpaceStore.open();

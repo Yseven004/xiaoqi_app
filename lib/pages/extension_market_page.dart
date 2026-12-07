@@ -1835,87 +1835,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     ),
   );
 
-  double get _segmentScale => (MediaQuery.textScalerOf(context).scale(17) / 17)
-      .clamp(1.0, double.infinity)
-      .toDouble();
+  double get _segmentScale => marketSegmentScale(context);
 
-  Widget _segmentedSwitch({
-    required List<String> labels,
-    required int selectedIndex,
-    required ValueChanged<int> onSelected,
-    required double width,
-  }) => SizedBox(
-    width: width * _segmentScale,
-    height: 48 * _segmentScale,
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        SvgPicture.asset(
-          'assets/icons/extensions/market_segment_track.svg',
-          fit: BoxFit.fill,
-          excludeFromSemantics: true,
-        ),
-        // Keep one loaded asset; selection changes only its layout position.
-        Align(
-          alignment: selectedIndex == 0
-              ? Alignment.centerLeft
-              : Alignment.centerRight,
-          child: FractionallySizedBox(
-            widthFactor: .5,
-            heightFactor: 1,
-            child: SvgPicture.asset(
-              'assets/icons/extensions/market_segment_selected.svg',
-              fit: BoxFit.fill,
-              excludeFromSemantics: true,
-            ),
-          ),
-        ),
-        Row(
-          children: [
-            for (var index = 0; index < labels.length; index++)
-              Expanded(
-                child: Semantics(
-                  selected: selectedIndex == index,
-                  child: TextButton(
-                    onPressed: () => onSelected(index),
-                    style:
-                        TextButton.styleFrom(
-                          minimumSize: Size.zero,
-                          padding: EdgeInsets.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          foregroundColor: selectedIndex == index
-                              ? marketInk
-                              : marketMuted,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          textStyle: TextStyle(
-                            fontSize: 17,
-                            fontFamilyFallback: const ['NotoSansCJKSC'],
-                            fontWeight: selectedIndex == index
-                                ? FontWeight.w500
-                                : FontWeight.w400,
-                          ),
-                          animationDuration: Duration.zero,
-                          splashFactory: NoSplash.splashFactory,
-                        ).copyWith(
-                          overlayColor: WidgetStateProperty.resolveWith(
-                            (states) => states.contains(WidgetState.pressed)
-                                ? Colors.transparent
-                                : null,
-                          ),
-                        ),
-                    child: Center(child: Text(labels[index])),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ],
-    ),
-  );
-
-  Widget _kindSwitch() => _segmentedSwitch(
+  Widget _kindSwitch() => marketSegmentedSwitch(
+    context,
     labels: const ['插件', '技能'],
     selectedIndex: _kind == ExtensionKind.plugin ? 0 : 1,
     width: 180,

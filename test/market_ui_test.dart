@@ -4,6 +4,63 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
 
 void main() {
+  testWidgets('wide market segment keeps the selected button inside rounded corners', (
+    tester,
+  ) async {
+    var selected = 0;
+    var width = 180.0;
+    late StateSetter refresh;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                refresh = setState;
+                return marketSegmentedSwitch(
+                  context,
+                  labels: const ['主题任务', '阅读任务'],
+                  selectedIndex: selected,
+                  width: width,
+                  height: 38,
+                  onSelected: (index) => setState(() => selected = index),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final track = find.ancestor(
+      of: find.text('阅读任务'),
+      matching: find.byType(ClipRRect),
+    ).first;
+    final selectedSurface = find.descendant(
+      of: track,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is DecoratedBox &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).color == Colors.white,
+      ),
+    );
+    final radius = tester.widget<ClipRRect>(track).borderRadius;
+    final narrowSurface = tester.getRect(selectedSurface);
+    refresh(() => width = 324);
+    await tester.pump();
+    final wideTrack = tester.getRect(track);
+    expect(wideTrack.size, const Size(324, 38));
+    expect(tester.widget<ClipRRect>(track).borderRadius, radius);
+    final wideSurface = tester.getRect(selectedSurface);
+    expect(wideSurface.height, narrowSurface.height);
+    expect(wideTrack.contains(wideSurface.topLeft), isTrue);
+    expect(wideTrack.contains(wideSurface.bottomRight), isTrue);
+    expect(wideSurface.center.dx, lessThan(wideTrack.center.dx));
+    await tester.tap(find.text('阅读任务'));
+    await tester.pump();
+    expect(selected, 1);
+    expect(tester.getRect(selectedSurface).center.dx, greaterThan(wideTrack.center.dx));
+  });
+
   test('Android import filters archive families without widening upload rules', () {
     const policy = <String, dynamic>{
       'upload_extensions': ['zip', 'tgz', 'tar.gz', 'skill', 'md'],

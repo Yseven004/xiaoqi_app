@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -18,6 +19,53 @@ Future<T> openBookEditorRoute<T>(
   BuildContext context,
   Future<T> Function() open,
 ) => open();
+
+class BookEditorRoutes {
+  final _owned = <Route<dynamic>>{};
+
+  static Route<dynamic>? _top(NavigatorState navigator) {
+    Route<dynamic>? top;
+    navigator.popUntil((route) {
+      top = route;
+      return true;
+    });
+    return top;
+  }
+
+  void track(Route<dynamic> route) {
+    if (!_owned.add(route)) return;
+    unawaited(
+      route.popped.then<void>((_) {
+        _owned.remove(route);
+      }),
+    );
+  }
+
+  bool ownsTop(Route<dynamic> shelf, NavigatorState navigator) {
+    final top = _top(navigator);
+    return identical(top, shelf) || _owned.contains(top);
+  }
+
+  Future<T> show<T>(BuildContext context, Future<T> Function() open) {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final previous = _top(navigator);
+    final result = open();
+    final route = _top(navigator);
+    if (route != null && !identical(route, previous)) track(route);
+    return result;
+  }
+
+  Future<T?> push<T>(BuildContext context, Route<T> route) {
+    track(route);
+    return Navigator.of(context).push(route);
+  }
+
+  void close() {
+    for (final route in _owned.toList().reversed) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    }
+  }
+}
 
 Widget bookEditorIcon(String name, {double size = 16}) => SvgPicture.asset(
   '$_iconRoot/$name.svg',
