@@ -44,6 +44,39 @@ String noteSelectionText(List<NoteOp> ops) => ops
     .map((op) => op['insert'] is String ? op['insert'] as String : '\uFFFC')
     .join();
 
+// Whitespace and invisible formatting marks alone do not make a note.
+const noteBlankCharacters =
+    '\t\n\v\f\r \u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004'
+    '\u2005\u2006\u2007\u2008\u2009\u200A\u200B\u200C\u200D\u2028'
+    '\u2029\u202F\u205F\u2060\u3000\uFEFF';
+
+bool noteHasVisibleText(String text) => text.runes.any(
+  (rune) => !noteBlankCharacters.contains(String.fromCharCode(rune)),
+);
+
+bool noteHasBody(List<NoteOp> ops) => ops.any((op) {
+  final insert = op['insert'];
+  return insert is! String || noteHasVisibleText(insert);
+});
+
+({String title, String preview}) noteListText(Note note) {
+  var body = note.content;
+  if (!noteHasVisibleText(body) && note.contentDelta.isNotEmpty) {
+    try {
+      body = noteSummaryText(noteOperations(note.contentDelta));
+    } on FormatException {
+      // Keep the row accessible when a legacy document needs repair.
+    }
+  }
+  final preview = noteHasVisibleText(body)
+      ? body.trim().replaceAll(RegExp(r'\s+'), ' ')
+      : '';
+  if (noteHasVisibleText(note.title)) {
+    return (title: note.title.trim(), preview: preview);
+  }
+  return (title: preview.isEmpty ? '未命名笔记' : preview, preview: '');
+}
+
 ({String key, dynamic value}) noteEmbed(Map embed) {
   if (embed.length != 1) return (key: '', value: null);
   Object? decode(Object? raw) {

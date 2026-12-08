@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../models/note.dart';
+import '../models/note_editor_document.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
 import '../utils/date_formatter.dart';
@@ -251,11 +252,6 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     }
   }
 
-  String _noteTitle(Note note) {
-    final title = note.title.trim();
-    return title.isEmpty ? '未命名笔记' : title;
-  }
-
   String _noteDate(Note note) {
     final date = DateTime.tryParse(note.updatedAt);
     return date == null ? '' : DateFormatter.formatRelativeTime(date);
@@ -269,9 +265,12 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
           if (_filteredNotebookId != null &&
               note.notebookId != _filteredNotebookId)
             return false;
-          return query.isEmpty ||
-              note.title.toLowerCase().contains(query) ||
-              note.content.toLowerCase().contains(query);
+          if (query.isEmpty || note.content.toLowerCase().contains(query)) {
+            return true;
+          }
+          final display = noteListText(note);
+          return display.title.toLowerCase().contains(query) ||
+              display.preview.toLowerCase().contains(query);
         })
         .toList(growable: false);
   }
@@ -720,78 +719,85 @@ class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
     }, childCount: notes.length),
   );
 
-  Widget _noteTile(Note note, {bool pinned = false}) => InkWell(
-    onTap: _openingNoteAction
-        ? null
-        : () => _runNoteAction(() => widget.onOpenNote(note)),
-    onLongPress: widget.onNoteActions == null || _openingNoteAction
-        ? null
-        : () => _showNoteActions(note),
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              if (pinned) ...[
-                const Icon(Icons.push_pin_outlined, size: 20, color: _sheetInk),
-                const SizedBox(width: 12),
-              ],
-              Expanded(
-                child: Text(
-                  _noteTitle(note),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+  Widget _noteTile(Note note, {bool pinned = false}) {
+    final display = noteListText(note);
+    return InkWell(
+      onTap: _openingNoteAction
+          ? null
+          : () => _runNoteAction(() => widget.onOpenNote(note)),
+      onLongPress: widget.onNoteActions == null || _openingNoteAction
+          ? null
+          : () => _showNoteActions(note),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                if (pinned) ...[
+                  const Icon(
+                    Icons.push_pin_outlined,
+                    size: 20,
                     color: _sheetInk,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
                   ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Text(
-                _noteDate(note),
-                style: const TextStyle(color: _sheetMuted, fontSize: 12),
-              ),
-              if (widget.onNoteActions != null)
-                IconButton(
-                  tooltip: '笔记操作',
-                  onPressed: _openingNoteAction
-                      ? null
-                      : () => _showNoteActions(note),
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  icon: SvgPicture.asset(
-                    'assets/icons/chat_note_editor/dots-three-vertical.svg',
-                    width: 20,
-                    height: 20,
-                    colorFilter: const ColorFilter.mode(
-                      _sheetInk,
-                      BlendMode.srcIn,
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                  child: Text(
+                    display.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _sheetInk,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
-            ],
-          ),
-          if (note.content.trim().isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              note.content.trim().replaceAll(RegExp(r'\s+'), ' '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: _sheetMuted,
-                fontSize: 14,
-                height: 1.4,
-              ),
+                const SizedBox(width: 12),
+                Text(
+                  _noteDate(note),
+                  style: const TextStyle(color: _sheetMuted, fontSize: 12),
+                ),
+                if (widget.onNoteActions != null)
+                  IconButton(
+                    tooltip: '笔记操作',
+                    onPressed: _openingNoteAction
+                        ? null
+                        : () => _showNoteActions(note),
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    icon: SvgPicture.asset(
+                      'assets/icons/chat_note_editor/dots-three-vertical.svg',
+                      width: 20,
+                      height: 20,
+                      colorFilter: const ColorFilter.mode(
+                        _sheetInk,
+                        BlendMode.srcIn,
+                      ),
+                    ),
+                  ),
+              ],
             ),
+            if (display.preview.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                display.preview,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _sheetMuted,
+                  fontSize: 14,
+                  height: 1.4,
+                ),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

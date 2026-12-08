@@ -523,7 +523,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
             receipt.note.content,
           ).map(noteProjectInlineAttachment).toList(),
         );
-        if (submitted != saved) {
+        if (receipt.note.id != null && submitted != saved) {
           // Preserve input made during the write when the store merged a generated block or learning entry.
           final local = controller.document.toDelta();
           final change = submitted.diff(saved);
@@ -842,9 +842,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (session == null || controller == null) return;
     final ops = noteOpsForSave(controller.document);
     if (ops == null) return;
-    final title = _titleController.text.trim().isEmpty
-        ? '未命名笔记'
-        : _titleController.text.trim();
+    final title = _titleController.text.trim();
     setState(() => _busy = true);
     try {
       final copy = await session.saveAsCopy(title: title, delta: ops);

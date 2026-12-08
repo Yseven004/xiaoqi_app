@@ -337,8 +337,8 @@ extension NoteEditorStore on DatabaseService {
       if (editSeq < 1) throw ArgumentError.value(editSeq);
       final now = DateTime.now().toIso8601String();
       if (current == null &&
-          title.trim().isEmpty &&
-          noteSelectionText(ops).trim().isEmpty &&
+          !noteHasVisibleText(title) &&
+          !noteHasBody(ops) &&
           attachments.isEmpty) {
         return (note: base, ackSeq: editSeq);
       }

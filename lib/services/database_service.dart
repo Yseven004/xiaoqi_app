@@ -1672,8 +1672,7 @@ class DatabaseService {
     final otherBookArgs = [noteId, ?bookId];
     await txn.delete(
       'note_book_references',
-      where:
-          'note_id = ? AND is_primary = 1 AND is_manual = 0$otherBooks',
+      where: 'note_id = ? AND is_primary = 1 AND is_manual = 0$otherBooks',
       whereArgs: otherBookArgs,
     );
     await txn.update(
@@ -2427,6 +2426,48 @@ class DatabaseService {
   // 查询所有未删除笔记
   // ========================
 
+  Future<Map<int, int?>> _blankStandaloneNotes(
+    DatabaseExecutor db,
+    String scope, {
+    int? notebookId,
+  }) async {
+    // Only inspect possible empty rows. Parse their Delta in Dart so embeds,
+    // malformed legacy documents and formatting-only paragraphs are distinct.
+    final rows = await db.rawQuery(
+      '''
+      SELECT n.id, n.notebook_id, n.content_delta FROM notes n
+      WHERE ${visibleNote('n')} AND n.is_deleted = 0 AND n.is_pinned = 0
+        AND n.type = 'text' AND n.source_type = 'text_note'
+        AND trim(n.title, ?) = '' AND trim(n.content, ?) = ''
+        ${notebookId == null ? '' : 'AND n.notebook_id = ?'}
+        AND n.book_id IS NULL AND n.capture_page_id IS NULL AND n.parent_note_id IS NULL
+        AND n.book_name = '' AND n.book_page = '' AND n.pdf_path = ''
+        AND n.photo_path = '' AND n.original_photo_path = '' AND n.source_photo_path = ''
+        AND COALESCE(n.annotations_json, '') = ''
+        AND NOT EXISTS (SELECT 1 FROM note_attachments a WHERE a.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_body_versions v WHERE v.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_comments c WHERE c.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_chat_sources s WHERE s.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_book_references b WHERE b.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_generations g WHERE g.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_relations r WHERE r.note_id = n.id OR r.related_note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_child_pages p WHERE p.child_id = n.id OR p.parent_id = n.id)
+    ''',
+      [scope, noteBlankCharacters, noteBlankCharacters, ?notebookId],
+    );
+    final empty = <int, int?>{};
+    for (final row in rows) {
+      try {
+        if (!noteHasBody(noteOperations(row['content_delta'] as String))) {
+          empty[row['id'] as int] = row['notebook_id'] as int?;
+        }
+      } on FormatException {
+        // A note with an unreadable document still needs to be reachable.
+      }
+    }
+    return empty;
+  }
+
   Future<List<Note>> queryAllNotes({
     String search = '',
     int? notebookId,
@@ -2435,7 +2476,8 @@ class DatabaseService {
     try {
       final db = await database;
       final where = <String>['is_deleted = 0', visibleNote('notes')];
-      final args = <Object?>[await visibleNoteScope()];
+      final scope = await visibleNoteScope();
+      final args = <Object?>[scope];
       if (notebookId != null) {
         where.add('notebook_id = ?');
         args.add(notebookId);
@@ -2454,14 +2496,25 @@ class DatabaseService {
         final like = '%$normalizedSearch%';
         args.addAll([like, like, like]);
       }
-      final List<Map<String, dynamic>> maps = await db.query(
-        'notes',
-        where: where.join(' AND '),
-        whereArgs: args,
-        orderBy: 'is_pinned DESC, pinned_at DESC, updated_at DESC, id DESC',
-      );
-      debugPrint('[XiaoQi] DB: 查询全部笔记 ${maps.length} 条');
-      return maps.map((map) => Note.fromMap(map)).toList();
+      return await db.transaction((txn) async {
+        final blankNotes = await _blankStandaloneNotes(
+          txn,
+          scope,
+          notebookId: notebookId,
+        );
+        final maps = await txn.query(
+          'notes',
+          where: where.join(' AND '),
+          whereArgs: args,
+          orderBy: 'is_pinned DESC, pinned_at DESC, updated_at DESC, id DESC',
+        );
+        final notes = maps
+            .where((row) => !blankNotes.containsKey(row['id']))
+            .map(Note.fromMap)
+            .toList();
+        debugPrint('[XiaoQi] DB: 查询全部笔记 ${notes.length} 条');
+        return notes;
+      });
     } catch (e) {
       debugPrint('[XiaoQi] DB: 查询全部笔记失败: $e');
       rethrow;
@@ -2758,7 +2811,13 @@ class DatabaseService {
       _ => 'b.is_pinned DESC, b.pinned_at DESC, b.updated_at DESC, b.id DESC',
     };
 
-    final maps = await db.rawQuery('''
+    return db.transaction((txn) async {
+      final blankNotes = await _blankStandaloneNotes(txn, scope);
+      final counts = <int, int>{};
+      for (final notebookId in blankNotes.values.whereType<int>()) {
+        counts.update(notebookId, (count) => count + 1, ifAbsent: () => 1);
+      }
+      final maps = await txn.rawQuery('''
       SELECT b.*, COUNT(n.id) AS note_count
       FROM notebooks b
       LEFT JOIN notes n
@@ -2766,8 +2825,17 @@ class DatabaseService {
       WHERE ${where.join(' AND ')}
       GROUP BY b.id
       ORDER BY $orderBy
-    ''', args);
-    return maps.map(Notebook.fromMap).toList(growable: false);
+      ''', args);
+      return maps
+          .map(
+            (row) => Notebook.fromMap({
+              ...row,
+              'note_count':
+                  (row['note_count'] as int) - (counts[row['id']] ?? 0),
+            }),
+          )
+          .toList(growable: false);
+    });
   }
 
   Future<List<Notebook>> queryHomeNotebooks() {
@@ -2776,8 +2844,15 @@ class DatabaseService {
 
   Future<Notebook?> getNotebookById(int id) async {
     final db = await database;
-    final maps = await db.rawQuery(
-      '''
+    final scope = await visibleNoteScope();
+    return db.transaction((txn) async {
+      final blankNotes = await _blankStandaloneNotes(
+        txn,
+        scope,
+        notebookId: id,
+      );
+      final maps = await txn.rawQuery(
+        '''
       SELECT b.*, COUNT(n.id) AS note_count
       FROM notebooks b
       LEFT JOIN notes n
@@ -2786,9 +2861,15 @@ class DatabaseService {
       GROUP BY b.id
       LIMIT 1
       ''',
-      [await visibleNoteScope(), id],
-    );
-    return maps.isEmpty ? null : Notebook.fromMap(maps.first);
+        [scope, id],
+      );
+      if (maps.isEmpty) return null;
+      final row = maps.single;
+      return Notebook.fromMap({
+        ...row,
+        'note_count': (row['note_count'] as int) - blankNotes.length,
+      });
+    });
   }
 
   Future<int> createNotebook({

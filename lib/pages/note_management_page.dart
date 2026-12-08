@@ -363,7 +363,11 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           children: [
             for (final item in candidates)
               ListTile(
-                title: Text(item.title.trim().isEmpty ? '未命名笔记' : item.title),
+                title: Text(
+                  noteListText(item).title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 onTap: () => Navigator.pop(sheetContext, item),
               ),
           ],
@@ -562,7 +566,9 @@ class _NoteDetail extends StatelessWidget {
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: Text(
-                          item.title.trim().isEmpty ? '未命名笔记' : item.title,
+                          noteListText(item).title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: item.isDeleted == 1
                             ? const Text('笔记已删除')
@@ -595,9 +601,9 @@ class _NoteDetail extends StatelessWidget {
                         child: Text(
                           item.isDeleted == 1
                               ? '笔记已删除'
-                              : (item.title.trim().isEmpty
-                                    ? '未命名笔记'
-                                    : item.title),
+                              : noteListText(item).title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     )
@@ -794,7 +800,11 @@ class _NoteTrashPageState extends State<NoteTrashPage> {
             final id = note.id;
             return ListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(note.title.trim().isEmpty ? '未命名笔记' : note.title),
+              title: Text(
+                noteListText(note).title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               subtitle: Text(
                 '${note.bookName.trim().isEmpty ? '无来源' : note.bookName} · 保留 30 天',
               ),
