@@ -38,6 +38,7 @@ class _StreamingRuntime
   Message? pendingFirstMessage;
   var turnCount = 0;
   List<ToolRequestPart>? lastRestart;
+  List<ToolResponsePart>? lastRespond;
   Map<String, dynamic>? lastRequest;
   List<Message>? lastMessages;
   Completer<void>? pauseBeforeReturn;
@@ -94,6 +95,7 @@ class _StreamingRuntime
     cancellation.throwIfCancelled();
     turnCount++;
     lastRestart = restart;
+    lastRespond = respond;
     lastRequest = Map<String, dynamic>.from(request);
     lastMessages = List<Message>.of(messages);
     if (effectStore != null) {
@@ -307,7 +309,10 @@ void main() {
         );
       }
 
-      expect((await call(ownerToken)).$2['settings']['find-skills'], isTrue);
+      final settings = (await call(ownerToken)).$2['settings'] as Map;
+      expect(settings['find-skills'], isTrue);
+      expect(settings.containsKey('note-visualize'), isFalse);
+      expect(settings.containsKey('organize-reading-notes'), isFalse);
       expect(
         (await call(ownerToken, {'id': 'find-skills', 'enabled': false})).$1,
         200,
@@ -325,7 +330,10 @@ void main() {
         isTrue,
       );
       expect(
-        (await call(ownerToken, {'id': 'foreign-skill', 'enabled': false})).$1,
+        (await call(ownerToken, {
+          'id': 'organize-reading-notes',
+          'enabled': true,
+        })).$1,
         400,
       );
       expect(
@@ -2049,6 +2057,132 @@ void main() {
       },
     );
   }
+
+  test(
+    'a normal signed-in chat resumes a private device note operation',
+    () async {
+      const taskId = 'device-note-task';
+      const otherAccount = 'device-note-other-account';
+      addDevice(otherAccount, 'personal', 'device-note-other');
+      runtime.pendingFirstMessage = Message(
+        role: Role.model,
+        content: [
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'manage_notes',
+              ref: 'note-request',
+              input: {'action': 'append', 'note_id': 12},
+            ),
+            metadata: {
+              'interrupt': {
+                'type': 'note_device_operation',
+                'operation': {'action': 'append', 'note_id': 12},
+              },
+            },
+          ),
+        ],
+      );
+      final chat = ownerAgent.chat();
+      final first = await chat.send(
+        message: Message(
+          role: Role.user,
+          content: [TextPart(text: '记一下采购运费')],
+          metadata: {
+            'xiaoqi_agent_turn': {
+              'task_id': taskId,
+              'device_note_tools': true,
+              'current_turn_text': '记一下采购运费',
+            },
+          },
+        ),
+      );
+      expect(first.finishReason, AgentFinishReason.interrupted);
+      final account = sha256
+          .convert(utf8.encode('owner-device@example.com'))
+          .toString();
+      final task = store.get('task/personal/$taskId')!.value;
+      expect(task['status'], 'waiting_for_user');
+      expect(task['annotation_account'], account);
+      expect(
+        CloudSessionStore(
+          store,
+        ).annotationSessionOwner('personal', first.sessionId!),
+        account,
+      );
+
+      final other = remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
+        headers: () async => {
+          'authorization': 'Bearer $otherAccount',
+          'x-xiaoqi-contract': apiContractVersion,
+        },
+      );
+      addTearDown(other.close);
+      await expectLater(
+        other.chat(snapshotId: first.snapshotId).send(),
+        throwsA(anything),
+      );
+      final resumed = await chat.resume(
+        respond: [
+          first.interrupts.single.respond({'status': 'saved', 'note_id': 12}),
+        ],
+      );
+      expect(resumed.text, '你好');
+      expect(store.get('task/personal/$taskId')!.value['status'], 'completed');
+      expect(runtime.lastRespond!.single.toolResponse.ref, 'note-request');
+      expect(runtime.lastRespond!.single.toolResponse.output, {
+        'status': 'saved',
+        'note_id': 12,
+      });
+    },
+  );
+
+  test(
+    'device note opt-in can claim older chats only for the original account',
+    () async {
+      const otherToken = 'older-device-note-other';
+      addDevice(otherToken, 'personal', 'older-device-note-other');
+      final other = remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
+        headers: () async => {
+          'authorization': 'Bearer $otherToken',
+          'x-xiaoqi-contract': apiContractVersion,
+        },
+      );
+      addTearDown(other.close);
+      final chat = ownerAgent.chat();
+      final initial = await chat.send(
+        message: userMessage('先聊采购成本', 'device-note-older-turn'),
+      );
+      final sessions = CloudSessionStore(store);
+      expect(
+        sessions.annotationSessionOwner('personal', initial.sessionId!),
+        isNull,
+      );
+      Message optIn(String task) => Message(
+        role: Role.user,
+        content: [TextPart(text: '继续记采购成本')],
+        metadata: {
+          'xiaoqi_agent_turn': {'task_id': task, 'device_note_tools': true},
+        },
+      );
+      await expectLater(
+        other
+            .chat(snapshotId: initial.snapshotId)
+            .send(message: optIn('device-note-wrong-owner')),
+        throwsA(anything),
+      );
+      expect(
+        sessions.annotationSessionOwner('personal', initial.sessionId!),
+        isNull,
+      );
+      await chat.send(message: optIn('device-note-correct-owner'));
+      expect(
+        sessions.annotationSessionOwner('personal', initial.sessionId!),
+        isNotNull,
+      );
+    },
+  );
 
   test('surfaces a permission interrupt and resumes through Genkit', () async {
     // The API keeps this same runtime instance from setUp.

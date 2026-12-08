@@ -7,6 +7,7 @@ import 'package:genkit/genkit.dart' as genkit;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/data/note_visualization_selection.dart';
 import '../models/note.dart';
 import '../models/note_attachment.dart';
 import '../models/note_editor_document.dart';
@@ -69,10 +70,9 @@ class NoteGenerationService {
     if (account == null || account == 'local') {
       throw StateError('当前没有可用的生成服务会话');
     }
-    if (kind == 'visualization' &&
-        _cloud.builtinSkillSettings.value?['note-visualize'] == false) {
-      throw StateError('请先启用创建可视化技能');
-    }
+    final visualization = kind == 'visualization'
+        ? await noteVisualizationSelection()
+        : null;
     final auth = (await _cloud.authenticatedHeaders())['Authorization']!;
     final id = operationId ?? CapabilityCloudSync.newTaskId();
     String? canvasSize;
@@ -140,6 +140,7 @@ class NoteGenerationService {
         selection,
         auth,
         canvasSize,
+        visualization,
       );
       _launches[id] = launched;
       // The observer receives the actual error even if it subscribes later.
@@ -156,6 +157,7 @@ class NoteGenerationService {
     String selection,
     String auth,
     String? canvasSize,
+    Map<String, Object?>? visualization,
   ) async {
     final prefs = HomeChatModelPreferences.instance;
     await prefs.load();
@@ -206,12 +208,8 @@ class NoteGenerationService {
                   'model_id': model.model.id,
                   'reasoning_level': model.reasoningLevel.name,
                   'capability_scope_operation': 'replace',
-                  'capability': {
-                    'type': 'builtin_skill',
-                    'id': 'note-visualize',
-                    'name': '创建可视化',
-                  },
-                  'selected_capabilities': <Object>[],
+                  'capability': visualization!,
+                  'selected_capabilities': [visualization],
                   'current_turn_text': prompt,
                   'work_goal': prompt,
                 },

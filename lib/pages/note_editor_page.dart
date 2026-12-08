@@ -2256,7 +2256,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   String _describeGeneration(Object error) {
     if (error is StateError) {
       final message = error.message;
-      if (message.contains('技能')) return '请先启用「创建可视化」技能';
+      if (message.contains('技能') || message.contains('笔记插件')) {
+        return '请在插件市场安装并启用笔记插件';
+      }
       if (message.contains('会话')) return '当前没有可用的生成服务会话';
       if (message.contains('账号')) return '账号已切换，请重新生成';
       return message;

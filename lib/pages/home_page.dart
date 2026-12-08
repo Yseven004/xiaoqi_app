@@ -76,6 +76,9 @@ import '../widgets/agent_material_navigation.dart';
 import '../services/ai_service.dart';
 import '../services/a2ui_genkit_bridge.dart';
 import '../services/learning_notes_service.dart';
+import '../services/note_editor_visual_artifact.dart';
+import '../widgets/conversation_note_action.dart';
+import '../widgets/conversation_note_visual.dart';
 import '../widgets/learning_notes_status_bar.dart';
 import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
@@ -4833,6 +4836,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final nativeNotesEnabled = await notesService.selected(capability);
     if (nativeNotesEnabled) notesService.processing(conversationId);
     final turnMetadata = <String, dynamic>{
+      if (notesScope != null) 'device_note_tools': true,
       if (nativeNotesEnabled)
         'learning_note_topics': await notesService.topics(),
       'task_id': taskId,
@@ -5485,6 +5489,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             .metadata?['interrupt'];
         if (input is! Map) {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
+        }
+        if (input['type'] == 'note_device_operation' &&
+            const {'manage_notes', 'set_notebook_cover'}.contains(interrupt.name)) {
+          final deviceAuthorization =
+              authorization ??
+              (await cloud.authenticatedHeaders())['Authorization']!;
+          if (!mounted || !sameActionContext() || interrupt.ref == null) {
+            return null;
+          }
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(currentStep: '正在处理笔记操作');
+          final result = await runConversationNoteAction(
+            context: context,
+            interrupt: input,
+            cloud: cloud,
+            authorization: deviceAuthorization,
+            conversationId: conversationId,
+            operationId: '$taskId/${interrupt.ref}',
+            learningTaskId: learningTaskId,
+            userText: currentTurnText,
+            isCurrent: sameActionContext,
+            chatAttachments: history
+                .where((message) => message.isUser && !message.isDeletedMarker)
+                .expand((message) => message.attachments)
+                .where((attachment) => !attachment.isAnnotationExplanation),
+          );
+          if (!sameActionContext()) return null;
+          turn = chat.resumeStream(respond: [interrupt.respond(result)]);
+          continue;
         }
         if (input['type'] == 'capability_refresh') {
           if (!sameActionContext()) return null;
@@ -7694,6 +7727,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'capability_approval',
       'capability_refresh',
       'capability_mcp_setup',
+      'note_device_operation',
     }.contains(task['interrupt_type'])) {
       if (incompleteAnswer == null) {
         setState(() {
@@ -15963,6 +15997,28 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     final name = artifact['name']!.toString();
     final artifactId = artifact['id']!.toString();
     final taskId = artifact['task_id']?.toString() ?? '';
+    if (taskId.isNotEmpty &&
+        artifactId.isNotEmpty &&
+        (artifact['workspace_path'] ?? name).toString().split('/').last == 'visualization.json') {
+      final revision = _artifactSessionRevision.value;
+      return FutureBuilder<Uint8List>(
+        key: ValueKey((taskId, artifactId, revision)),
+        future: _artifactImageBytes(taskId, artifactId),
+        builder: (context, snapshot) {
+          if (revision != _artifactSessionRevision.value) {
+            return const SizedBox.shrink();
+          }
+          if (snapshot.hasError) return const Text('可视化暂时无法预览');
+          final bytes = snapshot.data;
+          if (bytes == null) return const Text('正在准备可视化');
+          try {
+            return ConversationNoteVisual(artifact: NoteVisualArtifact.parse(bytes));
+          } on Exception {
+            return const Text('可视化暂时无法预览');
+          }
+        },
+      );
+    }
     final isImage =
         artifact['media_type']?.toString().startsWith('image/') == true;
     final preview = isImage && taskId.isNotEmpty && artifactId.isNotEmpty

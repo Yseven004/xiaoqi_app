@@ -993,7 +993,6 @@ class _PlaceholderBlock extends StatefulWidget {
 }
 
 class _PlaceholderBlockState extends State<_PlaceholderBlock> {
-  bool _prompting = false;
   bool _linking = false;
 
   IconData get _icon => switch (widget.kind) {
@@ -1048,17 +1047,7 @@ class _PlaceholderBlockState extends State<_PlaceholderBlock> {
       );
     }
     final Widget pill;
-    if (_prompting) {
-      pill = _BlockField(
-        autofocus: true,
-        onEmptyDismissed: () => setState(() => _prompting = false),
-        hint: '描述要生成的图片',
-        confirmIcon: PhosphorIconsRegular.arrowUp,
-        confirmLabel: '生成',
-        onSubmit: (prompt) =>
-            unawaited(widget.host.onGenerate(widget.blockId, 'image', prompt)),
-      );
-    } else if (_linking) {
+    if (_linking) {
       pill = _BlockField(
         autofocus: true,
         onEmptyDismissed: () => setState(() => _linking = false),
@@ -1074,12 +1063,6 @@ class _PlaceholderBlockState extends State<_PlaceholderBlock> {
       pill = _BlockPill(
         separate: true,
         children: [
-          _PillAction(
-            surface: true,
-            label: '生成图片',
-            icon: PhosphorIconsRegular.magicWand,
-            onTap: (_) => setState(() => _prompting = true),
-          ),
           _PillAction(
             surface: true,
             label: '添加图片',
@@ -1360,6 +1343,9 @@ class _InteractiveBlock extends StatelessWidget {
             prompt: prompt,
             generation: state,
           );
+        }
+        if (kind == 'image' && state.phase != NoteGenerationPhase.running) {
+          return _PlaceholderBlock(host: host, kind: kind, blockId: blockId);
         }
         if (prompt.isEmpty) {
           return _BlockCard(
@@ -1695,36 +1681,42 @@ class _SavedVisualState extends State<_SavedVisual> {
   }
 
   void _preview(NoteVisualArtifact artifact, WidgetBuilder artwork) {
+    final canRegenerate =
+        !widget.host.readOnly &&
+        widget.generation.phase != NoteGenerationPhase.running;
+    final actions = [
+      if (artifact.hasInteraction)
+        const PopupMenuItem(value: 'interactive', child: Text('打开交互版本')),
+      if (canRegenerate)
+        PopupMenuItem(
+          value: 'regenerate',
+          child: Text(
+            widget.generation.phase == NoteGenerationPhase.failed
+                ? '重试生成'
+                : '重新生成',
+          ),
+        ),
+    ];
     unawaited(
       showNoteMediaPreview(
         context,
         aspect: artifact.aspectRatio,
         artwork: artwork,
         accountRevision: _accountRevision,
-        toolbar: PopupMenuButton<String>(
-          tooltip: '可视化操作',
-          onSelected: (action) {
-            if (action == 'interactive') {
-              unawaited(_openInteractive(artifact));
-            } else if (action == 'regenerate') {
-              Navigator.of(context).pop();
-              unawaited(_regenerate());
-            }
-          },
-          itemBuilder: (_) => [
-            const PopupMenuItem(value: 'interactive', child: Text('打开交互版本')),
-            if (!widget.host.readOnly &&
-                widget.generation.phase != NoteGenerationPhase.running)
-              PopupMenuItem(
-                value: 'regenerate',
-                child: Text(
-                  widget.generation.phase == NoteGenerationPhase.failed
-                      ? '重试生成'
-                      : '重新生成',
-                ),
+        toolbar: actions.isEmpty
+            ? null
+            : PopupMenuButton<String>(
+                tooltip: '可视化操作',
+                onSelected: (action) {
+                  if (action == 'interactive') {
+                    unawaited(_openInteractive(artifact));
+                  } else if (action == 'regenerate') {
+                    Navigator.of(context).pop();
+                    unawaited(_regenerate());
+                  }
+                },
+                itemBuilder: (_) => actions,
               ),
-          ],
-        ),
       ),
     );
   }

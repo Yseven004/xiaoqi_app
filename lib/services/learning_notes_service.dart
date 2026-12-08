@@ -16,6 +16,7 @@ typedef LearningNotesStatus = ({
   bool retry,
 });
 
+// Receives pending writes from tasks bound before the official notes plugin retired.
 class LearningNotesService with WidgetsBindingObserver {
   LearningNotesService._() {
     WidgetsBinding.instance.addObserver(this);
@@ -25,7 +26,6 @@ class LearningNotesService with WidgetsBindingObserver {
   }
   static final instance = LearningNotesService._();
   final status = ValueNotifier<LearningNotesStatus?>(null);
-  final editingNoteIds = <int>{};
   bool _foreground = true;
   Future<void>? _flushing;
   bool _catchingUp = false;
@@ -87,15 +87,6 @@ class LearningNotesService with WidgetsBindingObserver {
     return scope == null
         ? const []
         : DatabaseService().learningNoteTopics(scope);
-  }
-
-  void beginEditing(int? noteId) {
-    if (noteId != null) editingNoteIds.add(noteId);
-  }
-
-  void endEditing(int? noteId) {
-    if (noteId != null) editingNoteIds.remove(noteId);
-    unawaited(flush());
   }
 
   void processing(String conversationId) => status.value = (
@@ -197,7 +188,6 @@ class LearningNotesService with WidgetsBindingObserver {
       }
       final saved = await DatabaseService().applyLearningNotes(
         scope,
-        editingNoteIds,
         enabledConversations: enabledConversations,
         shouldContinue: () => _foreground,
       );

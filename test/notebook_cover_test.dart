@@ -1,0 +1,183 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as image;
+// The platform picker is replaced in this test to keep the native album closed.
+// ignore: depend_on_referenced_packages
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/models/notebook.dart';
+import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/widgets/notebook_cover.dart';
+import 'package:xiaoqi_app/widgets/notebook_editor_overlay.dart';
+
+class _Gallery extends ImagePickerPlatform {
+  _Gallery(this.results);
+
+  final List<XFile?> results;
+  final sources = <ImageSource>[];
+
+  @override
+  Future<XFile?> getImageFromSource({
+    required ImageSource source,
+    ImagePickerOptions options = const ImagePickerOptions(),
+  }) async {
+    sources.add(source);
+    return results.removeAt(0);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final database = DatabaseService();
+  final imageBytes = image.encodePng(image.Image(width: 12, height: 18));
+  const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+  final messages =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Database db;
+  late Directory root;
+  late int id;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('pi_notebook_cover_test_');
+    messages.setMockMethodCallHandler(pathChannel, (_) async => root.path);
+    db = await databaseFactoryFfi.openDatabase(p.join(root.path, 'cover.db'));
+    database.useDatabaseForTesting(db);
+    await database.createForTesting(db);
+    id = await database.createNotebook(name: '采购成本');
+  });
+
+  tearDown(() async {
+    messages.setMockMethodCallHandler(pathChannel, null);
+    database.useDatabaseForTesting(null);
+    await db.close();
+    await root.delete(recursive: true);
+  });
+
+  test(
+    'sets an app-owned cover without overwriting other notebook fields',
+    () async {
+      final original = await database.setNotebookCover(
+        notebookId: id,
+        imageBytes: imageBytes,
+      );
+      expect(File(original.coverPath).readAsBytesSync(), imageBytes);
+      await database.setNotebookPinned(id, true);
+      final renamed = await database.editNotebookIdentity(
+        notebookId: id,
+        name: '新版标题',
+      );
+      expect(renamed.coverPath, original.coverPath);
+      await expectLater(
+        database.setNotebookCover(notebookId: id, imageBytes: Uint8List(8)),
+        throwsA(isA<Exception>()),
+      );
+      expect(
+        (await database.getNotebookById(id))!.coverPath,
+        original.coverPath,
+      );
+      final replacement = await database.setNotebookCover(
+        notebookId: id,
+        imageBytes: imageBytes,
+      );
+      expect(replacement.name, '新版标题');
+      expect(replacement.isPinned, isTrue);
+      expect(File(replacement.coverPath).existsSync(), isTrue);
+      expect(File(original.coverPath).existsSync(), isFalse);
+      await database.editNotebookIdentity(
+        notebookId: id,
+        name: '新版标题',
+        presetCoverIndex: 3,
+      );
+      final reopened = (await database.getNotebookById(id))!;
+      expect(reopened.coverPath, isEmpty);
+      expect(reopened.coverIndex, 3);
+      expect(File(replacement.coverPath).existsSync(), isFalse);
+      await db.insert('conversation_note_notebooks', {
+        'scope': 'different-account',
+        'purpose': 'task-1',
+        'notebook_id': id,
+      });
+      await expectLater(
+        database.setNotebookCover(notebookId: id, imageBytes: imageBytes),
+        throwsStateError,
+      );
+      expect(
+        Directory(p.join(root.path, 'notebook_covers')).listSync(),
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets('both cover taps open the album and only saving persists', (
+    tester,
+  ) async {
+    final oldPlatform = ImagePickerPlatform.instance;
+    final gallery = _Gallery([XFile.fromData(imageBytes), null]);
+    ImagePickerPlatform.instance = gallery;
+    addTearDown(() => ImagePickerPlatform.instance = oldPlatform);
+    final result = Completer<Notebook?>();
+    final notebook = Notebook(
+      id: id,
+      name: '采购成本',
+      createdAt: '',
+      updatedAt: '',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showNotebookEditor(
+                context: context,
+                notebook: notebook,
+              ).then(result.complete),
+              child: const Text('编辑'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('编辑'));
+    await tester.pumpAndSettle();
+    final cover = find.bySemanticsLabel('更换笔记本封面');
+    await tester.tap(cover);
+    await tester.pumpAndSettle();
+    final preview = find.descendant(
+      of: cover,
+      matching: find.byType(NotebookCover),
+    );
+    expect(
+      tester.widget<NotebookCover>(preview).previewImage,
+      isA<MemoryImage>(),
+    );
+    await tester.tapAt(tester.getBottomRight(cover) - const Offset(12, 12));
+    await tester.pumpAndSettle();
+    expect(gallery.sources, [ImageSource.gallery, ImageSource.gallery]);
+    expect(
+      tester.widget<NotebookCover>(preview).previewImage,
+      isA<MemoryImage>(),
+    );
+    await tester.runAsync(() async {
+      expect((await database.getNotebookById(id))!.coverPath, isEmpty);
+      await tester.tap(find.text('保存'));
+    });
+    for (var attempt = 0; attempt < 50 && !result.isCompleted; attempt++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pumpAndSettle();
+    }
+    expect(result.isCompleted, isTrue);
+    final saved = (await result.future)!;
+    expect(saved.coverPath, isNotEmpty);
+    await tester.runAsync(() async {
+      expect((await database.getNotebookById(id))!.coverPath, saved.coverPath);
+    });
+  });
+}

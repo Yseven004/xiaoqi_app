@@ -1,6 +1,6 @@
 part of 'extension_market_page.dart';
 
-enum _BuiltinAction { chat, read, find, scan, draw, convert }
+enum _BuiltinAction { chat, read, find, scan, draw, convert, notes }
 
 const _readMaterial = ('read_task_material', '读取本次任务的附件和可用材料');
 const _writeDraft = ('write_task_text_file', '写出本次任务的 Markdown 草稿文件');
@@ -61,6 +61,7 @@ class _BuiltinCapability {
     _BuiltinAction.scan => '去资料库扫描',
     _BuiltinAction.draw => '打开画板',
     _BuiltinAction.convert => '选择文件',
+    _BuiltinAction.notes => '打开笔记',
   };
 }
 
@@ -133,11 +134,10 @@ const _builtinPlugins = <_BuiltinCapability>[
     '笔记编辑器',
     '编辑图文笔记，添加本地批注、恢复历史版本，在正文内创建可视化。',
     '笔记管理',
-    ['把刚才的对话整理成读书笔记草稿', '把这份附件整理成带出处的读书笔记', '把几段划线按主题整理成笔记'],
-    skills: ['organize-reading-notes', 'note-visualize'],
-    tools: [_readMaterial, _writeDraft],
+    [],
     kind: ExtensionKind.plugin,
     asset: 'assets/icons/chat_note_editor/note-pencil.svg',
+    action: _BuiltinAction.notes,
   ),
 ];
 
@@ -183,24 +183,6 @@ const _builtinSkills = <_BuiltinCapability>[
 ];
 
 const _builtinPluginSkills = <_BuiltinCapability>[
-  _BuiltinCapability(
-    'note-visualize',
-    '创建可视化',
-    '根据描述在笔记内创建可操作的图示，保存交互内容和静态预览。',
-    '笔记编辑器',
-    ['做一个可以调整人数的预算计算器'],
-    setting: 'note-visualize',
-    tools: [('write_task_text_file', '交付本次可视化文件')],
-  ),
-  _BuiltinCapability(
-    'organize-reading-notes',
-    '整理读书笔记',
-    '从原文、划线或对话里提取要点，保留出处并形成草稿。',
-    '读书笔记',
-    ['按主题整理我发来的划线', '把这篇文章整理成带出处的读书笔记', '把刚才的三个观点写成一份草稿'],
-    setting: 'organize-reading-notes',
-    tools: [_readMaterial, _writeDraft],
-  ),
   _BuiltinCapability(
     'online-book-search-workflow',
     '找书流程',
@@ -434,8 +416,7 @@ class _BuiltinDetailPageState extends State<_BuiltinDetailPage> {
   }
 
   void _chat([String prompt = '']) {
-    final id = item.id == 'notes' ? 'organize-reading-notes' : item.id;
-    final skill = item.action == _BuiltinAction.chat ? _builtinById[id] : null;
+    final skill = item.action == _BuiltinAction.chat ? item : null;
     if (skill != null && cloud.builtinSkillSettings.value?[skill.id] == false) {
       AppToast.show(context, '请先启用${skill.name}');
       return;
@@ -456,6 +437,14 @@ class _BuiltinDetailPageState extends State<_BuiltinDetailPage> {
     switch (item.action) {
       case _BuiltinAction.chat:
         _chat();
+      case _BuiltinAction.notes:
+        Navigator.pop(
+          context,
+          const ExtensionChatRequest(
+            {},
+            nativeAction: ExtensionNativeAction.notes,
+          ),
+        );
       case _BuiltinAction.read:
       case _BuiltinAction.find:
       case _BuiltinAction.scan:
@@ -663,23 +652,10 @@ class _BuiltinDetailPageState extends State<_BuiltinDetailPage> {
           children: [
             _BuiltinTitle(item.kind == ExtensionKind.plugin ? '插件详情' : '技能详情'),
             _header(enabled),
-            marketSection('适合这样用'),
-            _examples(canUse),
-            if (item.id == 'notes')
-              Align(
-                alignment: Alignment.centerLeft,
-                child: marketButton(
-                  '打开笔记',
-                  () => Navigator.pop(
-                    context,
-                    const ExtensionChatRequest(
-                      {},
-                      nativeAction: ExtensionNativeAction.notes,
-                    ),
-                  ),
-                  outlined: false,
-                ),
-              ),
+            if (item.examples.isNotEmpty) ...[
+              marketSection('适合这样用'),
+              _examples(canUse),
+            ],
             if (item.skills.isNotEmpty) ...[
               marketSection('包含的技能'),
               for (final id in item.skills)

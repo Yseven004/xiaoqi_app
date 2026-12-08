@@ -1,7 +1,9 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../config/book_flow_theme.dart';
 import '../config/notebook_theme.dart';
@@ -64,6 +66,9 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
   );
   final _newNotebookFocusNode = FocusNode();
   late int _coverIndex = widget.notebook?.coverIndex ?? 0;
+  Uint8List? _coverImage;
+  bool _pickedPreset = false;
+  bool _pickingCover = false;
   late bool _associateNewNotebook = widget.bookId != null;
   late final Future<String?>? _associatedBookName = _resolveAssociatedBook();
   bool _savingNotebook = false;
@@ -114,6 +119,40 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
       _newNotebookFocusNode.unfocus();
     } else {
       _cancel();
+    }
+  }
+
+  Future<void> _pickCover() async {
+    if (_pickingCover || _savingNotebook || _confirmingDelete || _closed) {
+      return;
+    }
+    _newNotebookFocusNode.unfocus();
+    setState(() => _pickingCover = true);
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 90,
+        maxWidth: 1200,
+        maxHeight: 1800,
+        requestFullMetadata: false,
+      );
+      if (image == null || !mounted || _closed) return;
+      if (await image.length() > 16 * 1024 * 1024) {
+        throw const FormatException('封面图片须小于 16 MB');
+      }
+      final bytes = await image.readAsBytes();
+      if (!mounted || _closed) return;
+      setState(() {
+        _coverImage = bytes;
+        _pickedPreset = false;
+        _newNotebookError = null;
+      });
+    } catch (_) {
+      if (mounted && !_closed) {
+        setState(() => _newNotebookError = '无法读取封面图片，请重新选图');
+      }
+    } finally {
+      if (mounted && !_closed) setState(() => _pickingCover = false);
     }
   }
 
@@ -198,7 +237,9 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
   }
 
   Future<void> _saveNewNotebook() async {
-    if (_savingNotebook || _confirmingDelete || _closed) return;
+    if (_savingNotebook || _pickingCover || _confirmingDelete || _closed) {
+      return;
+    }
     final name = _newNotebookController.text.trim();
     if (name.isEmpty) {
       setState(() => _newNotebookError = '请输入笔记本名称');
@@ -217,14 +258,18 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
     final Notebook saved;
     try {
       if (editing != null && editing.id != null) {
-        saved = editing.copyWith(
-          name: name,
-          coverIndex: _coverIndex,
-          updatedAt: now,
-        );
-        if (await database.updateNotebook(saved) != 1) {
-          throw StateError('笔记本不可用');
-        }
+        final image = _coverImage;
+        saved = image == null
+            ? await database.editNotebookIdentity(
+                notebookId: editing.id!,
+                name: name,
+                presetCoverIndex: _pickedPreset ? _coverIndex : null,
+              )
+            : await database.setNotebookCover(
+                notebookId: editing.id!,
+                imageBytes: image,
+                name: name,
+              );
       } else {
         final bookId = editing != null
             ? editing.bookId
@@ -359,15 +404,49 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
           valueListenable: _newNotebookController,
           builder: (context, value, _) {
             final name = value.text.trim();
-            return ExcludeSemantics(
+            final image = _coverImage;
+            final cover = ExcludeSemantics(
               child: NotebookCover(
                 notebook: Notebook(
                   name: name,
                   coverIndex: _coverIndex,
+                  coverPath: _pickedPreset
+                      ? ''
+                      : widget.notebook?.coverPath ?? '',
                   createdAt: '',
                   updatedAt: '',
                 ),
                 showTitle: name.isNotEmpty,
+                previewImage: image == null ? null : MemoryImage(image),
+              ),
+            );
+            if (widget.notebook?.id == null) return cover;
+            return Semantics(
+              button: true,
+              label: '更换笔记本封面',
+              child: InkWell(
+                borderRadius: NotebookCover.radius,
+                onTap: _savingNotebook || _pickingCover ? null : _pickCover,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    cover,
+                    Positioned(
+                      right: 5,
+                      bottom: 5,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .94),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(5),
+                          child: bookEditorIcon('pencil', size: 14),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             );
           },
@@ -474,18 +553,25 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
       itemCount: NotebookTheme.covers.length,
       separatorBuilder: (_, _) => const SizedBox(width: 12),
       itemBuilder: (context, index) {
-        final selected = _coverIndex == index;
+        final selected =
+            _coverImage == null &&
+            (_pickedPreset || (widget.notebook?.coverPath.isEmpty ?? true)) &&
+            _coverIndex == index;
         return Semantics(
           button: true,
           selected: selected,
           label: '封面样式 ${index + 1}',
           child: InkWell(
             borderRadius: NotebookCover.radius,
-            onTap: _savingNotebook
+            onTap: _savingNotebook || _pickingCover
                 ? null
                 : () {
                     _newNotebookFocusNode.unfocus();
-                    setState(() => _coverIndex = index);
+                    setState(() {
+                      _coverIndex = index;
+                      _pickedPreset = true;
+                      _coverImage = null;
+                    });
                   },
             child: SizedBox(
               width: 58,
@@ -564,7 +650,7 @@ class _NotebookEditorOverlayState extends State<_NotebookEditorOverlay>
       const SizedBox(width: 12),
       Expanded(
         child: FilledButton(
-          onPressed: _savingNotebook ? null : _saveNewNotebook,
+          onPressed: _savingNotebook || _pickingCover ? null : _saveNewNotebook,
           style: bookEditorActionStyle(context, width: 0, height: 46),
           child: Text(_savingNotebook ? '处理中…' : '保存'),
         ),

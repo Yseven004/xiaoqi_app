@@ -1768,6 +1768,8 @@ class XiaoqiApi {
       final sessionStore = CloudSessionStore(store);
       final sessionId = session.session.sessionId;
       final readingDiscussion = context['_reading_discussion'] == true;
+      final privateNoteTools =
+          annotationAccount != null && config['device_note_tools'] == true;
       final rawReadingVersion = config['reading_companion_version'];
       final readingVersion =
           rawReadingVersion is String &&
@@ -1801,6 +1803,23 @@ class XiaoqiApi {
       );
       if (sessionOwner != null && sessionOwner != annotationAccount) {
         throw GenkitException('会话不存在', status: StatusCode.notFound);
+      }
+      if (privateNoteTools && sessionOwner == null) {
+        final parent = session.lastSnapshot;
+        if (parent != null &&
+            !_canClaimExistingSession(
+              tenantId,
+              parent,
+              annotationAccount,
+              context['device_id'],
+            )) {
+          throw GenkitException('会话不存在', status: StatusCode.notFound);
+        }
+        sessionStore.claimAnnotationSession(
+          tenantId,
+          sessionId,
+          annotationAccount,
+        );
       }
       if (isAnnotationBatch && annotationAccount == null) {
         throw GenkitException(
@@ -1933,7 +1952,7 @@ class XiaoqiApi {
             hasAuthorizedReadingBook &&
             sessionOwner == null &&
             parent != null &&
-            !_canClaimExistingBookSession(
+            !_canClaimExistingSession(
               tenantId,
               parent,
               annotationAccount,
@@ -2059,8 +2078,10 @@ class XiaoqiApi {
         taskId,
         context['device_id'],
         annotationAccount: annotationAccount,
+        allowPrivateClaim: privateNoteTools,
         privateAnnotations:
             isAnnotationBatch ||
+              privateNoteTools ||
             sessionOwner != null ||
             readingDiscussion ||
             hasAuthorizedReadingBook,
@@ -2887,7 +2908,7 @@ class XiaoqiApi {
     });
   }
 
-  bool _canClaimExistingBookSession(
+  bool _canClaimExistingSession(
     String tenantId,
     SessionSnapshot snapshot,
     String account,
@@ -2915,17 +2936,30 @@ class XiaoqiApi {
     Object? deviceId, {
     String? annotationAccount,
     bool privateAnnotations = false,
+    bool allowPrivateClaim = false,
   }) {
     final key = 'task/$tenantId/$taskId';
     final current = store.get(key);
     if (current != null) {
       final owner = current.value['annotation_account'];
+      final requestAccount = current.value['_request_account'];
+      final canClaim =
+          allowPrivateClaim && owner == null && annotationAccount != null &&
+          (requestAccount != null
+              ? requestAccount == annotationAccount
+              : deviceId != null && current.value['device_id'] == deviceId);
       if ((owner != null && owner != annotationAccount) ||
-          (privateAnnotations && owner != annotationAccount)) {
+          (privateAnnotations && owner != annotationAccount && !canClaim)) {
         throw GenkitException('任务不存在', status: StatusCode.notFound);
       }
       if (current.value['remote_agent_turn'] != true) {
         throw StateError('任务 ID 已用于其他任务');
+      }
+      if (canClaim) {
+        store.put(key, {
+          ...current.value,
+          'annotation_account': annotationAccount,
+        }, current.revision);
       }
       return;
     }
@@ -3066,6 +3100,7 @@ class XiaoqiApi {
     'capability_approval',
     'capability_refresh',
     'capability_mcp_setup',
+    'note_device_operation',
   };
 
   /// A fresh user turn can branch from an interrupted snapshot. In that new

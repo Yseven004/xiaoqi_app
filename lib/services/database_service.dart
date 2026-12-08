@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -20,6 +22,7 @@ import 'companion_annotation_sync_schema.dart';
 import 'learning_space_schema.dart';
 import '../models/note_editor_document.dart';
 
+part 'conversation_notes_store.dart';
 part 'note_editor_store.dart';
 
 class NoteBodyVersion {
@@ -38,7 +41,7 @@ class DatabaseService {
 
   static Database? _database;
   static const String _dbName = 'xiaoqi.db';
-  static const int _dbVersion = 43;
+  static const int _dbVersion = 44;
   static const int homeNotebookLimit = 7;
   static const int pinnedNotebookLimit = 10;
   static const Duration deletedNotebookRetention = Duration(days: 30);
@@ -174,6 +177,7 @@ class DatabaseService {
     await _createNoteAttachmentTable(db);
     await _createNoteBodyVersions(db);
     await _createNoteEditorTables(db);
+    await _createConversationNotesTables(db);
     await _createNoteRelationTables(db);
     await db.execute(
       'ALTER TABLE note_book_references ADD COLUMN is_manual INTEGER NOT NULL DEFAULT 0',
@@ -762,6 +766,9 @@ class DatabaseService {
       await _createNoteBodyVersions(db);
     }
     if (oldVersion < 43 && newVersion >= 43) await _createNoteEditorTables(db);
+    if (oldVersion < 44 && newVersion >= 44) {
+      await _createConversationNotesTables(db);
+    }
     if (oldVersion < 42 && newVersion >= 42) {
       final columns = await db.rawQuery('PRAGMA table_info(note_attachments)');
       if (!columns.any((column) => column['name'] == 'is_inline')) {
@@ -1823,8 +1830,7 @@ class DatabaseService {
 
   Future<List<({int noteId, String title, String conversationId})>>
   applyLearningNotes(
-    String scope,
-    Set<int> editingIds, {
+    String scope, {
     bool Function()? shouldContinue,
     Set<String>? enabledConversations,
   }) async {
@@ -1859,14 +1865,10 @@ class DatabaseService {
             whereArgs: [scope, delta.topicId],
           );
           final oldId = links.isEmpty ? null : links.single['note_id'] as int;
-          if (oldId != null && editingIds.contains(oldId)) return null;
           final rows = oldId == null
               ? <Map<String, Object?>>[]
               : await txn.query('notes', where: 'id=?', whereArgs: [oldId]);
-          if (shouldContinue?.call() == false ||
-              (oldId != null && editingIds.contains(oldId))) {
-            return null;
-          }
+          if (shouldContinue?.call() == false) return null;
           if (oldId != null &&
               (rows.isEmpty || rows.single['is_deleted'] != 0)) {
             await txn.update(
@@ -2478,6 +2480,14 @@ class DatabaseService {
       final where = <String>['is_deleted = 0', visibleNote('notes')];
       final scope = await visibleNoteScope();
       final args = <Object?>[scope];
+      if (notebookId == null) {
+        where.add('''NOT EXISTS (
+          SELECT 1 FROM conversation_note_notebooks cn
+          JOIN notebooks nb ON nb.id = cn.notebook_id
+          WHERE cn.notebook_id = notes.notebook_id
+            AND cn.purpose = 'merged_archive' AND nb.is_archived = 1
+        )''');
+      }
       if (notebookId != null) {
         where.add('notebook_id = ?');
         args.add(notebookId);
@@ -2759,9 +2769,14 @@ class DatabaseService {
     int? bookId,
   }) async {
     final db = await database;
-    final where = <String>[];
     final scope = await visibleNoteScope();
-    final args = <Object?>[scope];
+    final where = <String>[
+      '''NOT EXISTS (
+        SELECT 1 FROM conversation_note_notebooks cn
+        WHERE cn.notebook_id = b.id AND cn.scope != ?
+      )''',
+    ];
+    final args = <Object?>[scope, scope];
     if (bookId != null) {
       where.add('''b.is_default = 0 AND (b.book_id = ? OR EXISTS (
         SELECT 1 FROM notes linked_note
@@ -2858,10 +2873,14 @@ class DatabaseService {
       LEFT JOIN notes n
         ON n.notebook_id = b.id AND n.is_deleted = 0 AND ${visibleNote('n')}
       WHERE b.id = ? AND b.is_deleted = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM conversation_note_notebooks cn
+        WHERE cn.notebook_id = b.id AND cn.scope != ?
+      )
       GROUP BY b.id
       LIMIT 1
       ''',
-        [scope, id],
+        [scope, id, scope],
       );
       if (maps.isEmpty) return null;
       final row = maps.single;
@@ -2923,6 +2942,137 @@ class DatabaseService {
         'is_deleted': 0,
       });
     });
+  }
+
+  Future<Notebook> setNotebookCover({
+    required int notebookId,
+    required Uint8List imageBytes,
+    String? name,
+  }) => _saveNotebookIdentity(
+    notebookId,
+    name: name,
+    coverImage: imageBytes,
+  );
+
+  Future<Notebook> editNotebookIdentity({
+    required int notebookId,
+    required String name,
+    int? presetCoverIndex,
+  }) => _saveNotebookIdentity(
+    notebookId,
+    name: name,
+    presetCoverIndex: presetCoverIndex,
+  );
+
+  Future<Notebook> _saveNotebookIdentity(
+    int notebookId, {
+    String? name,
+    int? presetCoverIndex,
+    Uint8List? coverImage,
+  }) async {
+    final cleanName = name?.trim();
+    if (cleanName != null && cleanName.isEmpty) {
+      throw ArgumentError('笔记本名称不能为空');
+    }
+    final sessionRevision = CapabilityCloudSync.instance.emailSessionRevision;
+    final expectedRevision = sessionRevision.value;
+    final scope = await visibleNoteScope();
+    final db = await database;
+    String? replacedPath;
+    final updated = await _withNotebookCover(coverImage, (newPath) {
+      return db.transaction((txn) async {
+        final rows = await txn.query(
+          'notebooks',
+          where: '''
+            id = ? AND is_deleted = 0 AND NOT EXISTS (
+              SELECT 1 FROM conversation_note_notebooks AS task
+              WHERE task.notebook_id = notebooks.id AND task.scope != ?
+            )
+          ''',
+          whereArgs: [notebookId, scope],
+          limit: 1,
+        );
+        if (rows.isEmpty || sessionRevision.value != expectedRevision) {
+          throw StateError('笔记本不可用');
+        }
+        final current = Notebook.fromMap(rows.single);
+        final coverPath =
+            newPath ?? (presetCoverIndex == null ? current.coverPath : '');
+        final updated = current.copyWith(
+          name: cleanName,
+          coverPath: coverPath,
+          coverIndex: presetCoverIndex,
+          updatedAt: DateTime.now().toIso8601String(),
+        );
+        await txn.update(
+          'notebooks',
+          {
+            'name': updated.name,
+            'cover_path': updated.coverPath,
+            'cover_index': updated.coverIndex,
+            'updated_at': updated.updatedAt,
+          },
+          where: 'id = ?',
+          whereArgs: [notebookId],
+        );
+        if (updated.coverPath != current.coverPath) {
+          replacedPath = current.coverPath;
+        }
+        return updated;
+      });
+    });
+    if (replacedPath case final path?) {
+      await _deleteCoverFile(path, allowLegacy: false);
+    }
+    return updated;
+  }
+
+  Future<T> _withNotebookCover<T>(
+    Uint8List? image,
+    Future<T> Function(String? path) save,
+  ) async {
+    if (image == null) return save(null);
+    if (image.isEmpty || image.length > 16 * 1024 * 1024) {
+      throw const FormatException('封面图片须小于 16 MB');
+    }
+    final buffer = await ui.ImmutableBuffer.fromUint8List(image);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        if (descriptor.width * descriptor.height > 40000000) {
+          throw const FormatException('封面图片尺寸过大');
+        }
+        final wider = descriptor.width >= descriptor.height;
+        final codec = await descriptor.instantiateCodec(
+          targetWidth: wider && descriptor.width > 128 ? 128 : null,
+          targetHeight: !wider && descriptor.height > 128 ? 128 : null,
+        );
+        try {
+          final frame = await codec.getNextFrame();
+          frame.image.dispose();
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+    final documents = await getApplicationDocumentsDirectory();
+    final directory = Directory(p.join(documents.path, 'notebook_covers'));
+    await directory.create(recursive: true);
+    final nonce = Random.secure().nextInt(1 << 30);
+    final name = '${DateTime.now().microsecondsSinceEpoch}_$nonce';
+    final file = File(p.join(directory.path, name));
+    await file.create(exclusive: true);
+    try {
+      await file.writeAsBytes(image, flush: true);
+      return await save(file.path);
+    } catch (_) {
+      await _deleteCoverFile(file.path, allowLegacy: false);
+      rethrow;
+    }
   }
 
   Future<int> updateNotebook(Notebook notebook) async {
@@ -3112,46 +3262,48 @@ class DatabaseService {
     return maps.map(Note.fromMap).toList(growable: false);
   }
 
-  Future<Note> moveNoteToNotebook(int noteId, int notebookId) async {
-    final db = await database;
-    final scope = await currentPrivateNoteScope();
-    return db.transaction((txn) async {
-      await _requireVisibleNote(txn, noteId, scope);
-      final notebook = await txn.query(
-        'notebooks',
-        where: 'id = ? AND is_deleted = 0 AND is_archived = 0',
-        whereArgs: [notebookId],
-        limit: 1,
+  Future<Note> moveNoteToNotebook(int noteId, int notebookId) =>
+      editorTransaction(
+        (txn, scope) => _moveNoteToNotebook(txn, noteId, notebookId, scope),
       );
-      if (notebook.isEmpty) {
-        throw StateError('目标笔记本不可用');
-      }
-      final existing = await txn.query(
-        'notes',
-        where: 'id = ? AND is_deleted = 0',
-        whereArgs: [noteId],
-        limit: 1,
-      );
-      final now = DateTime.now().toIso8601String();
-      if (existing.isEmpty) throw StateError('笔记不存在或已删除');
-      final map = Map<String, dynamic>.from(existing.first)
-        ..['notebook_id'] = notebookId;
-      await _applyNotebookBook(txn, map);
-      map['updated_at'] = now;
-      final changed = await txn.update(
-        'notes',
-        map,
-        where: 'id = ? AND is_deleted = 0',
-        whereArgs: [noteId],
-      );
-      if (changed != 1) throw StateError('笔记不存在或已删除');
-      await _syncNoteRelations(txn, noteId, map);
-      await _touchNotebook(txn, notebookId, now);
-      if (existing.isNotEmpty) {
-        await _touchNotebook(txn, existing.first['notebook_id'] as int?, now);
-      }
-      return Note.fromMap(map);
-    });
+
+  Future<Note> _moveNoteToNotebook(
+    Transaction txn,
+    int noteId,
+    int notebookId,
+    String? scope,
+  ) async {
+    await _requireVisibleNote(txn, noteId, scope);
+    final owner = await txn.query(
+      'conversation_note_notebooks',
+      columns: ['scope'],
+      where: 'notebook_id = ? AND scope != ?',
+      whereArgs: [notebookId, scope ?? '-'],
+    );
+    if (owner.isNotEmpty) throw StateError('目标笔记本不可用');
+    final existing = await txn.query(
+      'notes',
+      where: 'id = ? AND is_deleted = 0',
+      whereArgs: [noteId],
+      limit: 1,
+    );
+    if (existing.isEmpty) throw StateError('笔记不存在或已删除');
+    final now = DateTime.now().toIso8601String();
+    final map = Map<String, dynamic>.from(existing.first)
+      ..['notebook_id'] = notebookId
+      ..['updated_at'] = now;
+    await _applyNotebookBook(txn, map);
+    final changed = await txn.update(
+      'notes',
+      map,
+      where: 'id = ? AND is_deleted = 0',
+      whereArgs: [noteId],
+    );
+    if (changed != 1) throw StateError('笔记不存在或已删除');
+    await _syncNoteRelations(txn, noteId, map);
+    await _touchNotebook(txn, notebookId, now);
+    await _touchNotebook(txn, existing.first['notebook_id'] as int?, now);
+    return Note.fromMap(map);
   }
 
   Future<void> deleteNotebook(int notebookId) async {
@@ -3591,18 +3743,17 @@ class DatabaseService {
     }
   }
 
-  Future<void> _deleteCoverFile(String path) async {
+  Future<void> _deleteCoverFile(String path, {bool allowLegacy = true}) async {
     if (path.trim().isEmpty) return;
     try {
       final documents = await getApplicationDocumentsDirectory();
-      final coverRoot = p.normalize(p.join(documents.path, 'book_covers'));
       final target = p.normalize(File(path).absolute.path);
-      final rootPrefix = coverRoot.endsWith(p.separator)
-          ? coverRoot
-          : '$coverRoot${p.separator}';
-      // Cover paths are app-owned files. Never allow a malformed DB value to
-      // make notebook cleanup delete an arbitrary path outside that folder.
-      if (!target.startsWith(rootPrefix)) return;
+      final notebookRoot = p.absolute(documents.path, 'notebook_covers');
+      final legacyRoot = p.absolute(documents.path, 'book_covers');
+      if (p.dirname(target) != notebookRoot &&
+          (!allowLegacy || !p.isWithin(legacyRoot, target))) {
+        return;
+      }
       final file = File(target);
       if (await file.exists()) await file.delete();
     } catch (error) {

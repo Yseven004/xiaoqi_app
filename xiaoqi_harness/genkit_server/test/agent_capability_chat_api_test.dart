@@ -23,7 +23,15 @@ Map<String, dynamic> responseJson(Object? value) {
 }
 
 void main() {
-  test('real remote Agent installs, resumes, isolates and privately creates', () async {
+  checkChatFixture(notesOnly: false);
+  checkChatFixture(notesOnly: true);
+}
+
+void checkChatFixture({required bool notesOnly}) {
+  final name = notesOnly
+      ? 'installed official notes plugin writes through the real device interrupt'
+      : 'real remote Agent installs, resumes, isolates and privately creates';
+  test(name, () async {
     final localModel = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final fixtureErrors = <String>[];
     final seenSkillReads = <String>[];
@@ -31,6 +39,7 @@ void main() {
     var mcpChoicesCalls = 0;
     var confirmations = 0;
     var marketSearches = 0;
+    var reachedNativeNotes = false;
     const createPlanRef = 'create-skill-plan';
     const createFileRef = 'create-skill-file';
     const saveSkillRef = 'save-private-skill';
@@ -107,6 +116,51 @@ void main() {
             'generated_fields': [],
             'generation_instruction': '',
           });
+        } else if (userText == fixture.notesChat) {
+          const loadRef = 'load-conversation-notes';
+          const writeRef = 'create-conversation-note';
+          final saved = result(writeRef);
+          final loaded = messages
+              .where(
+                (message) =>
+                    message['role'] == 'tool' &&
+                    message['tool_call_id'] == loadRef,
+              )
+              .lastOrNull;
+          if (saved != null) {
+            fixture.expectThat(
+              saved['status'] == 'saved' &&
+                  (saved['note'] as Map?)?['id'] == 42,
+              'native note tool did not return the device receipt',
+              saved,
+            );
+            reachedNativeNotes = true;
+            output = '已保存采购运费。';
+          } else if (loaded != null) {
+            fixture.expectThat(
+              messageText(loaded['content']).contains(fixture.notesSkillMarker),
+              'ordinary chat did not load the trusted market skill body',
+              loaded['content'],
+            );
+            tool = 'manage_notes';
+            ref = writeRef;
+            input = {'action': 'create', 'title': '采购运费', 'body': '单独估算运费。'};
+          } else {
+            final notesListing = RegExp(
+              ' - (skill-[0-9a-f]{24}) - "?${RegExp.escape(fixture.notesSkillDescription)}',
+            ).firstMatch(system);
+            fixture.expectThat(
+              notesListing != null,
+              'installed market notes skill was not discovered in ordinary chat',
+              system
+                  .split('\n')
+                  .where((line) => line.contains('skill-'))
+                  .toList(),
+            );
+            tool = 'use_skill';
+            ref = loadRef;
+            input = {'skillName': notesListing![1]};
+          }
         } else if (userText == fixture.update) {
           final checked = result('check-update');
           final updated = result('apply-update');
@@ -453,6 +507,7 @@ void main() {
           '--disable-dart-dev',
           '--packages=.dart_tool/package_config.json',
           'test/support/agent_capability_chat_api_fixture.dart',
+          if (notesOnly) '--notes-only',
         ],
         environment: {
           'MIMO_API_KEY': 'chat-fixture',
@@ -476,6 +531,10 @@ void main() {
         reason: '${process.stdout}\n${process.stderr}',
       );
       expect(process.stdout, contains('CHAT_CAPABILITY_OK'));
+      if (notesOnly) {
+        expect(reachedNativeNotes, isTrue);
+        return;
+      }
       expect(seenSkillReads, ['explicit', 'recommended']);
       expect(marketSearches, 2);
       expect(mcpChoicesCalls, 1);

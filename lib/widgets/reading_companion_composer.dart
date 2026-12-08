@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
+import '../features/capabilities/data/note_visualization_selection.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../models/home_chat_attachment.dart';

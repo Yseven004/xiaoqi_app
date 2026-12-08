@@ -100,14 +100,15 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
           children: [
             Expanded(
               child: _quickAction(
-                '创建图像',
+                '创建可视化',
                 'assets/icons/capabilities/image.svg',
-                () => _activate(() {
-                  widget.onCapabilitySelected(const {
-                    'type': 'action',
-                    'id': 'create-image',
-                    'name': '创建图像',
-                  });
+                () => _activate(() async {
+                  try {
+                    final selection = await noteVisualizationSelection(onlyComponent: false);
+                    if (mounted) widget.onCapabilitySelected(selection);
+                  } on StateError catch (error) {
+                    if (mounted) AppToast.show(context, error.message.toString());
+                  }
                 }),
               ),
             ),

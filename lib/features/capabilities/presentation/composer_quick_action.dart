@@ -9,6 +9,13 @@ enum ComposerQuickAction {
     'create_image',
     Color(0xFF19498D),
   ),
+  visualize(
+    'note-visualize',
+    '创建可视化',
+    '笔记插件',
+    'create_image',
+    Color(0xFF19498D),
+  ),
   drawing('drawing', '绘图', '绘图', 'drawing', Color(0xFF145735));
 
   const ComposerQuickAction(

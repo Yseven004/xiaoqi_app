@@ -15,7 +15,10 @@ class NoteVisualArtifact {
   );
   final double aspectRatio;
   static const maxBytes = 512 * 1024;
-  final String title, summary, interactiveHtml, previewSvg;
+  final String title, summary, previewSvg;
+  final String? interactiveHtml;
+
+  bool get hasInteraction => interactiveHtml != null;
 
   factory NoteVisualArtifact.parse(List<int> bytes) {
     if (bytes.isEmpty || bytes.length > maxBytes) {
@@ -133,18 +136,22 @@ class NoteVisualArtifact {
     return NoteVisualArtifact._(
       field('title', 256),
       field('summary', 4096),
-      field('interactiveHtml', maxBytes),
+      payload['interactiveHtml'] == null
+          ? null
+          : field('interactiveHtml', maxBytes),
       svg,
       bounds[2]! / bounds[3]!,
     );
   }
 
   String get sandboxDocument {
+    final html = interactiveHtml;
+    if (html == null) throw StateError('此可视化只有静态版本');
     const policy =
         "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'";
     const escape = HtmlEscape(HtmlEscapeMode.attribute);
     final child =
-        """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$interactiveHtml""";
+        """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$html""";
     return '''<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="$policy"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%}</style><iframe title="${escape.convert(title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape.convert(child)}"></iframe>''';
   }
 }
@@ -153,6 +160,7 @@ class NoteVisualArtifact {
 Future<PlatformWebViewController> openNoteVisualization(
   NoteVisualArtifact artifact,
 ) async {
+  final document = artifact.sandboxDocument;
   if (kIsWeb ||
       !{
         TargetPlatform.iOS,
@@ -186,9 +194,6 @@ Future<PlatformWebViewController> openNoteVisualization(
   );
   await controller.setPlatformNavigationDelegate(nav);
   await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-  await controller.loadHtmlString(
-    artifact.sandboxDocument,
-    baseUrl: 'about:blank',
-  );
+  await controller.loadHtmlString(document, baseUrl: 'about:blank');
   return controller;
 }

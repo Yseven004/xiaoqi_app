@@ -9,6 +9,7 @@ import '../../../widgets/composer_action_capsule.dart';
 import '../data/capability_models.dart';
 import '../data/capability_cloud_sync.dart';
 import '../data/capability_store.dart';
+import '../data/note_visualization_selection.dart';
 import 'composer_quick_action.dart';
 import 'skill_presentation.dart';
 
@@ -226,6 +227,16 @@ class _SkillsPluginsComposerControlsState
       'description': record.description,
       'version_id': record.currentVersion?.id,
     });
+  }
+
+  Future<void> _selectVisualization() async {
+    _closeMenu();
+    try {
+      final selection = await noteVisualizationSelection(onlyComponent: false);
+      if (mounted) widget.onCapabilitySelected(selection);
+    } on StateError catch (error) {
+      if (mounted) AppToast.show(context, error.message.toString());
+    }
   }
 
   void _closeMenu() {
@@ -483,9 +494,9 @@ class _SkillsPluginsComposerControlsState
         () => _selectAction(ComposerQuickAction.createSkill),
       ),
       _quickAction(
-        ComposerQuickAction.createImage,
-        '用图像呈现想法',
-        () => _selectAction(ComposerQuickAction.createImage),
+        ComposerQuickAction.visualize,
+        '把文字做成图解',
+        _selectVisualization,
       ),
       _quickAction(ComposerQuickAction.drawing, '打开画板', () {
         _closeMenu();

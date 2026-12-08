@@ -310,6 +310,34 @@ void main() {
     expect(tester.widget<Switch>(detailSwitch).value, wasEnabled);
   });
 
+  testWidgets('the built-in editor opens notes without listing market skills', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(834, 1194));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigatorKey, home: const SizedBox()),
+    );
+    final request = navigatorKey.currentState!.push<ExtensionChatRequest>(
+      MaterialPageRoute(builder: (_) => const ExtensionMarketPage()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的'));
+    await tester.pumpAndSettle();
+    final editor = find.text('笔记编辑器');
+    await tester.ensureVisible(editor);
+    await tester.tap(editor);
+    await tester.pumpAndSettle();
+    expect(find.text('整理读书笔记'), findsNothing);
+    expect(find.text('创建可视化'), findsNothing);
+    expect(find.text('打开笔记'), findsOneWidget);
+    await tester.tap(find.text('打开笔记'));
+    await tester.pumpAndSettle();
+    expect(navigatorKey.currentState!.canPop(), isFalse);
+    expect((await request)?.nativeAction, ExtensionNativeAction.notes);
+  });
+
   testWidgets('My plugins remains usable with large text in a narrow window', (
     tester,
   ) async {

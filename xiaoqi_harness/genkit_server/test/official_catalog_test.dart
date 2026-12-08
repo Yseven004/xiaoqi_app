@@ -105,6 +105,66 @@ void main() {
     );
   });
 
+  test('public notes plugin installs both skills from its pinned release', () {
+    const id = 'conversation-notes';
+    final release = _release(id, '1.0.0', capabilities: ['notes.manage'])
+      ..['type'] = 'plugin'
+      ..['required_tools'] = ['manage_notes', 'write_task_text_file'];
+    final catalog = {
+      'schema_version': 1,
+      'repository': 'Yseven004/xiaoqi-capabilities',
+      'packages': [release],
+    };
+    expect(validateOfficialCatalogPayload(catalog), [release]);
+
+    final files = _packageFiles(id, '1.0.0')..remove('SKILL.md');
+    files['xiaoqi-capability.json'] = utf8.encode(jsonEncode(release));
+    files['plugin.json'] = utf8.encode(
+      jsonEncode({
+        r'$schema':
+            'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        'name': id,
+      }),
+    );
+    for (final skill in [id, 'note-visualize']) {
+      files['skills/$skill/SKILL.md'] = utf8.encode(
+        '---\nname: $skill\ndescription: 用于测试。\n---\n测试内容\n',
+      );
+    }
+    installOfficialPackage(
+      store,
+      packageId: id,
+      files: files,
+      release: release,
+    );
+
+    final market = SkillMarket(store);
+    final publication = market.publications.single;
+    final listing = market.listing(publication, 'alice');
+    expect(listing['kind'], 'plugin');
+    expect(listing['curated_capability_id'], id);
+    expect(SelectedSkills(store, 'alice', [], discover: true).entries, isEmpty);
+    final installed = market.install(
+      'alice',
+      listing['id'] as String,
+      publication.revision,
+    );
+    final selected = SelectedSkills(store, 'alice', [
+      {
+        'id': installed.value['id'],
+        'version_id': installed.value['current_version_id'],
+      },
+    ]);
+    expect(
+      selected.entries.values.map((entry) => entry['name']),
+      unorderedEquals([id, 'note-visualize']),
+    );
+    expect(
+      selected.hasCapabilityClaim('notes.manage', selected.entries.keys),
+      isTrue,
+    );
+  });
+
   test(
     'retirement filters official identity and preserves exact old bindings',
     () {

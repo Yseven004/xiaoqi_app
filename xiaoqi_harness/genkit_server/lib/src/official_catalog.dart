@@ -12,15 +12,21 @@ const _catalogUri =
     'https://raw.githubusercontent.com/Yseven004/xiaoqi-capabilities/main/catalog.json';
 const _catalogRepository = 'Yseven004/xiaoqi-capabilities';
 const _curatedTenant = '_official-curated';
-const _approvedPackages = <String>{};
+const _approvedPackages = {'conversation-notes'};
 const _hostTools = {
   'read_skill_resource',
   'execute_skill_script',
   'set_task_deliverables',
   'generate_image',
   'append_learning_notes',
+  'manage_notes',
+  'write_task_text_file',
 };
-const _capabilityClaims = {'image.annotate_original', 'learning_notes.append'};
+const _capabilityClaims = {
+  'image.annotate_original',
+  'learning_notes.append',
+  'notes.manage',
+};
 
 Map<String, dynamic> _inspection(Map<String, List<int>> files) =>
     files.containsKey('plugin.json')

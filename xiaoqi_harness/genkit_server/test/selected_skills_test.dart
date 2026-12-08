@@ -20,22 +20,13 @@ void main() {
     final skillNames = Directory(staged).listSync().whereType<Directory>().map(
       (folder) => folder.uri.pathSegments.where((part) => part.isNotEmpty).last,
     );
+    expect(skillNames, unorderedEquals(['create-skill', 'skill-installer']));
     expect(
-      skillNames,
-      unorderedEquals([
-        'create-skill',
-        'skill-installer',
-        'note-visualize',
-        'organize-reading-notes',
-      ]),
-    );
-    expect(
-      File('$staged/note-visualize/SKILL.md').readAsStringSync(),
-      contains('visualization.json'),
-    );
-    expect(
-      File('$staged/organize-reading-notes/SKILL.md').readAsStringSync(),
-      contains('write_task_text_file'),
+      () => selectedBuiltinCapability({
+        'type': 'builtin_skill',
+        'id': 'organize-reading-notes',
+      }),
+      throwsFormatException,
     );
   });
 

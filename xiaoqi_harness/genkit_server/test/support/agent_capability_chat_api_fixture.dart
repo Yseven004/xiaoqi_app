@@ -13,6 +13,7 @@ import 'package:xiaoqi_genkit_server/src/agent_skill_authoring.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/official_catalog.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/skill_market.dart';
@@ -42,6 +43,10 @@ const mcpReadMarker = 'VERIFIED-SELECTED-MCP-NOTE';
 const makerTitle = '考前笔记';
 const owner = 'alice';
 const other = 'bob';
+const notesChat = '把刚才讨论的运费要点记一下。';
+const notesSkillDescription =
+    'Fixture rules for recording conversational notes.';
+const notesSkillMarker = 'VERIFIED-CONVERSATION-NOTES';
 
 class _CoalescingClient extends http.BaseClient {
   final _delegate = http.Client();
@@ -109,7 +114,12 @@ Map<String, dynamic> details(AgentResponse<dynamic> response) {
   return Map<String, dynamic>.from(request.metadata!['interrupt'] as Map);
 }
 
-Message turn(String id, String text, {bool creator = false}) => Message(
+Message turn(
+  String id,
+  String text, {
+  bool creator = false,
+  bool deviceNoteTools = false,
+}) => Message(
   role: Role.user,
   content: [TextPart(text: text)],
   metadata: {
@@ -121,9 +131,76 @@ Message turn(String id, String text, {bool creator = false}) => Message(
       'model_id': 'mimo-v2.6-flash',
       'network_mode': 'off',
       if (creator) 'capability': {'type': 'action', 'id': 'create-skill'},
+      if (deviceNoteTools) 'device_note_tools': true,
     },
   },
 );
+
+void installNotesFromMarket(CloudStore store) {
+  const id = 'conversation-notes';
+  const version = '1.0.0';
+  const repository = 'https://github.com/Yseven004/xiaoqi-capabilities';
+  final release = {
+    'id': id,
+    'version': version,
+    'type': 'plugin',
+    'display_name': '对话笔记',
+    'description': '记录和管理学习空间笔记。',
+    'host_api': 1,
+    'required_tools': ['manage_notes', 'write_task_text_file'],
+    'runtime': <String, dynamic>{},
+    'capabilities': ['notes.manage'],
+    'mcp': null,
+    'source_commit': 'a' * 40,
+    'asset_sha256': 'b' * 64,
+    'asset_url': '$repository/releases/download/$id-v$version/$id.zip',
+  };
+  installOfficialPackage(
+    store,
+    packageId: id,
+    release: release,
+    files: {
+      'xiaoqi-capability.json': utf8.encode(jsonEncode(release)),
+      'plugin.json': utf8.encode(
+        jsonEncode({
+          r'$schema':
+              'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+          'name': id,
+        }),
+      ),
+      'PROVENANCE.json': utf8.encode(
+        jsonEncode({
+          'author': 'Fixture',
+          'copyright': 'Fixture',
+          'license': 'MIT',
+          'version': version,
+          'original': true,
+          'repository': repository,
+          'adaptation': '使用真实市场安装路径测试。',
+          'limitations': '本地脚本模型。',
+        }),
+      ),
+      'LICENSE.md': utf8.encode('MIT'),
+      'skills/$id/SKILL.md': utf8.encode(
+        '---\nname: $id\ndescription: $notesSkillDescription\n---\n'
+        '$notesSkillMarker\nUse manage_notes to record the chosen topic.',
+      ),
+      'skills/note-visualize/SKILL.md': utf8.encode(
+        '---\nname: note-visualize\ndescription: Produce a note visualization.\n---\n'
+        'Use write_task_text_file to save the visualization.',
+      ),
+    },
+  );
+  final market = SkillMarket(store);
+  final publication = market.publications.singleWhere(
+    (entry) => entry.value['capability_id'] == id,
+  );
+  market.install(
+    owner,
+    publication.value['id'] as String,
+    publication.revision,
+  );
+}
 
 Future<AgentResponse<Map<String, dynamic>>> finish(
   AgentTurn<Map<String, dynamic>> turn,
@@ -132,7 +209,7 @@ Future<AgentResponse<Map<String, dynamic>>> finish(
   return turn.response;
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   final dir = await Directory.systemTemp.createTemp('xiaoqi-capability-chat');
   final store = CloudStore(root: dir.path);
   final mcpRpc = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -271,6 +348,47 @@ Future<void> main() async {
     httpClient: coalescingClient,
   );
   try {
+    if (args.contains('--notes-only')) {
+      installNotesFromMarket(store);
+      final notes = alice.chat();
+      final pendingNote = await finish(
+        notes.sendStream(
+          message: turn(
+            'conversation-notes-task',
+            notesChat,
+            deviceNoteTools: true,
+          ),
+        ),
+      );
+      final noteDetails = details(pendingNote);
+      expectThat(
+        pendingNote.interrupts.single.name == 'manage_notes' &&
+            noteDetails['type'] == 'note_device_operation' &&
+            noteDetails['operation'] is Map &&
+            (noteDetails['operation'] as Map)['action'] == 'create',
+        'the installed notes plugin must reach the real device write interrupt',
+        noteDetails,
+      );
+      final doneNote = await finish(
+        notes.resumeStream(
+          respond: [
+            pendingNote.interrupts.single.respond({
+              'status': 'saved',
+              'note': {'id': 42, 'title': '采购运费'},
+            }),
+          ],
+        ),
+      );
+      expectThat(
+        doneNote.finishReason == AgentFinishReason.stop &&
+            doneNote.sessionId == pendingNote.sessionId &&
+            doneNote.text.contains('已保存采购运费'),
+        'a device receipt must resume the original chat and inform the answer',
+        doneNote.text,
+      );
+      print('CHAT_CAPABILITY_OK');
+      return;
+    }
     final explicitChat = alice.chat();
     final direct = await finish(
       explicitChat.sendStream(message: turn('explicit-task', explicit)),

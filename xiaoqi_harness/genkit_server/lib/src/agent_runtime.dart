@@ -77,6 +77,7 @@ import 'artifact_context.dart';
 import 'agent_capability_operations.dart';
 import 'agent_capability_tools.dart';
 import 'builtin_capability_skills.dart';
+import 'note_device_tools.dart';
 
 String readingBookOwner(String tenant, String account) =>
     'reading:${sha256.convert(utf8.encode(jsonEncode([tenant, account])))}';
@@ -6666,6 +6667,32 @@ class GenkitXiaoqiAgentRuntime
           explicitOnly: true,
         ) &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode);
+    bool canManageNotes({bool loaded = false}) =>
+        annotationAccount != null &&
+        !const {'cancel', 'clarify'}.contains(turnContract.mode) &&
+        selectedSkills.hasCapabilityClaim(
+          'notes.manage',
+          selectedSkills.entries.values
+              .where((entry) => entry['root'] == 'skills/conversation-notes' &&
+                  (!loaded || loadedSkills.contains(entry['id'])))
+              .map((entry) => entry['id']!),
+        );
+    final visibleNoteArtifacts =
+        (request['_visible_artifacts'] as List? ?? const []).whereType<Map>();
+    final canSetNoteCover =
+        annotationAccount != null &&
+        visibleNoteArtifacts.any(
+          (artifact) => artifact['media_type']?.toString().startsWith('image/') == true,
+        );
+    if (canManageNotes() || canSetNoteCover) {
+      registerNoteDeviceTools(
+        ai,
+        artifacts: visibleNoteArtifacts,
+        attachmentIds: taskMaterials.map((item) => item['id']).whereType<String>().toSet(),
+        userText: originalUserText,
+        canManageNotes: () => canManageNotes(loaded: true),
+      );
+    }
     final nativeTopics = nativeNotesEnabled
         ? LearningNotes.topics(request['learning_note_topics'])
         : <Map<String, dynamic>>[];
@@ -6761,6 +6788,8 @@ class GenkitXiaoqiAgentRuntime
                 ],
                 ...mcpToolNames,
                 if (nativeNotesEnabled) 'append_learning_notes',
+                if (canManageNotes()) manageNotesTool,
+                if (canSetNoteCover) setNotebookCoverTool,
                 if (pluginCommands.entries.values.any(
                       (e) => e['has_scripts'] == true,
                     ) &&
@@ -6983,6 +7012,15 @@ class GenkitXiaoqiAgentRuntime
           ])}',
         );
       }
+    }
+    if (visibleNoteArtifacts.isNotEmpty && (canManageNotes() || canSetNoteCover)) {
+      system.write(
+        '\n聊天中已展示的产物引用，仅用实际引用选择图片或附件：'
+        '${jsonEncode([
+          for (final artifact in visibleNoteArtifacts.take(12))
+            {'id': artifact['id'], 'name': artifact['name'], 'media_type': artifact['media_type']},
+        ])}',
+      );
     }
     for (final artifact
         in (request['_visible_artifacts'] as List? ?? const [])
