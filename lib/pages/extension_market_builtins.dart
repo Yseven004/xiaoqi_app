@@ -44,6 +44,7 @@ class _BuiltinCapability {
     examples: examples,
     keywords: [category, ...examples],
     aliases: switch (id) {
+      'reading-companion' => const ['AI 伴读'],
       'create-skill' => const ['创建技能', '生成技能'],
       'find-skills' => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
       'skill-installer' => const ['安装技能', '安装插件', '管理技能', '管理插件'],

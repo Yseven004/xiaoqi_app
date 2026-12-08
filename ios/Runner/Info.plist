@@ -72,6 +72,10 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>小七需要相机权限来拍照记录笔记</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>π 使用麦克风录音和语音输入。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>π 使用系统的离线语音识别将语音转成文字。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>小七需要相册权限来选择图片</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

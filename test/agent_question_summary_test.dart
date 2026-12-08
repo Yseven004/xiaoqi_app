@@ -24,6 +24,7 @@ void main() {
         (segment) => switch (segment) {
           AgentReplyText(:final text) => text,
           AgentReplyQuestion(:final value) => value['interrupt_ref'],
+          AgentReplyResult() => fail('No result cards were supplied'),
         },
       ),
       ['开头📖：先问', 'a', '，然后说：再问', 'b', '，结束。'],

@@ -28,3 +28,5 @@
 - [Gradle JVM 配置说明](https://docs.gradle.org/current/userguide/config_gradle.html)、[JDK 21 java 参数说明](https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html)，查阅于 2026-10-25。仅参考公开配置接口，无外部实现代码复制或新增依赖。
 - 低内存构建配置可能降低构建速度；不保证其他应用耗尽系统资源时仍可构建。系统分页容量和目标平台编译成功需要分别记录，不以设置成功冒充实际运行成功。
 - server deployment not needed：仅 Android 本机构建配置与经用户批准的 Windows 内存设置，无服务端/API 改动。
+
+2026-12-07 清理记录。本文提及的 `.codex-artifacts/` 下历史截图或日志已按用户要求清理，文中的验证结果保留为当时记录。

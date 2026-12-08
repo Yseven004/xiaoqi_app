@@ -62,10 +62,10 @@
 | 用户可见编号 | 归档文件 | 内置 Image Gen 原始文件 |
 | --- | --- | --- |
 | 1 | [底部状态带](draft-save-feedback-2026-10-24/01-bottom-status-band.png) | `exec-d4eecba9-c016-4b58-b9aa-67eac51c804e.png` |
-| 2 | [标题区状态](draft-save-feedback-2026-10-24/02-header-status.png) | `exec-2daf95f1-9128-4595-ad2e-a3feeb6e35ba.png` |
-| 3 | [内容区处理](draft-save-feedback-2026-10-24/03-inline-resolution.png) | `exec-7a3c6ca4-7c47-424c-90dd-8f7a9f928538.png` |
+| 2 | 标题区状态（历史图片已清理） | `exec-2daf95f1-9128-4595-ad2e-a3feeb6e35ba.png` |
+| 3 | 内容区处理（历史图片已清理） | `exec-7a3c6ca4-7c47-424c-90dd-8f7a9f928538.png` |
 
-原始生成目录：`C:/Users/20833/.codex/generated_images/01a16e6d-7581-77e1-88af-d7f1c33e92cf/`。用户[参考截图](draft-save-feedback-2026-10-24/source-feedback.jpg)已另存，不修改源文件。
+原始生成目录：`C:/Users/20833/.codex/generated_images/01a16e6d-7581-77e1-88af-d7f1c33e92cf/`。原参考截图已清理，截图内容见同期[诊断记录](../../diagnostics/draft-refresh-2026-10-24/diagnosis-and-proposal.md)的证据表。
 
 生成提示共同约束：单屏 1080×1728 竖屏目标；实际附上源图；保留三步创建及内容案例；移除原长红字和浮动按钮；冲突时禁用发布；不写“另一设备”；不添加系统状态栏、设备外框或多屏拼图。三个独立提示分别指定上表布局、文案和恢复入口，完整提示保留在本聊天的三次 Image Gen 调用中。
 

@@ -17,14 +17,13 @@ abstract final class BookFlowTheme {
   static const primaryStrong = Color(0xFF173F30);
   static const primarySoft = Color(0xFFE6EEE8);
 
-  // Detail-page-only editorial surfaces. Keeping them separate prevents the
-  // warm paper direction from unintentionally restyling capture and forms.
-  static const detailCanvas = Color(0xFFF7F1E5);
-  static const detailSurfaceElevated = Color(0xFFFFFCF5);
-  static const detailSurfaceSoft = Color(0xFFF3ECDF);
-  static const detailLine = Color(0xFFE7DED0);
-  static const detailLineStrong = Color(0xFFD5C8B8);
-  static const detailPrimary = Color(0xFF174C3C);
+  // Detail-page surfaces behind the source list and its cards.
+  static const detailCanvas = Color(0xFFF7F7F7);
+  static const detailSurfaceElevated = Color(0xFFFCFCFC);
+  static const detailSurfaceSoft = Color(0xFFF1F1F1);
+  static const detailLine = Color(0xFFE3E3E3);
+  static const detailLineStrong = Color(0xFFD0D0D0);
+  static const detailPrimary = Color(0xFF1A1A1A);
   static const ochre = Color(0xFFE85913);
   static const ochreSoft = Color(0xFFF4E4CF);
   static const bookGold = Color(0xFFA6741E);

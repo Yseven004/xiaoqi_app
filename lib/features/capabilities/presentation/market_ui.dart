@@ -385,6 +385,7 @@ ThemeData marketTheme(BuildContext context) => Theme.of(context).copyWith(
       ColorScheme.fromSeed(
         seedColor: marketInk,
         brightness: Brightness.light,
+        dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
       ).copyWith(
         primary: marketInk,
         surface: Colors.white,

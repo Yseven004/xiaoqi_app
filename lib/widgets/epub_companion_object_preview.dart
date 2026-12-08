@@ -168,7 +168,7 @@ Future<(Size, ui.Picture)> _recordTable(
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final line = Paint()
-    ..color = const Color(0xFFBCB9B2)
+    ..color = const Color(0xFFBBBBBB)
     ..strokeWidth = 1;
   final background = Paint();
   var y = .5;
@@ -197,7 +197,7 @@ Future<(Size, ui.Picture)> _recordTable(
           cell.layout(maxWidth: cellWidth - padding * 2);
           rowHeight = math.max(rowHeight, cell.height + padding * 2);
         }
-        background.color = header ? const Color(0xFFF0EFEB) : Colors.white;
+        background.color = header ? const Color(0xFFEFEFEF) : Colors.white;
         canvas.drawRect(Rect.fromLTWH(.5, y, width, rowHeight), background);
         for (final (column, cell) in cells.indexed) {
           cell.paint(

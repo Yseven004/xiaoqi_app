@@ -23,7 +23,7 @@
 
 - 原始市场参考为用户提供的截图与视频，文件列表及原始路径见 [README](README.md#原始参考)。仅用于结构、比例与交互参考，不在运行时加载。
 - 已确认生成方向图：[插件](approved-details/plugin-approved.png)、[MCP](approved-details/mcp-approved.png)、[技能](approved-details/skill-approved.png)。这些 PNG 仅作视觉目标，不充当页面背景、图标或按钮素材。
-- 品牌独立预览：[assets.html](prototype/public/assets.html)，图形为 64×64。详情独立资产表：[detail-assets.png](prototype/.impeccable/review/detail-assets.png)，图标为 64×64，案例图为 220×300；该表已打开并检查。它是矢量资产栅格预览，不是浏览器 UI 截图。
+- 旧原型的品牌图标副本已清理，品牌原件链接见下表。旧原型的 [assets.html](prototype/public/assets.html) 需重新生成品牌图标后才显示，原生成脚本见下节。详情独立资产表：[detail-assets.png](prototype/.impeccable/review/detail-assets.png)，图标为 64×64，案例图为 220×300；该表已打开并检查。它是矢量资产栅格预览，不是浏览器 UI 截图。
 - 用户选择自行查看：未执行浏览器 / 设备渲染验收，不声称与方向图像素一致。以下记录源码与资产本身，不代表资产逐项获批。
 
 ## 品牌 SVG
@@ -34,19 +34,19 @@
 
 | 资产 | 独立 SVG 路径 | 源填充色 | 原始品牌来源 / 分发来源 |
 | --- | --- | --- | --- |
-| GitHub | [github.svg](prototype/public/icons/github.svg) | `#181717` | [GitHub logos](https://github.com/logos)，Simple Icons 16.35.0 |
-| Google Drive | [googledrive.svg](prototype/public/icons/googledrive.svg) | `#4285F4` | [Drive branding](https://developers.google.com/drive/web/branding)，16.35.0 |
-| Notion | [notion.svg](prototype/public/icons/notion.svg) | `#000000` | [Notion](https://www.notion.so)，16.35.0 |
-| Supabase | [supabase.svg](prototype/public/icons/supabase.svg) | `#3FCF8E` | [原始 SVG](https://github.com/supabase/supabase/blob/4031a7549f5d46da7bc79c01d56be4177dc7c114/packages/common/assets/images/supabase-logo-wordmark--light.svg)，16.35.0 |
-| Figma | [figma.svg](prototype/public/icons/figma.svg) | `#F24E1E` | [Figma brand](https://www.figma.com/using-the-figma-brand/)，16.35.0 |
-| Slack | [slack.svg](prototype/public/icons/slack.svg) | `#4A154B` | [Simple Icons 13.21.0 原图](https://raw.githubusercontent.com/simple-icons/simple-icons/13.21.0/icons/slack.svg) |
-| Canva | [canva.svg](prototype/public/icons/canva.svg) | `#00C4CC` | [Simple Icons 13.21.0 原图](https://raw.githubusercontent.com/simple-icons/simple-icons/13.21.0/icons/canva.svg) |
-| Linear | [linear.svg](prototype/public/icons/linear.svg) | `#5E6AD2` | [Linear](https://linear.app)，16.35.0 |
-| Airtable | [airtable.svg](prototype/public/icons/airtable.svg) | `#18BFFF` | [Airtable newsroom](https://airtable.com/newsroom)，16.35.0 |
-| Vercel | [vercel.svg](prototype/public/icons/vercel.svg) | `#000000` | [Vercel brands](https://vercel.com/geist/brands)，16.35.0 |
-| Dropbox | [dropbox.svg](prototype/public/icons/dropbox.svg) | `#0061FF` | [Dropbox branding](https://www.dropbox.com/branding)，16.35.0 |
-| Todoist | [todoist.svg](prototype/public/icons/todoist.svg) | `#E44332` | [Doist press](https://doist.com/press)，16.35.0 |
-| Shopify | [shopify.svg](prototype/public/icons/shopify.svg) | `#7AB55C` | [Shopify brand assets](https://www.shopify.com/brand-assets)，16.35.0 |
+| GitHub | [github.svg](../../../assets/icons/extension_market/github.svg) | `#181717` | [GitHub logos](https://github.com/logos)，Simple Icons 16.35.0 |
+| Google Drive | [googledrive.svg](../../../assets/icons/extension_market/googledrive.svg) | `#4285F4` | [Drive branding](https://developers.google.com/drive/web/branding)，16.35.0 |
+| Notion | [notion.svg](../../../assets/icons/extension_market/notion.svg) | `#000000` | [Notion](https://www.notion.so)，16.35.0 |
+| Supabase | [supabase.svg](../../../assets/icons/extension_market/supabase.svg) | `#3FCF8E` | [原始 SVG](https://github.com/supabase/supabase/blob/4031a7549f5d46da7bc79c01d56be4177dc7c114/packages/common/assets/images/supabase-logo-wordmark--light.svg)，16.35.0 |
+| Figma | [figma.svg](../../../assets/icons/extension_market/figma.svg) | `#F24E1E` | [Figma brand](https://www.figma.com/using-the-figma-brand/)，16.35.0 |
+| Slack | [slack.svg](../../../assets/icons/extension_market/slack.svg) | `#4A154B` | [Simple Icons 13.21.0 原图](https://raw.githubusercontent.com/simple-icons/simple-icons/13.21.0/icons/slack.svg) |
+| Canva | [canva.svg](../../../assets/icons/extension_market/canva.svg) | `#00C4CC` | [Simple Icons 13.21.0 原图](https://raw.githubusercontent.com/simple-icons/simple-icons/13.21.0/icons/canva.svg) |
+| Linear | [linear.svg](../../../assets/icons/extension_market/linear.svg) | `#5E6AD2` | [Linear](https://linear.app)，16.35.0 |
+| Airtable | [airtable.svg](../../../assets/icons/extension_market/airtable.svg) | `#18BFFF` | [Airtable newsroom](https://airtable.com/newsroom)，16.35.0 |
+| Vercel | [vercel.svg](../../../assets/icons/extension_market/vercel.svg) | `#000000` | [Vercel brands](https://vercel.com/geist/brands)，16.35.0 |
+| Dropbox | [dropbox.svg](../../../assets/icons/extension_market/dropbox.svg) | `#0061FF` | [Dropbox branding](https://www.dropbox.com/branding)，16.35.0 |
+| Todoist | [todoist.svg](../../../assets/icons/extension_market/todoist.svg) | `#E44332` | [Doist press](https://doist.com/press)，16.35.0 |
+| Shopify | [shopify.svg](../../../assets/icons/extension_market/shopify.svg) | `#7AB55C` | [Shopify brand assets](https://www.shopify.com/brand-assets)，16.35.0 |
 
 状态映射：默认 / 悬停 / 已安装 / 未安装使用同一品牌 SVG，状态通过外层按钮、更多菜单及文本体现；不重新着色品牌图形。安装、连接失败等业务状态不另造品牌徽标。
 
@@ -120,3 +120,5 @@
 | 已确认的小型圆勾状态，独立矢量整理 | `assets/icons/extension_market/detail/connection-success.svg` | 0 0 24 24／24 dp | 内嵌依赖与独立 MCP 的测试成功态；64 px／页面截图核对，无背景条 |
 
 确认记录、Layout Spec 和实际对照证据见 [最终实施与验收](creation-modal-final-2026-10-24.md)。资产形状和代码接入已核对；目标平台实际显示仍待用户验证。
+
+2026-12-07 清理记录。本文提及的市场初版按钮与分段控件历史预览已按用户要求清理，文中的验证结果保留为当时记录。

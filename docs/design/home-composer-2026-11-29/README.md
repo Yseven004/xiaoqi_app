@@ -68,9 +68,9 @@
 
 | 确认来源 | Flutter SVG | viewBox | 显示与状态 |
 | --- | --- | --- | --- |
-| [多色拼图](quick-actions/create-skill.svg)，基于项目已有 Material 拼图外轮廓 | [home_quick_create_skill.svg](../../../assets/icons/capabilities/home_quick_create_skill.svg) | 0 -960 960 960 | 菜单常态与按下 19 dp，行内跟随正文字号 |
-| [蓝色图片](quick-actions/create-image.svg)，基于项目笔记图片图标 | [home_quick_create_image.svg](../../../assets/icons/capabilities/home_quick_create_image.svg) | 0 0 24 24 | 菜单常态与按下 19 dp，行内跟随正文字号 |
-| [绿色绘图](quick-actions/drawing.svg)，基于项目原绘图轮廓 | [home_quick_drawing.svg](../../../assets/icons/capabilities/home_quick_drawing.svg) | 0 0 24 24 | 菜单常态与按下 19 dp，绘图附件标签 12 dp |
+| [多色拼图](../../../assets/icons/capabilities/home_quick_create_skill.svg)，基于项目已有 Material 拼图外轮廓 | [home_quick_create_skill.svg](../../../assets/icons/capabilities/home_quick_create_skill.svg) | 0 -960 960 960 | 菜单常态与按下 19 dp，行内跟随正文字号 |
+| [蓝色图片](../../../assets/icons/capabilities/home_quick_create_image.svg)，基于项目笔记图片图标 | [home_quick_create_image.svg](../../../assets/icons/capabilities/home_quick_create_image.svg) | 0 0 24 24 | 菜单常态与按下 19 dp，行内跟随正文字号 |
+| [绿色绘图](../../../assets/icons/capabilities/home_quick_drawing.svg)，基于项目原绘图轮廓 | [home_quick_drawing.svg](../../../assets/icons/capabilities/home_quick_drawing.svg) | 0 0 24 24 | 菜单常态与按下 19 dp，绘图附件标签 12 dp |
 
 三枚确认资产已逐一核对 64 × 64 独立渲染。页面同状态对照与真机验收由用户执行。
 

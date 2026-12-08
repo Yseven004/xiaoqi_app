@@ -2,26 +2,25 @@ import 'package:flutter/material.dart';
 
 /// 笔记页新 UI（模板 A「编辑室」）设计令牌。
 ///
-/// 基于书籍笔记空间 [BookFlowTheme] 的色板延伸：暖白纸感画布、墨绿主色、
-/// 赭橙点缀、金线圆形标注；书页正文用系统衬线体（serif）还原书页排版。
+/// 书页、引用和表格采用灰阶；正文使用系统衬线体（serif）。
 /// UI 文字沿用系统默认无衬线体，与书籍空间保持一致。
 abstract final class NotePageTheme {
   NotePageTheme._();
 
   // ── 画布与纸面 ──────────────────────────────────────────
-  /// 页面底色（更偏白的暖米色，托起白色卡片）
-  static const Color canvas = Color(0xFFFCFAF5);
+  /// 浅灰页面底色，区分纯白卡片。
+  static const Color canvas = Color(0xFFFAFAFA);
 
   /// 白纸卡片（纯白）
   static const Color card = Color(0xFFFFFFFF);
 
   /// 浅纸色（输入条、按压态）
-  static const Color soft = Color(0xFFF3ECDF);
+  static const Color soft = Color(0xFFF3F3F3);
 
   // ── 线条 ────────────────────────────────────────────────
-  static const Color line = Color(0xFFE7DED0);
+  static const Color line = Color(0xFFE2E2E2);
 
-  static const Color lineStrong = Color(0xFFD5C8B8);
+  static const Color lineStrong = Color(0xFFD0D0D0);
 
   // ── 墨色 ────────────────────────────────────────────────
   static const Color ink = Color(0xFF1A1A1A);
@@ -40,14 +39,11 @@ abstract final class NotePageTheme {
   /// 墨绿浅底（选中胶囊、我方气泡）
   static const Color greenSoft = Color(0xFFE6EEE8);
 
-  /// 赭橙（点缀、语音、AI 高亮）
-  static const Color ochre = Color(0xFFE85913);
+  /// 引用和插入内容使用石墨灰。
+  static const Color contentAccent = Color(0xFF545454);
 
-  /// 赭橙浅底（引用条）
-  static const Color ochreSoft = Color(0xFFF4E4CF);
-
-  /// 书金（圆形标注框线）
-  static const Color gold = Color(0xFFA6741E);
+  /// 引用条的浅灰底色。
+  static const Color contentAccentSoft = Color(0xFFF1F1F1);
 
   // ── 批注色 ──────────────────────────────────────────────
   /// 红线（AI 批注）
@@ -73,13 +69,13 @@ abstract final class NotePageTheme {
 
   // ── 阴影 ────────────────────────────────────────────────
   static const List<BoxShadow> cardShadow = [
-    BoxShadow(color: Color(0x1A174C3C), blurRadius: 18, offset: Offset(0, 6)),
-    BoxShadow(color: Color(0x0F523D25), blurRadius: 4, offset: Offset(0, 1)),
+    BoxShadow(color: Color(0x1A000000), blurRadius: 18, offset: Offset(0, 6)),
+    BoxShadow(color: Color(0x0F000000), blurRadius: 4, offset: Offset(0, 1)),
   ];
 
   static const List<BoxShadow> popShadow = [
     BoxShadow(
-      color: Color(0x382E1405),
+      color: Color(0x38000000),
       blurRadius: 28,
       offset: Offset(0, 10),
     ),

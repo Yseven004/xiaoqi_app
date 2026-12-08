@@ -25,8 +25,13 @@ void main() {
       unorderedEquals([
         'create-skill',
         'skill-installer',
+        'note-visualize',
         'organize-reading-notes',
       ]),
+    );
+    expect(
+      File('$staged/note-visualize/SKILL.md').readAsStringSync(),
+      contains('visualization.json'),
     );
     expect(
       File('$staged/organize-reading-notes/SKILL.md').readAsStringSync(),

@@ -58,7 +58,7 @@ class XiaoqiDocumentBlockView extends StatelessWidget {
   final bool darkReader;
   final VoidCallback? onObjectPreview;
 
-  Color? get _emphasisColor => darkReader ? const Color(0xFFFFFCF4) : null;
+  Color? get _emphasisColor => darkReader ? const Color(0xFFF5F5F5) : null;
   final EditableTextContextMenuBuilder? contextMenuBuilder;
   final TextSelectionControls? selectionControls;
   final TextStyle Function(TextStyle)? textStyleBuilder;
@@ -139,12 +139,12 @@ class XiaoqiDocumentBlockView extends StatelessWidget {
             border: Border(
               left: BorderSide(
                 color: darkReader
-                    ? const Color(0xFFC8AA69)
-                    : NotePageTheme.gold,
+                    ? const Color(0xFFA8A8A8)
+                    : NotePageTheme.contentAccent,
                 width: 3,
               ),
             ),
-            color: darkReader ? const Color(0xFF383124) : NotePageTheme.soft,
+            color: darkReader ? const Color(0xFF303030) : NotePageTheme.soft,
           ),
           child: _textFieldOrSelectable(
             text,

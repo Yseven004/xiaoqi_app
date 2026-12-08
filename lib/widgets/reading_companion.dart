@@ -7303,7 +7303,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
           inactiveTrackColor: _dark
               ? const Color(0xFF606163)
               : const Color(0xFFD7D8D9),
-          thumbColor: _dark ? const Color(0xFFF0ECE3) : const Color(0xFF363636),
+          thumbColor: _dark ? const Color(0xFFEFEFEF) : const Color(0xFF363636),
           overlayColor: Colors.transparent,
           overlayShape: SliderComponentShape.noOverlay,
           trackShape: const RoundedRectSliderTrackShape(),

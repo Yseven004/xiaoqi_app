@@ -7,6 +7,7 @@ import Vision
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let deviceOcr = DeviceOcr()
   private let companionBrightness = CompanionBrightness()
+  private let offlineSpeech = OfflineSpeechChannel()
 
   override func application(
     _ application: UIApplication,
@@ -18,6 +19,7 @@ import Vision
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
+    offlineSpeech.bind(to: messenger)
     FlutterMethodChannel(name: "xiaoqi_app/fast_ocr", binaryMessenger: messenger)
       .setMethodCallHandler { [deviceOcr] call, result in
         deviceOcr.handle(call, result: result)

@@ -92,6 +92,7 @@ import '../widgets/chat_image_gallery.dart';
 import '../widgets/image_generation_glow.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
+import '../services/offline_speech_plugin.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_task_dialog.dart';
@@ -934,6 +935,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       unawaited(_cancelVoiceInput());
     }
     if (state == AppLifecycleState.resumed) {
+      _speechService.recheckSystemRecognition();
       unawaited(_retryCapabilitySyncOnResume());
       unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
       if (mounted) setState(() {});
@@ -10164,12 +10166,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _startVoiceRecognition(int session) async {
     try {
-      await _speechService.initialize(owner: this);
+      await _speechService.prepareRecognition(owner: this);
       if (!_isCurrentVoiceSession(session)) return;
       if (!_voicePointerHeld) {
         _resetVoicePanel(releaseSession: false);
         await _speechService.cancelSession(this);
-        _showReplyError('麦克风权限已就绪，请再次按住说话');
+        _showReplyError('离线识别已就绪，请再次按住说话');
         return;
       }
 
@@ -10177,21 +10179,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _voiceListenRequested = true;
       await _speechService.startRecording(
         owner: this,
-        onSoundLevel: (decibels) {
-          if (!_isCurrentVoiceSession(session) || !decibels.isFinite) return;
-          // Expand the useful voice range; the panel applies the one visual
-          // animation so low-level input is not filtered by two gates.
-          _voiceSoundLevel.value = ((decibels + 72) / 48)
-              .clamp(0.0, 1.0)
-              .toDouble();
+        onSoundLevel: (level) {
+          if (!_isCurrentVoiceSession(session) || !level.isFinite) return;
+          _voiceSoundLevel.value = level.clamp(0.0, 1.0).toDouble();
         },
       );
       if (!_isCurrentVoiceSession(session)) return;
       _speechService.setPhase(this, 'recording');
       setState(() => _voiceStarting = false);
     } catch (error) {
-      _speechService.reportException(this, error);
-      _failVoiceInput(session, _speechService.messageForException(error));
+      await _handleVoiceInputError(session, error);
     }
   }
 
@@ -10243,20 +10240,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       unawaited(_sendMessage());
     } catch (error) {
-      _speechService.reportException(this, error);
-      _failVoiceInput(session, _speechService.messageForException(error));
+      await _handleVoiceInputError(session, error);
     }
   }
 
   Future<void> _cancelVoiceInput() async {
     if (!_voicePanelVisible && !_voiceListenRequested) return;
-    final startOperation = _voiceStartOperation;
     _resetVoicePanel(releaseSession: false);
-    try {
-      await startOperation;
-    } catch (error) {
-      _speechService.reportException(this, error, phase: 'start_cancelled');
-    }
     await _speechService.cancelSession(this);
   }
 
@@ -10265,6 +10255,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _resetVoicePanel(releaseSession: false);
     unawaited(_speechService.cancelSession(this));
     _showReplyError(message);
+  }
+
+  Future<void> _handleVoiceInputError(int session, Object error) async {
+    if (!_isCurrentVoiceSession(session)) return;
+    _speechService.reportException(this, error);
+    if (!SpeechRecognitionService.systemUnavailable(error)) {
+      _failVoiceInput(session, _speechService.messageForException(error));
+      return;
+    }
+
+    _resetVoicePanel(releaseSession: false);
+    final closedSession = _voiceSession;
+    await _speechService.cancelSession(this);
+    final plugin = OfflineSpeechPlugin.instance;
+    await plugin.load();
+    if (!mounted || closedSession != _voiceSession) return;
+    if (plugin.enabled) {
+      _showReplyError('系统识别不可用，请再次按住说话以使用离线语音插件');
+      return;
+    }
+
+    final installed = plugin.installed;
+    _dismissComposerFocus();
+    final openMarket = await showDialog<bool>(
+      context: context,
+      requestFocus: false,
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        title: Text(installed ? '启用离线语音输入？' : '安装离线语音输入？'),
+        content: Text(
+          installed
+              ? '系统离线识别不可用。前往市场启用已安装的插件，即可在本机识别中文。'
+              : '系统离线识别不可用。可前往市场安装离线语音输入插件，录音留在设备上。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('前往市场'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && openMarket == true) await _openExtensionMarket();
   }
 
   void _resetVoicePanel({bool releaseSession = true}) {

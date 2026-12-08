@@ -191,9 +191,9 @@ class _BlockView extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 8),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: const BoxDecoration(
-          color: NotePageTheme.ochreSoft,
+          color: NotePageTheme.contentAccentSoft,
           border: Border.fromBorderSide(
-            BorderSide(color: NotePageTheme.ochre, width: 1.2),
+            BorderSide(color: NotePageTheme.contentAccent, width: 1.2),
           ),
           borderRadius: BorderRadius.all(Radius.circular(8)),
         ),
@@ -253,7 +253,7 @@ class BookPageDocumentFigureView extends StatelessWidget {
           decoration: BoxDecoration(
             color: NotePageTheme.card,
             border: Border.all(
-              color: NotePageTheme.ochre.withValues(alpha: .38),
+              color: NotePageTheme.contentAccent.withValues(alpha: .38),
             ),
             borderRadius: BorderRadius.circular(8),
           ),
@@ -285,7 +285,7 @@ class BookPageDocumentFigureView extends StatelessWidget {
                     children: [
                       Icon(
                         Icons.insert_chart_outlined,
-                        color: NotePageTheme.ochre,
+                        color: NotePageTheme.contentAccent,
                       ),
                       SizedBox(height: 6),
                       Text(
@@ -597,7 +597,7 @@ class _TableBlockView extends StatelessWidget {
           return DecoratedBox(
             decoration: BoxDecoration(
               border: Border.all(
-                color: NotePageTheme.ochre.withValues(alpha: .4),
+                color: NotePageTheme.contentAccent.withValues(alpha: .4),
               ),
               borderRadius: BorderRadius.circular(8),
             ),
@@ -616,7 +616,7 @@ class _TableBlockView extends StatelessWidget {
                     },
                     border: TableBorder.symmetric(
                       inside: BorderSide(
-                        color: NotePageTheme.ochre.withValues(alpha: .26),
+                        color: NotePageTheme.contentAccent.withValues(alpha: .26),
                       ),
                     ),
                     children: [
@@ -624,7 +624,7 @@ class _TableBlockView extends StatelessWidget {
                         TableRow(
                           decoration: rowIndex < block.tableHeaderRowCount
                               ? const BoxDecoration(
-                                  color: NotePageTheme.ochreSoft,
+                                  color: NotePageTheme.contentAccentSoft,
                                 )
                               : null,
                           children: [

@@ -3,20 +3,14 @@ import 'package:flutter/material.dart';
 class AppColors {
   AppColors._();
 
-  // 主背景色（暖米色）
-  static const Color background = Color(0xFFFFF8F2);
-
-  // 呼吸背景色阶：从安静档到最亮档保持暖米色体系，避免动效改变页面基调。
-  static const Color backgroundCalm = Color(0xFFF3E9DF);
-  static const Color backgroundBreathNormal = Color(0xFFFFF4EA);
-  static const Color backgroundBreathBright = Color(0xFFFFFBF6);
-  static const Color backgroundBreathMax = Color(0xFFFFFFFF);
+  // 主背景色
+  static const Color background = Color(0xFFF7F7F7);
 
   // 卡片背景色
   static const Color card = Color(0xFFFFFFFF);
 
-  // 暖铜色——FAB/保存按钮/强调
-  static const Color accent = Color(0xFFD4A574);
+  // 石墨黑——FAB、保存和主要操作
+  static const Color accent = Color(0xFF1A1A1A);
 
   // accent 上的文字/图标颜色
   static const Color onAccent = Color(0xFFFFFFFF);
@@ -42,12 +36,8 @@ class AppColors {
   // 卡片阴影
   static const Color shadow = Color(0x1F000000);
 
-  // 情绪机器人外壳与投影
-  static const Color robotShell = Color(0xFFE4D5C7);
-  static const Color robotShadow = Color(0x26000000);
-
   // 笔记本纸张色（主界面背景）
-  static const Color notebookPaper = Color(0xFFF5F3EF);
+  static const Color notebookPaper = Color(0xFFF5F5F5);
 
   // 主界面专用色彩
   static const Color backgroundDark = Color(0xFF1A1A1A);
@@ -58,7 +48,6 @@ class AppColors {
   static const Color textOnDark = Color(0xFFF5F0E8);
   static const Color iconLight = Color(0xFF2C2A26);
   static const Color textTertiary = Color(0xFF999999);
-  static const Color accentGradientEnd = Color(0xFFC4956A);
   static const Color decorationLine = Color(0xFFF0EDE8);
   static const Color notebookInk = Color(0xFF2C2A26);
   static const Color notebookMargin = Color(0xFFE8B4B8);

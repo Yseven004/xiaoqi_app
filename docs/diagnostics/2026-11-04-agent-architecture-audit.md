@@ -34,7 +34,7 @@
 
 本次没有操作手机、没有重跑付费模型完整链路，也没有验证音轨。真机验证：**未执行验证，待用户真机验证**。
 
-录屏抽帧留在 [第一段](C:/Users/20833/Desktop/xiaoqi_app/.codex-artifacts/agent-audit-20261104/video1-contact.jpg) 与 [第二段](C:/Users/20833/Desktop/xiaoqi_app/.codex-artifacts/agent-audit-20261104/video2-contact.jpg)。
+两段录屏的历史抽帧已于 2026-12-07 清理。
 
 ## 一、按书中的方法看，哪些环节有问题
 

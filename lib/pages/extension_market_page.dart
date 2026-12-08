@@ -21,12 +21,14 @@ import '../features/capabilities/presentation/market_skill_editor.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../services/reading_companion_preferences.dart';
 import '../services/online_book_search.dart';
+import '../services/offline_speech_plugin.dart';
 import '../widgets/app_toast.dart';
 
 part 'extension_market_details.dart';
 part 'extension_market_forms.dart';
 part 'extension_market_builtins.dart';
 part 'extension_market_markdown.dart';
+part 'extension_market_offline_speech.dart';
 
 enum ExtensionKind { skill, plugin, mcp }
 
@@ -492,6 +494,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'extension market search');
   late final _cloud = widget.cloud ?? CapabilityCloudSync.instance;
+  final _offlineSpeech = OfflineSpeechPlugin.instance;
   List<CapabilityRecord> _records = [];
   List<McpConnectionRecord> _connections = [];
   List<McpCatalogEntry> _catalog = [];
@@ -530,6 +533,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       _listTitle = '连接管理';
     }
     _search.addListener(_searchChanged);
+    if (_offlineSpeech.supported) {
+      _offlineSpeech.addListener(_speechPluginChanged);
+      unawaited(_offlineSpeech.load());
+    }
     _draftChanges = CapabilityStore.instance.draftChanges.listen((_) {
       unawaited(_reloadDrafts());
     });
@@ -578,6 +585,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
               !_search.value.composing.isCollapsed);
   @override
   void dispose() {
+    _offlineSpeech.removeListener(_speechPluginChanged);
     _draftChanges?.cancel();
     _links?.cancel();
     _searchDebounce?.cancel();
@@ -585,6 +593,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _search.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  void _speechPluginChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _reloadDrafts() async {
@@ -705,12 +717,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     ),
   ];
   int get _installedCount =>
+      (_kind == ExtensionKind.plugin && _offlineSpeech.installed ? 1 : 0) +
       _recordsForKind.where((r) => !_MarketEntry.isPersonalRecord(r)).length +
       _connectionsForKind
           .where((c) => !_MarketEntry.isPersonalConnection(c))
           .length;
-  List<_MarketEntry> get _installed =>
-      _entries.where((entry) => !entry.personal).toList();
+  List<_MarketEntry> get _installed => [
+    if (_kind == ExtensionKind.plugin &&
+        _offlineSpeech.supported &&
+        _offlineSpeech.installed)
+      _offlineSpeechEntry,
+    ..._entries.where((entry) => !entry.personal),
+  ];
   List<_MarketEntry> get _personalEntries =>
       _entries.where((entry) => entry.personal).toList();
   List<_MarketEntry> get _publicEntries => _kind == ExtensionKind.skill
@@ -1404,7 +1422,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     ),
   );
   String get _label => _kind == ExtensionKind.skill ? '技能' : '插件';
-  Widget _row(_MarketEntry entry) => ConstrainedBox(
+  Widget _row(_MarketEntry entry) => identical(entry, _offlineSpeechEntry)
+      ? _OfflineSpeechMarketRow(plugin: _offlineSpeech)
+      : _standardMarketRow(entry);
+
+  Widget _standardMarketRow(_MarketEntry entry) => ConstrainedBox(
     constraints: const BoxConstraints(minHeight: 81),
     child: Row(
       children: [
@@ -1571,7 +1593,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Widget _installedContent() {
-    if (_loading || _kind == ExtensionKind.plugin && _loadingMcp) {
+    if ((_loading || _kind == ExtensionKind.plugin && _loadingMcp) &&
+        !(_kind == ExtensionKind.plugin && _offlineSpeech.installed)) {
       return marketSkeleton();
     }
     final entries = _matching(_installed);
@@ -1705,6 +1728,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         ],
       );
     }
+    if (_showOfflineSpeechInCatalog) return const SizedBox.shrink();
     if (_searchQuery.isNotEmpty) return _noMatch();
     return marketEmptyState(
       leading: _emptyTile(),
@@ -1712,6 +1736,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       message: '有新的公开作品时会出现在这里。',
     );
   }
+
+  bool get _showOfflineSpeechInCatalog =>
+      _kind == ExtensionKind.plugin &&
+      _offlineSpeech.supported &&
+      _matching(const [_offlineSpeechEntry]).isNotEmpty;
 
   List<CapabilityDraft> get _matchingDrafts => _authoringDrafts
       .where(
@@ -2093,6 +2122,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           if (_listTitle == null && _tab == 0) ...[
             const SizedBox(height: 12),
             _categoryStrip(),
+            if (_showOfflineSpeechInCatalog) _list(const [_offlineSpeechEntry]),
           ],
           if (!_showMyPlugins && _recordsError != null)
             marketError('安装列表暂未更新：$_recordsError', _reload),

@@ -1064,7 +1064,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
       liveRegion: true,
       child: Container(
         key: const ValueKey('draft-save-feedback'),
-        color: const Color(0xFFFAF8F5),
+        color: const Color(0xFFF7F7F7),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
         child: Row(
           children: [

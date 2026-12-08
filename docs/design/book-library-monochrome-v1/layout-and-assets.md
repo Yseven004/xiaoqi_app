@@ -48,6 +48,6 @@ reference-49 至 reference-54 均为 965×1629／1630 px；reference-55 为 1487
 
 ## 主题消费者与历史封面保留范围
 
-`BookFlowTheme` 同时服务书库、ISBN 扫描、候选确认、资料表单、封面选择、书籍详情、来源与阅读器、发现页、阅读任务创建和笔记页。黑白改造仅在本计划明示的页面和弹窗局部应用；不得改共享主题令牌或清理被其他页面使用的消费者。`book_sources_page.dart` 与 `book_page_reader_page.dart` 使用详情暖色令牌，继续原样保留。
+`BookFlowTheme` 同时服务书库、ISBN 扫描、候选确认、资料表单、封面选择、书籍详情、资料来源和阅读任务创建。页面、卡片和弹窗的默认表面沿用 [全局灰阶规则](../../../DESIGN.md)。书籍封面的配色仍由封面数据决定。
 
 旧封面模板是已保存书籍的持久化数据，不是可删除的临时素材。`BookCoverTemplateDefinition.values` 当前有 `healing`、`healing_meadow`、`healing_cove`、`healing_birch`、`animation`、`animation_bicycle`、`animation_train`、`animation_window`、`line`、`line_cafe`、`line_balcony`、`line_desk` 十二种 ID；`books.cover_template` 保存模板 ID，`BookCover` 仍负责历史模板渲染，`BookCoverStorage.persistCatalogueCover` 保留 `coverType == 'template'` 数据。P4 只停止提供新的模板选择，保留这些定义、图片资源、字段默认值及渲染兼容，不批量重写旧书封面。

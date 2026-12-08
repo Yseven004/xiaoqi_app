@@ -91,6 +91,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         sharing.bind(flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.plugins.add(FastOcrChannel())
+        flutterEngine.plugins.add(OfflineSpeechChannel())
 
         val bookDownloads = BookDownloads(applicationContext)
         MethodChannel(

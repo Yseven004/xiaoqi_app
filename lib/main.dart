@@ -32,10 +32,13 @@ class MyApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: AppColors.accent),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: AppColors.accent,
+          dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
+        ),
         textSelectionTheme: const TextSelectionThemeData(
           cursorColor: Colors.black,
-          selectionColor: Color(0x33202124),
+          selectionColor: Color(0x33202020),
           selectionHandleColor: Colors.black,
         ),
         scaffoldBackgroundColor: AppColors.notebookPaper,

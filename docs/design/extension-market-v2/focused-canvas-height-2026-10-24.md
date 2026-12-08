@@ -32,3 +32,5 @@
 截图证据存于已忽略目录 `.codex-artifacts/creation-2026-10-24/`：`canvas-images-empty-before.png`、`canvas-images-empty.png`、`canvas-description.png`、`canvas-images-834.png`、`canvas-images-390.png`、`canvas-keyboard-834.png`、`canvas-keyboard-390.png`、`canvas-grid-834.png`、`canvas-grid-390.png`。测试日志 `.codex-artifacts/canvas-layout-test.txt`。
 
 server deployment not needed：仅 Flutter 本地布局与回归测试，未修改服务端、API 合约或部署文件。
+
+2026-12-07 清理记录。本文提及的 `.codex-artifacts/` 下历史截图或日志已按用户要求清理，文中的验证结果保留为当时记录。

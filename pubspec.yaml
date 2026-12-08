@@ -96,9 +96,6 @@ flutter:
     - assets/icons/chat_annotations/
     - assets/icons/editor/
     - assets/icons/note_format/
-    - assets/speech_models/
-    - assets/speech_models/paraformer-zh-small-2024-03-09/
-    - assets/speech_models/silero-vad-int8/
   fonts:
     - family: NotoSerifCJKSC
       fonts:

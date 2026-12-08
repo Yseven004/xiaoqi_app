@@ -198,22 +198,11 @@ PNG 用于整图视觉核对，本次使用独立 SVG 作为生产图标。[布�
 | 图片（相对本目录） | 状态 |
 | --- | --- |
 | `book-library-monochrome-v1/library-approved-direction.png` | 用户确认基本方向，最终尺寸与响应式布局仍须明确 |
-| `book-library-monochrome-v1/add-sheet-approved-direction.png` | 已确认两行入口、无行尾箭头和泛说明、贴底滑出 |
 | `book-library-monochrome-v1/scanner-approved-direction.png` | 已确认扫描页视觉方向 |
 | `book-library-monochrome-v1/manual-input-reference-needs-blur.png` | 仅输入面板参考；图中取景区仍清晰，不是最终确认态。以本文件暂停扫描、整体模糊压暗要求为准 |
-| `book-library-monochrome-v1/detail-proposal.png` | 初稿留档；正文关联区与底部导航已被用户修订取代 |
 | `book-library-monochrome-v1/detail-linked-state-v2-proposal.png` | 修订后的详情视觉提案；关联标记为未来成功态示意，不代表当前功能已接入 |
-| `book-library-monochrome-v1/detail-actions-v2-proposal.png` | 已被用户否定，底部菜单由三项下拉菜单替代 |
 | `book-library-monochrome-v1/detail-dropdown-v3-proposal.png` | 三项轻量下拉菜单提案；分类已归入编辑，生成图顶部小尖角不作为必须实现的装饰 |
-| `book-library-monochrome-v1/category-sheet-proposal.png` | 旧稿留档；详情菜单独立分类入口已取消，分类纳入编辑 |
-| `book-library-monochrome-v1/cover-picker-proposal.png` | 已被用户否定，全部模板、AI、重复照片入口和应用按钮取消 |
-| `book-library-monochrome-v1/cover-editor-centered-v3-proposal.png` | 最终七图已确认居中预览及并排两动作，最终依据为 `confirmed/reference-54.png` |
 | `book-library-monochrome-v1/cover-source-choice-proposal.png` | 上传入口内的相册／拍摄选择提案；不叠放两张操作卡片 |
-| `book-library-monochrome-v1/detail-empty-note-guide-proposal.png` | 用户已否定：居中线稿不美观、缺少操作引导；不作为定稿 |
-| `book-library-monochrome-v1/detail-empty-note-cta-v2-proposal.png` | 用户已否定，不作为定稿 |
-| `book-library-monochrome-v1/empty-note-writing-page-candidate.png` | 设计阶段候选留档；用户最终选择保留现有文字提示，本轮不接入 |
-| `book-library-monochrome-v1/empty-note-compose-page-candidate.png` | 未选，留档，不作为实现目标 |
-| `book-library-monochrome-v1/empty-note-ink-page-candidate.png` | 未选，留档，不作为实现目标 |
 
 ## 复用、资产与实现边界
 

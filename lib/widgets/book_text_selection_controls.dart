@@ -97,7 +97,7 @@ class BookPencilTextSelectionControls extends MaterialTextSelectionControls {
     final image = Image.asset(
       assetPath,
       color: tintForDarkTheme && Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFFF2EEE6)
+          ? const Color(0xFFF1F1F1)
           : null,
       colorBlendMode: BlendMode.srcIn,
       fit: BoxFit.contain,

@@ -13,7 +13,6 @@ import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_skill_editor.dart';
-import 'package:xiaoqi_app/widgets/xiaoqi_switch_tile.dart';
 
 void main() {
   setUp(() {
@@ -266,48 +265,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('内置插件'), findsOneWidget);
     expect(find.text('我的插件'), findsOneWidget);
-    expect(find.widgetWithText(XiaoqiSwitchTile, '沉浸伴读'), findsOneWidget);
-    expect(find.widgetWithText(XiaoqiSwitchTile, '网上找书'), findsOneWidget);
+    Finder builtinSwitch(String id) => find.descendant(
+      of: find.byKey(ValueKey(id)),
+      matching: find.byType(Switch),
+    );
+    final companionSwitch = builtinSwitch('reading-companion');
+    expect(companionSwitch, findsOneWidget);
+    expect(find.text('网上找书'), findsOneWidget);
     expect(find.text('登录后查看个人插件'), findsOneWidget);
     expect(find.text('还没有个人插件'), findsNothing);
     expect(find.textContaining('Bad state:'), findsNothing);
-    final companionTile = find.widgetWithText(ListTile, '沉浸伴读');
-    final companionToggle = find.ancestor(
-      of: companionTile,
-      matching: find.byWidgetPredicate(
-        (widget) => widget is Semantics && widget.properties.toggled != null,
-      ),
-    );
-    bool isEnabled() =>
-        tester.widget<Semantics>(companionToggle).properties.toggled!;
-
-    final companionSwitch = find.descendant(
-      of: companionTile,
-      matching: find.byType(TweenAnimationBuilder<double>),
-    );
-    final track = find
-        .descendant(of: companionSwitch, matching: find.byType(DecoratedBox))
-        .first;
-    final thumb = find.descendant(
-      of: companionSwitch,
-      matching: find.byType(Transform),
-    );
-    Color? trackColor() =>
-        (tester.widget<DecoratedBox>(track).decoration as BoxDecoration).color;
-
+    bool isEnabled() => tester.widget<Switch>(companionSwitch).value;
     final wasEnabled = isEnabled();
-    final initialColor = trackColor();
     await tester.tap(companionSwitch);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 90));
-    final intermediateColor = trackColor();
-    expect(
-      tester.widget<Transform>(thumb).transform.getTranslation().x,
-      inExclusiveRange(0.0, 20.0),
-    );
     await tester.pumpAndSettle();
     expect(isEnabled(), !wasEnabled);
-    expect(intermediateColor, isNot(anyOf(initialColor, trackColor())));
     expect(
       (await SharedPreferences.getInstance()).getBool(
         'reading-companion.enabled',
@@ -330,7 +302,12 @@ void main() {
     expect(find.text('我的插件'), findsOneWidget);
     await tester.tap(find.text('沉浸伴读'));
     await tester.pumpAndSettle();
-    expect(isEnabled(), wasEnabled);
+    expect(find.text('插件详情'), findsOneWidget);
+    final detailSwitch = find.byType(Switch);
+    expect(tester.widget<Switch>(detailSwitch).value, !wasEnabled);
+    await tester.tap(detailSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(detailSwitch).value, wasEnabled);
   });
 
   testWidgets('My plugins remains usable with large text in a narrow window', (
@@ -354,9 +331,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('沉浸伴读'));
     await tester.pumpAndSettle();
-    final switchTile = find.widgetWithText(ListTile, '沉浸伴读');
-    await tester.ensureVisible(switchTile);
-    expect(tester.getSize(switchTile).height, greaterThanOrEqualTo(48));
+    final companionSwitch = find.descendant(
+      of: find.byKey(const ValueKey('reading-companion')),
+      matching: find.byType(Switch),
+    );
+    await tester.ensureVisible(companionSwitch);
+    expect(tester.getSize(companionSwitch).height, greaterThanOrEqualTo(48));
     expect(tester.takeException(), isNull);
   });
 
@@ -402,6 +382,28 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(834, 1194));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'test-token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': 'reader@example.com',
+      });
+      final client = MockClient(
+        (request) async => http.Response(
+          jsonEncode(switch (request.url.path.split('/').last) {
+            'health' => {
+              'release_id': releaseId,
+              'api_contract_version': apiContractVersion,
+            },
+            'builtin-skill-settings' => {
+              'settings': {'find-skills': true},
+            },
+            _ => {'items': []},
+          }),
+          200,
+        ),
+      );
+      addTearDown(client.close);
+      final cloud = CapabilityCloudSync.forTesting(client);
       ExtensionChatRequest? request;
       await tester.pumpWidget(
         MaterialApp(
@@ -412,8 +414,9 @@ void main() {
                   request = await Navigator.push<ExtensionChatRequest>(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const ExtensionMarketPage(
+                      builder: (_) => ExtensionMarketPage(
                         initialKind: ExtensionKind.skill,
+                        cloud: cloud,
                       ),
                     ),
                   );
@@ -450,7 +453,7 @@ void main() {
       expect(find.text('Skill Installer'), findsNothing);
       await tester.tap(find.text('Find Skills'));
       await tester.pumpAndSettle();
-      expect(find.text('使用示例'), findsOneWidget);
+      expect(find.text('适合这样用'), findsOneWidget);
       expect(find.text('在聊天中使用'), findsOneWidget);
       expect(find.byTooltip('更多 Find Skills 操作'), findsNothing);
       expect(find.text('添加技能'), findsNothing);
