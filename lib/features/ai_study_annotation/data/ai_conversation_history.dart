@@ -1,7 +1,8 @@
+import 'package:shared_preferences/shared_preferences.dart' as platform;
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../../services/account_preferences.dart';
 
 import '../domain/ai_web_source.dart';
 import '../domain/ai_chat_web_source.dart';
@@ -1011,6 +1012,9 @@ class AiConversationRecord {
     int? titleRevision,
     int? learningTaskId,
     bool clearLearningTask = false,
+    int? bookId,
+    String? bookName,
+    bool clearBook = false,
   }) {
     final updatedNodes =
         nodes ?? (messages == null ? this.nodes : _mergeVisiblePath(messages));
@@ -1028,8 +1032,8 @@ class AiConversationRecord {
       selectedChildren: updatedSelections,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
-      bookId: bookId,
-      bookName: bookName,
+      bookId: clearBook ? null : bookId ?? this.bookId,
+      bookName: clearBook ? '' : bookName ?? this.bookName,
       learningTaskId: clearLearningTask
           ? null
           : learningTaskId ?? this.learningTaskId,
@@ -1185,7 +1189,7 @@ Map<String, String> _initialSelections(List<AiConversationMessage> nodes) {
 /// message. Empty sessions never appear in history, which prevents design
 /// placeholder data from looking like a user's past conversation.
 class AiConversationHistoryService {
-  AiConversationHistoryService({SharedPreferences? preferences})
+  AiConversationHistoryService({platform.SharedPreferences? preferences})
     : _preferences = preferences;
 
   static final AiConversationHistoryService instance =
@@ -1207,7 +1211,7 @@ class AiConversationHistoryService {
   final _readingSelections = <String, ({int book, String snapshot})>{};
   final List<_PendingVersionSelectionWrite> _versionSelectionWaiters = [];
   bool _versionSelectionFlushScheduled = false;
-  SharedPreferences? _preferences;
+  platform.SharedPreferences? _preferences;
   Future<void>? _loading;
   Future<void>? _writeQueue;
   bool _loaded = false;

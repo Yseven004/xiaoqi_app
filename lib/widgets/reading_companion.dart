@@ -19,7 +19,7 @@ import 'package:genkit/client.dart'
     show CancellationController, CancellationToken;
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:pdfrx/pdfrx.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../services/account_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
 

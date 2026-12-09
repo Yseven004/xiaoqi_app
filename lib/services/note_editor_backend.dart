@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_quill/quill_delta.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';

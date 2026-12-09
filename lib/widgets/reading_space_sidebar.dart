@@ -45,6 +45,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.onOpenConversationMatch,
     required this.onOpenLibrary,
     required this.onOpenExtensionMarket,
+    this.onOpenAccount,
     this.onConversationChanged,
     this.onBeforeConversationDeleted,
     this.onConversationDeleted,
@@ -70,6 +71,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
   onOpenConversationMatch;
   final VoidCallback onOpenLibrary;
   final VoidCallback onOpenExtensionMarket;
+  final VoidCallback? onOpenAccount;
   final ValueChanged<AiConversationRecord>? onConversationChanged;
   final Future<void> Function(AiConversationRecord)?
   onBeforeConversationDeleted;
@@ -702,6 +704,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                 ),
               ),
             ),
+            if (widget.onOpenAccount case final openAccount?)
+              IconButton(
+                tooltip: 'π 账号',
+                onPressed: openAccount,
+                icon: const Icon(Icons.account_circle_outlined),
+              ),
             Semantics(
               button: true,
               label: _learningMode ? '搜索学习空间' : '搜索伴读历史',
@@ -1566,6 +1574,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       if (status == null) return const SizedBox.shrink();
       final (label, color) = switch (status) {
         SidebarConversationStatus.running => ('进行中', const Color(0xFF245FA6)),
+        SidebarConversationStatus.pausing => ('正在暂停', const Color(0xFF8B6433)),
         SidebarConversationStatus.waitingForAnswer => (
           '待回答',
           const Color(0xFF755700),

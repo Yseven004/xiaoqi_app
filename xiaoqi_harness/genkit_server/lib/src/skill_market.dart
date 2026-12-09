@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'beta_auth.dart';
 import 'store.dart';
 import 'plugin_dependencies.dart';
 import 'mcp_connection_service.dart';
@@ -215,6 +216,24 @@ class SkillMarket {
       .where((doc) => !retiredPublications.contains(doc.value['id']))
       .take(200);
 
+  Iterable<StoredDocument> publicationsFor(String tenant) {
+    if (!BetaAuth.isAccountTenant(store, tenant)) return publications;
+    return publications.where((doc) => _isBetaVisible(doc, tenant));
+  }
+
+  StoredDocument? publicationFor(String tenant, String id) {
+    final doc = store.get('skill-market/$id');
+    if (doc == null || retiredPublications.contains(id)) return null;
+    return !BetaAuth.isAccountTenant(store, tenant) ||
+            _isBetaVisible(doc, tenant)
+        ? doc
+        : null;
+  }
+
+  static bool _isBetaVisible(StoredDocument doc, String tenant) =>
+      doc.value['owner_tenant'] == '_official-curated' ||
+      doc.value['owner_tenant'] == tenant;
+
   StoredDocument publish(
     String tenant,
     String id,
@@ -367,8 +386,8 @@ class SkillMarket {
     int revision, {
     int? expectedInstallationRevision,
   }) {
-    final publication = store.get('skill-market/$id');
-    if (publication == null || retiredPublications.contains(id)) {
+    final publication = publicationFor(tenant, id);
+    if (publication == null) {
       throw const FormatException('技能未发布或已不可用');
     }
     if (publication.revision != revision)

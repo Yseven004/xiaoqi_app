@@ -19,6 +19,8 @@ class MainActivity : FlutterActivity() {
     private var unregisterAnnotationEditorBack: (() -> Unit)? = null
 
     private val sharing by lazy { AndroidShareReceiver(this) }
+    private val appUpdate by lazy { AndroidAppUpdate(this) }
+    private val backupDocument by lazy { AccountBackupDocument(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setIntent(sharing.take(intent, coldStart = true))
@@ -30,8 +32,18 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        backupDocument.close()
+        appUpdate.close()
         sharing.close()
         super.onDestroy()
+    }
+
+    @Deprecated("Used for the system package installer and unknown-source settings")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!appUpdate.onResult(requestCode, resultCode) &&
+            !backupDocument.onResult(requestCode, resultCode, data)) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
     }
 
     override fun setContentView(view: View) {
@@ -90,6 +102,10 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         sharing.bind(flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pi/account_backup")
+            .setMethodCallHandler(backupDocument::handle)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pi/android_update")
+            .setMethodCallHandler(appUpdate::handle)
         flutterEngine.plugins.add(FastOcrChannel())
         flutterEngine.plugins.add(OfflineSpeechChannel())
 
@@ -137,31 +153,6 @@ class MainActivity : FlutterActivity() {
                     attributes.screenBrightness = brightness?.coerceIn(0.05, 1.0)?.toFloat() ?: -1f
                     window.attributes = attributes
                     result.success(null)
-                }
-                "getWereadApiKey" -> result.success(BuildConfig.XIAOQI_WEREAD_API_KEY)
-                "getGoogleBooksApiKey" -> result.success(BuildConfig.XIAOQI_GOOGLE_BOOKS_API_KEY)
-                "getTanshuProxyToken" -> result.success(BuildConfig.XIAOQI_TANSHU_PROXY_TOKEN)
-                "getTanshuProxyEndpoint" -> result.success(BuildConfig.XIAOQI_TANSHU_PROXY_ENDPOINT)
-                "getDeepSeekModel" -> result.success(BuildConfig.XIAOQI_DEEPSEEK_MODEL)
-                "getVlmApiKey" -> result.success(BuildConfig.XIAOQI_VLM_API_KEY)
-                "getBookGlmApiKey" -> result.success(BuildConfig.XIAOQI_BOOK_GLM_API_KEY)
-                "getDeepSeekApiKey" -> result.success(BuildConfig.XIAOQI_DEEPSEEK_API_KEY)
-                "getBookGlmModel" -> result.success(BuildConfig.XIAOQI_BOOK_GLM_MODEL)
-                "getHomeChatApiKey" -> {
-                    val key = when (call.argument<String>("provider")?.lowercase()) {
-                        "deepseek" -> BuildConfig.XIAOQI_HOME_CHAT_DEEPSEEK_API_KEY
-                        "mimo" -> BuildConfig.XIAOQI_HOME_CHAT_MIMO_API_KEY
-                        else -> null
-                    }
-                    if (key == null) {
-                        result.error(
-                            "unsupported_provider",
-                            "Unsupported home chat provider.",
-                            null,
-                        )
-                    } else {
-                        result.success(key)
-                    }
                 }
                 else -> result.notImplemented()
             }

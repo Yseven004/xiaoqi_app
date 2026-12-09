@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_paths.dart';
+import 'account_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/book_recognition.dart';

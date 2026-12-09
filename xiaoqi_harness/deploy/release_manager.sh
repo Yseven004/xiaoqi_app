@@ -306,7 +306,7 @@ verify_public_release() {
   python3 - "$body" "$1" "$2" <<'PY'
 import json, sys
 h = json.loads(sys.argv[1])
-if (h.get('status'), h.get('release_id'), h.get('api_contract_version')) != ('ok', sys.argv[2], sys.argv[3]):
+if (h.get('status'), h.get('deployed_release_id', h.get('release_id')), h.get('api_contract_version')) != ('ok', sys.argv[2], sys.argv[3]):
     raise SystemExit('Public release/contract mismatch')
 print('PUBLIC_RELEASE_VERIFIED')
 PY

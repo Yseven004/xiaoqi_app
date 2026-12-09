@@ -6,7 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
 
 import '../config/api_config.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';

@@ -1,4 +1,4 @@
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_preferences.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';

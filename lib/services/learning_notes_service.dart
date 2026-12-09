@@ -33,7 +33,7 @@ class LearningNotesService with WidgetsBindingObserver {
   String? _lastScope;
 
   Future<String?> accountScope() async {
-    final email = await CapabilityCloudSync.instance.signedInEmail;
+    final email = await CapabilityCloudSync.instance.signedInAccountId;
     final scope = email == null || email.trim().isEmpty
         ? null
         : sha256.convert(utf8.encode(email.trim().toLowerCase())).toString();

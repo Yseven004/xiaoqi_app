@@ -58,6 +58,9 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
 import 'agent_runtime.dart';
+import 'beta_auth.dart';
+import 'task_delivery_retention.dart';
+import 'book_metadata_service.dart';
 import 'book_search_plugin.dart';
 import 'book_search_service.dart';
 import 'builtin_capability_skills.dart';
@@ -339,9 +342,11 @@ class XiaoqiApi {
     ChatCompletionService? chatCompletions,
     WebService? webFetch,
     AttachmentService? attachments,
+    BookMetadataService? bookMetadata,
     Future<Map<String, dynamic>> Function(CloudStore)? officialCatalogRefresher,
   }) : chatCompletions = chatCompletions ?? ChatCompletionService(),
        _attachments = attachments,
+       _bookMetadata = bookMetadata ?? BookMetadataService(),
        _officialCatalogRefresher =
            officialCatalogRefresher ?? refreshOfficialCatalog,
        webFetch =
@@ -381,6 +386,7 @@ class XiaoqiApi {
           initSchema: originalAction.initSchema,
           metadata: originalAction.metadata,
           fn: (input, ctx) async {
+            await _requireResumeIntent(input, ctx.init, ctx.context);
             final controller = CancellationController();
             final invocationId = const Uuid().v4();
             _agentInvocations[invocationId] = controller;
@@ -440,15 +446,26 @@ class XiaoqiApi {
       const Duration(seconds: 10),
       (_) => _pauseExpiredTaskLeases(),
     );
+    _taskDeliveryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      try {
+        _taskDelivery.sweep();
+      } on Object {
+        // The deadline remains queued for the next pass after a storage error.
+        stderr.writeln('Could not prune temporary task delivery data');
+      }
+    });
   }
 
   final CloudStore store;
+  late final _betaAuth = BetaAuth(store);
+  late final _taskDelivery = TaskDeliveryRetention(store);
   final XiaoqiAgentRuntime runtime;
   late final BookSearchPlugin _bookSearch = switch (runtime) {
     final GenkitXiaoqiAgentRuntime native => native.bookSearch,
     _ => BookSearchPlugin(store),
   };
   final ChatCompletionService chatCompletions;
+  final BookMetadataService _bookMetadata;
   late final _companionAnnotationSync = CompanionAnnotationSyncService(store);
   final WebService webFetch;
   AttachmentService? _attachments;
@@ -464,6 +481,7 @@ class XiaoqiApi {
   final _agentInvocations = <String, CancellationController>{};
   final _leasedTaskKeys = <String>{};
   Timer? _taskLeaseTimer;
+  Timer? _taskDeliveryTimer;
   final _appControllers =
       <String, ({String callId, CancellationController controller})>{};
   static const _uuid = Uuid();
@@ -512,8 +530,13 @@ class XiaoqiApi {
         '/health',
         (Request request) => _json({
           'status': 'ok',
-          'release_id': releaseId,
+          // The previous Android build sends no identity to /health and
+          // requires this exact value before using the unchanged contract 54.
+          'release_id': previousCompatibleReleaseId,
+          'deployed_release_id': releaseId,
           'api_contract_version': apiContractVersion,
+          'supported_api_contract_versions': [apiContractVersion],
+          'beta_invite_login': true,
         }),
       )
       ..get('/s/<id>', _publicChatShare)
@@ -740,6 +763,57 @@ class XiaoqiApi {
       )
       ..post('/v1/auth/email/start', _startEmail)
       ..post('/v1/auth/email/verify', _verifyEmail)
+      ..post('/v1/auth/invite/redeem', _redeemBetaInvite)
+      ..post('/v1/auth/beta/email/start', _startBetaEmail)
+      ..post('/v1/auth/beta/email/verify', _verifyBetaEmail)
+      ..post(
+        '/v1/auth/beta/invites',
+        (Request request) => _authenticated(
+          request,
+          (device) => _betaReply(() async {
+            final body = await _body(request, 1024);
+            final validHours = body['valid_hours'] ?? 168;
+            if (validHours is! int) throw const FormatException('有效期须为整数小时');
+            return _json(
+              _betaAuth.issueInvite(device.key, validHours: validHours),
+              201,
+            );
+          }),
+        ),
+      )
+      ..get(
+        '/v1/auth/beta/invites',
+        (Request request) => _authenticated(
+          request,
+          (device) => _betaReply(() async {
+            final items = _betaAuth.invitations(
+              device.key,
+              afterId: request.url.queryParameters['after'],
+            );
+            return _json({'items': items});
+          }),
+        ),
+      )
+      ..delete(
+        '/v1/auth/beta/invites/<id>',
+        (Request request, String id) => _authenticated(
+          request,
+          (device) => _betaReply(() async {
+            _betaAuth.revokeInvite(device.key, _safeId(id, '邀请码标识'));
+            return _json({'ok': true});
+          }),
+        ),
+      )
+      ..delete(
+        '/v1/auth/beta/accounts/<id>',
+        (Request request, String id) => _authenticated(
+          request,
+          (device) => _betaReply(() async {
+            _betaAuth.revokeTester(device.key, _safeId(id, '账号标识'));
+            return _json({'ok': true});
+          }),
+        ),
+      )
       ..get(
         '/v1/auth/me',
         (request) =>
@@ -1006,6 +1080,21 @@ class XiaoqiApi {
         ),
       )
       ..get(
+        '/v1/book-metadata/isbn',
+        (Request request) => _authenticated(request, (_) async {
+          try {
+            final book = await _bookMetadata.lookup(
+              request.url.queryParameters['isbn'] ?? '',
+            );
+            return _json({'data': book});
+          } on FormatException catch (error) {
+            return _error(error.message, 400);
+          } on BookMetadataUnavailable {
+            return _error('书目服务暂时不可用', 503);
+          }
+        }),
+      )
+      ..get(
         '/v1/book-search-settings',
         (Request request) => _authenticated(
           request,
@@ -1164,6 +1253,13 @@ class XiaoqiApi {
         ),
       )
       ..post(
+        '/v1/agent/tasks/<id>/delivery-saved',
+        (request, id) => _authenticated(
+          request,
+          (device) => _taskDeliverySaved(request, device, id),
+        ),
+      )
+      ..post(
         '/v1/agent/tasks/<id>/cancel',
         (request, id) =>
             _authenticated(request, (device) => _cancelTask(device, id)),
@@ -1255,6 +1351,7 @@ class XiaoqiApi {
 
   Future<void> close() async {
     _taskLeaseTimer?.cancel();
+    _taskDeliveryTimer?.cancel();
     await _attachments?.close();
     await store.progressiveBooks.close();
   }
@@ -1321,10 +1418,7 @@ class XiaoqiApi {
         if (controller.token.isCancelled ||
             authorization != currentBinding().generation)
           return false;
-        final active = store.get(key);
-        return active != null &&
-            active.value['revoked_at'] == null &&
-            _Device(key, active.value).annotationAccount == account;
+        return _deviceForKey(key)?.annotationAccount == account;
       }
 
       try {
@@ -1466,7 +1560,7 @@ class XiaoqiApi {
   }
 
   void _pauseExpiredTaskLeases() {
-    final now = DateTime.now().toUtc();
+    final now = _now();
     for (final key in _leasedTaskKeys.toList(growable: false)) {
       final document = store.get(key);
       if (document == null) {
@@ -1480,11 +1574,14 @@ class XiaoqiApi {
         _leasedTaskKeys.remove(key);
         continue;
       }
-      final heartbeat = DateTime.tryParse(
-        value['last_client_heartbeat_at']?.toString() ?? '',
-      );
-      if (heartbeat == null || now.difference(heartbeat).inSeconds < 60)
-        continue;
+      final storedHeartbeat =
+          value['last_client_heartbeat_at']?.toString() ?? '';
+      final seconds = int.tryParse(storedHeartbeat);
+      final legacyDate =
+          seconds == null ? DateTime.tryParse(storedHeartbeat) : null;
+      final heartbeat = seconds ??
+          (legacyDate == null ? null : legacyDate.millisecondsSinceEpoch ~/ 1000);
+      if (heartbeat == null || now - heartbeat < 60) continue;
       final updated = _mutateTask(
         key,
         (current) => {
@@ -1513,33 +1610,17 @@ class XiaoqiApi {
         status: StatusCode.failedPrecondition,
       );
     }
-    final header = request.headers['authorization'] ?? '';
-    if (!header.startsWith('Bearer ')) {
+    final device = _resolveDevice(request.headers['authorization']);
+    if (device == null) {
       throw GenkitException(
         '登录状态已失效，请重新登录',
         status: StatusCode.unauthenticated,
       );
     }
-    final token = header.substring(7).trim();
-    if (token.isEmpty || token.length > 512) {
-      throw GenkitException(
-        '登录状态已失效，请重新登录',
-        status: StatusCode.unauthenticated,
-      );
-    }
-    final key = 'device/${sha256.convert(utf8.encode(token))}';
-    final record = store.get(key);
-    if (record == null || record.value['revoked_at'] != null) {
-      throw GenkitException(
-        '登录状态已失效，请重新登录',
-        status: StatusCode.unauthenticated,
-      );
-    }
-    final device = _Device(key, record.value);
     return {
       'tenant_id': device.tenant,
       'device_id': device.value['device_id'],
-      '_authenticated_device_key': key,
+      '_authenticated_device_key': device.key,
       if (device.annotationAccount case final account?)
         '_annotation_account': account,
     };
@@ -1675,6 +1756,43 @@ class XiaoqiApi {
       snapshot.error == null &&
       (snapshot.finishReason == null ||
           snapshot.finishReason == AgentFinishReason.stop);
+
+  Future<void> _requireResumeIntent(
+    AgentInput? input,
+    AgentInit? init,
+    Map<String, dynamic>? context,
+  ) async {
+    if (input?.message != null ||
+        input?.resume?.respond?.isNotEmpty == true ||
+        input?.resume?.restart?.isNotEmpty == true ||
+        init == null ||
+        context == null) {
+      return;
+    }
+    final snapshotId = init.snapshotId;
+    final sessionId = snapshotId == null ? init.sessionId : null;
+    final tenant = context['tenant_id'];
+    if (tenant is! String || (snapshotId == null && sessionId == null)) return;
+    final snapshot = await CloudSessionStore(store).getSnapshot(
+      snapshotId: snapshotId,
+      sessionId: sessionId,
+      context: context,
+    );
+    final latestUser = snapshot?.state?.messages
+        ?.where((message) => message.role == Role.user)
+        .lastOrNull;
+    final turn = latestUser?.metadata?[_remoteAgentTurnMetadataKey];
+    final taskId = turn is Map ? turn['task_id'] : null;
+    if (taskId is! String) return;
+    final status =
+        _recoverInterruptedRemoteAgentTask('task/$tenant/$taskId')?.value['status'];
+    if (status == 'paused' || status == 'pausing') {
+      throw GenkitException(
+        '任务已停止，请点击继续以恢复',
+        status: StatusCode.failedPrecondition,
+      );
+    }
+  }
 
   Future<AgentResult> _runRemoteAgent(
     SessionRunner<Map<String, dynamic>> session,
@@ -2081,7 +2199,7 @@ class XiaoqiApi {
         allowPrivateClaim: privateNoteTools,
         privateAnnotations:
             isAnnotationBatch ||
-              privateNoteTools ||
+            privateNoteTools ||
             sessionOwner != null ||
             readingDiscussion ||
             hasAuthorizedReadingBook,
@@ -2152,6 +2270,29 @@ class XiaoqiApi {
           // it with the task result loses the ToolRequestPart, so the client
           // cannot respond to the original ask_user interrupt.
           return TurnResult(finishReason: AgentFinishReason.interrupted);
+        }
+        if (_taskDelivery.isExpired(settled)) {
+          final snapshotId = settled['agent_snapshot_id'] as String?;
+          final saved = snapshotId == null
+              ? null
+              : await sessionStore.getSnapshot(
+                  snapshotId: snapshotId,
+                  context: context,
+                );
+          final savedMessages = saved?.state?.messages;
+          if (saved?.sessionId == sessionId &&
+              saved?.status == SnapshotStatus.completed &&
+              savedMessages != null &&
+              savedMessages.isNotEmpty) {
+            session.setMessages(savedMessages);
+            return TurnResult(
+              finishReason: saved?.finishReason ?? AgentFinishReason.stop,
+            );
+          }
+          throw GenkitException(
+            '这次任务的临时回复已清理，请打开已保存的会话。',
+            status: StatusCode.failedPrecondition,
+          );
         }
         session.setMessages([
           ...messages,
@@ -2814,10 +2955,9 @@ class XiaoqiApi {
     // SessionRunner has now written its official end-of-turn snapshot. Only
     // after that write may the task become resumable in the task API.
     final lastTaskId = executedTaskId;
-    if (lastTaskId != null &&
-        lastTaskId.isNotEmpty &&
-        executedTenantId != null) {
-      final taskKey = 'task/$executedTenantId/$lastTaskId';
+    final lastTenantId = executedTenantId;
+    if (lastTaskId != null && lastTaskId.isNotEmpty && lastTenantId != null) {
+      final taskKey = 'task/$lastTenantId/$lastTaskId';
       final currentTask = store.get(taskKey)?.value;
       if (currentTask != null &&
           currentTask['agent_snapshot_id'] == executedSnapshotId) {
@@ -2840,6 +2980,9 @@ class XiaoqiApi {
             'updated_at': _now(),
           },
         );
+        if (BetaAuth.isAccountTenant(store, lastTenantId)) {
+          _recordTaskDelivery(taskKey);
+        }
       }
     }
 
@@ -2944,7 +3087,9 @@ class XiaoqiApi {
       final owner = current.value['annotation_account'];
       final requestAccount = current.value['_request_account'];
       final canClaim =
-          allowPrivateClaim && owner == null && annotationAccount != null &&
+          allowPrivateClaim &&
+          owner == null &&
+          annotationAccount != null &&
           (requestAccount != null
               ? requestAccount == annotationAccount
               : deviceId != null && current.value['device_id'] == deviceId);
@@ -3280,6 +3425,113 @@ class XiaoqiApi {
     };
   }
 
+  Future<Response> _betaReply(Future<Response> Function() action) async {
+    try {
+      return await action();
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on BetaAuthException catch (error) {
+      return _error(error.message, error.status);
+    } on Object {
+      return _error('内测登录服务暂不可用，请稍后重试', 503);
+    }
+  }
+
+  Future<Response> _redeemBetaInvite(Request request) => _betaReply(() async {
+    final body = await _body(request, 1024);
+    return _json(_betaAuth.redeem(body['code'], body['redeem_secret']), 201);
+  });
+
+  String? _betaEmailSessionKey(Request request) {
+    final header = request.headers[HttpHeaders.authorizationHeader];
+    if (header == null) return null;
+    final device = _resolveDevice(header);
+    if (device?.betaAccount == null) {
+      throw const BetaAuthException(401, '登录状态已失效，请重新登录');
+    }
+    return device!.key;
+  }
+
+  Future<Response> _startBetaEmail(Request request) => _betaReply(() async {
+    final body = await _body(request, 1024);
+    final email = _email(body['email']);
+    final key = _betaEmailSessionKey(request);
+    final config = _emailConfig(requireOwner: false);
+    final code = _betaAuth.beginEmail(email, key, config.pepper);
+    if (code != null) {
+      final delivery = _deliverBetaEmail(
+        config,
+        email,
+        code,
+        binding: key != null,
+      );
+      if (key == null) {
+        // Recovery must return without revealing whether this email exists
+        // through the time spent waiting for SMTP.
+        unawaited(delivery);
+      } else if (!await delivery) {
+        return _error('邮件暂未送达，请稍后重新获取验证码', 503);
+      }
+    }
+    return _genericCodeResponse();
+  });
+
+  Future<bool> _deliverBetaEmail(
+    _EmailConfig config,
+    String email,
+    String code, {
+    required bool binding,
+  }) async {
+    try {
+      await _sendEmailCode(config, email, code, beta: true);
+      return true;
+    } on Object {
+      try {
+        _betaAuth.cancelUnsentEmail(email, binding, code, config.pepper);
+      } on Object {
+        // The challenge expires shortly even when cleanup is unavailable.
+      }
+      return false;
+    }
+  }
+
+  Future<Response> _verifyBetaEmail(Request request) => _betaReply(() async {
+    final body = await _body(request, 1024);
+    final email = _email(body['email']);
+    final code = body['code']?.toString().trim() ?? '';
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      return _error('请输入 6 位验证码', 400);
+    }
+    final key = _betaEmailSessionKey(request);
+    final config = _emailConfig(requireOwner: false);
+    return _json(
+      _betaAuth.verifyEmail(email, code, key, config.pepper),
+      key == null ? 201 : 200,
+    );
+  });
+
+  Future<void> _sendEmailCode(
+    _EmailConfig config,
+    String email,
+    String code, {
+    bool beta = false,
+  }) async {
+    final smtp = SmtpServer(
+      config.smtpHost,
+      port: config.smtpPort,
+      username: config.smtpUsername,
+      password: config.smtpPassword,
+      ssl: config.smtpPort == 465,
+    );
+    final name = beta ? 'π' : '小七';
+    final message = mailer.Message()
+      ..from = Address(config.smtpUsername, name)
+      ..recipients.add(email)
+      ..subject = '$name 邮箱验证码'
+      ..text = '你的 $name 邮箱验证码是：$code\n验证码 10 分钟内有效，请勿转发给他人。';
+    await send(message, smtp).timeout(const Duration(seconds: 15));
+  }
+
   Future<Response> _startEmail(Request request) async {
     try {
       final body = await _body(request, 1024);
@@ -3312,19 +3564,7 @@ class XiaoqiApi {
       };
       final saved = store.put(key, challenge, current?.revision);
       try {
-        final smtp = SmtpServer(
-          config.smtpHost,
-          port: config.smtpPort,
-          username: config.smtpUsername,
-          password: config.smtpPassword,
-          ssl: config.smtpPort == 465,
-        );
-        final message = mailer.Message()
-          ..from = Address(config.smtpUsername, '小七')
-          ..recipients.add(email)
-          ..subject = '小七登录验证码'
-          ..text = '你的小七登录验证码是：$code\n验证码 10 分钟内有效，请勿转发给他人。';
-        await send(message, smtp).timeout(const Duration(seconds: 15));
+        await _sendEmailCode(config, email, code);
       } on Object {
         try {
           store.put(key, {...challenge, 'consumed': true}, saved.revision);
@@ -3433,6 +3673,9 @@ class XiaoqiApi {
   }
 
   Future<Response> _authMe(Request request, _Device device) async {
+    if (device.betaAccount case final account?) {
+      return _json(BetaAuth.sessionSummary(device.value, account));
+    }
     if (device.value['auth_method'] != 'email')
       return _error('请先使用个人邮箱登录', 401);
     return _json({
@@ -3443,12 +3686,14 @@ class XiaoqiApi {
   }
 
   Future<Response> _revokeDevice(Request request, _Device device) async {
-    final current = store.get(device.key);
-    if (current != null)
+    store.writeTransaction(() {
+      final current = store.get(device.key);
+      if (current == null || current.value['revoked_at'] != null) return;
       store.put(device.key, {
         ...current.value,
         'revoked_at': _now(),
       }, current.revision);
+    });
     return _json({'ok': true});
   }
 
@@ -3784,7 +4029,7 @@ class XiaoqiApi {
             .trim();
         return _json({
           'items': [
-            for (final doc in market.publications)
+            for (final doc in market.publicationsFor(device.tenant))
               if (query.isEmpty ||
                   jsonEncode({
                     'name': (doc.value['record'] as Map)['name'],
@@ -3804,9 +4049,13 @@ class XiaoqiApi {
       if (SkillMarket.retiredPublications.contains(safeId)) {
         return _error('此官方扩展已下架', 410);
       }
+      final publication = market.publicationFor(device.tenant, safeId);
+      if (device.betaAccount != null && publication == null) {
+        return _error('技能未发布或已不可用', 404);
+      }
       if (action == 'check-update') {
         final refreshed = await refreshOfficialCapability(store, safeId);
-        final updatedPublication = store.get('skill-market/$safeId');
+        final updatedPublication = market.publicationFor(device.tenant, safeId);
         if (updatedPublication == null) {
           return _error('官方能力包暂不可用，现有安装保持不变', 503);
         }
@@ -3830,10 +4079,9 @@ class XiaoqiApi {
           'record': _publicCapability(saved.value, saved.revision, true),
         });
       }
-      final doc = store.get('skill-market/$safeId');
-      if (doc == null) return _error('技能未发布或已不可用', 404);
+      if (publication == null) return _error('技能未发布或已不可用', 404);
       return _json({
-        'publication': market.listing(doc, device.tenant, detail: true),
+        'publication': market.listing(publication, device.tenant, detail: true),
       });
     } on RevisionConflict {
       return _error('版本已变化，请刷新后再操作；草稿和已发布版本均已保留', 409);
@@ -4086,6 +4334,7 @@ class XiaoqiApi {
           'files': {},
           'artifacts': artifacts,
         });
+        if (BetaAuth.isAccountTenant(store, tenant)) _recordTaskDelivery(key);
         _logTaskEvent('finished', taskId, {
           'status': partial ? 'partially_completed' : 'completed',
           'partial_reason': partial ? 'requested_image_missing' : null,
@@ -4439,6 +4688,37 @@ class XiaoqiApi {
     }
   }
 
+  void _recordTaskDelivery(String key) {
+    try {
+      _taskDelivery.recordCompletion(key);
+    } on Object {
+      // An unavailable cleanup index cannot invalidate a completed SDK turn.
+      stderr.writeln('Could not schedule temporary task delivery cleanup');
+    }
+  }
+
+  Future<Response> _taskDeliverySaved(
+    Request request,
+    _Device device,
+    String id,
+  ) async {
+    if (device.betaAccount == null) return _error('任务不存在', 404);
+    try {
+      final key = 'task/${device.tenant}/${_safeId(id, '任务 ID')}';
+      final body = await _body(request, 1024);
+      final snapshot = _safeId(body['snapshot_id'], '快照 ID');
+      if (store.get(key) == null) return _error('任务不存在', 404);
+      if (!_taskDelivery.acknowledgePlainReply(key, snapshot)) {
+        return _error('这个结果仍有资料需要保留', 409);
+      }
+      return Response(204);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on Object {
+      return _error('无法确认任务结果已保存', 503);
+    }
+  }
+
   Future<Response> _getTask(_Device device, String id) async {
     try {
       final taskId = _safeId(id, '任务 ID');
@@ -4446,6 +4726,7 @@ class XiaoqiApi {
       final doc = _recoverInterruptedRemoteAgentTask(key);
       if (doc == null) return _error('任务不存在', 404);
       final value = doc.value;
+      final resultExpired = _taskDelivery.isExpired(value);
       final files = Map<String, dynamic>.from(
         value['draft_files'] as Map? ?? const {},
       );
@@ -4478,7 +4759,8 @@ class XiaoqiApi {
         'partial_reason': value['partial_reason'],
         'image_failure': value['image_failure'],
         'problem_attempt_limit': value['problem_attempt_limit'],
-        'result': value['result'],
+        'result': resultExpired ? null : value['result'],
+        if (resultExpired) 'result_expired': true,
         if (AgentSkillAuthoring(store).receiptForTask(device.tenant, taskId)
             case final receipt?)
           'created_skill': receipt,
@@ -4520,6 +4802,9 @@ class XiaoqiApi {
         'task/${device.tenant}/$taskId',
       );
       if (doc == null) return _error('任务不存在', 404);
+      if (_taskDelivery.isExpired(doc.value)) {
+        return _error('这次任务的临时回复已清理', 410);
+      }
       final events = (doc.value['events'] as List? ?? const [])
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
@@ -4886,12 +5171,10 @@ class XiaoqiApi {
     Request request,
     Future<Response> Function(String) action,
   ) => _authenticated(request, (device) async {
-    final email =
-        device.value['account_email']?.toString().trim().toLowerCase() ?? '';
-    if (device.value['auth_method'] != 'email' || email.isEmpty) {
+    final account = device.annotationAccount;
+    if (account == null) {
       return _error('请先登录个人账号', 403);
     }
-    final account = sha256.convert(utf8.encode(email)).toString();
     if (request.headers['x-xiaoqi-annotation-scope'] != account) {
       return _error('私密注释账号已变更', 403);
     }
@@ -4908,16 +5191,10 @@ class XiaoqiApi {
         426,
       );
     }
-    final header = request.headers[HttpHeaders.authorizationHeader] ?? '';
-    if (!header.startsWith('Bearer ')) return _error('登录状态已失效，请重新登录', 401);
-    final token = header.substring(7).trim();
-    if (token.isEmpty || token.length > 512)
-      return _error('登录状态已失效，请重新登录', 401);
-    final key = 'device/${sha256.convert(utf8.encode(token))}';
-    final record = store.get(key);
-    if (record == null || record.value['revoked_at'] != null)
-      return _error('登录状态已失效，请重新登录', 401);
-    final device = _Device(key, record.value);
+    final device = _resolveDevice(
+      request.headers[HttpHeaders.authorizationHeader],
+    );
+    if (device == null) return _error('登录状态已失效，请重新登录', 401);
     final route = request.url.pathSegments;
     if (route.length >= 4 &&
         route[0] == 'v1' &&
@@ -4931,6 +5208,32 @@ class XiaoqiApi {
       }
     }
     return action(device);
+  }
+
+  _Device? _resolveDevice(String? header) {
+    if (header == null || !header.startsWith('Bearer ')) return null;
+    final token = header.substring(7).trim();
+    if (token.isEmpty || token.length > 512) return null;
+    final digest = sha256.convert(utf8.encode(token)).toString();
+    return _deviceForKey(BetaAuth.sessionKeyForDigest(digest)) ??
+        _deviceForKey('device/$digest');
+  }
+
+  _Device? _deviceForKey(String key) {
+    final record = store.get(key)?.value;
+    if (record == null || record['revoked_at'] != null) return null;
+    if (record['tenant_id'] is! String ||
+        (record['tenant_id'] as String).isEmpty) {
+      return null;
+    }
+    if (record['auth_method'] == 'beta') {
+      final account = _betaAuth.accountForDevice(record);
+      return account == null
+          ? null
+          : _Device(key, record, betaAccount: account);
+    }
+    if (!key.startsWith('device/')) return null;
+    return _Device(key, record);
   }
 
   Future<Response> _builtinSkillSettings(
@@ -5421,7 +5724,8 @@ class XiaoqiApi {
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
           .toList();
-      events.add({'seq': events.length, ...event, 'created_at': _now()});
+      final nextSeq = (events.lastOrNull?['seq'] as int? ?? -1) + 1;
+      events.add({'seq': nextSeq, ...event, 'created_at': _now()});
       return {...value, 'events': events, 'updated_at': _now()};
     });
   }
@@ -5524,7 +5828,7 @@ class XiaoqiApi {
     return Map<String, dynamic>.from(decoded);
   }
 
-  _EmailConfig _emailConfig() {
+  _EmailConfig _emailConfig({bool requireOwner = true}) {
     final env = Platform.environment;
     final email = (env['CAPABILITY_OWNER_EMAIL'] ?? '').trim().toLowerCase();
     final host = (env['CAPABILITY_SMTP_HOST'] ?? 'smtp.qq.com').trim();
@@ -5532,7 +5836,7 @@ class XiaoqiApi {
     final password = env['CAPABILITY_SMTP_PASSWORD'] ?? '';
     final pepper = env['CAPABILITY_AUTH_CODE_PEPPER'] ?? '';
     final port = int.tryParse(env['CAPABILITY_SMTP_PORT'] ?? '465') ?? 0;
-    if (!_validEmail(email) ||
+    if ((requireOwner && !_validEmail(email)) ||
         host.isEmpty ||
         username.isEmpty ||
         password.isEmpty ||
@@ -5606,14 +5910,19 @@ class XiaoqiApi {
 }
 
 class _Device {
-  const _Device(this.key, this.value);
+  const _Device(this.key, this.value, {this.betaAccount});
   final String key;
   final Map<String, dynamic> value;
-  String get tenant => value['tenant_id']?.toString() ?? 'personal';
+  final Map<String, dynamic>? betaAccount;
+  String get tenant => value['tenant_id'] as String;
   String? get annotationAccount {
-    final email = value['account_email']?.toString().trim().toLowerCase() ?? '';
-    if (value['auth_method'] != 'email' || email.isEmpty) return null;
-    return sha256.convert(utf8.encode(email)).toString();
+    final identity =
+        betaAccount?['account_id'] as String? ??
+        (value['auth_method'] == 'email'
+            ? value['account_email']?.toString().trim().toLowerCase()
+            : null);
+    if (identity == null || identity.isEmpty) return null;
+    return sha256.convert(utf8.encode(identity)).toString();
   }
 }
 

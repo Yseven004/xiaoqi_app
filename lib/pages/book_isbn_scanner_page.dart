@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../config/book_flow_theme.dart';
-import '../config/api_config.dart';
 import '../models/book_recognition.dart';
 import '../plugins/book_metadata/book_metadata_plugin.dart';
 import '../services/book_library_service.dart';
@@ -25,20 +24,15 @@ Future<int?> scanAndSaveBook(
   BookEditorRoutePresenter presentRoute = openBookEditorRoute,
 }) async {
   bool active() => context.mounted && canCommit?.call() != false;
-  final recognition =
-      repository ??
-      (ApiConfig.useCloudBookRecognition
-          ? CloudBookRecognitionRepository()
-          : MockBookRecognitionRepository());
   final candidate = await presentRoute(
     context,
     () => Navigator.of(context).push<BookCandidate>(
       MaterialPageRoute(
         fullscreenDialog: true,
         builder: (_) => BookIsbnScannerPage(
-          repository: recognition,
+          repository: repository,
           bookLibraryService: library,
-          metadataPlugin: metadataPlugin ?? resolveBookMetadataPlugin(),
+          metadataPlugin: metadataPlugin,
           presentRoute: presentRoute,
         ),
       ),
@@ -72,14 +66,14 @@ Future<int?> scanAndSaveBook(
 class BookIsbnScannerPage extends StatefulWidget {
   const BookIsbnScannerPage({
     super.key,
-    required this.repository,
+    this.repository,
     this.bookLibraryService,
     this.metadataPlugin,
     this.title = '新建书籍',
     this.presentRoute = openBookEditorRoute,
   });
 
-  final BookRecognitionRepository repository;
+  final BookRecognitionRepository? repository;
   final BookLibraryService? bookLibraryService;
   final BookMetadataPlugin? metadataPlugin;
   final String title;
@@ -93,6 +87,7 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
     with WidgetsBindingObserver {
   late final MobileScannerController _scannerController;
   late final BookLibraryService _bookLibrary;
+  late final BookMetadataPlugin _metadataPlugin = resolveBookMetadataPlugin();
   bool _lookingUp = false;
   String? _lastDetectedIsbn;
   DateTime? _lastDetectedAt;
@@ -253,11 +248,13 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
         return;
       }
 
-      final metadata = widget.metadataPlugin == null
-          ? null
-          : await widget.metadataPlugin!.lookupByIsbn(isbn);
-      final candidates = metadata == null
-          ? await widget.repository.lookupIsbn(isbn)
+      final repository = widget.repository;
+      final plugin =
+          widget.metadataPlugin ??
+          (repository == null ? _metadataPlugin : null);
+      final metadata = await plugin?.lookupByIsbn(isbn);
+      final candidates = plugin == null
+          ? await repository!.lookupIsbn(isbn)
           : const <BookCandidate>[];
       if (!mounted) return;
       setState(() {

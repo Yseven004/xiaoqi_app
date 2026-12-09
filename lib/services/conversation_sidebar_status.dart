@@ -1,8 +1,9 @@
+import 'package:shared_preferences/shared_preferences.dart' as platform;
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_preferences.dart';
 
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -10,6 +11,7 @@ import 'a2ui_genkit_bridge.dart';
 
 enum SidebarConversationStatus {
   running,
+  pausing,
   waitingForAnswer,
   waitingForConfirmation,
   paused,
@@ -56,7 +58,7 @@ class ConversationSidebarStatusStore extends ChangeNotifier {
       <String, ({String status, String? type, String? snapshot})>{};
   final _lookups = <String, Future<void>>{};
   final _presentedAnswers = <String, String>{};
-  SharedPreferences? _preferences;
+  platform.SharedPreferences? _preferences;
   String? _prefix;
   Future<void>? _loading;
   bool _disposed = false;
@@ -158,17 +160,16 @@ class ConversationSidebarStatusStore extends ChangeNotifier {
           local == 'cancelled') {
         return null;
       }
-      if (local == 'paused' ||
-          remote == 'paused' ||
-          (answer?.isIncomplete == true &&
-              answer?.agentProcessStatus == 'stopped' &&
-              const {'succeeded', 'partially_completed'}.contains(remote))) {
+      if (remote == 'paused' ||
+          (local == 'paused' &&
+              !const {'completed', 'succeeded', 'partially_completed'}.contains(remote))) {
         return SidebarConversationStatus.paused;
       }
       switch (remote) {
+        case 'pausing':
+          return SidebarConversationStatus.pausing;
         case 'queued':
         case 'running':
-        case 'pausing':
           return SidebarConversationStatus.running;
         case null:
         case 'waiting_for_user':

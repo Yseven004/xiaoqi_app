@@ -4,7 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
 
 class HomeChatDrawingDraft {
   const HomeChatDrawingDraft({

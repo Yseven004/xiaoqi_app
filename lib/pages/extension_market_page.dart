@@ -41,7 +41,8 @@ Future<ExtensionCreationResult?> showExtensionCreation(
 }) async {
   if (record != null) {
     try {
-      final owner = await (cloud ?? CapabilityCloudSync.instance).signedInEmail;
+      final owner =
+          await (cloud ?? CapabilityCloudSync.instance).signedInAccountId;
       final saved = (await CapabilityStore.instance.authoringDrafts(owner))
           .where(
             (d) =>
@@ -600,9 +601,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Future<void> _reloadDrafts() async {
-    final owner = await _cloud.signedInEmail;
+    final owner = await _cloud.signedInAccountId;
     final drafts = await CapabilityStore.instance.authoringDrafts(owner);
-    final currentOwner = await _cloud.signedInEmail;
+    final currentOwner = await _cloud.signedInAccountId;
     if (mounted && owner == currentOwner) {
       setState(() => _authoringDrafts = drafts);
     }
@@ -618,10 +619,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     try {
       final store = CapabilityStore.instance;
       await store.retireLegacyDrafts(
-        accountEmail: await _cloud.signedInEmail ?? '',
+        accountEmail: await _cloud.signedInAccountId ?? '',
       );
       final local = await store.listedCapabilities();
-      final drafts = await store.authoringDrafts(await _cloud.signedInEmail);
+      final drafts = await store.authoringDrafts(
+        await _cloud.signedInAccountId,
+      );
       if (!mounted || request != _recordsRequest) return;
       setState(() {
         _records = local;
@@ -633,7 +636,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       if (!mounted || request != _recordsRequest) return;
       final current = await store.listedCapabilities();
       final currentDrafts = await store.authoringDrafts(
-        await _cloud.signedInEmail,
+        await _cloud.signedInAccountId,
       );
       if (mounted && request == _recordsRequest)
         setState(() {

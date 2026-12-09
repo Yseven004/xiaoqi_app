@@ -28,6 +28,7 @@ import '../widgets/book_library_view_menu.dart';
 import '../widgets/book_pdf_import_sheet.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_text_preview.dart';
+import '../services/account_backup.dart';
 import 'book_sources_page.dart';
 import 'discover_empty_page.dart';
 import 'note_management_page.dart';
@@ -1347,7 +1348,9 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
         if (duplicate > 0) '已有 $duplicate 份',
         if (failed > 0) '$failed 份导入失败，请重试',
       ];
-      AppToast.show(context, status.join('，'));
+      final notice = added > 0 ? await AccountBackup.firstImportNotice() : null;
+      if (!mounted || !_canUseScope) return;
+      AppToast.show(context, [status.join('，'), ?notice].join('\n'));
       _reload();
     } catch (_) {
       if (mounted) AppToast.show(context, '资料导入失败，请重新选择文件');
@@ -1411,7 +1414,9 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
       ),
     );
     if (!mounted || added == null) return;
-    AppToast.show(context, added ? '链接已导入' : '这份资料已关联');
+    final notice = added ? await AccountBackup.firstImportNotice() : null;
+    if (!mounted || !_canUseScope) return;
+    AppToast.show(context, [added ? '链接已导入' : '这份资料已关联', ?notice].join('\n'));
     _reload();
   }
 

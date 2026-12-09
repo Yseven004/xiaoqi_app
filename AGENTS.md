@@ -46,10 +46,16 @@
 ## Single-version development policy
 
 - During the solo-development stage, maintain one current product version. Treat the Flutter client, server code, API contract, and ECS deployment as one release rather than as independently managed versions.
-- Every release must carry a shared release identifier and API contract version. Before normal API use, the client and server must verify that their contract versions match; on mismatch, stop the affected flow and show both versions with a clear instruction to rebuild the client or redeploy the server.
-- When a client-server contract changes, update and verify both sides in the same task. Do not add legacy-client compatibility or preserve old request formats unless the user explicitly requests it.
+- Every release must carry a shared release identifier and API contract version. Deployment must verify its exact target release and contract. For installed apps, check whether the server supports the operation and client contract. A different release identifier alone must not interrupt a supported operation.
+- Changes to a client-server contract must retain the existing behavior used by supported, distributed clients. Verify affected flows with an already distributed client against the candidate server, and with the new client against the rollback server. Enforce authentication, tenant isolation and authorization for every supported contract. An incompatible operation should give the user an actionable update path. See [the Android update and compatibility design](docs/design/wechat-login-v1.md).
 - Run only the current release. Keep at most one non-running emergency restore point, replace it after each successful deployment, and remove all older images, tags, backups, staging uploads, and temporary files after health and data checks pass.
 - The user is responsible for product decisions and client verification. The agent is responsible for version matching, server deployment, health and data checks, automatic rollback on failure, cleanup, and a plain-language report of what actually succeeded.
+
+## 第三方 API 凭据与客户端构建检查
+
+- 第三方模型、图书数据、视觉识别、邮件等服务的 API 密钥、AppSecret、共用令牌和签名凭据统一配置在服务端私有环境。Flutter、原生代码和浏览器只用 π 的账号会话访问已鉴权的业务接口，由服务端调用第三方。账号会话按现有平台安全存储规则管理。
+- 新增或修改上述 API、配置或构建流程时，检查客户端源码、原生配置、`BuildConfig`、`--dart-define`、资源文件及 CI 构建参数，防止供应商凭据随客户端交付。服务端响应、日志和追踪也不得返回或记录凭据。仓库和部署样例只记录变量名与用途。
+- 每次发布涉及上述变动时，检查实际待分发的安装包及其 Dart、原生代码和资源，验证第三方服务通过已鉴权的后端调用。检查只报告凭据名称和结果，禁止打印原值。发现凭据入包时先阻止发布，修复注入路径并轮换已暴露的凭据，再重新核验安装包和服务。
 
 ## Remote service deployment
 

@@ -1,4 +1,4 @@
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_preferences.dart';
 
 import '../models/book_library_query.dart';
 

@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
 
 import '../models/note.dart';
 import '../models/note_attachment.dart';

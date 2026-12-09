@@ -343,7 +343,9 @@ try {
     $status = Invoke-RemoteCommand -Script "set -eu; '$RemoteRoot/release_manager.sh' status" -TimeoutSeconds 180
     Write-Host $status
     $health = Get-VerifiedPublicHealth -Url $PublicHealthUrl
-    if ($health.release_id -ne $productRelease -or $health.api_contract_version -ne $contractVersion -or $status -notmatch "current_release=$releaseId" -or $status -notmatch 'current_health=healthy') {
+    $deployedProperty = $health.PSObject.Properties['deployed_release_id']
+    $deployedRelease = if ($deployedProperty) { $deployedProperty.Value } else { $health.release_id }
+    if ($deployedRelease -ne $productRelease -or $health.api_contract_version -ne $contractVersion -or $status -notmatch "current_release=$releaseId" -or $status -notmatch 'current_health=healthy') {
         throw 'Independent release verification failed; inspect the retained remote job log before taking recovery action.'
     }
     try { Remove-OldBuildArtifacts -CurrentRunId $build.RunId } catch { Write-Warning 'Old GitHub artifact cleanup needs a retry; current deployment is healthy.' }

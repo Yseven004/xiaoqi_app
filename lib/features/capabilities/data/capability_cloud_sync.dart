@@ -227,6 +227,41 @@ void verifyAttachmentConversionProfile(
   );
 }
 
+class _BetaSession {
+  const _BetaSession(this.json);
+
+  final Map<String, dynamic> json;
+  String get token => json['access_token'] as String;
+  String get accountId => json['account_id'] as String;
+  String? get email => json['email'] as String?;
+  String get role => json['role'] as String;
+
+  static _BetaSession? parse(Map<String, dynamic> json) {
+    final token = json['access_token'];
+    final account = json['account_id'];
+    final expiresAt = json['expires_at'];
+    final email = json['email'];
+    final role = json['role'];
+    if (token is! String ||
+        token.length < 24 ||
+        account is! String ||
+        !CapabilityCloudSync._accountIdPattern.hasMatch(account) ||
+        expiresAt is! int ||
+        expiresAt * 1000 <= DateTime.now().millisecondsSinceEpoch ||
+        (email != null && email is! String) ||
+        (role != 'owner' && role != 'tester')) {
+      return null;
+    }
+    return _BetaSession({
+      'access_token': token,
+      'account_id': account,
+      'expires_at': expiresAt,
+      'email': email,
+      'role': role,
+    });
+  }
+}
+
 class CapabilityCloudSync {
   final _emailSessionRevision = ValueNotifier(0);
   bool _changingEmailSession = false;
@@ -245,7 +280,12 @@ class CapabilityCloudSync {
   static const _tokenKey = 'xiaoqi.capabilities.device_token.v1';
   static const _authMethodKey = 'xiaoqi.auth.method.v1';
   static const _emailKey = 'xiaoqi.auth.email.v1';
+  static const _betaSessionKey = 'xiaoqi.auth.beta.session.v1';
+  static const _inviteDeviceKey = 'xiaoqi.auth.beta.invite-device.v1';
+  static final _accountIdPattern = RegExp(r'^[a-f0-9]{32}$');
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
+  bool _betaOnly = false;
+  Future<void>? _redeemingInvite;
   final http.Client _client;
   final TaskArtifactImageCache _imageCache;
   genkit_client.AgentApi<Map<String, dynamic>>? _remoteAgent;
@@ -362,7 +402,7 @@ class CapabilityCloudSync {
     _marketRequests[collection] = operation;
     try {
       final result = await operation;
-      if (await _secureStorage.read(key: _tokenKey) != token) {
+      if (await _readDeviceToken() != token) {
         throw StateError('账号已变化，请重新读取列表');
       }
       if (_marketToken == token &&
@@ -389,9 +429,22 @@ class CapabilityCloudSync {
   Future<bool> get hasEmailSession => hasLocalEmailSession;
 
   Future<bool> get hasLocalEmailSession async {
+    final beta = await _readBetaSession();
+    if (beta != null) return true;
+    if (_betaOnly) return false;
     final method = await _secureStorage.read(key: _authMethodKey);
-    final token = await _secureStorage.read(key: _tokenKey);
+    final token = await _readDeviceToken();
     return method == 'email' && token?.isNotEmpty == true;
+  }
+
+  void useBetaSessions() => _betaOnly = true;
+
+  bool get keepsLearningDataLocally => _betaOnly;
+
+  Future<String?> _readDeviceToken() async {
+    final beta = await _readBetaSession();
+    return beta?.token ??
+        (_betaOnly ? null : await _secureStorage.read(key: _tokenKey));
   }
 
   Future<Map<String, String>> authenticatedHeaders() async =>
@@ -403,9 +456,8 @@ class CapabilityCloudSync {
   }) async {
     final revision = _emailSessionRevision.value;
     _checkCapabilitySession(revision);
-    final method = await _secureStorage.read(key: _authMethodKey);
-    final token = await _secureStorage.read(key: _tokenKey);
-    if (method != 'email' || token == null || token.isEmpty) {
+    final token = await _readDeviceToken();
+    if (token == null || token.isEmpty || !await hasLocalEmailSession) {
       throw StateError('请先登录个人账号');
     }
     if (expectedAuthorization != null &&
@@ -420,17 +472,27 @@ class CapabilityCloudSync {
     return token;
   }
 
-  Future<String> emailForAuthorization(String authorization) async {
+  Future<String> accountIdForAuthorization(String authorization) async {
     final headers = await _attachmentHeaders(authorization);
     final response = await _client
         .get(Uri.parse('$_baseUrl/auth/me'), headers: headers)
         .timeout(const Duration(seconds: 8));
     final account = _checked(response);
-    final email = account['email']?.toString().trim().toLowerCase() ?? '';
-    if (account['authenticated'] != true || email.isEmpty) {
+    final id =
+        (account['account_id'] ?? account['email'])
+            ?.toString()
+            .trim()
+            .toLowerCase() ??
+        '';
+    if (account['authenticated'] != true ||
+        id.isEmpty ||
+        (_betaOnly && !_accountIdPattern.hasMatch(id))) {
       throw StateError('请先登录个人账号');
     }
-    return email;
+    if (await _readDeviceToken() != authorization.replaceFirst('Bearer ', '')) {
+      throw StateError('账号已变化，请重新操作');
+    }
+    return id;
   }
 
   Uri capabilityEndpoint(String path) => Uri.parse('$_baseUrl/$path');
@@ -870,12 +932,24 @@ class CapabilityCloudSync {
     return pages;
   }
 
-  Future<String?> get signedInEmail => _secureStorage.read(key: _emailKey);
+  Future<String?> get signedInEmail async =>
+      (await _readBetaSession())?.email ??
+      (_betaOnly ? null : await _secureStorage.read(key: _emailKey));
+
+  Future<String?> get signedInAccountId async =>
+      (await _readBetaSession())?.accountId ??
+      (_betaOnly ? null : await _secureStorage.read(key: _emailKey));
+
+  Future<String?> get betaAccountId async =>
+      (await _readBetaSession())?.accountId;
+
+  Future<bool> get isBetaOwner async =>
+      (await _readBetaSession())?.role == 'owner';
 
   Future<String?> get capabilityOwnerEmail async {
     final revision = _emailSessionRevision.value;
     if (_changingEmailSession || !await hasLocalEmailSession) return null;
-    final owner = (await signedInEmail)?.trim().toLowerCase();
+    final owner = (await signedInAccountId)?.trim().toLowerCase();
     if (_changingEmailSession || revision != _emailSessionRevision.value) {
       return null;
     }
@@ -889,78 +963,198 @@ class CapabilityCloudSync {
   }
 
   Future<void> requestEmailLoginCode(String email) async {
-    final response = await _client
-        .post(
-          Uri.parse('$_baseUrl/auth/email/start'),
-          headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode({'email': email.trim()}),
-        )
-        .timeout(const Duration(seconds: 20));
-    final decoded = _decode(response);
-    if (response.statusCode != 202) {
-      throw StateError(_errorMessage(decoded, '验证码暂时发送失败，请稍后重试'));
-    }
+    await _postBetaAuth('email/start', {'email': email.trim()}, status: 202);
   }
 
   Future<String> signInWithEmailCode({
     required String email,
     required String code,
   }) async {
-    final previousToken = await _secureStorage.read(key: _tokenKey);
-    final response = await _client
-        .post(
-          Uri.parse('$_baseUrl/auth/email/verify'),
-          headers: const {'Content-Type': 'application/json'},
-          body: jsonEncode({'email': email.trim(), 'code': code.trim()}),
-        )
-        .timeout(const Duration(seconds: 20));
-    final decoded = _decode(response);
-    final token = decoded['access_token']?.toString();
-    if (response.statusCode != 201 || token == null || token.length < 24) {
-      throw StateError(_errorMessage(decoded, '验证码无效或已过期'));
-    }
+    final decoded = await _postBetaAuth('email/verify', {
+      'email': email.trim(),
+      'code': code.trim(),
+    }, status: 201);
+    await _saveBetaSession(decoded);
+    return decoded['email']?.toString() ?? email.trim();
+  }
 
+  Future<void> requestEmailBindingCode(String email) async {
+    await _postBetaAuth(
+      'email/start',
+      {'email': email.trim()},
+      status: 202,
+      token: await _authenticatedEmailToken(),
+    );
+  }
+
+  Future<void> bindVerifiedEmail({
+    required String email,
+    required String code,
+  }) async {
+    final revision = _emailSessionRevision.value;
+    final session = await _readBetaSession();
+    if (session == null) throw StateError('请先登录 π');
+    final decoded = await _postBetaAuth(
+      'email/verify',
+      {'email': email.trim(), 'code': code.trim()},
+      status: 200,
+      token: session.token,
+    );
+    _checkCapabilitySession(revision);
+    final verifiedEmail = decoded['email'];
+    if (verifiedEmail is! String || verifiedEmail.isEmpty) {
+      throw StateError('服务未返回已验证的邮箱');
+    }
+    await _secureStorage.write(
+      key: _betaSessionKey,
+      value: jsonEncode({...session.json, 'email': verifiedEmail}),
+    );
+  }
+
+  Future<void> redeemInvitation(String code) {
+    if (_redeemingInvite != null) throw StateError('正在提交邀请码');
+    return _redeemingInvite = _redeemInvitation(
+      code.trim(),
+    ).whenComplete(() => _redeemingInvite = null);
+  }
+
+  Future<void> _redeemInvitation(String code) async {
+    // The server binds the device proof to each invite. Keep it stable across
+    // alternate spellings of a code, timeouts and subsequent attempts.
+    var secret = await _secureStorage.read(key: _inviteDeviceKey);
+    if (secret == null) {
+      final random = Random.secure();
+      secret = base64UrlEncode(
+        List.generate(32, (_) => random.nextInt(256)),
+      ).replaceAll('=', '');
+      await _secureStorage.write(key: _inviteDeviceKey, value: secret);
+    }
+    final decoded = await _postBetaAuth('../invite/redeem', {
+      'code': code,
+      'redeem_secret': secret,
+    }, status: 201);
+    await _saveBetaSession(decoded);
+  }
+
+  Future<Map<String, dynamic>> issueBetaInvitation({
+    int validHours = 168,
+  }) async => _postBetaAuth(
+    'invites',
+    {'valid_hours': validHours},
+    status: 201,
+    token: await _authenticatedEmailToken(),
+  );
+
+  Future<List<Map<String, dynamic>>> listBetaInvitations({
+    String? after,
+  }) async {
+    final uri = Uri.parse(
+      '$_baseUrl/auth/beta/invites',
+    ).replace(queryParameters: after == null ? null : {'after': after});
+    final response = await _client
+        .get(uri, headers: await authenticatedHeaders())
+        .timeout(const Duration(seconds: 12));
+    final items = _checked(response)['items'];
+    if (items is! List) throw StateError('邀请码列表暂不可用');
+    return items.whereType<Map<String, dynamic>>().toList();
+  }
+
+  Future<void> revokeBetaInvite(String inviteId) =>
+      _revokeBetaAccess('invites', inviteId);
+
+  Future<void> revokeBetaTester(String accountId) =>
+      _revokeBetaAccess('accounts', accountId);
+
+  Future<void> _revokeBetaAccess(String resource, String id) async {
+    final response = await _client
+        .delete(
+          Uri.parse('$_baseUrl/auth/beta/$resource/${Uri.encodeComponent(id)}'),
+          headers: await authenticatedHeaders(),
+        )
+        .timeout(const Duration(seconds: 12));
+    _checked(response);
+  }
+
+  Future<Map<String, dynamic>> _postBetaAuth(
+    String path,
+    Map<String, Object?> data, {
+    required int status,
+    String? token,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            Uri.parse('$_baseUrl/auth/beta/').resolve(path),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Xiaoqi-Contract': apiContractVersion,
+              'X-Xiaoqi-Release': releaseId,
+              if (token != null) 'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(data),
+          )
+          .timeout(const Duration(seconds: 20));
+      final decoded = _decode(response);
+      if (response.statusCode == status) return decoded;
+      final fallback = switch (response.statusCode) {
+        404 => '登录服务暂不可用',
+        429 => '尝试次数过多，请稍后再试',
+        503 => '服务维护中，请稍后再试',
+        _ => '操作未完成，请检查输入后重试',
+      };
+      throw StateError(_errorMessage(decoded, fallback));
+    } on TimeoutException {
+      throw StateError('连接超时，请重试');
+    } on http.ClientException {
+      throw StateError('无法连接服务，请检查网络后重试');
+    }
+  }
+
+  Future<_BetaSession?> _readBetaSession() async {
+    final raw = await _secureStorage.read(key: _betaSessionKey);
+    if (raw == null) return null;
+    try {
+      return _BetaSession.parse(jsonDecode(raw) as Map<String, dynamic>);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  Future<void> _saveBetaSession(Map<String, dynamic> decoded) async {
+    final session = _BetaSession.parse(decoded);
+    if (session == null) throw StateError('服务未返回有效的 π 账号');
     _changingEmailSession = true;
     try {
-      await _secureStorage.write(key: _tokenKey, value: token);
-      await _secureStorage.write(key: _authMethodKey, value: 'email');
       await _secureStorage.write(
-        key: _emailKey,
-        value: decoded['email']?.toString() ?? email.trim(),
+        key: _betaSessionKey,
+        value: jsonEncode(session.json),
       );
+      invalidateMarketCache();
+      _marketToken = null;
+      _builtinSkillSettings.value = null;
     } finally {
       _changingEmailSession = false;
-      _builtinSkillSettings.value = null;
-      _emailSessionRevision.value++;
     }
-
-    if (previousToken != null &&
-        previousToken.isNotEmpty &&
-        previousToken != token) {
-      try {
-        await _client
-            .delete(
-              Uri.parse('$_baseUrl/devices/me'),
-              headers: _headers(previousToken),
-            )
-            .timeout(const Duration(seconds: 8));
-      } catch (_) {
-        // The email session is already valid; cleanup of an older paired token
-        // must not block sign-in or the user's local content.
-      }
-    }
-    return decoded['email']?.toString() ?? email.trim();
+    _emailSessionRevision.value++;
   }
 
   Future<bool> validateEmailSession() async {
     if (!await hasLocalEmailSession) return false;
-    final token = await _secureStorage.read(key: _tokenKey);
+    final revision = _emailSessionRevision.value;
+    final token = await _readDeviceToken();
     if (token == null || token.isEmpty) return false;
     final response = await _client
         .get(Uri.parse('$_baseUrl/auth/me'), headers: _headers(token))
         .timeout(const Duration(seconds: 8));
+    _checkCapabilitySession(revision);
     if (response.statusCode == 200) return true;
     if (response.statusCode == 401) {
+      if (_betaOnly && !await _serverSupportsBetaSessions()) {
+        throw StateError('内测账号服务暂不可用');
+      }
+      _checkCapabilitySession(revision);
       await _clearLocalSession();
       return false;
     }
@@ -969,12 +1163,15 @@ class CapabilityCloudSync {
   }
 
   Future<void> signOut() async {
-    final token = await _secureStorage.read(key: _tokenKey);
+    final token = await _readDeviceToken();
     if (token != null && token.isNotEmpty) {
       final response = await _client
           .delete(Uri.parse('$_baseUrl/auth/session'), headers: _headers(token))
           .timeout(const Duration(seconds: 8));
       if (response.statusCode == 401) {
+        if (_betaOnly && !await _serverSupportsBetaSessions()) {
+          throw StateError('内测账号服务暂不可用，请稍后退出');
+        }
         await _clearLocalSession();
         return;
       }
@@ -991,9 +1188,12 @@ class CapabilityCloudSync {
     CapabilityStore.instance.clearSkillPreviews();
     _changingEmailSession = true;
     try {
-      await _secureStorage.delete(key: _tokenKey);
-      await _secureStorage.delete(key: _authMethodKey);
-      await _secureStorage.delete(key: _emailKey);
+      await _secureStorage.delete(key: _betaSessionKey);
+      if (!_betaOnly) {
+        await _secureStorage.delete(key: _tokenKey);
+        await _secureStorage.delete(key: _authMethodKey);
+        await _secureStorage.delete(key: _emailKey);
+      }
     } finally {
       _changingEmailSession = false;
       _builtinSkillSettings.value = null;
@@ -1012,15 +1212,15 @@ class CapabilityCloudSync {
   Future<void> _sync() async {
     // A draft failure must never block the installed capabilities collection.
     await syncCapabilityRecords();
-    await syncDrafts();
+    if (!_betaOnly) await syncDrafts();
   }
 
   Future<void> syncDrafts() async {
-    final token = await _secureStorage.read(key: _tokenKey);
+    final token = await _readDeviceToken();
     if (token == null || token.isEmpty) throw StateError('请先登录个人账号');
     await _verifyContract();
     final store = CapabilityStore.instance;
-    final accountEmail = (await signedInEmail)?.trim().toLowerCase() ?? '';
+    final accountEmail = (await signedInAccountId)?.trim().toLowerCase() ?? '';
     await store.retireLegacyDrafts(accountEmail: accountEmail);
     // Retire legacy drafts; current authoring drafts are restored and synced.
     final legacyResponse = await _client
@@ -1121,25 +1321,27 @@ class CapabilityCloudSync {
   }
 
   Future<void> _syncCapabilityRecords() async {
-    final revision = _emailSessionRevision.value;
-    final owner = await capabilityOwnerEmail;
-    final token = await _requireToken();
-    final store = CapabilityStore.instance;
+    if (!_betaOnly) {
+      final revision = _emailSessionRevision.value;
+      final owner = await capabilityOwnerEmail;
+      final token = await _requireToken();
+      final store = CapabilityStore.instance;
 
-    for (final record in await store.list(includeDeleted: true)) {
+      for (final record in await store.list(includeDeleted: true)) {
+        _checkCapabilitySession(revision);
+        if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
+          continue;
+        }
+        if (record.isServerInstallation) continue;
+        if (record.syncState == CapabilitySyncState.synced ||
+            record.syncState == CapabilitySyncState.conflict) {
+          continue;
+        }
+        await _syncPendingCapability(record.id, token, revision, owner);
+      }
+
       _checkCapabilitySession(revision);
-      if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
-        continue;
-      }
-      if (record.isServerInstallation) continue;
-      if (record.syncState == CapabilitySyncState.synced ||
-          record.syncState == CapabilitySyncState.conflict) {
-        continue;
-      }
-      await _syncPendingCapability(record.id, token, revision, owner);
     }
-
-    _checkCapabilitySession(revision);
     invalidateMarketCache('capabilities');
     await refreshCapabilityRecords();
   }
@@ -1324,6 +1526,26 @@ class CapabilityCloudSync {
   }) async =>
       (await findTask(taskId, expectedAuthorization: expectedAuthorization)) ??
       (throw StateError('任务不存在'));
+
+  Future<void> acknowledgeTaskDelivery(String taskId, String snapshotId) async {
+    if (!_betaOnly) return;
+    try {
+      final headers = await authenticatedHeaders();
+      await _client
+          .post(
+            Uri.parse(
+              '$_baseUrl/agent/tasks/${Uri.encodeComponent(taskId)}/delivery-saved',
+            ),
+            headers: headers,
+            body: jsonEncode({'snapshot_id': snapshotId}),
+          )
+          .timeout(const Duration(seconds: 8));
+    } on Exception {
+      // A missed receipt leaves the delivery available until expiry.
+    } on StateError {
+      // The local reply is already saved and the account may have signed out.
+    }
+  }
 
   Future<Map<String, dynamic>?> findTask(
     String taskId, {
@@ -1862,7 +2084,10 @@ class CapabilityCloudSync {
   }
 
   Future<String> _requireToken({bool verifyContract = true}) async {
-    final token = await _secureStorage.read(key: _tokenKey);
+    if (_betaOnly) {
+      return _authenticatedEmailToken(verifyContract: verifyContract);
+    }
+    final token = await _readDeviceToken();
     if (token == null || token.isEmpty) throw StateError('请先登录个人账号');
     if (verifyContract) await _verifyContract();
     return token;
@@ -1882,18 +2107,27 @@ class CapabilityCloudSync {
   }
 
   Future<void> _checkContract() async {
-    final response = await _client
-        .get(Uri.parse(_baseUrl).replace(path: '/health', query: null))
-        .timeout(const Duration(seconds: 15));
-    final health = _checked(response);
-    if (health['api_contract_version'] != apiContractVersion ||
-        health['release_id'] != releaseId) {
+    final health = await _fetchHealth();
+    final supported = health['supported_api_contract_versions'];
+    final compatible = supported is List
+        ? supported.any((version) => version.toString() == apiContractVersion)
+        : health['api_contract_version'].toString() == apiContractVersion;
+    if (!compatible) {
       throw StateError(
         '客户端 $releaseId（接口 $apiContractVersion）与服务端 ${health['release_id'] ?? "未知"}（接口 ${health['api_contract_version'] ?? "未知"}）不匹配，请重新构建客户端或部署匹配的服务端。',
       );
     }
     _contractCheckedAt = DateTime.now();
   }
+
+  Future<Map<String, dynamic>> _fetchHealth() async => _checked(
+    await _client
+        .get(Uri.parse(_baseUrl).replace(path: '/health', query: null))
+        .timeout(const Duration(seconds: 15)),
+  );
+
+  Future<bool> _serverSupportsBetaSessions() async =>
+      (await _fetchHealth())['beta_invite_login'] == true;
 
   static String newTaskId() {
     final random = Random.secure();
@@ -2423,13 +2657,13 @@ class CapabilityCloudSync {
 
   Future<CapabilityDraft?> readAuthoringDraft(String id) async {
     final token = await _requireToken();
-    final owner = await signedInEmail;
+    final owner = await signedInAccountId;
     final value = _checked(
       await _client
           .get(Uri.parse('$_baseUrl/drafts'), headers: _headers(token))
           .timeout(const Duration(seconds: 20)),
     );
-    if (await _secureStorage.read(key: _tokenKey) != token) {
+    if (await _readDeviceToken() != token) {
       throw StateError('账号已变化，请重新读取草稿');
     }
     for (final item in (value['items'] as List? ?? []).whereType<Map>()) {
@@ -2445,7 +2679,7 @@ class CapabilityCloudSync {
 
   Future<void> syncDraftDeletion(CapabilityDraft draft) async {
     final token = await _requireToken();
-    if (await signedInEmail != draft.cloudOwnerEmail) {
+    if (await signedInAccountId != draft.cloudOwnerEmail) {
       throw StateError('请切换到草稿所属账号后同步');
     }
     final response = await _client
@@ -2466,7 +2700,7 @@ class CapabilityCloudSync {
     var draft = requested;
     try {
       final token = await _requireToken();
-      final owner = await signedInEmail;
+      final owner = await signedInAccountId;
       if (requested.cloudOwnerEmail != owner) throw StateError('请切换到草稿所属账号后同步');
       if (await store.isDraftDeleted(requested.id)) {
         throw const SkillDraftConflict(null, deleted: true);
@@ -2505,7 +2739,7 @@ class CapabilityCloudSync {
           )
           .timeout(const Duration(seconds: 45));
       var response = await upload(draft);
-      if (await _secureStorage.read(key: _tokenKey) != token) {
+      if (await _readDeviceToken() != token) {
         throw StateError('账号已变化，草稿仍保留在原账号');
       }
       if (response.statusCode == 409) {
@@ -2514,7 +2748,7 @@ class CapabilityCloudSync {
         if (current is Map && current['deleted_at'] == null) {
           final remote = CapabilityDraft.fromJson(
             current,
-          ).copyWith(cloudOwnerEmail: await signedInEmail);
+          ).copyWith(cloudOwnerEmail: await signedInAccountId);
           if (skillDraftFingerprint(remote) == skillDraftFingerprint(draft)) {
             return await store.applySyncedAuthoringDraft(
               draft,
@@ -2541,7 +2775,7 @@ class CapabilityCloudSync {
         }
       }
       final value = _checked(response);
-      if (await _secureStorage.read(key: _tokenKey) != token) {
+      if (await _readDeviceToken() != token) {
         throw StateError('账号已变化，草稿仍保留在原账号');
       }
       final saved = CapabilityDraft.fromJson(
@@ -2581,7 +2815,7 @@ class CapabilityCloudSync {
     );
     return CapabilityDraft.fromJson(
       value['draft'],
-    ).copyWith(cloudOwnerEmail: await signedInEmail);
+    ).copyWith(cloudOwnerEmail: await signedInAccountId);
   }
 
   Map<String, dynamic> _checked(http.Response response) {

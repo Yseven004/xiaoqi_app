@@ -72,7 +72,8 @@ class NetworkResume {
         saved['completed'] == true ||
         saved['request_digest'] != _requestDigest(request))
       return null;
-    if (saved['release_id'] != releaseId ||
+    if ((saved['release_id'] != releaseId &&
+            saved['release_id'] != previousCompatibleReleaseId) ||
         saved['api_contract_version'] != apiContractVersion) {
       throw StateError('待确认任务来自旧服务版本，请按当前版本重新开始任务');
     }

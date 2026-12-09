@@ -67,9 +67,8 @@ class AgentCapabilityOperations {
 
   Map<String, dynamic> market(Object? rawId, Object? expectedRevision) {
     final publicationId = id(rawId);
-    final row = store.get('skill-market/$publicationId');
-    if (row == null ||
-        SkillMarket.retiredPublications.contains(publicationId)) {
+    final row = SkillMarket(store).publicationFor(tenant, publicationId);
+    if (row == null) {
       throw const FormatException('市场条目不可用，请重新搜索');
     }
     if (expectedRevision != row.revision) throw RevisionConflict(publicationId);
@@ -156,7 +155,7 @@ class AgentCapabilityOperations {
           await refreshOfficialCapability(store, publicationId);
         }
         cancellation.throwIfCancelled();
-        final row = store.get('skill-market/$publicationId');
+        final row = SkillMarket(store).publicationFor(tenant, publicationId);
         if (row == null) throw const FormatException('原市场条目不可用，已保留原安装');
         final candidate = marketCapabilityCandidate(store, tenant, row);
         return {
@@ -220,7 +219,7 @@ class AgentCapabilityOperations {
       listPersonal(name).where((record) => record['name'] == name).length == 1;
 
   bool hasUniqueMarketName(Map<String, dynamic> candidate) =>
-      SkillMarket(store).publications.where((item) {
+      SkillMarket(store).publicationsFor(tenant).where((item) {
         final record = item.value['record'] as Map;
         final title = (record['presentation'] as Map?)?['title']
             ?.toString()

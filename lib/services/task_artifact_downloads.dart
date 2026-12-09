@@ -7,8 +7,8 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_paths.dart';
+import 'account_preferences.dart';
 
 const _downloads = MethodChannel('xiaoqi_app/book_downloads');
 

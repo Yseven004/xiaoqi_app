@@ -25,6 +25,8 @@ sed -i "s/^SANDBOX_RUNNER_TOKEN=.*/SANDBOX_RUNNER_TOKEN=$(openssl rand -hex 32)/
 
 令牌只保存在服务器的 `single-server.env`。`XIAOQI_PUBLIC_HOST` 设为已经指向这台 ECS 的域名；示例使用 `47-76-60-77.sslip.io`。密钥不返回 Flutter，也不要提交 `single-server.env`。
 
+扫码查书通过已鉴权的 `/v1/book-metadata/isbn` 上传校验后的 ISBN。可在服务器私有环境文件配置 `TANSHU_PROXY_ENDPOINT` 和 `TANSHU_PROXY_TOKEN` 启用原 ISBN 网关。网关未配置或暂时不可用时，复用服务端已接入的 [Open Library 版本书目](https://openlibrary.org/dev/docs/api/search)和 Internet Archive 书目，只返回 ISBN 一致的记录。联调所用的网关配置放在本机 `private/models.local.env`，由 Genkit 启动脚本读取。Android 的 `CAPABILITIES_BASE_URL` 填写 π 服务地址。替换含密钥的旧安装包时，同步轮换暴露的凭据，再检查模型和扫码服务。
+
 ## 一键部署与自动恢复
 
 在单人开发阶段，AI 修改了服务端代码、部署配置或客户端/服务端接口后，应在测试通过后自动运行下面的命令，不需要用户手动部署。只改 Flutter 界面、文档或测试时不部署：

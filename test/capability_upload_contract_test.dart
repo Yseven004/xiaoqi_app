@@ -41,11 +41,11 @@ void main() {
     );
 
     expect(
-      await cloud.emailForAuthorization('Bearer test-token'),
+      await cloud.accountIdForAuthorization('Bearer test-token'),
       'verified@example.com',
     );
     await expectLater(
-      cloud.emailForAuthorization('Bearer another-token'),
+      cloud.accountIdForAuthorization('Bearer another-token'),
       throwsA(isA<AttachmentCloudException>()),
     );
     expect(accountRequests, 1);

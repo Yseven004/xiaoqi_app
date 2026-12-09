@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import '../services/account_paths.dart';
 
 import '../config/book_flow_theme.dart';
 import '../models/book_recognition.dart';

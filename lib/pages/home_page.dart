@@ -31,14 +31,15 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
+import '../services/account_paths.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../services/account_preferences.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
+import '../config/book_flow_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
@@ -396,7 +397,9 @@ String? _safeAgentTaskDetails(Object error) {
 
 /// 极简聊天首页：空间切换、会话消息和键盘跟随输入区。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.onOpenAccount});
+
+  final VoidCallback? onOpenAccount;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -405,7 +408,7 @@ class HomePage extends StatefulWidget {
 Future<String> _currentDrawingAccountScope() async {
   final cloud = CapabilityCloudSync.instance;
   if (!await cloud.hasEmailSession) return 'local';
-  final email = (await cloud.signedInEmail)?.trim().toLowerCase() ?? '';
+  final email = (await cloud.signedInAccountId)?.trim().toLowerCase() ?? '';
   return email.isEmpty ? 'local' : _drawingAccountScope(email);
 }
 
@@ -712,6 +715,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   CapabilityDraft? _pendingSkillDraftReview;
   String? _activeCapabilityTaskId;
   final Set<String> _leasedCapabilityTaskIds = <String>{};
+  final Set<String> _stoppingTaskIds = <String>{};
+  final Set<String> _unconfirmedStopIds = <String>{};
   Timer? _capabilityHeartbeatTimer;
   String? _activeRemoteAgentTaskId;
   String? _activeRemoteAgentConversationId;
@@ -774,6 +779,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<bool> _openEmailLogin() async {
+    if (widget.onOpenAccount case final openAccount?) {
+      openAccount();
+      return false;
+    }
     if (_openingEmailLogin) return false;
     _openingEmailLogin = true;
     try {
@@ -908,6 +917,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     for (final taskId in _leasedCapabilityTaskIds.toList(growable: false)) {
       try {
         final status = await CapabilityCloudSync.instance.heartbeatTask(taskId);
+        if (!_leasedCapabilityTaskIds.contains(taskId)) continue;
         if (status == 'paused' &&
             _isGenerating &&
             _activeRemoteAgentTaskId == taskId) {
@@ -1113,14 +1123,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     CapabilityStore.instance.clearSkillPreviews();
     _dismissAnnotationComment?.call();
     _clearAgentClarification();
-    final pausedQuestion = conversation.messages.reversed
-        .where(
-          (message) =>
-              message.isUser &&
-              message.agentClarification?['status'] == 'paused',
-        )
-        .firstOrNull;
-    if (pausedQuestion != null) {
+    final pausedQuestion = conversation.messages
+        .where((node) => node.isUser)
+        .lastOrNull;
+    if (pausedQuestion != null &&
+        pausedQuestion.agentClarification?['status'] == 'paused') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _conversation?.id == conversation.id) {
           _showPausedAgentQuestion(conversation.id, pausedQuestion);
@@ -4636,7 +4643,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             question,
             authorization!,
             accountScope: _drawingAccountScope(
-              await cloud.emailForAuthorization(authorization),
+              await cloud.accountIdForAuthorization(authorization),
             ),
             isCurrent: isCurrent,
           );
@@ -5136,7 +5143,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           await for (final chunk in turn.stream) {
             final artifactMetadata = chunk.artifact?.metadata;
             final status = artifactMetadata?['task_status'];
-            if (artifactMetadata?['task_id'] == taskId && status is String) {
+            if (artifactMetadata?['task_id'] == taskId &&
+                status is String &&
+                !_stoppingTaskIds.contains(taskId) &&
+                _leasedCapabilityTaskIds.contains(taskId)) {
               turnTaskStatus = status;
               unawaited(
                 _sidebarStatus.noteTaskStatus(
@@ -5491,7 +5501,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
         }
         if (input['type'] == 'note_device_operation' &&
-            const {'manage_notes', 'set_notebook_cover'}.contains(interrupt.name)) {
+            const {
+              'manage_notes',
+              'set_notebook_cover',
+            }.contains(interrupt.name)) {
           final deviceAuthorization =
               authorization ??
               (await cloud.authenticatedHeaders())['Authorization']!;
@@ -6230,7 +6243,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final store = CapabilityStore.instance;
     final draft = await store.skillPreview(
       targetId,
-      accountEmail: await CapabilityCloudSync.instance.signedInEmail,
+      accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
     );
     if (draft != null) return draft.content;
     return (await store.find(targetId))?.currentVersion?.content;
@@ -6244,7 +6257,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final store = CapabilityStore.instance;
     final draft = await store.skillPreview(
       draftId,
-      accountEmail: await CapabilityCloudSync.instance.signedInEmail,
+      accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
     );
 
     if (!mounted) return;
@@ -6388,7 +6401,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final store = CapabilityStore.instance;
     final deletedIds = await store.deletedDraftIds();
     final drafts = await store.skillPreviews(
-      accountEmail: await CapabilityCloudSync.instance.signedInEmail,
+      accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
     );
     final records = await _historyService.list(allBooks: true);
     final current = _conversation;
@@ -6592,7 +6605,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? null
         : await CapabilityStore.instance.skillPreview(
             targetId,
-            accountEmail: await CapabilityCloudSync.instance.signedInEmail,
+            accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
           );
     final existingRecord = targetId == null
         ? null
@@ -6620,7 +6633,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       userSuggestion: parent.text,
       updatedAt: DateTime.now(),
       files: skillFiles ?? _extractSkillFiles(response),
-      cloudOwnerEmail: await CapabilityCloudSync.instance.signedInEmail,
+      cloudOwnerEmail: await CapabilityCloudSync.instance.signedInAccountId,
       cloudRevision: previousDraft?.cloudRevision ?? 0,
       lastSyncedHash: previousDraft?.lastSyncedHash,
       presentation:
@@ -7685,23 +7698,48 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _resumePendingCapabilityTask(AiConversationRecord record) async {
+    final observedGeneration = _requestGeneration;
+    final accountRevision =
+        CapabilityCloudSync.instance.emailSessionRevision.value;
+    bool stillViewing() =>
+        _isCurrentRequest(observedGeneration, record.id) &&
+        accountRevision ==
+            CapabilityCloudSync.instance.emailSessionRevision.value;
     final message = _pendingCapabilityTask(record);
     final taskId = message?.agentTaskId;
     if (message == null ||
         taskId == null ||
         !await CapabilityCloudSync.instance.hasEmailSession ||
-        !mounted ||
-        _conversation?.id != record.id) {
+        !stillViewing()) {
       return;
     }
-    if (_isGenerating && _activeCapabilityTaskId == taskId) return;
+    if (_isGenerating &&
+        (_activeCapabilityTaskId == taskId ||
+            _activeRemoteAgentTaskId == taskId))
+      return;
     Map<String, dynamic> task;
     try {
       task = await CapabilityCloudSync.instance.getTask(taskId);
     } catch (_) {
       return;
     }
-    if (!mounted || _conversation?.id != record.id) return;
+    if (!stillViewing()) return;
+    if (_stoppingTaskIds.contains(taskId)) return;
+    final status = task['status']?.toString();
+    if (status == null) return;
+    if (_unconfirmedStopIds.contains(taskId)) {
+      if (const {'queued', 'running', 'pausing'}.contains(status)) {
+        _showContinueForWaitingTask(record.id, message.id, null);
+        return;
+      }
+      _unconfirmedStopIds.remove(taskId);
+    }
+    await _sidebarStatus.noteTaskStatus(
+      taskId,
+      status,
+      interruptType: task['interrupt_type'] as String?,
+    );
+    if (!stillViewing() || _stoppingTaskIds.contains(taskId)) return;
     if (task['status'] == 'cancelled') {
       await _clearCapabilityTaskId(
         record.id,
@@ -7713,7 +7751,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (task['agent_snapshot_id'] case final String snapshotId) {
       await _recoverSubmittedAgentQuestion(record, message, taskId, snapshotId);
-      if (!mounted || _conversation?.id != record.id) return;
+      if (!stillViewing()) return;
     }
     final incompleteAnswer = record.messages.reversed
         .where(
@@ -7738,16 +7776,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (task['remote_agent_turn'] == true &&
-        (message.agentClarification?['status'] == 'paused' ||
-            (incompleteAnswer?.agentProcessStatus == 'stopped' &&
-                const {
-                  'succeeded',
-                  'partially_completed',
-                }.contains(task['status'])))) {
+        message.agentClarification?['status'] == 'paused' &&
+        !const {
+          'completed',
+          'succeeded',
+          'partially_completed',
+        }.contains(status)) {
       return;
     }
-    if (task['agent_snapshot_id'] != null &&
-        const {'paused', 'failed'}.contains(task['status'])) {
+    if (const {'pausing', 'paused', 'failed'}.contains(status)) {
       if (!record.nodes.any(
         (node) =>
             node.parentMessageId == message.id &&
@@ -7784,31 +7821,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           'waiting_for_user',
           'awaiting_network_permission',
         }.contains(task['status'])) {
-      unawaited(
-        _continueStoppedReply(
-          parentMessageId: message.id,
-          messageId: incompleteAnswer?.id,
-        ),
-      );
+      _showContinueForWaitingTask(record.id, message.id, incompleteAnswer?.id);
       return;
     }
 
     final generation = ++_requestGeneration;
+    final completedAtOpen = const {
+      'succeeded',
+      'completed',
+      'partially_completed',
+    }.contains(status);
     _pendingReplyParentId = message.id;
     _pendingContinuationMessageId = incompleteAnswer?.id;
     _continuingReplyId = incompleteAnswer?.id;
     _isContinuingReply = incompleteAnswer != null;
     _activeCapabilityTaskId = taskId;
-    _leaseCapabilityTask(taskId);
+    if (!completedAtOpen) _leaseCapabilityTask(taskId);
     _clearStreamingReply();
-    _startAgentReasoningClock();
+    if (!completedAtOpen) _startAgentReasoningClock();
     setState(() {
-      _isGenerating = true;
-      _agentStreamPresentation.value = _AgentStreamPresentation(
-        currentStep: '正在思考',
-        expanded: true,
-        bookSearchId: task['book_search_reference'] as String?,
-      );
+      _isGenerating = !completedAtOpen;
+      if (!completedAtOpen)
+        _agentStreamPresentation.value = _AgentStreamPresentation(
+          currentStep: '正在思考',
+          expanded: true,
+          bookSearchId: task['book_search_reference'] as String?,
+        );
     });
     unawaited(
       _watchRestoredCapabilityTask(
@@ -7821,6 +7859,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             message.capabilityMetadata?['id'] == 'create-image',
         continuationMessageId: incompleteAnswer?.id,
         remoteAgentTurn: task['remote_agent_turn'] == true,
+        completedAtOpen: completedAtOpen,
+        deliveryExpired: task['result_expired'] == true,
       ),
     );
   }
@@ -7833,6 +7873,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required bool imageGeneration,
     String? continuationMessageId,
     required bool remoteAgentTurn,
+    required bool completedAtOpen,
+    bool deliveryExpired = false,
   }) async {
     List<Map<String, Object?>> artifacts = const [];
     List<ReadingCompanionEvidence> readingEvidence = const [];
@@ -7852,11 +7894,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     var paused = false;
     var waitingForInput = false;
     try {
-      await for (final event in CapabilityCloudSync.instance.watchTask(
-        taskId,
-        imageGeneration: imageGeneration,
-      )) {
+      final events = deliveryExpired
+          ? const Stream<Map<String, dynamic>>.empty()
+          : cloud.watchTask(taskId, imageGeneration: imageGeneration);
+      await for (final event in events) {
         if (!_isCurrentRequest(generation, conversationId)) return;
+        if (completedAtOpen &&
+            !const {
+              'completed',
+              'artifacts_ready',
+              'reading_evidence',
+              'web_sources',
+              'book_search_reference',
+            }.contains(event['type']))
+          continue;
         switch (event['type']) {
           case 'assistant_delta':
             _streamingReplyBuffer.write(event['text']?.toString() ?? '');
@@ -7993,16 +8044,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
       final state = _conversation?.nodeById(messageId)?.agentClarification;
-      final resultText = completedText ?? _streamingReplyBuffer.toString();
+      var resultText = completedText ?? _streamingReplyBuffer.toString();
       final prefix =
           state?['task_id'] == taskId && _submittedQuestions(state).isNotEmpty
           ? (state?['presentation_prefix'] as String? ?? '')
           : '';
-      final result =
-          createdSkill?.messageText ??
-          (prefix.isEmpty
-              ? resultText
-              : _joinQuestionReply(prefix, resultText));
       Map<String, dynamic>? task;
       if (remoteAgentTurn) {
         final agent = cloud.createRemoteAgent(
@@ -8025,6 +8071,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final last = snapshot.messages.lastOrNull;
         if (last?.role == genkit.Role.model) {
           resultCards = agentResultCardsFromParts(last!.content);
+          if (deliveryExpired || (completedAtOpen && resultText.isEmpty)) {
+            resultText = last.content
+                .whereType<genkit.TextPart>()
+                .map((part) => part.text)
+                .join();
+            artifacts = _taskArtifacts(task?['artifacts']);
+          }
         }
         agentSnapshotId = snapshot.snapshotId;
         agentSessionId = snapshot.sessionId;
@@ -8045,6 +8098,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               materialEvidence: AgentMaterialEvidence.fromPayload(refs),
             );
       }
+      final result =
+          createdSkill?.messageText ??
+          (prefix.isEmpty
+              ? resultText
+              : _joinQuestionReply(prefix, resultText));
       await LearningNotesService.instance.collectTask(
         taskId,
         conversationId: conversationId,
@@ -8056,7 +8114,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _agentStreamPresentation.value.bookSearchId == null &&
           resultCards.isEmpty &&
           !readingEvidence.any((source) => source.showsAsA2ui)) {
-        throw const AiException('任务已结束，但没有返回可恢复的结果');
+        throw AiException(
+          deliveryExpired ? '这次任务的临时回复已过期' : '任务已结束，但没有返回可恢复的结果',
+        );
       }
       _streamingReplyBuffer
         ..clear()
@@ -8157,14 +8217,26 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _releaseCapabilityTaskLease(taskId);
       }
       if (waitingForInput && _isCurrentRequest(generation, conversationId)) {
-        unawaited(
-          _continueStoppedReply(
-            parentMessageId: messageId,
-            messageId: continuationMessageId,
-          ),
+        _showContinueForWaitingTask(
+          conversationId,
+          messageId,
+          continuationMessageId,
         );
       }
     }
+  }
+
+  void _showContinueForWaitingTask(
+    String conversationId,
+    String parentId,
+    String? answerId,
+  ) {
+    if (answerId != null || !mounted || _conversation?.id != conversationId)
+      return;
+    setState(() {
+      _stoppedEmptyReplyConversationId = conversationId;
+      _stoppedEmptyReplyParentId = parentId;
+    });
   }
 
   List<Map<String, Object?>> _taskArtifacts(Object? value) => value is List
@@ -8382,6 +8454,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
     }
     if (savedSkill != null) unawaited(_refreshCreatedSkills());
+    final deliveredTask = agentTaskId ?? parent?.agentTaskId;
+    if (!isIncomplete &&
+        resolvedStatus == 'completed' &&
+        !updated.isReadingCompanion &&
+        outputArtifacts.isEmpty &&
+        resultCards.isEmpty &&
+        savedSkill == null &&
+        skillDraft == null &&
+        searchId == null &&
+        agentSnapshotId != null &&
+        deliveredTask != null) {
+      unawaited(
+        CapabilityCloudSync.instance.acknowledgeTaskDelivery(
+          deliveredTask,
+          agentSnapshotId,
+        ),
+      );
+    }
     final bookId =
         updated.bookId ??
         (_selectedReadingTaskBookName.trim() == updated.bookName.trim()
@@ -8745,7 +8835,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         capabilityTaskId != null &&
         _agentClarification.value?.taskId == capabilityTaskId;
     final stoppedGeneration = ++_requestGeneration;
-    _abortActiveAgentTurn?.call();
+    final abortLocalTurn = _abortActiveAgentTurn;
     _abortActiveAgentTurn = null;
     _activeCapabilityTaskId = null;
     _activeRemoteAgentTaskId = null;
@@ -8754,14 +8844,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _releaseCapabilityTaskLease(capabilityTaskId);
     }
     if (capabilityTaskId != null && !waitingForInlineAction) {
+      _stoppingTaskIds.add(capabilityTaskId);
+      unawaited(_sidebarStatus.noteTaskStatus(capabilityTaskId, 'pausing'));
       final taskIsBeingCreated = _pendingCapabilityTaskCreationIds.contains(
         capabilityTaskId,
       );
       if (taskIsBeingCreated) {
         _cancelCapabilityTaskAfterCreateIds.add(capabilityTaskId);
       } else {
-        unawaited(_cancelStoppedCapabilityTask(capabilityTaskId));
+        unawaited(
+          _cancelStoppedCapabilityTask(
+            capabilityTaskId,
+            abortLocalTurn: abortLocalTurn,
+          ),
+        );
       }
+    } else {
+      abortLocalTurn?.call();
     }
     _flushStreamingReply(_requestGeneration, conversationId ?? '');
     final partialReply = _streamingReplyBuffer.toString();
@@ -8776,12 +8875,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _cancelStoppedCapabilityTask(String taskId) async {
+  Future<void> _cancelStoppedCapabilityTask(
+    String taskId, {
+    VoidCallback? abortLocalTurn,
+  }) async {
+    final cloud = CapabilityCloudSync.instance;
+    final revision = cloud.emailSessionRevision.value;
+    String? status;
     try {
-      final status = await CapabilityCloudSync.instance.cancelTask(taskId);
+      status = await cloud.cancelTask(taskId);
+      if (!mounted || cloud.emailSessionRevision.value != revision) return;
+      if (status != null) await _sidebarStatus.noteTaskStatus(taskId, status);
       if (!mounted) return;
       if (status == 'paused') {
         AppToast.show(context, '当前工作已暂停，可以继续');
+      } else if (status == 'pausing') {
+        AppToast.show(context, '正在暂停当前工作');
       } else if (status == 'cancelled') {
         AppToast.show(context, '任务已取消');
       } else if (status == null) {
@@ -8792,8 +8901,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         AppToast.show(context, '任务已结束，重新打开会话可查看结果');
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && cloud.emailSessionRevision.value == revision) {
         AppToast.show(context, '停止结果暂未确认；任务状态已保留，重新打开会话可继续恢复');
+      }
+    } finally {
+      if (status == null &&
+          mounted &&
+          cloud.emailSessionRevision.value == revision) {
+        _unconfirmedStopIds.add(taskId);
+      }
+      _stoppingTaskIds.remove(taskId);
+      abortLocalTurn?.call();
+      final record = _conversation;
+      if (status != null &&
+          mounted &&
+          cloud.emailSessionRevision.value == revision &&
+          record != null &&
+          !_isGenerating &&
+          _pendingCapabilityTask(record)?.agentTaskId == taskId) {
+        unawaited(_resumePendingCapabilityTask(record));
       }
     }
   }
@@ -8852,7 +8978,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         agentWebSources: _agentWebSources,
       );
     }
-    if (mounted && _conversation?.id == conversationId) {
+    if (mounted &&
+        _requestGeneration == stoppedGeneration &&
+        _conversation?.id == conversationId) {
       setState(() {
         _isGenerating = false;
         _clearStreamingReply();
@@ -9974,6 +10102,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         question.agentClarification?['status'] == 'cancelled') {
       return;
     }
+    if (_stoppingTaskIds.contains(question.agentTaskId)) {
+      AppToast.show(context, '正在等待云端确认暂停');
+      return;
+    }
     final beforeAuthorization = _requestGeneration;
     if (!await _ensureEmailSessionForChat() ||
         !mounted ||
@@ -10434,7 +10566,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _startIndependentConversation() {
-    _selectLearningTask(null);
+    unawaited(_selectLearningTask(null));
   }
 
   Future<bool> _createLearningTask() async {
@@ -10459,30 +10591,49 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (!mounted || task == null) return false;
       if (task.bookId != null) return true;
-      if (_messages.isNotEmpty) await _startNewConversation();
-      if (mounted) _selectLearningTask(task);
+      await _selectLearningTask(task);
     } catch (_) {
       if (mounted) _showReplyError('创建学习任务失败，请重试');
     }
     return false;
   }
 
-  void _selectLearningTask(LearningTask? task) {
+  Future<void> _selectLearningTask(LearningTask? task) async {
     _dismissComposerFocus();
-    final current = _conversation;
+    var current = _conversation;
     if (current == null) return;
-    if (_messages.isEmpty && current.nodes.isEmpty && !_isPreparingToSend) {
-      setState(() {
-        _conversation = current.copyWith(
-          learningTaskId: task?.id,
-          clearLearningTask: task == null,
-        );
-        _selectedLearningTask = task;
-        _learningTaskChoiceDraftId = null;
-      });
+    if (current.learningTaskId == task?.id &&
+        current.bookId == task?.bookId &&
+        _learningTaskChoiceDraftId == null) {
       return;
     }
-    _showReplyError('请先新建会话，再选择学习任务');
+    if (_isPreparingToSend || _savingMessageEdit) {
+      _showReplyError('消息正在保存，请稍后切换任务');
+      return;
+    }
+    if (current.nodes.isNotEmpty || _messages.isNotEmpty) {
+      final nextGeneration = _readingTaskGeneration + 1;
+      _cacheCurrentDraft();
+      await _startNewConversation();
+      if (!mounted || _readingTaskGeneration != nextGeneration) return;
+      current = _conversation;
+      if (current == null || current.nodes.isNotEmpty) return;
+    }
+    final bookId = task?.bookId;
+    final updated = current.copyWith(
+      learningTaskId: task?.id,
+      clearLearningTask: task == null,
+      bookId: bookId,
+      bookName: bookId == null ? null : task!.title,
+      clearBook: bookId == null,
+    );
+    setState(() {
+      _conversation = updated;
+      _selectedLearningTask = task;
+      _selectedReadingTaskBookId = updated.bookId;
+      _selectedReadingTaskBookName = updated.bookName;
+      _learningTaskChoiceDraftId = null;
+    });
   }
 
   Future<void> _refreshLastReadBook() async {
@@ -10524,7 +10675,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (current != null &&
           current.nodes.isEmpty &&
           ids.contains(current.learningTaskId)) {
-        _conversation = current.copyWith(clearLearningTask: true);
+        _conversation = current.copyWith(
+          clearLearningTask: true,
+          clearBook: !current.isReadingCompanion,
+        );
+        if (!current.isReadingCompanion) {
+          _selectedReadingTaskBookId = null;
+          _selectedReadingTaskBookName = '';
+        }
         _learningTaskChoiceDraftId = null;
       }
       if (ids.contains(_learningReaderTaskId)) _learningReaderTaskId = null;
@@ -10562,8 +10720,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _leaveForeignLearningTask(AiConversationRecord current) {
     if (current.nodes.isEmpty) {
       setState(() {
-        _conversation = current.copyWith(clearLearningTask: true);
+        _conversation = current.copyWith(
+          clearLearningTask: true,
+          clearBook: !current.isReadingCompanion,
+        );
         _selectedLearningTask = null;
+        if (!current.isReadingCompanion) {
+          _selectedReadingTaskBookId = null;
+          _selectedReadingTaskBookName = '';
+        }
         _learningReaderTaskId = null;
         _learningTaskChoiceDraftId = current.id;
       });
@@ -10654,20 +10819,75 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openReadingTask(BookLibraryItem book) async {
+  Future<void> _selectReadingTaskFromSidebar(BookLibraryItem book) async {
+    final generation = ++_readingTaskGeneration;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool active() =>
+        mounted &&
+        generation == _readingTaskGeneration &&
+        revision.value == account;
     try {
       final tasks = await (await LearningSpaceStore.open()).tasks();
       final task = tasks
           .where((task) => task.bookId == book.book.id)
           .firstOrNull;
-      if (!mounted) return;
+      if (!active()) return;
       if (task == null) {
         _showReplyError('这项阅读任务已不存在');
         return;
       }
-      await _openLearningBook(book, fromTaskId: task.id);
+      if (_conversation?.learningTaskId == task.id) return;
+      if (_isPreparingToSend || _savingMessageEdit) {
+        _showReplyError('消息正在保存，请稍后切换任务');
+        return;
+      }
+      final history = await _historyService.list(
+        bookId: book.book.id,
+        bookName: book.book.title,
+        companionMode: false,
+      );
+      if (!active()) return;
+      final existing = history
+          .where((item) => item.learningTaskId == task.id)
+          .firstOrNull;
+      if (existing == null) {
+        await _selectLearningTask(task);
+      } else {
+        _openConversationFromSidebar(existing);
+      }
     } catch (_) {
-      if (mounted) _showReplyError('暂时无法打开阅读任务');
+      if (active()) _showReplyError('暂时无法打开阅读任务');
+    }
+  }
+
+  Future<void> _openSelectedTaskCompanion() async {
+    final conversation = _conversation;
+    final task = _selectedLearningTask;
+    final bookId = task?.bookId;
+    if (bookId == null || task?.id != conversation?.learningTaskId) return;
+    final generation = ++_readingTaskGeneration;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    bool sameTask() =>
+        mounted &&
+        revision.value == account &&
+        _conversation?.id == conversation?.id &&
+        _conversation?.learningTaskId == task?.id;
+    try {
+      final book = await _bookLibrary.getBookLibraryItem(bookId);
+      if (!sameTask() || generation != _readingTaskGeneration) return;
+      if (book == null) {
+        _showReplyError('这本书已不在当前资料库');
+        return;
+      }
+      await _openLearningBook(
+        book,
+        fromTaskId: task!.id,
+        isOriginCurrent: sameTask,
+      );
+    } catch (_) {
+      if (sameTask()) _showReplyError('暂时无法打开伴读');
     }
   }
 
@@ -11210,6 +11430,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   SidebarConversationStatus? _sidebarStatusFor(AiConversationRecord stored) {
     final record = _conversation?.id == stored.id ? _conversation! : stored;
     final question = record.messages.where((node) => node.isUser).lastOrNull;
+    if (_stoppingTaskIds.contains(question?.agentTaskId)) {
+      return SidebarConversationStatus.pausing;
+    }
     final clarification = _agentClarification.value;
     if (clarification?.conversationId == record.id &&
         clarification?.messageId == question?.id) {
@@ -11315,7 +11538,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               onOpenBook: (item) {
                 actionAfterClose = _readingCompanionOpen
                     ? () => _openBookFromSidebar(item)
-                    : () => _openReadingTask(item);
+                    : () => _selectReadingTaskFromSidebar(item);
                 Navigator.of(dialogContext).pop();
               },
               onOpenConversation: (record) {
@@ -11344,6 +11567,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 actionAfterClose = _openBookLibraryFromSidebar;
                 Navigator.of(dialogContext).pop();
               },
+              onOpenAccount: widget.onOpenAccount == null
+                  ? null
+                  : () {
+                      actionAfterClose = () async => widget.onOpenAccount!();
+                      Navigator.of(dialogContext).pop();
+                    },
               onOpenExtensionMarket: () {
                 if (ModalRoute.isCurrentOf(dialogContext) != true) return;
                 // Keep a single transition from the sidebar into the market.
@@ -12126,12 +12355,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                 onModelSelectionChanged:
                                                     _setSelectedModel,
                                                 bookLibrary: _bookLibrary,
-                                                onSelectReadingBook:
-                                                    _openReadingTask,
                                                 learningTask:
                                                     _selectedLearningTask,
-                                                showLearningTasks:
-                                                    _messages.isEmpty,
                                                 onSelectLearningTask:
                                                     _selectLearningTask,
                                                 onLearningTasksRemoved:
@@ -12465,7 +12690,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _buildTopBar({required bool showNewConversation}) {
-    final rightControls = showNewConversation ? 88.0 : 44.0;
+    final showCompanion = _companionPreferences.enabled.value;
+    final showNewOnLeft =
+        showNewConversation &&
+        showCompanion &&
+        MediaQuery.sizeOf(context).width < 412;
+    final rightControls =
+        44.0 +
+        (showCompanion ? 44 : 0) +
+        (showNewConversation && !showNewOnLeft ? 44 : 0);
     return Positioned(
       top: 0,
       left: 14,
@@ -12497,11 +12730,35 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
             ),
           ),
+          if (showNewOnLeft)
+            Positioned(left: 44, child: _newConversationTopButton()),
           Align(
             alignment: Alignment.centerRight,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (showCompanion)
+                  SizedBox.square(
+                    dimension: 44,
+                    child: IconButton(
+                      tooltip: '沉浸伴读',
+                      onPressed: () {
+                        _dismissComposerFocus();
+                        if (_selectedLearningTask?.bookId == null) {
+                          _showReplyError('请先在「学习任务」中选择一本书');
+                          return;
+                        }
+                        unawaited(_openSelectedTaskCompanion());
+                      },
+                      padding: EdgeInsets.zero,
+                      icon: SvgPicture.asset(
+                        BookFlowTheme.companionIconAsset,
+                        width: _topBarIconSize,
+                        height: _topBarIconSize,
+                        excludeFromSemantics: true,
+                      ),
+                    ),
+                  ),
                 Semantics(
                   button: true,
                   label: '笔记',
@@ -12521,7 +12778,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-                if (showNewConversation) _newConversationTopButton(),
+                if (showNewConversation && !showNewOnLeft)
+                  _newConversationTopButton(),
               ],
             ),
           ),
@@ -13090,12 +13348,10 @@ class _HomeComposer extends StatefulWidget {
     required this.onDeleteSkillDraft,
     required this.onModelSelectionChanged,
     required this.learningTask,
-    required this.showLearningTasks,
     required this.onSelectLearningTask,
     required this.onLearningTasksRemoved,
     required this.onCreateLearningTask,
     required this.bookLibrary,
-    required this.onSelectReadingBook,
     required this.onReadingTaskSearchFocusChanged,
     required this.onStartIndependent,
     required this.isGenerating,
@@ -13148,12 +13404,10 @@ class _HomeComposer extends StatefulWidget {
   final Future<void> Function(CapabilityDraft draft) onDeleteSkillDraft;
   final ValueChanged<HomeChatModelSelection> onModelSelectionChanged;
   final LearningTask? learningTask;
-  final bool showLearningTasks;
   final ValueChanged<LearningTask> onSelectLearningTask;
   final ValueChanged<Set<int>> onLearningTasksRemoved;
   final Future<bool> Function() onCreateLearningTask;
   final BookLibraryService bookLibrary;
-  final ValueChanged<BookLibraryItem> onSelectReadingBook;
   final ValueChanged<bool> onReadingTaskSearchFocusChanged;
   final VoidCallback onStartIndependent;
   final bool isGenerating;
@@ -13808,20 +14062,16 @@ class _HomeComposerState extends State<_HomeComposer> {
             onReviseReviewDraft: widget.onReviseSkillDraft,
             onDismissReviewDraft: widget.onDismissSkillDraftReview,
             onDeleteReviewDraft: widget.onDeleteSkillDraft,
-            leadingControl: widget.showLearningTasks
-                ? ReadingTaskSwitcher(
-                    library: widget.bookLibrary,
-                    composerFocusNode: widget.focusNode,
-                    onSelectBook: widget.onSelectReadingBook,
-                    onSearchFocusChanged:
-                        widget.onReadingTaskSearchFocusChanged,
-                    onStartIndependent: widget.onStartIndependent,
-                    selectedTask: widget.learningTask,
-                    onSelectTask: widget.onSelectLearningTask,
-                    onTasksRemoved: widget.onLearningTasksRemoved,
-                    onCreateTask: widget.onCreateLearningTask,
-                  )
-                : null,
+            leadingControl: ReadingTaskSwitcher(
+              library: widget.bookLibrary,
+              composerFocusNode: widget.focusNode,
+              onSearchFocusChanged: widget.onReadingTaskSearchFocusChanged,
+              onStartIndependent: widget.onStartIndependent,
+              selectedTask: widget.learningTask,
+              onSelectTask: widget.onSelectLearningTask,
+              onTasksRemoved: widget.onLearningTasksRemoved,
+              onCreateTask: widget.onCreateLearningTask,
+            ),
           )
         else
           Expanded(child: composerCard),
@@ -14880,12 +15130,10 @@ Widget _liveAgentProcess({
 
 Widget? savedAgentProcessSummary(AiConversationMessage message) {
   if (message.hasAgentProcess) {
-    final status =
-        savedChatProcessStatus(
-          message.agentProcessStatus,
-          isIncomplete: message.isIncomplete,
-        ) ??
-        'completed';
+    final status = savedChatProcessStatus(
+      message.agentProcessStatus,
+      isIncomplete: message.isIncomplete,
+    );
     return _AgentProcessPanel(
       key: ValueKey('process:${message.id}'),
       presentation: _AgentStreamPresentation(
@@ -15999,7 +16247,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     final taskId = artifact['task_id']?.toString() ?? '';
     if (taskId.isNotEmpty &&
         artifactId.isNotEmpty &&
-        (artifact['workspace_path'] ?? name).toString().split('/').last == 'visualization.json') {
+        (artifact['workspace_path'] ?? name).toString().split('/').last ==
+            'visualization.json') {
       final revision = _artifactSessionRevision.value;
       return FutureBuilder<Uint8List>(
         key: ValueKey((taskId, artifactId, revision)),
@@ -16012,7 +16261,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
           final bytes = snapshot.data;
           if (bytes == null) return const Text('正在准备可视化');
           try {
-            return ConversationNoteVisual(artifact: NoteVisualArtifact.parse(bytes));
+            return ConversationNoteVisual(
+              artifact: NoteVisualArtifact.parse(bytes),
+            );
           } on Exception {
             return const Text('可视化暂时无法预览');
           }

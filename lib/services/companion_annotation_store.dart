@@ -4,7 +4,8 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
+import 'account_storage.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/companion_source_range.dart';
@@ -154,9 +155,11 @@ class CompanionAnnotationStore {
   ).join();
 
   Future<String> accountScope() async {
+    final id = AccountStorage.current.accountId;
+    if (id != null) return sha256.convert(utf8.encode(id)).toString();
     final cloud = CapabilityCloudSync.instance;
     if (!await cloud.hasEmailSession) return 'local';
-    final email = (await cloud.signedInEmail)?.trim().toLowerCase() ?? '';
+    final email = (await cloud.signedInAccountId)?.trim().toLowerCase() ?? '';
     if (email.isEmpty) throw StateError('无法确认当前账号');
     return sha256.convert(utf8.encode(email)).toString();
   }

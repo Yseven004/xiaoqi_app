@@ -86,6 +86,7 @@ flutter:
     - third_party/anthropic-skill-creator/SKILL.md
     - third_party/anthropic-skill-creator/agents/grader.md
     - assets/images/
+    - assets/login/
     - assets/icons/
     - assets/icons/capabilities/
     - assets/icons/extensions/

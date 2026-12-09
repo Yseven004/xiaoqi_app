@@ -1,2 +1,2 @@
-const releaseId = '2026-12-08-conversation-notes';
+const releaseId = '2026-12-09-android-beta';
 const apiContractVersion = '54';

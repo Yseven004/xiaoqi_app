@@ -1,9 +1,10 @@
+import 'package:shared_preferences/shared_preferences.dart' as platform;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'account_preferences.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
@@ -35,7 +36,7 @@ class ReadingBookPreparation {
   int _sequence = 0;
   final _instanceId = CapabilityCloudSync.newTaskId();
 
-  Future<String?> chosenAccount() => _cloud.signedInEmail;
+  Future<String?> chosenAccount() => _cloud.signedInAccountId;
 
   Future<String?> authorization() async {
     try {
@@ -158,7 +159,7 @@ class ReadingBookPreparation {
       }
       final token = await authorization();
       if (token == null) return;
-      final email = await _cloud.emailForAuthorization(token);
+      final email = await _cloud.accountIdForAuthorization(token);
       final account = sha256.convert(utf8.encode(email)).toString();
       final uploads = <(BookSourceRecord, ReadingBookIdentity)>[];
       for (final key in prefs.getKeys()) {
@@ -247,7 +248,7 @@ class ReadingBookPreparation {
     if (prefs.getString(key) != null) return;
     final email = expectedAuthorization == null
         ? (await chosenAccount())?.trim().toLowerCase()
-        : await _cloud.emailForAuthorization(expectedAuthorization);
+        : await _cloud.accountIdForAuthorization(expectedAuthorization);
     if (email == null || email.isEmpty || prefs.getString(key) != null) return;
     final account = sha256.convert(utf8.encode(email)).toString();
     await prefs.setString(key, account);
@@ -271,13 +272,13 @@ class ReadingBookPreparation {
   }
 
   Future<void> _resumeDiscussionSelections(
-    SharedPreferences prefs,
+    platform.SharedPreferences prefs,
     String account,
   ) async {
     try {
       final token = await authorization();
       if (token == null) return;
-      final email = await _cloud.emailForAuthorization(token);
+      final email = await _cloud.accountIdForAuthorization(token);
       if (sha256.convert(utf8.encode(email)).toString() == account) {
         await _syncDiscussionSelections(prefs, account, token);
       }
@@ -287,7 +288,7 @@ class ReadingBookPreparation {
   }
 
   Future<void> _syncDiscussionSelections(
-    SharedPreferences prefs,
+    platform.SharedPreferences prefs,
     String account,
     String token,
   ) async {
@@ -526,7 +527,7 @@ class ReadingBookPreparation {
     final token = await authorization();
     if (token == null) return {'status': 'pending'};
     try {
-      if (await _cloud.emailForAuthorization(token) != email) return null;
+      if (await _cloud.accountIdForAuthorization(token) != email) return null;
       final result = await _cloud.readingBookStatus(
         id.book,
         id.version,

@@ -38,7 +38,6 @@ class ReadingTaskSwitcher extends StatefulWidget {
     super.key,
     required this.library,
     required this.composerFocusNode,
-    required this.onSelectBook,
     required this.onSearchFocusChanged,
     required this.onStartIndependent,
     this.selectedTask,
@@ -49,7 +48,6 @@ class ReadingTaskSwitcher extends StatefulWidget {
 
   final BookLibraryService library;
   final FocusNode composerFocusNode;
-  final ValueChanged<BookLibraryItem> onSelectBook;
   final ValueChanged<bool> onSearchFocusChanged;
   final VoidCallback onStartIndependent;
   final LearningTask? selectedTask;
@@ -501,11 +499,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
                 if (_readingTasks[item.book.id] case final task?)
                   _TaskMenuRow(
                     title: item.book.title,
-                    hint: '打开这本书的伴读',
+                    hint: '在主界面聊这本书',
+                    selected: task.id == widget.selectedTask?.id,
                     onLongPress: (anchor) => _showRemoveMenu(anchor, task),
                     onTap: () {
                       _closeTaskMenu();
-                      widget.onSelectBook(item);
+                      widget.onSelectTask(task);
                     },
                   ),
             ],

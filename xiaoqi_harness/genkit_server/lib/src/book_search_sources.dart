@@ -896,6 +896,14 @@ class BookSearchSources {
     return null;
   }
 
+  Future<BookSearchCandidate?> lookupCatalogueIsbn(String isbn) async {
+    final matches = await _metadata(
+      BookSearchQuery(isbn: isbn),
+      BookSearchCancellation(),
+    );
+    return matches.where((book) => book.isbn == isbn).firstOrNull;
+  }
+
   Future<List<BookSearchCandidate>> _metadata(
     BookSearchQuery query,
     BookSearchCancellation cancellation,

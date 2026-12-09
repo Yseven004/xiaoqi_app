@@ -10,7 +10,8 @@ import 'package:flutter/services.dart'
 import 'package:flutter_quill/quill_delta.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
+import 'account_storage.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/chat_note_capture.dart';
 import '../models/note_attachment.dart';
@@ -47,8 +48,11 @@ class DatabaseService {
   static const Duration deletedNotebookRetention = Duration(days: 30);
 
   Future<Database> get database async {
+    final scope = AccountStorage.current;
     if (_database != null) return _database!;
-    _database = await _initDatabase();
+    final opened = await _initDatabase();
+    scope.checkActive();
+    _database = opened;
     return _database!;
   }
 
@@ -58,18 +62,17 @@ class DatabaseService {
       final dbPath = p.join(dbDir.path, _dbName);
       debugPrint('[XiaoQi] DB: 数据库路径: $dbPath');
 
-      return await openDatabase(
-        dbPath,
-        version: _dbVersion,
-        onCreate: _onCreate,
-        onUpgrade: _onUpgrade,
-        onOpen: ensureLearningTaskManagementTable,
-      );
+      return await openAccountDatabase(dbPath);
     } catch (e) {
       debugPrint('[XiaoQi] DB: 数据库初始化失败: $e');
       rethrow;
     }
   }
+
+  Future<Database> openAccountDatabase(String path) => openDatabase(
+    path, version: _dbVersion, onCreate: _onCreate, onUpgrade: _onUpgrade,
+    onOpen: ensureLearningTaskManagementTable,
+  );
 
   Future<void> _onCreate(Database db, int version) async {
     debugPrint('[XiaoQi] DB: 创建数据库 v$version');
@@ -794,12 +797,14 @@ class DatabaseService {
       ''');
 
   static Future<String?> currentPrivateNoteScope() async {
+    final id = AccountStorage.current.accountId;
+    if (id != null) return sha256.convert(utf8.encode(id)).toString();
     final cloud = CapabilityCloudSync.instance;
     try {
       final revision = cloud.emailSessionRevision.value;
       final hasSession = await cloud.hasEmailSession;
       final email = hasSession
-          ? (await cloud.signedInEmail)?.trim().toLowerCase()
+          ? (await cloud.signedInAccountId)?.trim().toLowerCase()
           : null;
       if (revision != cloud.emailSessionRevision.value) return null;
       if (!hasSession) return 'local';

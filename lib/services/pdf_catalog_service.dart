@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import 'account_paths.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../models/pdf_catalog.dart';

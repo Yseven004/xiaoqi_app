@@ -161,7 +161,7 @@ class HomeChatAttachmentPreparer {
     if (_disposed) throw const FormatException('附件准备已关闭');
     start(attachment, expectedAuthorization: expectedAuthorization);
     var operation = _operations[attachment.id]!;
-    final account = (await _cloud.signedInEmail)?.trim().toLowerCase() ?? '';
+    final account = (await _cloud.signedInAccountId)?.trim().toLowerCase() ?? '';
     if (operation.cancelled ||
         operation.failed ||
         (operation.account != null && operation.account != account)) {
@@ -289,7 +289,7 @@ class HomeChatAttachmentPreparer {
         'htm' => 'html',
         final extension => extension,
       };
-      final account = (await _cloud.signedInEmail)?.trim().toLowerCase() ?? '';
+      final account = (await _cloud.signedInAccountId)?.trim().toLowerCase() ?? '';
       operation.account = account;
       final profile = _profileFor(attachment);
       final cacheIdentity = profile == null

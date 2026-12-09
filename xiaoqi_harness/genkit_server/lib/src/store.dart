@@ -54,6 +54,7 @@ class CloudStore {
   late final Directory objects;
   late final File database;
   late final Database _db;
+  bool _writingTransaction = false;
   late final companionAnnotations = CompanionAnnotationRepository(_db);
   late final progressiveBooks = ProgressiveBookService(this, _db);
 
@@ -101,37 +102,47 @@ class CloudStore {
     Map<String, dynamic> value,
     int? expectedRevision,
   ) {
-    final encoded = jsonEncode(value);
     try {
-      _db.execute('BEGIN IMMEDIATE');
-      if (expectedRevision == null) {
+      return writeTransaction(() {
+        final encoded = jsonEncode(value);
+        if (expectedRevision == null) {
+          _db.execute(
+            'INSERT INTO documents(key, document, revision) VALUES(?, ?, 1)',
+            [key, encoded],
+          );
+          return StoredDocument(value, 1);
+        }
+        final revision = expectedRevision + 1;
         _db.execute(
-          'INSERT INTO documents(key, document, revision) VALUES(?, ?, 1)',
-          [key, encoded],
+          'UPDATE documents SET document=?, revision=? WHERE key=? AND revision=?',
+          [encoded, revision, key, expectedRevision],
         );
-        _db.execute('COMMIT');
-        return StoredDocument(value, 1);
-      }
-      final revision = expectedRevision + 1;
-      _db.execute(
-        'UPDATE documents SET document=?, revision=? WHERE key=? AND revision=?',
-        [encoded, revision, key, expectedRevision],
-      );
-      if (_db.updatedRows != 1) {
-        _db.execute('ROLLBACK');
-        throw RevisionConflict(key);
-      }
-      _db.execute('COMMIT');
-      return StoredDocument(value, revision);
-    } on RevisionConflict {
-      rethrow;
+        if (_db.updatedRows != 1) throw RevisionConflict(key);
+        return StoredDocument(value, revision);
+      });
     } on SqliteException {
+      throw RevisionConflict(key);
+    }
+  }
+
+  /// Groups synchronous document reads and writes into one SQLite commit.
+  T writeTransaction<T>(T Function() action) {
+    if (_writingTransaction) return action();
+    _db.execute('BEGIN IMMEDIATE');
+    _writingTransaction = true;
+    try {
+      final result = action();
+      _db.execute('COMMIT');
+      return result;
+    } catch (_) {
       try {
         _db.execute('ROLLBACK');
-      } on Object {
-        // The transaction may already have been rolled back by sqlite.
+      } on SqliteException {
+        // SQLite may already have rolled the transaction back.
       }
-      throw RevisionConflict(key);
+      rethrow;
+    } finally {
+      _writingTransaction = false;
     }
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../config/book_flow_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
+import '../services/account_backup.dart';
 import '../services/reading_book_preparation.dart';
 import 'app_toast.dart';
 
@@ -23,6 +24,7 @@ Future<ReadingBookCloudChoice?> showReadingBookCloudChoice(
   final email = (await ReadingBookPreparation.instance.chosenAccount())?.trim();
   final accountEmail = email != null && email.isNotEmpty ? email : null;
   final canUpload = accountEmail != null;
+  final backupNotice = await AccountBackup.firstImportNotice();
   if (!context.mounted || !active()) return null;
   final navigator = Navigator.of(context, rootNavigator: true);
   if (!navigator.mounted) return null;
@@ -69,11 +71,12 @@ Future<ReadingBookCloudChoice?> showReadingBookCloudChoice(
         scrollable: true,
         title: const Text('导入书籍资料'),
         titleTextStyle: BookFlowTheme.heading.copyWith(color: ink),
-        content: Text(
+        content: Text([
+          if (backupNotice != null) backupNotice,
           canUpload
               ? '原文件可在后台上传，供伴读查找书内原文。导入成功就可以阅读。'
               : '登录后可开启整书云端准备。现在可以导入并在本机阅读。',
-        ),
+        ].join('\n\n')),
         contentTextStyle: BookFlowTheme.body.copyWith(color: secondaryInk),
         actionsAlignment: MainAxisAlignment.start,
         actions: [

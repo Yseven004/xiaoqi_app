@@ -382,7 +382,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
   }
 
   Future<void> _restoreDraft() async {
-    final owner = await _cloud.signedInEmail;
+    final owner = await _cloud.signedInAccountId;
     if (!mounted) return;
     if (_base.cloudOwnerEmail != null && _base.cloudOwnerEmail != owner) {
       setState(() => _sourceError = _error = '这份草稿属于其他账号，请切换到原账号');
@@ -584,7 +584,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
       _feedback = _DraftFeedback.saving;
     });
     try {
-      _base = _snapshot().copyWith(cloudOwnerEmail: await _cloud.signedInEmail);
+      _base = _snapshot().copyWith(cloudOwnerEmail: await _cloud.signedInAccountId);
       if (_mcpToken.text.trim().isNotEmpty) {
         await _store.saveDraftMcpToken(
           _base,
@@ -599,7 +599,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
         _savedInSession = true;
         _feedback = _DraftFeedback.saved;
       });
-      if (sync) {
+      if (sync && (!_cloud.keepsLearningDataLocally || waitForSync)) {
         final operation = _syncSavedDraft();
         if (waitForSync) return await operation;
         unawaited(operation);
