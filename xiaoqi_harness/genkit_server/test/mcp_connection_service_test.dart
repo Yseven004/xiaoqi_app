@@ -284,7 +284,7 @@ void main() {
     final updated = await service.save('tenant-a', {
       'id': saved['id'],
       'name': 'Renamed',
-      'url': 'https://example.com/new-mcp',
+      'url': 'https://example.com/mcp',
       'bearer_token': '',
     });
 
@@ -293,7 +293,7 @@ void main() {
     final cleared = await service.save('tenant-a', {
       'id': saved['id'],
       'name': 'Renamed',
-      'url': 'https://example.com/new-mcp',
+      'url': 'https://example.com/mcp',
       'keywords': <String>[],
     });
     expect(cleared['keywords'], isEmpty);
