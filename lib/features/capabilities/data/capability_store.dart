@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import '../../../services/account_preferences.dart';
+import '../../../services/account_storage.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'capability_models.dart';
@@ -28,9 +29,16 @@ String skillDraftFingerprint(CapabilityDraft draft) {
   json['presentation'] = {
     'image_layout': presentation['image_layout'] ?? 'horizontal',
     'title': presentation['title']?.toString().trim() ?? '',
-    'introduction': presentation['introduction']?.toString().trim() ?? '',
+    'introduction': presentation['introduction']?.toString() ?? '',
     'icon_asset': presentation['icon_asset'] ?? 'research',
     'icon_data': presentation['icon_data'] ?? '',
+    for (final field in const [
+      'short_description', 'display_developer', 'display_version', 'display_source',
+      'project_url', 'project_label',
+    ])
+      if (presentation.containsKey(field)) field: presentation[field]?.toString().trim() ?? '',
+    if (presentation['examples'] case final List examples)
+      'examples': examples.whereType<String>().map((value) => value.trim()).toList(),
     'images': [
       for (final image
           in (presentation['images'] as List? ?? []).whereType<Map>())
@@ -56,7 +64,10 @@ class CapabilityStore {
   static const _deletedDraftIdsKey = 'xiaoqi_capability_deleted_draft_ids_v1';
   final Random _random = Random.secure();
   Future<void>? _storeWrites;
-  Future<T> _writeStore<T>(Future<T> Function() action) {
+  Future<T> _writeStore<T>(Future<T> Function() action) async =>
+      AccountStorage.runScoped(() => _queueWrite(action));
+
+  Future<T> _queueWrite<T>(Future<T> Function() action) {
     final active = _storeWrites;
     final result = active == null
         ? Future<T>.sync(action)
@@ -145,7 +156,9 @@ class CapabilityStore {
     final currentHash = skillDraftFingerprint(current);
     final sentHash = skillDraftFingerprint(sent);
     final remoteHash = skillDraftFingerprint(remote);
-    if (currentHash != sentHash && remoteHash != sentHash) {
+    if (currentHash != sentHash &&
+        remoteHash != sentHash &&
+        remoteHash != currentHash) {
       final conflict = current.copyWith(syncIssue: DraftSyncIssue.conflict);
       await _saveAuthoringDraft(conflict);
       return conflict;
@@ -486,6 +499,9 @@ class CapabilityStore {
         record.localOwnerEmail != null &&
         record.localOwnerEmail != previousOwner) {
       throw StateError('扩展所属账号不一致');
+    }
+    if (index >= 0 && records[index].cloudRevision > record.cloudRevision) {
+      return;
     }
     final normalized = record.copyWith(
       syncState: CapabilitySyncState.synced,

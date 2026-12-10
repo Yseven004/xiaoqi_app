@@ -2,9 +2,7 @@ import 'capability_cloud_sync.dart';
 import 'capability_models.dart';
 import 'capability_store.dart';
 
-Future<Map<String, Object?>> noteVisualizationSelection({
-  bool onlyComponent = true,
-}) async {
+Future<Map<String, Object?>> noteVisualizationSelection() async {
   final cloud = CapabilityCloudSync.instance;
   final revision = cloud.emailSessionRevision.value;
   final owner = await cloud.capabilityOwnerEmail;
@@ -23,17 +21,23 @@ Future<Map<String, Object?>> noteVisualizationSelection({
     }
     final version = record.currentVersion;
     final component = version?.components
-        .where((item) => item['root'] == 'skills/note-visualize')
+        .where(
+          (item) =>
+              item['root'] == 'skills/$noteVisualizationSkillId' &&
+              item['status'] != 'unsupported' &&
+              (item['type'] == null || item['type'] == 'skill'),
+        )
         .firstOrNull;
     if (component?['id'] is String) {
       return {
         'type': 'plugin',
         'id': record.id,
         'version_id': version!.id,
-        if (onlyComponent) 'component_id': component!['id'],
-        'name': '创建可视化',
+        'component_id': component!['id'],
+        'catalog_id': noteVisualizationSkillId,
+        'name': noteVisualizationDisplayName,
       };
     }
   }
-  throw StateError('请在插件市场安装并启用笔记插件');
+  throw StateError('请安装并启用含「创建可视化」技能的笔记插件');
 }

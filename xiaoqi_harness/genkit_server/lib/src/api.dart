@@ -80,6 +80,7 @@ import 'tool_execution.dart';
 import 'store.dart';
 import 'task_delivery_artifacts.dart';
 import 'official_catalog.dart';
+import 'capability_share.dart';
 
 const _remoteAgentTurnMetadataKey = 'xiaoqi_agent_turn';
 const _readingDiscussionVersionsKey = '_reading_discussion_source_versions';
@@ -530,16 +531,44 @@ class XiaoqiApi {
         '/health',
         (Request request) => _json({
           'status': 'ok',
-          // The previous Android build sends no identity to /health and
+          // Legacy Android builds send no identity to /health and one
           // requires this exact value before using the unchanged contract 54.
-          'release_id': previousCompatibleReleaseId,
+          'release_id': legacyAndroidReleaseId,
           'deployed_release_id': releaseId,
           'api_contract_version': apiContractVersion,
           'supported_api_contract_versions': [apiContractVersion],
           'beta_invite_login': true,
+          'capability_market_v2': true,
         }),
       )
       ..get('/s/<id>', _publicChatShare)
+      ..get('/c/<scope>/<kind>/<id>', _capabilityShareLanding)
+      ..get('/v1/capability-shares/<id>', _readCapabilityShare)
+      ..get(
+        '/v1/capabilities/<id>/skill-documents',
+        (request, id) => _authenticated(
+          request,
+          (device) async => _installedCapabilityDocuments(request, device, id),
+        ),
+      )
+      ..get(
+        '/v1/capability-shares/market/<kind>/<id>',
+        _readSharedMarketCapability,
+      )
+      ..post(
+        '/v1/capability-shares',
+        (request) => _authenticated(
+          request,
+          (device) => _createCapabilityShare(request, device),
+        ),
+      )
+      ..post(
+        '/v1/capability-shares/drafts',
+        (request) => _authenticated(
+          request,
+          (device) => _createDraftCapabilityShare(request, device),
+        ),
+      )
       ..post(
         '/v1/chat-shares',
         (request) => _authenticated(
@@ -961,6 +990,24 @@ class XiaoqiApi {
           }
         }),
       )
+      ..get(
+        '/v1/mcp/connections/<id>/tools',
+        (request, id) => _authenticated(request, (device) async {
+          try {
+            return _json({
+              'tools': McpConnectionService(store).storedTools(
+                device.tenant,
+                id,
+                toolName: request.url.queryParameters['name'],
+              ),
+            });
+          } on FormatException catch (error) {
+            return _error(error.message, 400);
+          } on StateError catch (error) {
+            return _error(error.message, 404);
+          }
+        }),
+      )
       ..delete(
         '/v1/mcp/connections/<id>',
         (request, id) => _authenticated(request, (device) async {
@@ -1329,9 +1376,15 @@ class XiaoqiApi {
     }
 
     final withRequestLog = logRequests()(handle);
-    return (request) => switch (request.requestedUri.path) {
-      mcpOAuthCallbackPath || mcpStandardOAuthCallbackPath => handle(request),
-      _ => withRequestLog(request),
+    return (request) {
+      final path = request.requestedUri.path;
+      if (path == mcpOAuthCallbackPath ||
+          path == mcpStandardOAuthCallbackPath ||
+          path.startsWith('/v1/capability-shares/') ||
+          path.startsWith('/c/personal/')) {
+        return handle(request);
+      }
+      return withRequestLog(request);
     };
   }
 
@@ -1577,10 +1630,14 @@ class XiaoqiApi {
       final storedHeartbeat =
           value['last_client_heartbeat_at']?.toString() ?? '';
       final seconds = int.tryParse(storedHeartbeat);
-      final legacyDate =
-          seconds == null ? DateTime.tryParse(storedHeartbeat) : null;
-      final heartbeat = seconds ??
-          (legacyDate == null ? null : legacyDate.millisecondsSinceEpoch ~/ 1000);
+      final legacyDate = seconds == null
+          ? DateTime.tryParse(storedHeartbeat)
+          : null;
+      final heartbeat =
+          seconds ??
+          (legacyDate == null
+              ? null
+              : legacyDate.millisecondsSinceEpoch ~/ 1000);
       if (heartbeat == null || now - heartbeat < 60) continue;
       final updated = _mutateTask(
         key,
@@ -1784,8 +1841,9 @@ class XiaoqiApi {
     final turn = latestUser?.metadata?[_remoteAgentTurnMetadataKey];
     final taskId = turn is Map ? turn['task_id'] : null;
     if (taskId is! String) return;
-    final status =
-        _recoverInterruptedRemoteAgentTask('task/$tenant/$taskId')?.value['status'];
+    final status = _recoverInterruptedRemoteAgentTask(
+      'task/$tenant/$taskId',
+    )?.value['status'];
     if (status == 'paused' || status == 'pausing') {
       throw GenkitException(
         '任务已停止，请点击继续以恢复',
@@ -3802,6 +3860,7 @@ class XiaoqiApi {
           },
         }, 409);
       }
+      _retainOmittedMarketFields(record, current?.value);
       record['cloud_revision'] = (current?.revision ?? 0) + 1;
       if (current?.value['enabled'] is bool) {
         record['enabled'] = current!.value['enabled'];
@@ -3888,8 +3947,14 @@ class XiaoqiApi {
           release,
         );
       }
+      final display = versions.single['market_display'] as Map? ?? const {};
       final saved = store.put(key, {
         ...current.value,
+        if (display['name'] is String) 'name': display['name'],
+        if (display['description'] is String)
+          'description': display['description'],
+        if (display['presentation'] is Map)
+          'presentation': display['presentation'],
         'current_version_id': versionId,
         'source': updatedSource,
         'capability_release': release is Map ? release : null,
@@ -4109,6 +4174,7 @@ class XiaoqiApi {
       final draftValue = Map<String, dynamic>.from(draft);
       draftValue['presentation'] = normalizeSkillPresentation(
         draftValue['presentation'],
+        allowIncompleteDraft: true,
       );
       final id = _safeId(draftValue['id'], '草稿 ID');
       final key = prefix + id;
@@ -4132,6 +4198,7 @@ class XiaoqiApi {
             'cloud_revision': current.revision,
           },
         }, 409);
+      _retainOmittedMarketFields(draftValue, current?.value);
       draftValue['cloud_revision'] = (current?.revision ?? 0) + 1;
       Map<String, dynamic>? currentWithoutRevision;
       if (current != null) {
@@ -4153,6 +4220,22 @@ class XiaoqiApi {
       return _error(error.message, 400);
     } on Object {
       return _error('同步草稿失败', 503);
+    }
+  }
+
+  // Older contract-54 editors send only the presentation fields they understand.
+  // New editors explicitly send empty strings/lists when users clear a value.
+  static void _retainOmittedMarketFields(Map next, Map? current) {
+    final previous = current?['presentation'];
+    final edited = next['presentation'];
+    if (previous is! Map || edited is! Map) return;
+    for (final key in const [
+      'short_description', 'display_developer', 'display_version', 'display_source',
+      'project_url', 'project_label', 'examples',
+    ]) {
+      if (previous.containsKey(key) && !edited.containsKey(key)) {
+        edited[key] = previous[key];
+      }
     }
   }
 
@@ -5278,6 +5361,143 @@ class XiaoqiApi {
     }
   }
 
+  static const _sharePrivacyHeaders = {
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-robots-tag': 'noindex, nofollow',
+  };
+
+  Future<Response> _createCapabilityShare(
+    Request request,
+    _Device device,
+  ) async {
+    try {
+      final body = await _body(request, 4096);
+      final id = CapabilityShares(store).create(
+        device.tenant,
+        body['kind']?.toString() ?? '',
+        body['id']?.toString() ?? '',
+        'cs-${_token().substring(0, 32)}',
+      );
+      return _json({'id': id}, 201).change(headers: _sharePrivacyHeaders);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on Object {
+      return _error('暂时无法生成分享链接，请稍后重试', 503);
+    }
+  }
+
+  Response _readCapabilityShare(Request request, String id) {
+    final snapshot = CapabilityShares(store).read(id);
+    final response = snapshot == null
+        ? _error('该分享已不可用', 404)
+        : _json(snapshot);
+    return response.change(headers: _sharePrivacyHeaders);
+  }
+
+  Future<Response> _createDraftCapabilityShare(
+    Request request,
+    _Device device,
+  ) async {
+    try {
+      final body = await _body(request, 4 * 1024 * 1024);
+      final id = CapabilityShares(
+        store,
+      ).createDraft(device.tenant, body, 'cs-${_token().substring(0, 32)}');
+      return _json({'id': id}, 201).change(headers: _sharePrivacyHeaders);
+    } on RevisionConflict {
+      return _error('云端草稿已变化，请刷新后再复制链接', 409);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on Object {
+      return _error('暂时无法生成草稿分享链接，请稍后重试', 503);
+    }
+  }
+
+  Response _readSharedMarketCapability(
+    Request request,
+    String kind,
+    String id,
+  ) {
+    if (!CapabilityShares.validLink('market', kind, id)) {
+      return _error('该条目已不可用', 404);
+    }
+    if (kind == 'mcp') {
+      final entry = McpConnectionService(store)
+          .catalog()
+          .where((item) => item.id == id && item.status == 'verified')
+          .firstOrNull;
+      return entry == null ? _error('该条目已不可用', 404) : _json(entry.toPublic());
+    }
+    final market = SkillMarket(store);
+    final publication = market.curatedPublication(id);
+    if (publication == null ||
+        (publication.value['record'] as Map)['kind'] != kind) {
+      return _error('该条目已不可用', 404);
+    }
+    return _json(market.listing(publication, '', detail: true));
+  }
+
+  Response _installedCapabilityDocuments(
+    Request request,
+    _Device device,
+    String id,
+  ) {
+    try {
+      final safeId = _safeId(id, '能力 ID');
+      final rawVersion = request.url.queryParameters['version_id'];
+      final version = rawVersion == null ? null : _safeId(rawVersion, '版本 ID');
+      final saved = store.get('cap/${device.tenant}/$safeId');
+      if (saved == null || saved.value['deleted_at'] != null) {
+        return _error('能力内容已不可用', 404);
+      }
+      final documents = capabilitySkillDocuments(
+        store,
+        saved.value,
+        versionId: version,
+      );
+      return documents.isEmpty
+          ? _error('此版本没有可查看的技能源码', 404)
+          : _json(documents);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on FileSystemException {
+      return _error('技能源码文件已不可用', 404);
+    }
+  }
+
+  Response _capabilityShareLanding(
+    Request request,
+    String scope,
+    String kind,
+    String id,
+  ) {
+    final valid =
+        CapabilityShares.validLink(scope, kind, id) &&
+        (scope != 'personal' ||
+            CapabilityShares(store).read(id)?['kind'] == kind);
+    final deepLink = Uri(
+      scheme: 'xiaoqi',
+      host: 'capability',
+      pathSegments: [scope, kind, id],
+    );
+    final content = valid
+        ? '<p>在 π 中查看这项能力。</p><a href="$deepLink">打开 π</a>'
+        : '<p>该分享已不可用。</p>';
+    return Response(
+      valid ? 200 : 404,
+      body:
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+          '<meta name="viewport" content="width=device-width, initial-scale=1">'
+          '<title>π 分享</title><main>$content</main></html>',
+      headers: {
+        ..._sharePrivacyHeaders,
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
+      },
+    );
+  }
+
   Future<Response> _createChatShare(Request request, _Device device) async {
     try {
       final body = await _body(request, 512 * 1024);
@@ -5660,7 +5880,7 @@ class XiaoqiApi {
     result['versions'] = (document['versions'] as List? ?? const [])
         .whereType<Map>()
         .map((raw) {
-          final version = Map<String, dynamic>.from(raw);
+          final version = Map<String, dynamic>.from(raw)..remove('market_display');
           final artifactKey = version.remove('artifact_key')?.toString() ?? '';
           if (document['kind'] == 'plugin' &&
               result['keywords'] == null &&

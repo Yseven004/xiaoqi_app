@@ -291,6 +291,44 @@ void main() {
     );
   });
 
+  test('official releases expose and validate the separate market intro', () {
+    const id = 'test-study-tools';
+    const version = '1.0.0';
+    final release = _release(id, version);
+    final files = _packageFiles(id, version);
+    final manifest =
+        jsonDecode(utf8.decode(files['xiaoqi-capability.json']!)) as Map;
+    void setIntro(String intro) {
+      manifest['short_description'] = intro;
+      files['xiaoqi-capability.json'] = utf8.encode(jsonEncode(manifest));
+    }
+
+    Map<String, dynamic> publish() => installOfficialPackage(
+      store,
+      packageId: id,
+      files: files,
+      release: release,
+    );
+    setIntro(List.filled(25, '读').join());
+    expect(publish, throwsFormatException);
+    expect(SkillMarket(store).publications, isEmpty);
+
+    setIntro('梳理  \n阅读笔记');
+    publish();
+    final market = SkillMarket(store);
+    final publication = market.publications.single;
+    expect(market.listing(publication, 'alice')['description'], '梳理 阅读笔记');
+    final detail = market.listing(publication, 'alice', detail: true);
+    expect(detail['presentation']['short_description'], '梳理 阅读笔记');
+    expect(detail['description'], manifest['description']);
+    final installed = market.install(
+      'alice',
+      publication.value['id'] as String,
+      publication.revision,
+    );
+    expect(installed.value['description'], manifest['description']);
+  });
+
   test('ordinary publication cannot impersonate curated source', () {
     store.putImmutable('test/package.zip', {'SKILL.md': utf8.encode('test')});
     store.put('cap/alice/test', {

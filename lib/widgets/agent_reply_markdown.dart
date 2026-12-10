@@ -4,6 +4,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/capabilities/presentation/capability_inline_label.dart';
+import '../features/capabilities/presentation/skill_presentation.dart';
 import '../models/agent_material_evidence.dart';
 import 'site_favicon.dart';
 
@@ -90,13 +91,31 @@ String linkKnownRepositories(String text, List<AiChatWebSource> sources) {
   );
 }
 
-bool _explicitUse(String text, String name) => RegExp(
-  '(?:调用|选用|使用|采用|我会用|我用|再用|通过)[「『《“\\s]*${RegExp.escape(name)}',
-).hasMatch(text);
+bool _explicitUse(String text, String name) =>
+    RegExp('(?:调用|选用|使用|采用|我会用|我用|再用|通过)[「『《“\\s]*${RegExp.escape(name)}')
+        .hasMatch(text);
 
-String _activityText(Map<String, Object?> row, String name) {
-  final text = row['text'] as String;
-  return text.contains(name) ? text : '$text · $name';
+typedef _EventIdentity = (Object?, Object?, Object?, Object?, Object?);
+
+_EventIdentity _eventIdentity(Map<String, Object?> row) => (
+  row['capability_kind'],
+  row['capability_id'],
+  row['version_id'],
+  row['component_id'],
+  row['capability_name'],
+);
+
+Set<String> _ambiguousCapabilityNames(List<Map<String, Object?>> rows) {
+  final first = <String, _EventIdentity>{};
+  final ambiguous = <String>{};
+  for (final row in rows) {
+    final name = row['capability_name'];
+    if (row['kind'] != 'event' || name is! String || name.isEmpty) continue;
+    final identity = _eventIdentity(row);
+    if (first.putIfAbsent(name, () => identity) != identity)
+      ambiguous.add(name);
+  }
+  return ambiguous;
 }
 
 String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
@@ -104,6 +123,7 @@ String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
   // stays literal, including when it happens to contain a capability name.
   final protected = _protectedMarkdown.allMatches(text).toList();
   final insertions = <int>{};
+  final ambiguous = _ambiguousCapabilityNames(rows);
   final commentary = rows
       .where((row) => row['kind'] == 'commentary')
       .map((r) => r['text'])
@@ -113,11 +133,13 @@ String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
     if (event['kind'] != 'event' ||
         event['capability_kind'] == null ||
         name is! String ||
-        name.isEmpty)
+        name.isEmpty ||
+        ambiguous.contains(name))
       continue;
     final lines = [
       ...commentary.where((line) => line.contains(name)),
-      _activityText(event, name),
+      if (event['text'] case final String detail when detail.isNotEmpty)
+        detail.contains(name) ? detail : '$detail · $name',
     ];
     for (final line in lines) {
       final start = text.indexOf(line);
@@ -149,11 +171,13 @@ String presentedAgentReply(String answer, List<Map<String, Object?>> rows) {
   final blocks = <String>[];
   var remainder = answer.trimLeft();
   final seenMessages = <String>{};
+  final seenCapabilities = <_EventIdentity>{};
+  final ambiguous = _ambiguousCapabilityNames(rows);
   final commentary = rows
       .where((row) => row['kind'] == 'commentary')
       .map((r) => r['text'])
       .whereType<String>();
-  for (final row in rows) {
+  for (final (index, row) in rows.indexed) {
     final text = row['text'];
     if (text is! String || text.isEmpty) continue;
     if (row['kind'] == 'commentary') {
@@ -165,15 +189,22 @@ String presentedAgentReply(String answer, List<Map<String, Object?>> rows) {
       continue;
     }
     final name = row['capability_name'];
-    if (name is! String ||
+    if (row['kind'] != 'event' ||
+        name is! String ||
         name.isEmpty ||
         !const {'skill', 'plugin', 'mcp'}.contains(row['capability_kind']))
       continue;
-    if (_explicitUse(answer, name) ||
-        commentary.any((block) => block.contains(name)))
+    final sameName = ambiguous.contains(name);
+    if (!sameName &&
+        (_explicitUse(answer, name) ||
+            commentary.any((block) => block.contains(name))))
       continue;
-    // Show the capability at its call position without a result row.
-    if (!blocks.contains('$_callMarker$name')) blocks.add('$_callMarker$name');
+    if (seenCapabilities.add(_eventIdentity(row))) {
+      // Only a structured event can disambiguate two identically named tools.
+      blocks.add(
+        sameName ? '$_callMarker$index$_callMarker$name' : '$_callMarker$name',
+      );
+    }
   }
   if (blocks.isEmpty) return answer;
   return [...blocks, if (remainder.isNotEmpty) remainder].join('\n\n');
@@ -198,32 +229,56 @@ List<InlinePattern> agentCapabilityPatterns(List<Map<String, Object?>> rows) {
     ..sort((a, b) => b.length.compareTo(a.length));
   return [
     InlinePattern(
-      pattern: RegExp('$_callMarker(${names.map(RegExp.escape).join('|')})'),
+      pattern: RegExp(
+        '$_callMarker(?:(\\d+)$_callMarker)?(${names.map(RegExp.escape).join('|')})',
+      ),
       builder: (context, match, style) {
-        final name = match.group(1)!;
-        final row = labels[name]!;
+        final name = match.group(2)!;
+        final index = int.tryParse(match.group(1) ?? '');
+        final row =
+            index != null &&
+                index >= 0 &&
+                index < rows.length &&
+                rows[index]['capability_name'] == name
+            ? rows[index]
+            : labels[name]!;
         final kind = row['capability_kind'];
-        final widget = kind == 'skill' || kind == 'plugin'
+        final id = row['capability_id'];
+        // Installed skills are identified by package version and component.
+        // Host-provided skill events carry the catalog ID directly.
+        final catalogSkill =
+            kind == 'skill' &&
+            row['version_id'] == null &&
+            row['component_id'] == null &&
+            id is String &&
+            marketCatalogIconPath(id) != null;
+        final widget = const {'skill', 'plugin', 'mcp'}.contains(kind)
             ? InstalledCapabilityInlineLabel(
                 selection: {
-                  'id': row['capability_id'],
-                  'type': kind,
-                  'display_name': name,
-                  'name': name,
+                  'id': id,
+                  'type': catalogSkill ? 'builtin_skill' : kind,
+                  if (row['component_id'] == null)
+                    'display_name': row['capability_name'],
+                  'name': row['capability_name'],
+                  if (row['component_id'] != null)
+                    'component_id': row['component_id'],
                   if (row['version_id'] != null)
                     'version_id': row['version_id'],
+                  if (row['catalog_id'] != null)
+                    'catalog_id': row['catalog_id'],
                 },
+                toolName: name == row['capability_name']
+                    ? null
+                    : row['tool_name'] as String?,
                 style: style,
               )
             : CapabilityInlineLabel(
                 name: name,
-                role: kind == 'mcp' ? 'MCP 工具' : '工具',
+                role: '工具',
                 style: style,
                 color: CapabilityInlineLabel.skillInk,
                 iconBuilder: (size) => SvgPicture.asset(
-                  kind == 'mcp'
-                      ? 'assets/icons/capabilities/mcp_connector.svg'
-                      : 'assets/images/reading_sidebar_wrench.svg',
+                  'assets/images/reading_sidebar_wrench.svg',
                   width: size,
                   height: size,
                   colorFilter: const ColorFilter.mode(

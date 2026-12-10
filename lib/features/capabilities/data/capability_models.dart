@@ -2,6 +2,32 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+const createSkillDisplayName = '创建技能';
+const noteVisualizationSkillId = 'note-visualize';
+const noteVisualizationDisplayName = '创建可视化';
+
+bool isBuiltinSkillCreator(Map<String, Object?>? selection) =>
+    selection?['id'] == 'create-skill' &&
+    (selection?['type'] == 'builtin_skill' || selection?['type'] == 'action');
+
+bool isInheritableCapability(Map<String, Object?>? selection) => const {
+  'skill',
+  'plugin',
+  'mcp',
+  'builtin_skill',
+}.contains(selection?['type']);
+
+String composerCapabilityScope(
+  Map<String, Object?>? selection, {
+  required bool explicit,
+  required String whenUnselected,
+}) {
+  if (!explicit || selection == null) return whenUnselected;
+  return isInheritableCapability(selection) || isBuiltinSkillCreator(selection)
+      ? 'replace'
+      : 'clear';
+}
+
 // SkillMarket assigns publication IDs from the publisher tenant and package ID.
 final _retiredOfficialPublicationIds = {
   for (final id in _retiredOfficialPackageIds)
@@ -29,6 +55,32 @@ bool isRetiredCapabilityTag(Map<String, Object?> tag) =>
 enum CapabilityKind { skill, plugin }
 
 enum CapabilitySyncState { pending, synced, conflict, failed }
+
+class CapabilityShareLink {
+  const CapabilityShareLink._(this.scope, this.kind, this.id);
+
+  final String scope, kind, id;
+
+  static CapabilityShareLink? parse(Uri uri) {
+    final paths = uri.pathSegments;
+    final List<String> parts;
+    if (uri.scheme == 'xiaoqi' && uri.host == 'capability') {
+      parts = paths;
+    } else if (const {'http', 'https'}.contains(uri.scheme) &&
+        paths.firstOrNull == 'c') {
+      parts = paths.skip(1).toList();
+    } else {
+      return null;
+    }
+    if (parts.length != 3 ||
+        !const {'builtin', 'market', 'personal'}.contains(parts[0]) ||
+        !const {'skill', 'plugin', 'mcp'}.contains(parts[1]) ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,120}$').hasMatch(parts[2])) {
+      return null;
+    }
+    return CapabilityShareLink._(parts[0], parts[1], parts[2]);
+  }
+}
 
 enum McpInstallationState {
   installing,
@@ -109,6 +161,8 @@ class McpConnectionRecord {
     this.toolCount,
     this.error,
     this.icon = const {'icon_asset': 'mcp', 'icon_data': ''},
+    this.presentation = const {},
+    this.tools = const [],
   });
 
   final String id;
@@ -122,6 +176,8 @@ class McpConnectionRecord {
   final int? toolCount;
   final String? error;
   final Map<String, dynamic> icon;
+  final Map<String, dynamic> presentation;
+  final List<Map<String, dynamic>> tools;
 
   bool get isReady => status == McpInstallationState.ready;
   bool get needsLogin => status == McpInstallationState.needsLogin;
@@ -142,6 +198,13 @@ class McpConnectionRecord {
       icon: raw['icon'] is Map
           ? Map<String, dynamic>.from(raw['icon'] as Map)
           : const {'icon_asset': 'mcp', 'icon_data': ''},
+      presentation: raw['presentation'] is Map
+          ? Map<String, dynamic>.from(raw['presentation'] as Map)
+          : const {},
+      tools: (raw['tools'] as List? ?? const [])
+          .whereType<Map>()
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList(growable: false),
     );
   }
 }
@@ -442,7 +505,7 @@ class CapabilityDraft {
       presentation: record.presentation,
       targetCapabilityId: record.id,
       updatedAt: record.updatedAt,
-      cloudOwnerEmail: savedDraft?.cloudOwnerEmail,
+      cloudOwnerEmail: record.localOwnerEmail ?? savedDraft?.cloudOwnerEmail,
       cloudRevision: savedDraft?.cloudRevision ?? 0,
       lastSyncedHash: savedDraft?.lastSyncedHash,
       creationMode: savedDraft?.creationMode ?? 'import',

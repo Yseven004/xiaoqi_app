@@ -10,30 +10,56 @@ class _MarketDetailPage extends StatefulWidget {
     required this.onReconnect,
     required this.refresh,
     required this.onChat,
+    this.prepareInstall,
     this.onEdit,
+    this.onCopyLink,
+    this.onCheckUpdate,
+    this.onManageVersions,
+    this.onPluginConnection,
+    this.availableConnections,
+    this.readDocuments,
+    this.readMcpTools,
+    this.readOnly = false,
   });
+
   final _MarketEntry entry;
   final Future<void> Function(_MarketEntry) onInstall,
       onRemove,
       onManage,
       onLogin,
       onReconnect;
-  final Future<void> Function(_MarketEntry)? onEdit;
+  final Future<void> Function(_MarketEntry)? onEdit,
+      onCopyLink,
+      onCheckUpdate,
+      onManageVersions;
+  final Future<void> Function(Map)? onPluginConnection;
+  final List<McpConnectionRecord> Function()? availableConnections;
+  final Future<Map<String, dynamic>> Function(String, {String? versionId})?
+  readDocuments;
+  final Future<List<Map<String, dynamic>>> Function(String, {String? toolName})?
+  readMcpTools;
   final Future<_MarketEntry?> Function() refresh;
   final void Function(_MarketEntry entry, String prompt) onChat;
+  final Future<bool> Function(_MarketEntry)? prepareInstall;
+  final bool readOnly;
+
   @override
   State<_MarketDetailPage> createState() => _MarketDetailPageState();
 }
 
 class _MarketDetailPageState extends State<_MarketDetailPage>
     with WidgetsBindingObserver {
-  late _MarketEntry _entry;
-  bool _busy = false, _expanded = true;
+  late _MarketEntry _entry = widget.entry;
+  bool _busy = false;
+  Future<Map<String, dynamic>>? _documents;
+  Future<List<Map<String, dynamic>>>? _discoveredTools;
+
   @override
   void initState() {
     super.initState();
-    _entry = widget.entry;
     WidgetsBinding.instance.addObserver(this);
+    _documents = _readDocuments();
+    _discoveredTools = _readMcpTools();
   }
 
   @override
@@ -45,613 +71,1485 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
+        !widget.readOnly &&
         _entry.connection != null &&
-        !_busy)
+        !_busy) {
       unawaited(_perform((_) async {}));
+    }
   }
 
   Future<void> _perform(Future<void> Function(_MarketEntry) operation) async {
-    if (_busy) return;
+    if (_busy || widget.readOnly) return;
     setState(() => _busy = true);
     try {
       await operation(_entry);
+      if (!mounted) return;
       final next = await widget.refresh();
       if (!mounted) return;
       if (next == null) {
         Navigator.pop(context);
-        return;
+      } else {
+        setState(() {
+          final old = _entry.record?.currentVersion?.id;
+          _entry = next;
+          if (old != next.record?.currentVersion?.id) {
+            _documents = _readDocuments();
+          }
+          _discoveredTools = _readMcpTools();
+        });
       }
-      setState(() => _entry = next);
-    } catch (error) {
-      if (mounted) AppToast.show(context, '操作未完成：$error');
+    } catch (_) {
+      if (mounted) AppToast.show(context, '操作未完成，请重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _copyLink() async {
-    final url = _entry.url;
-    if (url == null || url.isEmpty) {
-      AppToast.show(context, '此扩展未提供公开链接');
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: url));
-    if (mounted) AppToast.show(context, '来源链接已复制');
-  }
+  bool get _requiresLogin =>
+      (_entry.usesBearerToken && !_entry.connectionReady) ||
+      _entry.connection?.needsLogin == true;
 
-  Widget _more() => PopupMenuButton<String>(
-    position: PopupMenuPosition.under,
-    offset: const Offset(0, 8),
-    tooltip: '更多 ${_entry.name} 操作',
-    enabled: !_busy,
-    icon: marketIcon('dots', size: 25),
-    color: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-    onSelected: (action) {
-      switch (action) {
-        case 'copy':
-          unawaited(_copyLink());
-        case 'edit':
-          unawaited(_perform(widget.onEdit!));
-        case 'remove':
-          unawaited(_perform(widget.onRemove));
-        case 'manage':
-          unawaited(_perform(widget.onManage));
-      }
-    },
-    itemBuilder: (_) => [
-      PopupMenuItem(value: 'copy', child: _menuRow('link', '复制链接')),
-      if (_entry.editable && widget.onEdit != null)
-        PopupMenuItem(
-          value: 'edit',
-          child: _menuRow(
-            'edit',
-            _entry.kind == ExtensionKind.plugin ? '编辑插件' : '编辑技能',
-          ),
-        ),
-      if (_entry.installed)
-        PopupMenuItem(value: 'manage', child: _menuRow('gear', '管理')),
-      if (_entry.installed)
-        PopupMenuItem(value: 'remove', child: _menuRow('trash-danger', '卸载')),
-    ],
-  );
-  Widget _menuRow(String icon, String label) =>
-      Row(children: [marketIcon(icon), const SizedBox(width: 12), Text(label)]);
-  Future<void> _try([String prompt = '']) async {
-    if (!_entry.builtIn && !_entry.installed) {
+  Future<void> _use([String prompt = '']) async {
+    if (_busy) return;
+    if (!_entry.installed && !_entry.builtIn) {
+      final prepare = widget.prepareInstall;
+      if (prepare != null && !await prepare(_entry)) return;
+      if (!mounted || _busy) return;
       await _perform(widget.onInstall);
       if (!mounted || !_entry.installed || prompt.isEmpty) return;
+    }
+    if (_requiresLogin) {
+      await _perform(widget.onLogin);
+      if (!mounted || !_entry.connectionReady || prompt.isEmpty) return;
+    } else if (_entry.connection != null && !_entry.connectionReady) {
+      await _perform(widget.onReconnect);
+      if (!mounted || !_entry.connectionReady || prompt.isEmpty) return;
     }
     widget.onChat(_entry, prompt);
   }
 
-  Widget _actions() => Wrap(
-    alignment: WrapAlignment.end,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 9,
-    runSpacing: 8,
-    children: [
-      _more(),
-      if (!_entry.installed)
-        marketButton(
-          _busy ? '正在处理…' : '安装插件',
-          _busy ? null : () => _perform(widget.onInstall),
-          icon: 'plus',
-          primary: true,
-        )
-      else ...[
-        marketButton(
-          '管理',
-          _busy ? null : () => _perform(widget.onManage),
-          icon: 'gear',
-          selected: true,
-        ),
-        if (_entry.usesBearerToken && !_entry.connectionReady)
-          marketButton(
-            '设置访问令牌',
-            _busy ? null : () => _perform(widget.onLogin),
-            primary: true,
-          )
-        else if (_entry.connection?.needsLogin == true)
-          marketButton(
-            '登录授权',
-            _busy ? null : () => _perform(widget.onLogin),
-            primary: true,
-          )
-        else if (_entry.connection != null && !_entry.connectionReady)
-          marketButton(
-            '重新连接',
-            _busy ? null : () => _perform(widget.onReconnect),
-            primary: true,
-          )
-        else
-          marketButton(
-            '在聊天中试用',
-            _busy ? null : _try,
-            icon: 'chat',
-            primary: true,
-          ),
-      ],
-    ],
-  );
+  String get _actionLabel => !_entry.installed && !_entry.builtIn
+      ? '安装'
+      : _requiresLogin
+      ? (_entry.usesBearerToken ? '设置访问令牌' : '登录授权')
+      : _entry.connection != null && !_entry.connectionReady
+      ? '重新连接'
+      : '在聊天中使用';
+
   String get _status => switch (_entry.connection?.status) {
     McpInstallationState.ready when _entry.connectionReady => '已连接',
-    McpInstallationState.ready when _entry.usesBearerToken => '等待连接',
-    McpInstallationState.needsLogin when _entry.usesBearerToken => '需要访问令牌',
-    McpInstallationState.needsLogin => '需要登录',
-    McpInstallationState.installing => '正在安装',
-    McpInstallationState.connecting => '正在连接',
-    McpInstallationState.failed => '连接中断',
+    McpInstallationState.ready => '待连接',
+    McpInstallationState.needsLogin when _entry.usesBearerToken => '待配置',
+    McpInstallationState.needsLogin => '待授权',
+    McpInstallationState.installing => '安装中',
+    McpInstallationState.connecting => '连接中',
+    McpInstallationState.failed => '连接失败',
     McpInstallationState.unsupported => '暂不支持',
     _ => '未连接',
   };
-  Widget _section(String title, List<Widget> children, {String? count}) =>
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          marketSection(title, count: count),
-          const Divider(height: 1, color: marketLine),
-          ...children,
-        ],
-      );
-  Widget _flat(String name, String description, {String icon = 'file-text'}) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          children: [
-            MarketBrand('${marketAssets}detail/$icon.svg'),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    name,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w500,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    description,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      color: marketMuted,
-                      height: 1.55,
-                    ),
-                  ),
-                ],
-              ),
+
+  List<_DetailMenuAction> _menuActions() {
+    final copy = widget.onCopyLink;
+    final edit = widget.onEdit;
+    final check = widget.onCheckUpdate;
+    final versions = widget.onManageVersions;
+    final pluginConnection = widget.onPluginConnection;
+    final hasConnection = _entry.connection != null;
+    return [
+      if (_entry.editable && edit != null)
+        _DetailMenuAction('编辑', 'edit', () => _perform(edit)),
+      if (hasConnection)
+        _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
+      if (_entry.record?.isServerInstallation == true && check != null)
+        _DetailMenuAction('检查更新', 'refresh', () => _perform(check)),
+      if (_entry.supportsVersionManagement && versions != null)
+        _DetailMenuAction('版本管理', 'history', () => _perform(versions)),
+      if (_entry.installed && pluginConnection != null)
+        for (final component in _detailMaps(
+          _entry.record?.compatibility['components'],
+        ))
+          if (component['type'] == 'mcp' && component['url'] is String)
+            _DetailMenuAction(
+              '连接设置 · ${component['name'] ?? 'MCP'}',
+              'gear',
+              () => _perform((_) => pluginConnection(component)),
             ),
-          ],
+      if (copy != null) _DetailMenuAction.copyLink(() => copy(_entry)),
+      if (_entry.installed && !_entry.builtIn)
+        _DetailMenuAction(
+          _entry.removalLabel,
+          'trash-danger',
+          () => _perform(widget.onRemove),
+          destructive: true,
         ),
-      );
-  Widget _info(String name, String value) => Padding(
-    padding: const EdgeInsets.only(top: 11),
-    child: LayoutBuilder(
-      builder: (_, constraints) => Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: constraints.maxWidth <= 540 ? 96 : 136,
-            child: Text(
-              name,
-              style: const TextStyle(
-                color: marketMuted,
-                fontSize: 15,
-                height: 1.6,
-              ),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value.isEmpty ? '未提供' : value,
-              style: const TextStyle(fontSize: 15, height: 1.6),
-            ),
-          ),
-        ],
+    ];
+  }
+
+  Future<Map<String, dynamic>>? _readDocuments() {
+    final record = _entry.record;
+    final version = record?.currentVersion;
+    final read = widget.readDocuments;
+    if (record == null || read == null || widget.readOnly) return null;
+    if (record.kind == CapabilityKind.skill &&
+        _detailText(version?.content).isNotEmpty) {
+      return null;
+    }
+    if (record.kind == CapabilityKind.plugin &&
+        (version?.files.keys.any((name) => name.endsWith('/SKILL.md')) ??
+            false)) {
+      return null;
+    }
+    return read(record.id, versionId: version?.id);
+  }
+
+  Future<List<Map<String, dynamic>>>? _readMcpTools() {
+    final read = widget.readMcpTools;
+    if (read == null || widget.readOnly || !_entry.connectionReady) return null;
+    return read(_entry.connection!.id);
+  }
+
+  Iterable<Map<String, dynamic>> _tools(
+    List<Map<String, dynamic>> components,
+  ) sync* {
+    if (_entry.kind == ExtensionKind.mcp) {
+      if (_entry.connectionReady) yield* _entry.connection!.tools;
+      return;
+    }
+    final record = _entry.record;
+    final direct = record == null
+        ? _detailMaps(_entry.publication?['tools'])
+        : components.where((part) => part['type'] == 'tool');
+    yield* direct;
+    final curated =
+        record?.source['curated_capability_id'] ??
+        _entry.publication?['curated_capability_id'];
+    final release =
+        record?.source['capability_release'] ??
+        _entry.publication?['capability_release'];
+    final requiredTools = release is Map ? release['required_tools'] : null;
+    if (curated is String && requiredTools is List) {
+      final seen = direct.map((tool) => tool['name']).toSet();
+      for (final name in requiredTools.whereType<String>()) {
+        if (seen.add(name)) {
+          yield {'name': name, 'description': _declaredToolPurposes[name]};
+        }
+      }
+    }
+    if (record == null ||
+        _entry.kind != ExtensionKind.plugin ||
+        widget.readOnly)
+      return;
+    final dependencies = _detailMaps(record.compatibility['components']);
+    final urls = {
+      for (final dependency in dependencies)
+        if (dependency['type'] == 'mcp' && dependency['url'] is String)
+          dependency['url'],
+    };
+    if (urls.isEmpty) return;
+    for (final connection
+        in widget.availableConnections?.call() ??
+            const <McpConnectionRecord>[]) {
+      if (!connection.isReady || !urls.contains(connection.url)) continue;
+      for (final tool in connection.tools) {
+        yield {
+          ...tool,
+          'provider': connection.name,
+          'connection_id': connection.id,
+        };
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Map<String, dynamic>>(
+    future: _documents,
+    builder: (context, snapshot) => FutureBuilder<List<Map<String, dynamic>>>(
+      future: _discoveredTools,
+      builder: (context, tools) => _detail(
+        docs: snapshot.connectionState == ConnectionState.done
+            ? snapshot.data
+            : null,
+        reading:
+            _documents != null &&
+            snapshot.connectionState != ConnectionState.done,
+        failed:
+            snapshot.connectionState == ConnectionState.done && snapshot.hasError,
+        mcpTools: _entry.connectionReady &&
+                tools.connectionState == ConnectionState.done
+            ? tools.data
+            : null,
       ),
     ),
   );
-  List<Widget> _pluginContent() => [
-    Row(
+
+  Widget _detail({
+    Map<String, dynamic>? docs,
+    required bool reading,
+    required bool failed,
+    List<Map<String, dynamic>>? mcpTools,
+  }) {
+    final readOnly = widget.readOnly;
+    final version = _entry.record?.currentVersion;
+    final components = version?.components ?? const <Map<String, dynamic>>[];
+    final isPlugin = _entry.kind == ExtensionKind.plugin;
+    final isMcp = _entry.kind == ExtensionKind.mcp;
+    final toolCount = mcpTools?.length ?? _entry.connection?.toolCount;
+    final githubToolPreview =
+        isMcp &&
+        !_entry.connectionReady &&
+        (_entry.catalog?.id ?? _entry.connection?.catalogId) ==
+            'github-repositories-readonly';
+    return _UnifiedDetailPage(
+      entry: _entry,
+      actionLabel: readOnly ? null : _actionLabel,
+      onAction: readOnly ? null : _use,
+      onExample: readOnly || _busy ? null : _use,
+      menuActions: readOnly ? const [] : _menuActions(),
+      status: isMcp && !readOnly ? _status : null,
+      connected: _entry.connectionReady,
+      working: _busy,
+      skills: isPlugin
+          ? _detailPluginSkills(
+              context,
+              _entry,
+              files: version?.files ?? const {},
+              components: components,
+              projectedSkills: docs?['skills'],
+            )
+          : const [],
+      readingDocuments: reading,
+      retryDocuments: failed
+          ? () => setState(() => _documents = _readDocuments())
+          : null,
+      tools: [
+        if (githubToolPreview)
+          for (final (name, description) in _githubReadOnlyTools)
+            _DetailRow.tool(context, {
+              'name': name,
+              'description': description,
+            }, provider: _entry.name)
+        else
+          for (final tool in mcpTools ?? _tools(components))
+            if (_detailText(tool['name']).isNotEmpty) _toolRow(tool),
+      ],
+      toolPreview: githubToolPreview,
+      toolNotice: isMcp && !readOnly
+          ? (switch ((_entry.connectionReady, toolCount)) {
+              (false, _) => '连接后可查看服务提供的工具',
+              (true, final count?) when count > 0 =>
+                '已发现 $count 个工具。测试连接可读取工具清单',
+              (true, _) => '服务未提供工具',
+            })
+          : null,
+      source: _entry.kind != ExtensionKind.skill
+          ? null
+          : (_detailText(version?.content).isNotEmpty
+                ? version!.content
+                : docs?['skill_content'] as String? ??
+                      (_entry.record == null
+                          ? (_entry.publication?['skill_content'] as String?)
+                          : null)),
+    );
+  }
+
+  _DetailRow _toolRow(Map<String, dynamic> tool) {
+    final read = widget.readMcpTools;
+    final id = _entry.connection?.id ?? tool['connection_id'] as String?;
+    return _DetailRow.tool(
+      context,
+      tool,
+      provider: _marketField(tool['provider']) ?? _entry.name,
+      read: read == null || id == null || widget.readOnly
+          ? null
+          : () async => (await read(
+              id,
+              toolName: _detailText(tool['name']),
+            )).firstOrNull,
+    );
+  }
+}
+
+// Display preview mirrors the verified repo read-only catalog configured in
+// McpConnectionService. The connected account's discovery remains authoritative.
+const _githubReadOnlyTools = [
+  ('search_repositories', '搜索仓库'),
+  ('get_file_contents', '读取文件'),
+  ('list_branches', '列出分支'),
+  ('list_commits', '列出提交'),
+  ('search_code', '搜索代码'),
+];
+
+const _declaredToolPurposes = {
+  'append_learning_notes': '新建学习笔记或向指定笔记续写',
+  'manage_notes': '查找和管理学习空间笔记',
+  'write_task_text_file': '写入本次任务的文本文件',
+  'read_skill_resource': '读取技能包内的资源',
+  'execute_skill_script': '执行技能包已授权的脚本',
+  'set_task_deliverables': '登记本次任务的交付文件',
+  'generate_image': '生成图片',
+};
+
+Iterable<Map<String, dynamic>> _detailMaps(Object? value) sync* {
+  if (value is! List) return;
+  for (final item in value) {
+    if (item is Map<String, dynamic>) yield item;
+  }
+}
+
+String _detailText(Object? input) => input is String ? input.trim() : '';
+
+List<_DetailRow> _detailPluginSkills(
+  BuildContext context,
+  _MarketEntry plugin, {
+  Map<String, String> files = const {},
+  List<Map<String, dynamic>> components = const [],
+  Object? projectedSkills,
+}) {
+  final installed = <Map<String, dynamic>>[];
+  for (final file in files.entries) {
+    if (!file.key.endsWith('/SKILL.md')) continue;
+    try {
+      final source = utf8.decode(base64Decode(file.value));
+      final yaml = _skillHeader.firstMatch(source)?.group(1);
+      Map? header;
+      if (yaml != null) {
+        try {
+          final parsed = loadYaml(yaml);
+          if (parsed is Map) header = parsed;
+        } on YamlException {
+          // The document reader can still show invalid front matter verbatim.
+        }
+      }
+      final name = header is Map ? _detailText(header['name']) : '';
+      final root = file.key.substring(0, file.key.length - '/SKILL.md'.length);
+      final component = components
+          .where((value) => value['root'] == root)
+          .firstOrNull;
+      final key = name.isNotEmpty ? name : root.split('/').last;
+      installed.add({
+        'id': key,
+        'root': root,
+        'name': component?['display_name'] ?? key,
+        'description': header?['description'],
+        'skill_content': source,
+      });
+    } on FormatException {
+      continue;
+    }
+  }
+  final skills = installed.isEmpty
+      ? _detailMaps(
+          projectedSkills ??
+              (plugin.record == null ? (plugin.publication?['skills']) : null),
+        )
+      : installed;
+  return [
+    for (final skill in skills)
+      if (_detailText(skill['name']).isNotEmpty ||
+          _detailText(skill['id']).isNotEmpty)
+        _nestedSkillRow(context, skill, plugin),
+  ];
+}
+
+_DetailRow _nestedSkillRow(
+  BuildContext context,
+  Map<String, dynamic> data,
+  _MarketEntry plugin,
+) {
+  final key = _detailText(data['id']).isEmpty
+      ? _detailText(data['name'])
+      : _detailText(data['id']);
+  final name = _detailText(data['name']);
+  final curatedId =
+      plugin.record?.source['curated_capability_id'] ??
+      plugin.publication?['curated_capability_id'];
+  final knownSkill =
+      marketComponentCatalogId(curatedId, _detailText(data['root'])) ??
+      marketComponentCatalogId(curatedId, key) ??
+      marketComponentCatalogId(curatedId, name);
+  final asset = marketCatalogIconPath(knownSkill);
+  final presentation = {'asset_path': ?asset};
+  final title = switch (knownSkill) {
+    'conversation-notes-skill' => '对话笔记',
+    noteVisualizationSkillId => noteVisualizationDisplayName,
+    _ => name.isEmpty ? key : name,
+  };
+  final source = data['skill_content'];
+  return _DetailRow(
+    name: title,
+    description: _detailText(data['description']),
+    icon: 'skill',
+    presentation: presentation,
+    onTap: () =>
+        _openSkillSource(context, source: source is String ? source : null),
+  );
+}
+
+final _skillHeader = RegExp(
+  r'^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)',
+);
+
+Object? _skillExamples(String? source) {
+  if (source == null) return null;
+  final header = _skillHeader.firstMatch(source)?.group(1);
+  if (header == null) return null;
+  try {
+    final value = loadYaml(header);
+    if (value is! Map) return null;
+    final metadata = value['metadata'];
+    return value['examples'] ?? (metadata is Map ? metadata['examples'] : null);
+  } on YamlException {
+    return null;
+  }
+}
+
+class _DetailMenuAction {
+  const _DetailMenuAction(
+    this.label,
+    this.icon,
+    this.run, {
+    this.destructive = false,
+  });
+  const _DetailMenuAction.copyLink(FutureOr<void> Function() run)
+    : this('复制链接', 'link', run);
+  final String label, icon;
+  final FutureOr<void> Function() run;
+  final bool destructive;
+}
+
+class _DetailMenu extends StatefulWidget {
+  const _DetailMenu({required this.actions, this.busy = false});
+  final List<_DetailMenuAction> actions;
+  final bool busy;
+
+  @override
+  State<_DetailMenu> createState() => _DetailMenuState();
+}
+
+class _DetailMenuState extends State<_DetailMenu> {
+  bool _running = false;
+
+  Future<void> _select(_DetailMenuAction action) async {
+    if (_running) return;
+    setState(() => _running = true);
+    try {
+      await action.run();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '${action.label}失败，请重试');
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<_DetailMenuAction>(
+    position: PopupMenuPosition.under,
+    tooltip: '更多操作',
+    enabled: !widget.busy && !_running,
+    color: Colors.white,
+    surfaceTintColor: Colors.transparent,
+    constraints: const BoxConstraints.tightFor(width: 176),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    icon: marketIcon('dots', size: 22),
+    onSelected: _select,
+    itemBuilder: (_) => [
+      for (final (index, action) in widget.actions.indexed) ...[
+        if (index > 0 && action.destructive)
+          const PopupMenuDivider(height: 9, color: marketLine),
+        PopupMenuItem<_DetailMenuAction>(
+          value: action,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                SizedBox.square(
+                  dimension: 20,
+                  child: switch (action.icon) {
+                    'refresh' => const Icon(Icons.refresh_rounded, size: 20),
+                    'history' => const Icon(Icons.history_rounded, size: 20),
+                    _ => marketIcon(action.icon, size: 20),
+                  },
+                ),
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    action.label,
+                    style: TextStyle(
+                      color: action.destructive
+                          ? const Color(0xFFB3261E)
+                          : marketInk,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ],
+  );
+}
+
+class _DetailRow {
+  const _DetailRow({
+    required this.name,
+    required this.icon,
+    this.description = '',
+    this.presentation = const {},
+    this.onTap,
+    this.monospace = false,
+  });
+
+  factory _DetailRow.tool(
+    BuildContext context,
+    Map<String, dynamic> tool, {
+    String? provider,
+    Future<Map<String, dynamic>?> Function()? read,
+  }) => _DetailRow(
+    name: _detailText(tool['name']),
+    description: _detailText(tool['description']),
+    icon: 'tool',
+    monospace: true,
+    onTap: () =>
+        showExtensionToolDetails(context, tool, provider: provider, read: read),
+  );
+
+  final String name, description, icon;
+  final Map<String, dynamic> presentation;
+  final VoidCallback? onTap;
+  final bool monospace;
+}
+
+const _detailGroupColor = Color(0xFFF1F2F4);
+
+class _DetailSection extends StatelessWidget {
+  const _DetailSection(this.label, this.child);
+  final String label;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 20),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        marketButton('插件', () => Navigator.pop(context)),
-        marketIcon('caret-right', size: 16),
-        Expanded(child: Text(_entry.name, overflow: TextOverflow.ellipsis)),
+        Semantics(
+          header: true,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 19,
+              height: 1.3,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        child,
       ],
     ),
-    const SizedBox(height: 28),
-    LayoutBuilder(
-      builder: (_, constraints) {
-        final small = constraints.maxWidth <= 540;
-        final identity = Row(
-          children: [
-            SkillPresentationIcon(_entry.presentation,
-              size: small ? 66 : 82, defaultAsset: _entry.defaultIcon),
-            const SizedBox(width: 20),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _entry.name,
-                    style: TextStyle(
-                      fontSize: small ? 25 : 28,
-                      fontWeight: FontWeight.w600,
-                      height: 1.25,
+  );
+}
+
+class _DetailIntroduction extends StatefulWidget {
+  const _DetailIntroduction(this.text);
+  final String text;
+
+  @override
+  State<_DetailIntroduction> createState() => _DetailIntroductionState();
+}
+
+class _DetailIntroductionState extends State<_DetailIntroduction> {
+  static const _previewLines = 3;
+  static const _style = TextStyle(fontSize: 15, height: 1.35, color: marketInk);
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: widget.text,
+          style: DefaultTextStyle.of(context).style.merge(_style),
+        ),
+        maxLines: _previewLines,
+        ellipsis: '…',
+        textScaler: MediaQuery.textScalerOf(context),
+        textDirection: Directionality.of(context),
+        locale: Localizations.maybeLocaleOf(context),
+      )..layout(maxWidth: constraints.maxWidth);
+      final canExpand = painter.didExceedMaxLines;
+      painter.dispose();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_expanded || !canExpand)
+            SelectableText(widget.text, style: _style)
+          else
+            Text(
+              widget.text,
+              maxLines: _previewLines,
+              overflow: TextOverflow.ellipsis,
+              style: _style,
+            ),
+          if (canExpand)
+            Semantics(
+              expanded: _expanded,
+              child: TextButton.icon(
+                style:
+                    TextButton.styleFrom(
+                      foregroundColor: marketMuted,
+                      padding: const EdgeInsetsDirectional.only(end: 8),
+                      minimumSize: const Size(0, 44),
+                      splashFactory: NoSplash.splashFactory,
+                    ).copyWith(
+                      overlayColor: WidgetStateProperty.resolveWith(
+                        (states) =>
+                            states.contains(WidgetState.focused) &&
+                                !states.contains(WidgetState.pressed)
+                            ? marketSoft
+                            : Colors.transparent,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '${_entry.kind == ExtensionKind.mcp ? 'MCP 服务' : _entry.developer} · ${_entry.description}',
-                    style: TextStyle(
-                      fontSize: small ? 13 : 15,
-                      color: marketMuted,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
+                onPressed: () => setState(() => _expanded = !_expanded),
+                iconAlignment: IconAlignment.end,
+                icon: marketIcon(
+                  _expanded ? 'caret-up' : 'caret-down',
+                  size: 15,
+                ),
+                label: Text(_expanded ? '收起介绍' : '显示更多'),
               ),
             ),
-          ],
-        );
-        return constraints.maxWidth <= 710
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  identity,
-                  const SizedBox(height: 18),
-                  Align(alignment: Alignment.centerRight, child: _actions()),
-                ],
-              )
-            : Row(
-                children: [
-                  Expanded(child: identity),
-                  const SizedBox(width: 20),
-                  _actions(),
-                ],
-              );
-      },
-    ),
-    const SizedBox(height: 24),
-    if (_entry.examples.isNotEmpty)
-      LayoutBuilder(
-        builder: (_, constraints) {
-          final small = constraints.maxWidth <= 540;
-          final prompts = _entry.examples;
-          return Container(
-            padding: EdgeInsets.symmetric(
-              vertical: small ? 16 : 25,
-              horizontal: small
-                  ? 16
-                  : constraints.maxWidth <= 710
-                  ? 28
-                  : 64,
-            ),
-            constraints: BoxConstraints(minHeight: small ? 0 : 310),
-            decoration: BoxDecoration(
-              color: marketSoft,
-              borderRadius: BorderRadius.circular(20),
-            ),
+        ],
+      );
+    },
+  );
+}
+
+class _DetailList extends StatefulWidget {
+  const _DetailList(this.rows);
+  final List<_DetailRow> rows;
+
+  @override
+  State<_DetailList> createState() => _DetailListState();
+}
+
+class _DetailListState extends State<_DetailList> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Widget _row(_DetailRow row) => InkWell(
+    onTap: row.onTap,
+    borderRadius: BorderRadius.circular(12),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      child: Row(
+        children: [
+          SkillPresentationIcon(
+            row.presentation,
+            size: 38,
+            defaultAsset: row.icon,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final prompt in prompts)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 7),
-                    child: Material(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      child: InkWell(
-                        onTap: _busy ? null : () => _try(prompt),
-                        borderRadius: BorderRadius.circular(16),
-                        child: Padding(
-                          padding: const EdgeInsets.all(15),
-                          child: Row(
-                            children: [
-                              if (!small) ...[
-                                SvgPicture.asset(
-                                  _entry.asset,
-                                  width: 27,
-                                  height: 27,
-                                ),
-                                const SizedBox(width: 14),
-                              ],
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _entry.name,
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      prompt,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        height: 1.5,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Container(
-                                width: 34,
-                                height: 34,
-                                decoration: const BoxDecoration(
-                                  color: marketSoft,
-                                  shape: BoxShape.circle,
-                                ),
-                                alignment: Alignment.center,
-                                child: marketIcon('arrow-right', size: 20),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                Text(
+                  row.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                    height: 1.3,
+                    fontFamily: row.monospace ? 'monospace' : null,
+                  ),
+                ),
+                if (row.description.isNotEmpty)
+                  Text(
+                    row.description,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      height: 1.3,
+                      color: marketMuted,
                     ),
                   ),
               ],
             ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = widget.rows;
+    final scaler = MediaQuery.textScalerOf(context);
+    final rowHeight =
+        12.0 + math.max(38.0, (scaler.scale(15) + scaler.scale(13)) * 1.3);
+    return Material(
+      color: _detailGroupColor,
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(18),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: rows.length > 5
+            ? SizedBox(
+                height: 5 * rowHeight,
+                child: Scrollbar(
+                  controller: _scroll,
+                  thumbVisibility: true,
+                  child: ListView.builder(
+                    primary: false,
+                    controller: _scroll,
+                    itemExtent: rowHeight,
+                    itemCount: rows.length,
+                    itemBuilder: (_, i) => _row(rows[i]),
+                  ),
+                ),
+              )
+            : Column(children: [for (final row in rows) _row(row)]),
+      ),
+    );
+  }
+}
+
+Future<void> showExtensionToolDetails(
+  BuildContext context,
+  Map<String, dynamic> tool, {
+  String? provider,
+  Future<Map<String, dynamic>?> Function()? read,
+}) {
+  final details = read?.call();
+  final theme = marketTheme(context);
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => FutureBuilder<Map<String, dynamic>?>(
+        future: details,
+        builder: (_, snapshot) {
+          final full = snapshot.data ?? tool;
+          final schema = full['inputSchema'] ?? full['input_schema'];
+          final properties = schema is Map ? schema['properties'] : null;
+          final requiredFields = schema is Map && schema['required'] is List
+              ? (schema['required'] as List).whereType<String>().toSet()
+              : const <String>{};
+          final description = _detailText(full['description']);
+          return Theme(
+            data: theme,
+            child: Scaffold(
+              appBar: _detailAppBar('工具详情'),
+              body: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 30),
+                      children: [
+                        Row(
+                          children: [
+                            const SkillPresentationIcon(
+                              {},
+                              size: 56,
+                              defaultAsset: 'tool',
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: SelectableText(
+                                _detailText(tool['name']),
+                                style: const TextStyle(
+                                  fontSize: 22,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (description.isNotEmpty) ...[
+                          const SizedBox(height: 20),
+                          _DetailSection('用途', SelectableText(description)),
+                        ],
+                        if (provider != null && provider.trim().isNotEmpty)
+                          _DetailSection('所属能力', Text(provider)),
+                        if (details != null &&
+                            snapshot.connectionState != ConnectionState.done)
+                          const _DetailSection(
+                            '输入参数',
+                            _SkillSourcePlaceholder(),
+                          ),
+                        if (snapshot.hasError)
+                          const Text(
+                            '暂时无法读取输入参数',
+                            style: TextStyle(color: marketMuted),
+                          ),
+                        if (properties is Map && properties.isNotEmpty)
+                          _DetailSection(
+                            '输入参数',
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final entry in properties.entries)
+                                  if (entry.value is Map)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 12,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          SelectableText(
+                                            [
+                                              entry.key.toString(),
+                                              if (entry.value['type']
+                                                  case final String type)
+                                                type,
+                                              if (requiredFields.contains(
+                                                entry.key,
+                                              ))
+                                                '必填',
+                                            ].join(' · '),
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                          if (_detailText(
+                                            entry.value['description'],
+                                          ).isNotEmpty)
+                                            SelectableText(
+                                              _detailText(
+                                                entry.value['description'],
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           );
         },
       ),
-    const SizedBox(height: 24),
-    Text(
-      _entry.description,
-      style: const TextStyle(fontSize: 15, height: 1.75),
     ),
-    _section(_entry.kind == ExtensionKind.mcp ? '工具' : '技能', [
-      if (_entry.connection != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Text(
-            _entry.connection!.toolCount == null
-                ? '服务器尚未提供工具清单。'
-                : '服务器已发现 ${_entry.connection!.toolCount} 个工具；具体工具由连接后的任务读取。',
-            style: const TextStyle(color: marketMuted, height: 1.65),
-          ),
-        )
-      else if ((_entry.record?.compatibility['components'] as List? ?? [])
-          .isNotEmpty)
-        for (final component
-            in (_entry.record!.compatibility['components'] as List)
-                .whereType<Map>())
-          _flat(
-            component['name']?.toString() ?? '',
-            component['status'] == 'unsupported'
-                ? '未安装 · 暂不支持'
-                : component['description']?.toString() ?? '',
-          )
-      else
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 16),
-          child: Text('安装并连接后查看可用能力。', style: TextStyle(color: marketMuted)),
-        ),
-    ], count: _entry.connection?.toolCount?.toString()),
-    _section('信息', [
-      _info('开发者', _entry.developer),
-      _info('类别', _entry.category),
-      _info('版本', _entry.version),
-      if (_entry.kind == ExtensionKind.mcp) ...[
-        _info('类型', 'MCP 服务'),
-        _info('连接状态', _status),
-        _info(
-          '传输方式',
-          _entry.catalog?.runtime == 'stdio' ? 'stdio（服务端运行）' : 'HTTP',
-        ),
-        _info('服务器地址', _entry.connection?.url ?? '未连接'),
-        if (_entry.connection?.error != null)
-          _info('连接错误', _entry.connection!.error!),
-      ],
-      _info('来源', _entry.url ?? '未提供'),
-      if (_entry.url != null)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: marketButton('打开来源', () async {
-            final uri = Uri.tryParse(_entry.url!);
-            if (uri == null || uri.scheme != 'https') return;
-            if (!await launchUrl(uri, mode: LaunchMode.externalApplication) &&
-                mounted)
-              AppToast.show(context, '无法打开来源链接');
-          }, icon: 'external'),
-        ),
-      if (_entry.kind != ExtensionKind.mcp) _info('隐私政策', '未提供'),
-    ]),
-  ];
-  String get _introduction => (_entry.record?.currentVersion?.content ?? '')
-      .replaceFirst(RegExp(r'^---\s*\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)'), '')
-      .trim();
-  List<Widget> _skillContent() => _entry.presentation.isEmpty
-      ? _legacySkillContent()
-      : [
-          Row(
-            children: [
-              marketIconButton(
-                'back',
-                _entry.kind == ExtensionKind.plugin ? '返回插件' : '返回技能',
-                () => Navigator.pop(context),
-              ),
-              Expanded(
-                child: Center(
-                  child: Text(
-                    _entry.kind == ExtensionKind.plugin ? '插件详情' : '技能详情',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-              _more(),
-            ],
-          ),
-          const SizedBox(height: 28),
-          SkillPresentationBody(
-            presentation: _entry.presentation,
-            name: _entry.name,
-            description: _entry.description,
-            author: _entry.developer,
-            kindLabel: _entry.kind == ExtensionKind.plugin ? '插件' : '技能',
-          ),
-        ];
+  );
+}
 
-  List<Widget> _legacySkillContent() => [
-    Row(
+PreferredSizeWidget _detailAppBar(String label, {Widget? topAction}) => AppBar(
+  title: Text(
+    label,
+    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+  ),
+  leading: Builder(
+    builder: (context) =>
+        marketIconButton('back', '返回', () => Navigator.maybePop(context)),
+  ),
+  centerTitle: true,
+  toolbarHeight: 54,
+  backgroundColor: Colors.white,
+  surfaceTintColor: Colors.transparent,
+  scrolledUnderElevation: 0,
+  actions: [if (topAction != null) topAction],
+);
+
+class _UnifiedDetailPage extends StatefulWidget {
+  const _UnifiedDetailPage({
+    required this.entry,
+    this.actionLabel,
+    this.onAction,
+    this.onExample,
+    this.skills = const [],
+    this.tools = const [],
+    this.toolPreview = false,
+    this.toolNotice,
+    this.source,
+    this.sourceAsset,
+    this.projectLabel,
+    this.version,
+    this.menuActions = const [],
+    this.pageTitle,
+    this.topAction,
+    this.working = false,
+    this.status,
+    this.connected = false,
+    this.onDeveloper,
+    this.readingDocuments = false,
+    this.retryDocuments,
+  });
+
+  final _MarketEntry entry;
+  final String? actionLabel,
+      status,
+      source,
+      sourceAsset,
+      projectLabel,
+      version,
+      pageTitle,
+      toolNotice;
+  final VoidCallback? onAction;
+  final VoidCallback? onDeveloper, retryDocuments;
+  final void Function(String)? onExample;
+  final List<_DetailRow> skills, tools;
+  final List<_DetailMenuAction> menuActions;
+  final Widget? topAction;
+  final bool working, connected, readingDocuments, toolPreview;
+
+  @override
+  State<_UnifiedDetailPage> createState() => _UnifiedDetailPageState();
+}
+
+class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
+  final _scroll = ScrollController();
+  final _viewport = GlobalKey();
+  final _examplesKey = GlobalKey();
+  bool _examplesVisible = false;
+  _MarketEntry get _entry => widget.entry;
+  bool get _mcp => _entry.kind == ExtensionKind.mcp;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_checkExamples);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _checkExamples() {
+    if (!mounted) return;
+    final area = _viewport.currentContext?.findRenderObject();
+    final examples = _examplesKey.currentContext?.findRenderObject();
+    final visible =
+        area is RenderBox &&
+        examples is RenderBox &&
+        area.hasSize &&
+        examples.hasSize &&
+        (area.localToGlobal(Offset.zero) & area.size).overlaps(
+          examples.localToGlobal(Offset.zero) & examples.size,
+        );
+    if (visible != _examplesVisible) setState(() => _examplesVisible = visible);
+  }
+
+  String get _title =>
+      widget.pageTitle ??
+      switch (_entry.kind) {
+        ExtensionKind.plugin => '插件详情',
+        ExtensionKind.mcp => 'MCP 详情',
+        ExtensionKind.skill => '技能详情',
+      };
+
+  List<String> get _examples {
+    final authored = _entry.presentation['examples'];
+    if (authored is List) return _marketExamples(authored);
+    if (_entry.examples.isNotEmpty) return _entry.examples;
+    if (_entry.kind == ExtensionKind.plugin &&
+        (_entry.record?.source['curated_capability_id'] ??
+                _entry.publication?['curated_capability_id']) ==
+            'conversation-notes') {
+      return const ['把这段对话的要点整理成一条笔记', '找到上次的阅读笔记，补上今天的想法', '把这段文字做成一张概念关系图'];
+    }
+    return _marketExamples(_skillExamples(widget.source));
+  }
+
+  Widget _identity() {
+    final description = _entry.description;
+    return Row(
       children: [
-        marketIconButton('back', '返回技能', () => Navigator.pop(context)),
-        const Expanded(
-          child: Text(
-            '技能详情',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-          ),
+        SkillPresentationIcon(
+          _entry.presentation,
+          size: 54,
+          defaultAsset: _entry.kind.name,
         ),
-        if (_entry.builtIn) const SizedBox(width: 48) else _more(),
-      ],
-    ),
-    LayoutBuilder(
-      builder: (_, constraints) {
-        final small = constraints.maxWidth <= 540;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(0, small ? 26 : 45, 0, small ? 28 : 38),
-          child: Row(
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SkillPresentationIcon(
-                _entry.presentation,
-                size: small ? 70 : 104,
-                defaultAsset: 'file-text',
-              ),
-              SizedBox(width: small ? 16 : 24),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _entry.name,
-                      style: TextStyle(
-                        fontSize: small ? 25 : 30,
-                        fontWeight: FontWeight.w600,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _entry.description,
-                      style: TextStyle(
-                        fontSize: small ? 14 : 17,
-                        color: marketMuted,
-                        height: 1.7,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      _entry.builtIn
-                          ? '${_entry.category} · ${_entry.developer}'
-                          : '${_entry.category} · ${_entry.developer} · ${_entry.version}',
-                      style: TextStyle(
-                        fontSize: small ? 12 : 14,
-                        color: marketMuted,
-                        height: 1.65,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    ),
-    const Divider(height: 1, color: marketLine),
-    if (_entry.builtIn) ...[
-      marketSection('使用示例'),
-      for (final prompt in _entry.examples)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Text(prompt, style: const TextStyle(fontSize: 16, height: 1.7)),
-        ),
-    ] else ...[
-      marketSection('技能介绍'),
-      if (_introduction.isEmpty)
-        const Padding(
-          padding: EdgeInsets.symmetric(vertical: 24),
-          child: Text(
-            '该技能介绍为空',
-            style: TextStyle(color: marketMuted, fontSize: 16),
-          ),
-        )
-      else ...[
-        SelectableText(
-          _introduction,
-          maxLines: _expanded ? null : 3,
-          style: const TextStyle(fontSize: 16, height: 1.8),
-        ),
-        Center(
-          child: Semantics(
-            expanded: _expanded,
-            child: TextButton(
-              onPressed: () => setState(() => _expanded = !_expanded),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                spacing: 8,
+                runSpacing: 3,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    _expanded ? '收起' : '展开介绍',
-                    style: const TextStyle(color: marketMuted),
+                    _entry.name,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                  const SizedBox(width: 8),
-                  RotatedBox(
-                    quarterTurns: _expanded ? 0 : 2,
-                    child: marketIcon('caret-up', size: 18),
+                  if (widget.status case final status?)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: marketLine),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: widget.connected
+                                    ? const Color(0xFF008579)
+                                    : marketMuted,
+                              ),
+                              child: const SizedBox.square(dimension: 7),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              status,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (description.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    description,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: marketMuted,
+                      height: 1.4,
+                    ),
                   ),
+                ),
+            ],
+          ),
+        ),
+        if (widget.menuActions.isNotEmpty)
+          _DetailMenu(actions: widget.menuActions, busy: widget.working),
+      ],
+    );
+  }
+
+  Widget _information() {
+    final information = _entry.presentation;
+    final source = _detailText(information['display_source']);
+    final developer = _detailText(information['display_developer']);
+    final version = _detailText(information['display_version']);
+    final website = _detailText(information['project_url']);
+    final uri = Uri.tryParse(website.isNotEmpty ? website : _entry.url ?? '');
+    final label = _detailText(information['project_label']);
+    final link =
+        uri != null &&
+            (uri.scheme == 'https' || uri.scheme == 'http') &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? uri
+        : null;
+    return _DetailSection(
+      '信息',
+      Column(
+        children: [
+          _infoRow(
+            '开发者',
+            InkWell(
+              onTap: widget.onDeveloper,
+              child: Text(developer.isEmpty ? _entry.developer : developer),
+            ),
+          ),
+          _infoRow(
+            '版本',
+            Text(version.isEmpty ? widget.version ?? _entry.version : version),
+          ),
+          if (source.isNotEmpty) _infoRow('导入来源', Text(source)),
+          if (link != null)
+            _infoRow(
+              '链接',
+              Align(
+                alignment: Alignment.centerLeft,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => _openWebsite(link),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.language,
+                          size: 18,
+                          color: Color(0xFF005AC8),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            label.isNotEmpty
+                                ? label
+                                : widget.projectLabel ??
+                                      _entry.projectLabel ??
+                                      (link.host == 'github.com' &&
+                                              link.pathSegments.length >= 2
+                                          ? link.pathSegments[1]
+                                          : link.host),
+                            style: const TextStyle(color: Color(0xFF005AC8)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(String label, Widget value) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(width: 95, child: Text(label)),
+        Expanded(child: value),
+      ],
+    ),
+  );
+
+  Future<void> _openWebsite(Uri uri) async {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    if (mounted) AppToast.show(context, '无法打开网站');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkExamples());
+    final prompts = _examples;
+    final introduction = _entry.detailIntroduction;
+    return Theme(
+      data: marketTheme(context),
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: _detailAppBar(_title, topAction: widget.topAction),
+        body: SafeArea(
+          top: false,
+          bottom: widget.actionLabel == null,
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final side = bounds.maxWidth >= 600 ? 24.0 : 18.0;
+              return SingleChildScrollView(
+                key: _viewport,
+                controller: _scroll,
+                padding: EdgeInsets.fromLTRB(side, 13, side, 8),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _identity(),
+                          const SizedBox(height: 22),
+                          if (prompts.isNotEmpty)
+                            _DetailSection(
+                              '使用示例',
+                              _DetailExamples(
+                                key: _examplesKey,
+                                prompts: prompts,
+                                onTap: widget.onExample,
+                                visible: _examplesVisible,
+                              ),
+                            ),
+                          if (introduction != null)
+                            _DetailSection(
+                              '详细介绍',
+                              _DetailIntroduction(introduction),
+                            ),
+                          if (widget.skills.isNotEmpty)
+                            _DetailSection('包含的技能', _DetailList(widget.skills)),
+                          if (widget.readingDocuments &&
+                              _entry.kind == ExtensionKind.plugin)
+                            const _DetailSection(
+                              '包含的技能',
+                              _SkillSourcePlaceholder(),
+                            ),
+                          if (widget.tools.isNotEmpty)
+                            _DetailSection(
+                              widget.toolPreview
+                                  ? '支持的工具'
+                                  : _mcp
+                                  ? '包含的工具'
+                                  : '使用的工具',
+                              widget.toolPreview
+                                  ? Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        const Text(
+                                          '连接后以实际授权的工具为准',
+                                          style: TextStyle(color: marketMuted),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        _DetailList(widget.tools),
+                                      ],
+                                    )
+                                  : _DetailList(widget.tools),
+                            )
+                          else if (widget.toolNotice case final notice?)
+                            _DetailSection(
+                              '包含的工具',
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 5,
+                                ),
+                                child: Text(
+                                  notice,
+                                  style: const TextStyle(color: marketMuted),
+                                ),
+                              ),
+                            ),
+                          if ((widget.source?.trim().isNotEmpty ?? false) ||
+                              widget.sourceAsset != null) ...[
+                            _SkillSourcePreview(
+                              source: widget.source,
+                              asset: widget.sourceAsset,
+                            ),
+                            const SizedBox(height: 20),
+                          ],
+                          if (widget.readingDocuments &&
+                              _entry.kind == ExtensionKind.skill)
+                            const _DetailSection(
+                              'SKILL.md',
+                              _SkillSourcePlaceholder(),
+                            ),
+                          if (widget.retryDocuments case final retry?)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: retry,
+                                child: const Text('原文暂时无法读取，重试'),
+                              ),
+                            ),
+                          _information(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        bottomNavigationBar: widget.actionLabel == null
+            ? null
+            : SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(18, 5, 18, 14),
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: widget.working ? null : widget.onAction,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          backgroundColor: Colors.black,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            fontFamily: 'NotoSansCJKSC',
+                          ),
+                        ),
+                        child: widget.working
+                            ? Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox.square(
+                                    dimension: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    widget.actionLabel == '安装' ? '安装中' : '处理中',
+                                  ),
+                                ],
+                              )
+                            : Text(widget.actionLabel!),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _DetailExamples extends StatefulWidget {
+  const _DetailExamples({
+    super.key,
+    required this.prompts,
+    required this.onTap,
+    required this.visible,
+  });
+  final List<String> prompts;
+  final void Function(String)? onTap;
+  final bool visible;
+
+  @override
+  State<_DetailExamples> createState() => _DetailExamplesState();
+}
+
+class _DetailExamplesState extends State<_DetailExamples>
+    with WidgetsBindingObserver {
+  static const _clouds = Image(
+    key: ValueKey('capability-example-cloud-motion'),
+    image: AssetImage('assets/images/market_example_clouds.webp'),
+    fit: BoxFit.cover,
+    excludeFromSemantics: true,
+  );
+  late bool _foreground;
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    _foreground =
+        binding.lifecycleState == null ||
+        binding.lifecycleState == AppLifecycleState.resumed;
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != _foreground) setState(() => _foreground = foreground);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(18),
+    child: Stack(
+      children: [
+        Positioned.fill(
+          child: ColoredBox(
+            color: const Color(0xFFE0F1F9),
+            child: RepaintBoundary(
+              child: TickerMode(
+                enabled:
+                    widget.visible &&
+                    _foreground &&
+                    !MediaQuery.disableAnimationsOf(context),
+                child: _clouds,
+              ),
+            ),
+          ),
+        ),
+        Center(
+          child: FractionallySizedBox(
+            widthFactor: 818 / 1016,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Column(
+                children: [
+                  for (final prompt in widget.prompts)
+                    Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        customBorder: const StadiumBorder(),
+                        onTap: widget.onTap == null
+                            ? null
+                            : () => widget.onTap!(prompt),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Ink(
+                            decoration: const ShapeDecoration(
+                              color: Color(0x9EFFFFFF),
+                              shape: StadiumBorder(
+                                side: BorderSide(color: Color(0xCFFFFFFF)),
+                              ),
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 38),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 15,
+                                  vertical: 6,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        prompt,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w400,
+                                          height: 1.35,
+                                          color: Color(0xFF1E2C35),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    marketIcon(
+                                      'arrow-right',
+                                      size: 18,
+                                      color: const Color(0xFF253641),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
         ),
       ],
-    ],
-  ];
-  @override
-  Widget build(BuildContext context) => Theme(
-    data: marketTheme(context),
-    child: MarketFrame(
-      children:
-          _entry.kind == ExtensionKind.skill ||
-              _entry.kind == ExtensionKind.plugin &&
-                  _entry.presentation.isNotEmpty
-          ? _skillContent()
-          : _pluginContent(),
-      footer:
-          _entry.kind == ExtensionKind.skill ||
-              _entry.kind == ExtensionKind.plugin &&
-                  _entry.presentation.isNotEmpty
-          ? SizedBox(
-              width: double.infinity,
-              child: marketButton(
-                _busy
-                    ? '正在处理…'
-                    : _entry.builtIn
-                    ? '在聊天中使用'
-                    : _entry.installed
-                    ? '在聊天中试用'
-                    : _entry.kind == ExtensionKind.plugin
-                    ? '添加插件'
-                    : '添加技能',
-                _busy ? null : _try,
-                primary: true,
-                radius: 18,
-                height: 54,
-              ),
-            )
-          : null,
     ),
   );
 }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../../../services/account_preferences.dart';
+import '../../capabilities/data/capability_models.dart';
 
 import '../domain/ai_web_source.dart';
 import '../domain/ai_chat_web_source.dart';
@@ -87,6 +88,25 @@ class AiConversationMessage implements AgentReplyMetadata {
   /// null identifies older records; never sent as capability metadata.
   final String? capabilityTagOrigin;
   final String capabilityScopeOperation;
+
+  // Older composers saved an explicit built-in skill alongside "clear".
+  // An inherited workflow can carry the same metadata without a submitted tag.
+  String get effectiveCapabilityScopeOperation {
+    final selected = capabilityMetadata;
+    final explicit =
+        capabilityTagOrigin == 'explicit' ||
+        (capabilityTagOrigin == null &&
+            selected?['composer_text_offset'] is int);
+    if (isUser &&
+        capabilityScopeOperation == 'clear' &&
+        explicit &&
+        (selected?['type'] == 'builtin_skill' ||
+            isBuiltinSkillCreator(selected))) {
+      return 'replace';
+    }
+    return capabilityScopeOperation;
+  }
+
   final List<Map<String, Object?>> outputArtifacts;
   final String? agentTaskId;
   final bool agentTaskPending;
@@ -580,9 +600,15 @@ class AiConversationRecord {
   Map<String, Object?>? get activeCapabilityMetadata {
     Map<String, Object?>? active;
     for (final message in messages.where((message) => message.isUser)) {
-      if (message.capabilityScopeOperation == 'clear') active = null;
       final metadata = message.capabilityMetadata;
-      if (const {'skill', 'plugin', 'mcp'}.contains(metadata?['type'])) {
+      final operation = message.effectiveCapabilityScopeOperation;
+      if (operation == 'clear') {
+        active = null;
+      } else if (operation == 'replace') {
+        active = isInheritableCapability(metadata) ? metadata : null;
+      } else if (message.capabilityTagOrigin != 'inherited' &&
+          isInheritableCapability(metadata)) {
+        // Earlier messages could contain an actual selection with the default "inherit".
         active = metadata;
       }
     }

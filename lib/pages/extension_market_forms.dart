@@ -1,5 +1,105 @@
 part of 'extension_market_page.dart';
 
+class _MarketAuthoringPage extends StatefulWidget {
+  const _MarketAuthoringPage({
+    required this.kind,
+    this.draft,
+    this.record,
+    this.cloud,
+  });
+
+  final CapabilityKind kind;
+  final CapabilityDraft? draft;
+  final CapabilityRecord? record;
+  final CapabilityCloudSync? cloud;
+
+  @override
+  State<_MarketAuthoringPage> createState() => _MarketAuthoringPageState();
+}
+
+class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
+  final _import = MarketImportController();
+
+  @override
+  Widget build(BuildContext context) => MarketSkillEditor(
+    cloud: widget.cloud,
+    draft: widget.draft,
+    record: widget.record,
+    kind: widget.kind,
+    importController: _import,
+    openMcp: widget.kind == CapabilityKind.plugin && widget.record == null
+        ? () async {
+            FocusManager.instance.primaryFocus?.unfocus();
+            final saved = await showMarketMcpConnection(
+              context,
+              cloud: widget.cloud,
+            );
+            if (saved != null && context.mounted) {
+              AppToast.show(context, 'MCP 已保存');
+            }
+          }
+        : null,
+    openPreview: _preview,
+    contentBuilder: (_, onDraft, onBusy) => _PackageImportDialog(
+      skill: widget.kind == CapabilityKind.skill,
+      upload: true,
+      forEditor: true,
+      onDraft: onDraft,
+      onBusy: onBusy,
+      controller: _import,
+      cloud: widget.cloud,
+    ),
+  );
+
+  Future<bool?> _preview(BuildContext context, CapabilityDraft draft) {
+    final info = draft.presentation;
+    final isPlugin = draft.kind == CapabilityKind.plugin;
+    final entry = _MarketEntry(
+      id: draft.id,
+      name: info['title']?.toString().trim().isNotEmpty == true
+          ? info['title'].toString()
+          : draft.name,
+      description: _marketIntro(
+        _marketField(info['short_description']) ?? draft.description,
+      ),
+      kind: isPlugin ? ExtensionKind.plugin : ExtensionKind.skill,
+      author: info['display_developer']?.toString() ?? '',
+      url: info['project_url']?.toString(),
+      examples: (info['examples'] as List? ?? const [])
+          .whereType<String>()
+          .toList(),
+      publication: {
+        'presentation': info,
+        'description': draft.description,
+        'curated_capability_id':
+            ?widget.record?.source['curated_capability_id'],
+      },
+    );
+    return Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (routeContext) => _UnifiedDetailPage(
+          entry: entry,
+          pageTitle: isPlugin ? '插件预览' : '技能预览',
+          version: info['display_version']?.toString(),
+          projectLabel: info['project_label']?.toString(),
+          actionLabel: '返回编辑',
+          onAction: () => Navigator.pop(routeContext, false),
+          skills: isPlugin
+              ? _detailPluginSkills(routeContext, entry, files: draft.files)
+              : const [],
+          source: isPlugin ? null : draft.content,
+          topAction: TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(routeContext, true),
+            child: const Text('发布'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PackageImportDialog extends StatefulWidget {
   const _PackageImportDialog({
     this.url,
@@ -7,23 +107,18 @@ class _PackageImportDialog extends StatefulWidget {
     this.skill = false,
     this.update,
     this.forEditor = false,
-    this.onMcp,
     this.onDraft,
     this.onBusy,
     this.controller,
-    this.initialDraft,
     this.cloud,
-    super.key,
   });
   final String? url;
   final bool upload, skill;
   final CapabilityRecord? update;
   final bool forEditor;
-  final VoidCallback? onMcp;
   final Future<bool> Function(CapabilityDraft)? onDraft;
   final ValueChanged<bool>? onBusy;
   final MarketImportController? controller;
-  final CapabilityDraft? initialDraft;
   final CapabilityCloudSync? cloud;
   @override
   State<_PackageImportDialog> createState() => _PackageImportDialogState();
@@ -37,40 +132,16 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
   int _fileSize = 0;
   List<int>? _checkedBytes;
   bool _busy = false, _upload = false, _loadingPolicy = false;
-  String? _error, _jobId, _acceptedName, _acceptedKind;
+  String? _error, _jobId;
   String _progress = '';
-  bool get _hasFile =>
-      _file != null || (_acceptedName != null && _acceptedKind != 'github');
+  bool get _hasFile => _file != null;
   @override
   void initState() {
     super.initState();
     _upload = widget.upload;
-    final initial = widget.initialDraft;
-    if (initial != null &&
-        initial.kind ==
-            (widget.skill ? CapabilityKind.skill : CapabilityKind.plugin)) {
-      final source = initial.importSource;
-      _acceptedName = source.isNotEmpty && source['type'] != 'github'
-          ? initial.presentation['title']?.toString() ?? initial.name
-          : null;
-      _acceptedKind = source['type']?.toString();
-      _fileSize = (source['bytes'] as num?)?.toInt() ?? 0;
-      if (source.isEmpty &&
-          (initial.content.isNotEmpty || initial.files.isNotEmpty)) {
-        _acceptedName =
-            initial.presentation['title']?.toString() ?? initial.name;
-        _acceptedKind = widget.skill ? 'document' : 'archive';
-        _fileSize = -1;
-      }
-      if (source['type'] == 'github')
-        _url.text = source['url']?.toString() ?? '';
-    }
-    if (_url.text.isEmpty)
-      _url.text =
-          widget.url ??
-          widget.update?.source['requested_url']?.toString() ??
-          '';
-    if (_upload) unawaited(_loadPolicy());
+    _url.text =
+        widget.url ?? widget.update?.source['requested_url']?.toString() ?? '';
+    if (_upload && widget.onDraft == null) unawaited(_loadPolicy());
     widget.controller?.read = _inspect;
     widget.controller?.pick = _choose;
   }
@@ -91,15 +162,22 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     try {
       final policy = await _cloud.capabilityImportPolicy();
       if (mounted) setState(() => _policy = policy);
-    } catch (error) {
-      if (mounted) setState(() => _error = '无法取得上传限制：$error');
+    } catch (_) {
+      if (mounted) setState(() => _error = '暂时无法读取上传限制，请重试。');
     } finally {
       if (mounted) setState(() => _loadingPolicy = false);
     }
   }
 
   Future<void> _choose() async {
-    if (_url.text.trim().isNotEmpty) return;
+    if (_busy ||
+        _loadingPolicy ||
+        (widget.onDraft == null && _url.text.trim().isNotEmpty)) {
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_policy == null) await _loadPolicy();
+    if (!mounted || _policy == null) return;
     try {
       final allowedExtensions = marketUploadExtensions(
         skill: widget.skill,
@@ -123,6 +201,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       );
       if (file == null || !mounted) return;
       final size = await file.length();
+      if (!mounted) return;
       if (size == null) {
         throw const FormatException('无法读取所选文件大小，请重新选择。');
       }
@@ -137,10 +216,8 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         _upload = true;
         _file = file;
         _fileSize = size;
-        _url.clear();
+        if (widget.onDraft == null) _url.clear();
         _inspection = null;
-        _acceptedName = null;
-        _acceptedKind = null;
         _checkedBytes = null;
         _error = null;
       });
@@ -158,8 +235,15 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     }
   }
 
+  bool _canImportCandidate(Map candidate) =>
+      candidate['kind'] == (widget.skill ? 'skill' : 'plugin') &&
+      (widget.skill
+          ? candidate['status'] == 'supported'
+          : candidate['status'] != 'unsupported');
+
   Future<void> _inspect() async {
     if (_busy) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     widget.controller?.sync(ready: false, attempted: true);
     if (!_upload) {
       final uri = Uri.tryParse(_url.text.trim());
@@ -220,30 +304,28 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
           );
         }
         widget.controller?.sync(ready: false);
-        if (widget.forEditor &&
-            candidates.length == 1 &&
-            candidates.first is Map) {
-          final candidate = candidates.first as Map;
+        if (widget.forEditor) {
           final importable =
-              candidate['status'] != 'unsupported' &&
-              candidate['kind'] == (widget.skill ? 'skill' : 'plugin') &&
-              (!widget.skill || candidate['status'] == 'supported');
-          if (importable) {
-            await _install(candidate);
-          } else {
+              candidates.whereType<Map>().where(_canImportCandidate).toList();
+          if (candidates.isEmpty) {
+            throw const FormatException('未识别到技能或插件，请检查必要文件和压缩包结构。');
+          }
+          if (importable.isEmpty) {
             throw const FormatException('无法识别有效的扩展内容，请检查必要文件和压缩包结构。');
           }
-        } else if (widget.forEditor && candidates.isEmpty) {
-          throw const FormatException('未识别到技能或插件，请检查必要文件和压缩包结构。');
+          if (importable.length == 1) await _install(importable.single);
         }
       }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = error is FormatException
               ? error.message
-              : error.toString(),
+              : widget.onDraft == null
+              ? error.toString()
+              : '读取失败，请检查来源和网络后重试。',
         );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
       widget.controller?.sync(busy: false);
@@ -274,6 +356,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
             final accepted = await widget.onDraft!(
               draft.copyWith(
                 importSource: {
+                  ...draft.importSource,
                   'type': _upload
                       ? (_file?.name.toLowerCase().endsWith('.md') == true
                             ? 'document'
@@ -282,22 +365,23 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
                   if (_upload) 'bytes': _fileSize,
                   if (!_upload) 'url': _url.text.trim(),
                 },
+                presentation: {
+                  ...draft.presentation,
+                  'display_source':
+                      draft.presentation['display_source'] ??
+                      (_upload
+                          ? _file?.name.toLowerCase().endsWith('.md') == true
+                                ? '本地文件'
+                                : '本地压缩包'
+                          : 'GitHub'),
+                },
               ),
             );
-            if (mounted) {
+            if (mounted)
               setState(() {
-                if (accepted && _upload) {
-                  _acceptedName =
-                      draft.presentation['title']?.toString() ?? draft.name;
-                  _acceptedKind =
-                      _file?.name.toLowerCase().endsWith('.md') == true
-                      ? 'document'
-                      : 'archive';
-                }
                 if (accepted) _inspection = null;
               });
-              widget.controller?.sync(ready: accepted);
-            }
+            widget.controller?.sync(ready: accepted);
           } else {
             Navigator.pop(context, draft);
           }
@@ -331,7 +415,13 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       );
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) {
+        setState(
+          () => _error = widget.onDraft == null
+              ? error.toString()
+              : '暂时无法导入所选内容，请重试。',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
       widget.onBusy?.call(false);
@@ -356,35 +446,165 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
 
   void _clearSource() {
     if (_busy) return;
+    final embedded = widget.onDraft != null;
     setState(() {
       _file = null;
       _fileSize = 0;
       _checkedBytes = null;
-      _acceptedName = null;
-      _acceptedKind = null;
       _inspection = null;
       _error = null;
-      _upload = widget.onDraft != null;
-      _url.clear();
+      _upload = embedded && _url.text.trim().isEmpty;
+      if (!embedded) _url.clear();
     });
-    widget.controller?.clearContent?.call();
-    widget.controller?.hasSource = false;
+    widget.controller?.hasSource = embedded && _url.text.trim().isNotEmpty;
     widget.controller?.sync(ready: false, attempted: false);
   }
 
   Widget _sourceIcon() {
-    final icon =
-        _acceptedKind == 'document' ||
-            _file?.name.toLowerCase().endsWith('.md') == true
+    final icon = _file?.name.toLowerCase().endsWith('.md') == true
         ? 'file-text'
-        : _acceptedKind == 'folder'
-        ? 'folder'
         : 'archive';
     return marketIcon(icon, size: 50, color: marketInk);
   }
 
   @override
-  Widget build(BuildContext context) => MarketDialog(
+  Widget build(BuildContext context) =>
+      widget.onDraft != null ? _embeddedImport() : _legacyImport();
+
+  Widget _embeddedImport() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      LayoutBuilder(
+        builder: (context, constraints) => SizedBox(
+          height: (constraints.maxWidth / 2.5).clamp(158.0, 244.0),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    color: const Color(0xFFF8F9FA),
+                  ),
+                  child: SvgPicture.asset(
+                    '${marketAssets}detail/upload-border.svg',
+                    fit: BoxFit.fill,
+                    excludeFromSemantics: true,
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: _busy || _loadingPolicy ? null : _choose,
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide.none,
+                  foregroundColor: Colors.black,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    marketIcon(
+                      'upload-document',
+                      size: 37,
+                      color: Colors.black,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      _file?.name ?? (widget.skill ? '上传技能文件' : '上传插件文件'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: marketAuthoringSection,
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      _file != null
+                          ? '更换文件'
+                          : widget.skill
+                          ? '支持 SKILL.md 和技能压缩包'
+                          : '支持插件压缩包',
+                      style: const TextStyle(color: marketMuted),
+                    ),
+                  ],
+                ),
+              ),
+              if (_file != null)
+                Positioned(
+                  right: 4,
+                  top: 4,
+                  child: marketIconButton(
+                    'close',
+                    '移除文件',
+                    _busy ? null : _clearSource,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
+      Row(
+        children: [
+          SvgPicture.asset(
+            'assets/icons/extensions/github_mark.svg',
+            width: 19,
+            height: 19,
+            excludeFromSemantics: true,
+          ),
+          const SizedBox(width: 8),
+          const Text('从 GitHub 导入', style: marketAuthoringSection),
+        ],
+      ),
+      const SizedBox(height: 8),
+      marketAuthoringField(
+        'GitHub 链接',
+        _url,
+        hint: 'https://github.com/...',
+        keyboardType: TextInputType.url,
+        enabled: !_busy,
+        hideLabel: true,
+        onChanged: (_) {
+          widget.controller?.invalidateSource?.call();
+          setState(() {
+            _upload = _url.text.trim().isEmpty;
+            _inspection = null;
+            _error = null;
+          });
+          widget.controller?.hasSource =
+              _hasFile || _url.text.trim().isNotEmpty;
+          widget.controller?.sync(ready: false, attempted: false);
+        },
+      ),
+      if (_hasFile && _url.text.trim().isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            _upload ? '将读取所选文件' : '将读取 GitHub 链接',
+            style: const TextStyle(color: marketMuted),
+          ),
+        ),
+      if (_error case final error?)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Text(error, style: const TextStyle(color: Color(0xFFB3261E))),
+        ),
+      if (_busy) ...[
+        Semantics(liveRegion: true, child: Text(_progress)),
+        if (_jobId != null) marketLink('取消读取', _cancel, icon: 'close'),
+      ] else if (_inspection?['candidates'] case final List candidates)
+        for (final candidate in candidates.whereType<Map>().where(_canImportCandidate))
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(candidate['name']?.toString() ?? ''),
+            subtitle: Text(candidate['description']?.toString() ?? ''),
+            trailing: marketAuthoringButton('导入', () => _install(candidate)),
+          ),
+    ],
+  );
+
+  Widget _legacyImport() => MarketDialog(
     embedded: widget.onDraft != null,
     title: _upload
         ? widget.skill
@@ -394,12 +614,6 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         ? '从 GitHub 导入'
         : '检查并更新',
     canClose: !_busy,
-    leadingAction: widget.onDraft == null && _upload && !widget.skill
-        ? marketDialogButton(
-            '添加自定义 MCP 服务器',
-            _busy ? null : widget.onMcp ?? () => Navigator.pop(context, 'mcp'),
-          )
-        : null,
     children: [
       if (_upload || widget.onDraft != null) ...[
         ConstrainedBox(
@@ -456,7 +670,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
                               _sourceIcon(),
                               const SizedBox(height: 12),
                               Text(
-                                _acceptedName ?? _file!.name,
+                                _file!.name,
                                 textAlign: TextAlign.center,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -468,7 +682,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
                               ),
                               const SizedBox(height: 10),
                               Text(
-                                _fileSize < 0 ? '原始文件大小未记录' : _size(_fileSize),
+                                _size(_fileSize),
                                 style: const TextStyle(
                                   color: marketCreationMuted,
                                   fontSize: 14,
@@ -825,42 +1039,87 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
   );
 }
 
-class _McpConnectionDialog extends StatefulWidget {
-  const _McpConnectionDialog({
-    this.cloud,
+Future<McpConnectionRecord?> showMarketMcpConnection(
+  BuildContext context, {
+  CapabilityCloudSync? cloud,
+  McpConnectionRecord? connection,
+  String? initialName,
+  String? initialUrl,
+  bool Function()? stillActive,
+  bool forAgentSetup = false,
+}) => Navigator.push<McpConnectionRecord>(
+  context,
+  MaterialPageRoute(
+    builder: (_) => _McpConnectionPage(
+      cloud: cloud ?? CapabilityCloudSync.instance,
+      connection: connection,
+      initialName: initialName,
+      initialUrl: initialUrl,
+      stillActive: stillActive,
+      forAgentSetup: forAgentSetup,
+    ),
+  ),
+);
+
+class _McpConnectionPage extends StatefulWidget {
+  const _McpConnectionPage({
+    required this.cloud,
+    required this.forAgentSetup,
     this.connection,
-    this.initialUrl,
     this.initialName,
+    this.initialUrl,
     this.stillActive,
-    this.forEditor = false,
-    this.forAgentSetup = false,
-    super.key,
   });
-  final CapabilityCloudSync? cloud;
+
+  final CapabilityCloudSync cloud;
   final McpConnectionRecord? connection;
-  final String? initialUrl, initialName;
+  final String? initialName, initialUrl;
   final bool Function()? stillActive;
-  final bool forEditor, forAgentSetup;
+  final bool forAgentSetup;
+
   @override
-  State<_McpConnectionDialog> createState() => _McpConnectionDialogState();
+  State<_McpConnectionPage> createState() => _McpConnectionPageState();
 }
 
-class _McpConnectionDialogState extends State<_McpConnectionDialog> {
-  final _name = TextEditingController(),
-      _url = TextEditingController(),
-      _token = TextEditingController();
-  String? _error, _result;
-  bool _busy = false;
-  Map<String, dynamic> _icon = {'icon_asset': 'mcp', 'icon_data': ''};
+class _McpConnectionPageState extends State<_McpConnectionPage> {
+  final _name = TextEditingController();
+  final _url = TextEditingController();
+  final _token = TextEditingController();
+  final _fields = MarketAuthoringFields();
+  MarketAuthoringTab _tab = MarketAuthoringTab.content;
+  Map<String, dynamic> _icon = const {'icon_asset': 'mcp', 'icon_data': ''};
+  List<Map<String, dynamic>> _tools = const [];
+  int? _toolCount;
+  late final int _sessionRevision;
+  bool _testing = false, _saving = false;
+  bool get _busy => _testing || _saving;
+  String? _error;
   McpConnectionRecord? _saved;
   McpConnectionRecord? get _connection => _saved ?? widget.connection;
+  bool get _mayEditIdentity =>
+      !widget.forAgentSetup && widget.connection?.catalogId == null;
+  bool get _sameAccount =>
+      widget.cloud.emailSessionRevision.value == _sessionRevision &&
+      widget.stillActive?.call() != false;
 
   @override
   void initState() {
     super.initState();
-    _name.text = widget.connection?.name ?? widget.initialName ?? '';
-    _url.text = widget.connection?.url ?? widget.initialUrl ?? '';
-    _icon = Map<String, dynamic>.from(widget.connection?.icon ?? _icon);
+    _sessionRevision = widget.cloud.emailSessionRevision.value;
+    final connection = widget.connection;
+    _name.text = connection?.name ?? widget.initialName ?? '';
+    _url.text = connection?.url ?? widget.initialUrl ?? '';
+    if (connection != null) {
+      final display = marketConnectionPresentation(connection);
+      _icon = {
+        ...connection.icon,
+        'icon_data': ?display['icon_data'],
+        'asset_path': ?marketPresentationAsset(display),
+      };
+    }
+    _tools = connection?.tools ?? const [];
+    _toolCount = connection?.isReady == true ? connection?.toolCount : null;
+    _fields.restore(connection?.presentation ?? const {});
   }
 
   @override
@@ -869,12 +1128,14 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
     _url.dispose();
     _token.clear();
     _token.dispose();
+    _fields.dispose();
     super.dispose();
   }
 
-  void _changed(String _) => setState(() {
+  void _credentialsChanged(String _) => setState(() {
     _error = null;
-    _result = null;
+    _toolCount = null;
+    _tools = const [];
   });
 
   Future<void> _chooseIcon() async {
@@ -882,320 +1143,338 @@ class _McpConnectionDialogState extends State<_McpConnectionDialog> {
     if (icon != null && mounted) setState(() => _icon = icon);
   }
 
-  Widget _fieldLabel(String label, {String? suffix}) => Padding(
-    padding: const EdgeInsets.only(bottom: 4),
-    child: Text.rich(
-      TextSpan(
-        text: label,
-        children: [
-          if (suffix != null)
-            TextSpan(
-              text: suffix,
-              style: const TextStyle(
-                color: marketMuted,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-        ],
-      ),
-      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-    ),
-  );
-
-  InputDecoration _inputDecoration(String hint) => InputDecoration(
-    hintText: hint,
-    hintStyle: const TextStyle(color: Color(0xFF89919C)),
-    filled: true,
-    fillColor: marketSoft,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-    border: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: const BorderSide(color: Color(0xFFDDE1E6)),
-    ),
-    enabledBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: const BorderSide(color: Color(0xFFDDE1E6)),
-    ),
-    focusedBorder: OutlineInputBorder(
-      borderRadius: BorderRadius.circular(10),
-      borderSide: const BorderSide(color: Color(0xFF888888), width: 2),
-    ),
-  );
-
-  Widget _actionButton(
-    String label,
-    VoidCallback? onPressed, {
-    required double width,
-    bool primary = false,
-  }) => SizedBox(
-    width: width,
-    child: marketDialogButton(
-      label,
-      onPressed,
-      primary: primary,
-      height: 58,
-      fontSize: 16,
-    ),
-  );
+  void _leave() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.pop(
+      context,
+      _sameAccount && !widget.forAgentSetup ? _saved : null,
+    );
+  }
 
   Future<void> _submit({required bool test}) async {
-    if (widget.stillActive?.call() == false) {
-      Navigator.pop(context);
+    if (_busy) return;
+    if (!_sameAccount) {
+      _leave();
       return;
     }
-    final uri = Uri.tryParse(_url.text.trim());
-    if (_name.text.trim().isEmpty ||
-        uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasFragment) {
-      setState(() => _error = '填写名称和有效的 HTTPS 服务器地址，不要在地址中包含密码。');
+    FocusManager.instance.primaryFocus?.unfocus();
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = '请填写连接名称。');
+      return;
+    }
+    if (name.length > 80) {
+      setState(() => _error = '连接名称最多 80 个字符。');
+      return;
+    }
+    final urlError = validateMcpServerUrl(_url.text);
+    if (urlError != null) {
+      setState(() => _error = urlError);
+      return;
+    }
+    final displayError = _fields.summaryLength > marketSummaryLimit
+        ? '请将简介精简到 24 字以内。'
+        : _fields.informationError ?? _fields.examplesError;
+    if (!test && displayError != null) {
+      setState(() {
+        _error = displayError;
+        if (_fields.informationError != null) {
+          _tab = MarketAuthoringTab.information;
+        } else if (_fields.examplesError != null) {
+          _tab = MarketAuthoringTab.examples;
+        }
+      });
       return;
     }
     setState(() {
-      _busy = true;
+      _testing = test;
+      _saving = !test;
       _error = null;
-      _result = null;
+      if (test) {
+        _toolCount = null;
+        _tools = const [];
+      }
     });
     try {
-      // Null preserves an existing stored token; a newly typed token stays in this form only.
-      final token = _token.text.trim().isEmpty ? null : _token.text.trim();
-      final cloud = widget.cloud ?? CapabilityCloudSync.instance;
+      final url = Uri.parse(_url.text.trim()).toString();
+      final token = _token.text.trim();
+      final cloud = widget.cloud;
+      final previous = _connection;
       if (test) {
-        final result = await cloud.testMcpConnectionDraft(
-          id: _connection?.id,
-          name: _name.text.trim(),
-          url: uri.toString(),
-          bearerToken: token,
-        );
+        final useSavedConnection =
+            previous != null && previous.url == url && token.isEmpty;
+        final result = useSavedConnection
+            ? await cloud.testMcpConnection(previous.id)
+            : await cloud.testMcpConnectionDraft(
+                id: previous?.id,
+                name: name,
+                url: url,
+                bearerToken: token.isEmpty ? null : token,
+              );
+        if (useSavedConnection) cloud.invalidateMarketCache('connections');
         if (!mounted) return;
-        if (widget.stillActive?.call() == false) {
-          Navigator.pop(context);
+        if (!_sameAccount) {
+          _leave();
           return;
         }
-        setState(
-          () => _result =
-              '连接成功 · ${result['tool_count'] ?? result['tools_count'] ?? '已取得'} 个工具（尚未保存）',
-        );
-      } else {
-        final previous = _connection;
-        final saved = await cloud.saveMcpConnection(
-          id: previous?.id,
-          name: _name.text.trim(),
-          url: uri.toString(),
-          bearerToken: token,
-          icon: widget.connection?.catalogId == null ? _icon : null,
-        );
-        if (!mounted) return;
-        if (widget.stillActive?.call() == false) {
-          Navigator.pop(context);
-          return;
-        }
-        FocusManager.instance.primaryFocus?.unfocus();
-        if (widget.forEditor) {
-          Navigator.pop(
-            context,
-            CapabilityDraft(
-              id: CapabilityStore.instance.newDraftId(),
-              kind: CapabilityKind.plugin,
-              name: '',
-              description: '',
-              content: '',
-              presentation: {...saved.icon, 'title': saved.name},
-              updatedAt: DateTime.now(),
-            ),
-          );
-        } else if (widget.forAgentSetup) {
-          if (saved.id.isEmpty ||
-              saved.url != uri.toString() ||
-              (previous != null && saved.id != previous.id)) {
-            throw StateError('MCP 连接与当前任务不匹配');
-          }
-          _saved = saved;
-          await cloud.testMcpConnection(saved.id);
-          if (!mounted) return;
-          if (widget.stillActive?.call() == false) {
-            Navigator.pop(context);
-            return;
-          }
-          cloud.invalidateMarketCache('connections');
-          final checked = (await cloud.listMcpConnections())
-              .where(
-                (record) =>
-                    record.id == saved.id &&
-                    record.url == saved.url &&
-                    record.isReady &&
-                    (record.authMode != 'bearer' || record.hasBearerToken) &&
-                    (record.toolCount ?? 0) > 0,
-              )
-              .firstOrNull;
-          if (!mounted) return;
-          if (widget.stillActive?.call() == false) {
-            Navigator.pop(context);
-          } else if (checked != null) {
-            Navigator.pop(context, checked);
-          } else {
-            setState(() => _error = '连接未发现可用工具，请检查服务器后重试。');
-          }
-        } else {
-          Navigator.pop(context, true);
-        }
+        setState(() {
+          _tools = (result['tools'] as List? ?? const [])
+              .whereType<Map>()
+              .map((tool) => Map<String, dynamic>.from(tool))
+              .toList();
+          _toolCount = (result['tool_count'] as num?)?.toInt() ?? _tools.length;
+          _tab = MarketAuthoringTab.content;
+        });
+        return;
       }
-    } catch (error) {
-      if (mounted) {
+      final saved = await cloud.saveMcpConnection(
+        id: previous?.id,
+        name: name,
+        url: url,
+        bearerToken: token.isEmpty ? null : token,
+        icon: _mayEditIdentity ? _icon : null,
+        presentation: _mayEditIdentity ? _fields.presentation : null,
+      );
+      if (!mounted) return;
+      if (!_sameAccount) {
+        _leave();
+        return;
+      }
+      if (saved.id.isEmpty ||
+          saved.url != url ||
+          (previous != null && saved.id != previous.id)) {
+        throw StateError('MCP 连接与当前配置不匹配');
+      }
+      _saved = saved;
+      await cloud.testMcpConnection(saved.id);
+      if (!mounted) return;
+      if (!_sameAccount) {
+        _saved = null;
+        _leave();
+        return;
+      }
+      cloud.invalidateMarketCache('connections');
+      final checked = (await cloud.listMcpConnections())
+          .where((record) => record.id == saved.id && record.url == saved.url)
+          .firstOrNull;
+      if (!mounted) return;
+      if (!_sameAccount) {
+        _saved = null;
+        _leave();
+        return;
+      }
+      if (checked?.isReady != true ||
+          (widget.forAgentSetup &&
+              ((checked!.authMode == 'bearer' && !checked.hasBearerToken) ||
+                  (checked.toolCount ?? 0) == 0))) {
         setState(
-          () => _error = widget.forAgentSetup
-              ? '连接尚未就绪，请检查服务器地址和访问令牌后重试。'
-              : '${test ? '测试' : '保存'}失败：$error',
+          () => _error =
+              checked?.isReady == true && (checked?.toolCount ?? 0) == 0
+              ? '未发现可用工具，请确认服务已提供工具后重试。'
+              : '连接尚未就绪，请检查地址和访问令牌后重试。',
+        );
+        return;
+      }
+      Navigator.pop(context, checked);
+    } catch (_) {
+      if (mounted && _sameAccount) {
+        setState(
+          () => _error = test
+              ? '测试连接失败，请检查服务器地址、网络和访问令牌后重试。'
+              : _saved == null
+              ? '保存失败，请检查网络后重试。'
+              : '连接已保存，暂未就绪。请检查服务器后重试。',
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _testing = _saving = false);
     }
   }
 
-  @override
-  Widget build(BuildContext context) => MarketDialog(
-    title: widget.connection == null && widget.initialUrl == null
-        ? '添加自定义 MCP 服务器'
-        : '连接设置',
-    moveWithKeyboard: true,
-    canClose: !_busy,
-    maxWidth: 520,
-    cornerRadius: 18,
-    contentPadding: const EdgeInsets.fromLTRB(32, 12, 32, 16),
-    actionsDivider: true,
-    fixedActions: true,
-    children: [
-      const Text(
-        '连接你信任的 MCP 服务器，让 π 使用其中的工具。',
-        style: TextStyle(color: marketMuted, fontSize: 15, height: 1.65),
-      ),
-      const SizedBox(height: 6),
-      Builder(
-        builder: (context) {
-          final inputHeight =
-              (MediaQuery.textScalerOf(context).scale(16) * 1.5 + 26).clamp(
-                50.0,
-                double.infinity,
-              );
-          final canEditIcon =
-              !widget.forAgentSetup && widget.connection?.catalogId == null;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Tooltip(
-                message: canEditIcon ? '编辑图标' : '服务器图标',
-                child: Semantics(
-                  button: canEditIcon,
-                  child: InkWell(
-                    onTap: canEditIcon && !_busy ? _chooseIcon : null,
-                    borderRadius: BorderRadius.circular(10),
-                    child: SizedBox(
-                      width: inputHeight,
-                      height: inputHeight,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          SkillPresentationIcon(
-                            _icon,
-                            size: inputHeight,
-                            defaultAsset: 'mcp',
-                          ),
-                          if (canEditIcon)
-                            Positioned(
-                              right: -2,
-                              bottom: -2,
-                              child: ExcludeSemantics(
-                                child: marketIcon(
-                                  'pencil',
-                                  size: 12,
-                                  color: const Color(0xFF999DA5),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: SizedBox(
-                  height: inputHeight,
-                  child: TextField(
-                    controller: _name,
-                    enabled: !_busy,
-                    onChanged: _changed,
-                    textAlignVertical: TextAlignVertical.center,
-                    decoration: _inputDecoration('名称'),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-      const SizedBox(height: 6),
-      _fieldLabel('服务器地址'),
-      TextField(
-        controller: _url,
-        enabled: !_busy,
-        readOnly: widget.forAgentSetup,
-        onChanged: _changed,
-        keyboardType: TextInputType.url,
-        decoration: _inputDecoration('使用 HTTPS 连接远程服务器'),
-      ),
-      const SizedBox(height: 6),
-      _fieldLabel('访问令牌', suffix: '  ·  可选'),
-      TextField(
-        controller: _token,
-        enabled: !_busy,
-        onChanged: _changed,
-        obscureText: true,
-        enableSuggestions: false,
-        autocorrect: false,
-        decoration: _inputDecoration(
-          _connection?.hasBearerToken == true ? '留空保留已保存的令牌' : '仅在服务器需要时填写',
+  Future<void> _preview() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final info = _fields.presentation;
+    final connection = McpConnectionRecord(
+      id: _connection?.id ?? '',
+      catalogId: _connection?.catalogId,
+      name: _name.text.trim(),
+      url: _url.text.trim(),
+      status: _toolCount == null
+          ? McpInstallationState.connecting
+          : McpInstallationState.ready,
+      // Preview state never exposes stored credentials or the connection URI as a website.
+      hasBearerToken: false,
+      icon: _icon,
+      presentation: info,
+      toolCount: _toolCount,
+      tools: _tools,
+    );
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (routeContext) => _UnifiedDetailPage(
+          entry: _MarketEntry.fromMcp(null, connection),
+          pageTitle: 'MCP 预览',
+          actionLabel: '返回编辑',
+          onAction: () => Navigator.pop(routeContext),
+          status: _toolCount == null ? '待连接' : '已连接',
+          connected: _toolCount != null,
+          tools: [
+            for (final tool in _tools)
+              _DetailRow.tool(routeContext, tool, provider: _name.text.trim()),
+          ],
         ),
       ),
-      if (_error != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 18),
-          child: Text(
-            _error!,
-            style: const TextStyle(color: Color(0xFFA52B25), height: 1.65),
-          ),
-        ),
-      if (_result != null)
-        Padding(
-          padding: const EdgeInsets.only(top: 18),
-          child: Semantics(
+    );
+  }
+
+  Widget _toolList() {
+    if (_toolCount == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
             liveRegion: true,
-            child: Text(_result!, style: const TextStyle(height: 1.65)),
+            child: Row(
+              children: [
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Color(0xFF398451),
+                    shape: BoxShape.circle,
+                  ),
+                  child: SizedBox.square(dimension: 10),
+                ),
+                const SizedBox(width: 9),
+                const Text('连接成功', style: marketAuthoringSection),
+                const SizedBox(width: 14),
+                Text(
+                  '发现 $_toolCount 个工具',
+                  style: const TextStyle(color: marketMuted),
+                ),
+              ],
+            ),
           ),
+          if (_tools.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Material(
+              color: const Color(0xFFEDF0F3),
+              borderRadius: BorderRadius.circular(10),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (final tool in _tools)
+                    ListTile(
+                      leading: const SkillPresentationIcon(
+                        {},
+                        size: 37,
+                        defaultAsset: 'tool',
+                      ),
+                      title: Text(
+                        tool['name']?.toString() ?? '',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: tool['description'] == null
+                          ? null
+                          : Text(tool['description'].toString()),
+                      onTap: _busy
+                          ? null
+                          : () => showExtensionToolDetails(
+                              context,
+                              tool,
+                              provider: _name.text.trim(),
+                            ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: MarketAuthoringFrame(
+      title: widget.connection == null && !widget.forAgentSetup
+          ? '新建 MCP'
+          : '连接设置',
+      back: _busy ? null : _leave,
+      name: _name,
+      onNameChanged: (_) => setState(() {}),
+      fields: _fields,
+      kindLabel: 'MCP',
+      icon: _icon,
+      catalogId: _connection?.catalogId,
+      defaultIcon: 'mcp',
+      changeIcon: _mayEditIdentity ? _chooseIcon : null,
+      editable: !_busy && _mayEditIdentity,
+      tab: _tab,
+      contentLabel: '连接',
+      changeTab: (value) => setState(() => _tab = value),
+      topAction: TextButton(
+        style: TextButton.styleFrom(foregroundColor: Colors.black),
+        onPressed: _mayEditIdentity && !_busy && _name.text.trim().isNotEmpty
+            ? _preview
+            : null,
+        child: const Text('预览'),
+      ),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          marketAuthoringField(
+            '服务器地址',
+            _url,
+            hint: 'https://',
+            enabled: !_busy,
+            readOnly: !_mayEditIdentity,
+            keyboardType: TextInputType.url,
+            onChanged: (value) {
+              _token.clear();
+              _credentialsChanged(value);
+            },
+          ),
+          const SizedBox(height: 14),
+          marketAuthoringField(
+            '访问令牌',
+            _token,
+            hint: _connection?.hasBearerToken == true &&
+                    _connection?.url == _url.text.trim()
+                ? '留空保留已保存的令牌'
+                : '服务器需要时填写',
+            enabled: !_busy,
+            obscure: true,
+            onChanged: _credentialsChanged,
+          ),
+          _toolList(),
+        ],
+      ),
+      feedback: _error == null
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  _error!,
+                  style: const TextStyle(color: Color(0xFFB3261E)),
+                ),
+              ),
+            ),
+      actions: marketAuthoringActions(
+        marketAuthoringButton(
+          _testing ? '测试中…' : '测试连接',
+          _busy ? null : () => _submit(test: true),
         ),
-      const SizedBox(height: 8),
-    ],
-    leadingAction: _actionButton(
-      _busy ? '正在处理…' : '测试连接',
-      _busy ? null : () => _submit(test: true),
-      width: 154,
+        marketAuthoringButton(
+          _saving ? '保存中…' : '保存',
+          _busy ? null : () => _submit(test: false),
+          primary: true,
+        ),
+      ),
     ),
-    actions: [
-      _actionButton(
-        '取消',
-        _busy ? null : () => Navigator.pop(context),
-        width: 112,
-      ),
-      _actionButton(
-        _connection == null ? '添加' : '保存',
-        _busy ? null : () => _submit(test: false),
-        width: 128,
-        primary: true,
-      ),
-    ],
   );
 }

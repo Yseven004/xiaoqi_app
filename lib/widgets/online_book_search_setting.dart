@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../features/capabilities/presentation/skill_presentation.dart';
 import '../services/online_book_search.dart';
 import 'app_toast.dart';
 import 'xiaoqi_switch_tile.dart';
@@ -73,8 +74,12 @@ class _OnlineBookSearchSettingState extends State<_OnlineBookSearchSetting> {
           : _loading
           ? '正在读取设置…'
           : '查找并导入电子书',
-      iconAsset: 'assets/images/online_book_search.svg',
-      iconPadding: 5,
+      leading: const SkillPresentationIcon(
+        {},
+        catalogId: 'online-book-search',
+        defaultAsset: 'plugin',
+        size: 40,
+      ),
       value: _pending ?? enabled,
       onChanged: _loading || _failed || _pending != null ? null : _toggle,
       onRetry: _failed ? _load : null,

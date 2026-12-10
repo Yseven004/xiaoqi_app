@@ -20,6 +20,7 @@ void main() {
     var marketOpens = 0;
     var editorTaps = 0;
     var toolTaps = 0;
+    Map<String, Object?>? selected;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -32,7 +33,7 @@ void main() {
                 isSignedIn: false,
                 onOpenMenu: () {},
                 onOpenMarket: () => marketOpens++,
-                onCapabilitySelected: (_) {},
+                onCapabilitySelected: (value) => selected = value,
                 onDrawingSelected: () {},
                 onSaveReviewDraft: (_) async {},
                 onReviseReviewDraft: (_) async {},
@@ -90,6 +91,15 @@ void main() {
     expect(skills.hitTestable(), findsNothing);
     expect(mcp.hitTestable(), findsNothing);
     expect(find.text('还没有安装技能或插件'), findsOneWidget);
+    await tester.tap(find.text('创建技能'));
+    await tester.pumpAndSettle();
+    expect(selected, {
+      'type': 'builtin_skill',
+      'id': 'create-skill',
+      'name': '创建技能',
+    });
+    await tester.tap(skills);
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('编辑草稿'));
     await tester.pumpAndSettle();

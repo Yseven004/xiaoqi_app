@@ -1,12 +1,15 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../data/capability_cloud_sync.dart';
+import '../data/capability_models.dart';
 import '../data/capability_store.dart';
+import 'skill_presentation.dart';
 
 /// Icon and text aligned to the surrounding message typography.
 class CapabilityInlineLabel extends StatelessWidget {
@@ -76,17 +79,19 @@ class CapabilityInlineLabel extends StatelessWidget {
   }
 }
 
-/// One installed skill or plugin in the editable text or a sent bubble.
+/// Resolved icon and ink shared by editable, sent and generated capability labels.
 class InstalledCapabilityInlineLabel extends StatefulWidget {
   const InstalledCapabilityInlineLabel({
     required this.selection,
     required this.style,
+    this.toolName,
     this.inTextSpan = true,
     this.onTap,
     super.key,
   });
   final Map<String, Object?> selection;
   final TextStyle style;
+  final String? toolName;
   final bool inTextSpan;
   final VoidCallback? onTap;
 
@@ -97,161 +102,247 @@ class InstalledCapabilityInlineLabel extends StatefulWidget {
 
 class _InstalledCapabilityInlineLabelState
     extends State<InstalledCapabilityInlineLabel> {
-  static const _initialColors = [
-    Color(0xff346d91),
-    Color(0xff76539a),
-    Color(0xff25755b),
-    Color(0xff98516a),
-    Color(0xff836129),
-    Color(0xff3d688c),
-  ];
-  String? _installedName;
-  ui.Image? _artwork;
-  SvgBytesLoader? _vector;
-  Color? _tint;
-  bool get _isSkill => widget.selection['type'] == 'skill';
+  static final _requests =
+      Expando<Map<(_LabelIdentity, int), Future<_LabelArtwork>>>();
+  late Future<_LabelArtwork> _art;
+  ModalRoute<dynamic>? _route;
+  bool _started = false;
+  CapabilityCloudSync get _cloud => CapabilityCloudSync.instance;
+  Map<String, Object?> get _selection => widget.selection;
+  String get _kind => switch (_selection['type']) {
+    'skill' || 'builtin_skill' => 'skill',
+    'action' when isBuiltinSkillCreator(_selection) => 'skill',
+    'plugin' when _selection['component_id'] != null => 'skill',
+    'mcp' => 'mcp',
+    _ => 'plugin',
+  };
+  String get _role => switch (_kind) {
+    'skill' => '技能',
+    'mcp' => 'MCP',
+    _ => '插件',
+  };
+
+  _LabelIdentity _identity(Map<String, Object?> map) => (
+    map['type'],
+    map['id'],
+    map['version_id'],
+    map['component_id'],
+    map['catalog_id'],
+  );
 
   @override
   void initState() {
     super.initState();
-    _readInstalledPresentation();
+    _cloud.emailSessionRevision.addListener(_accountChanged);
   }
 
-  Future<void> _readInstalledPresentation() async {
-    final id = widget.selection['id'];
-    if (id is! String ||
-        (_isSkill && widget.selection['display_name'] != null)) {
-      return;
-    }
-    ui.Image? artwork;
-    SvgBytesLoader? vector;
-    Color? tint;
-    String? name;
-    try {
-      final record = await CapabilityStore.instance.find(id);
-      if (!mounted || record == null) return;
-      name = record.displayName;
-      if (!_isSkill) {
-        final icon = await _pluginArtwork(record.presentation);
-        if (icon != null) {
-          artwork = icon.image;
-          vector = icon.vector;
-          tint = await _sampleIconColor(icon.image);
-        }
-      }
-    } catch (_) {
-      // An uninstalled legacy extension can have no locally readable artwork.
-    }
-    if (!mounted) {
-      artwork?.dispose();
-      return;
-    }
-    if (name != null || artwork != null) {
-      setState(() {
-        _installedName = name;
-        _artwork = artwork;
-        _vector = vector;
-        _tint = tint;
-      });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (_started && identical(route, _route)) return;
+    _route = route;
+    _started = true;
+    _art = _artwork();
+  }
+
+  @override
+  void didUpdateWidget(InstalledCapabilityInlineLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_identity(_selection) != _identity(oldWidget.selection)) {
+      _art = _artwork();
     }
   }
 
   @override
   void dispose() {
-    _artwork?.dispose();
+    _cloud.emailSessionRevision.removeListener(_accountChanged);
     super.dispose();
   }
 
-  Color _initialColor(String id) {
-    var hash = 0;
-    for (final unit in id.codeUnits) {
-      hash = (hash * 31 + unit) & 0x7fffffff;
-    }
-    return _initialColors[hash % _initialColors.length];
+  void _accountChanged() {
+    if (_started && mounted) setState(() => _art = _artwork());
   }
 
-  Widget _icon(String name, double size, Color color) {
-    if (_isSkill) {
-      return SvgPicture.asset(
-        CapabilityInlineLabel.skillIconAsset,
-        colorFilter: const ColorFilter.mode(
-          CapabilityInlineLabel.skillInk,
-          BlendMode.srcIn,
-        ),
+  Future<_LabelArtwork> _artwork() {
+    final session = _cloud.emailSessionRevision.value;
+    final route = _route;
+    if (route == null) return _resolve(session);
+    final requests = _requests[route] ??= {};
+    final key = (_identity(_selection), session);
+    return requests.putIfAbsent(key, () async {
+      try {
+        return await _resolve(session);
+      } finally {
+        requests.remove(key);
+      }
+    });
+  }
+
+  String? _catalogId(Map<String, Object?> selection) =>
+      selection['catalog_id']?.toString() ??
+      (isBuiltinSkillCreator(selection) ||
+              selection['type'] == 'builtin_skill' ||
+              selection['type'] == 'builtin_plugin'
+          ? selection['id']?.toString()
+          : null);
+
+  Future<_LabelArtwork> _resolve(int session) async {
+    final selection = _selection;
+    final id = selection['id'];
+    var catalogId = _catalogId(selection);
+    var asset = marketCatalogIconPath(catalogId);
+    final scopedFallback = (name: null, asset: asset, data: null, tint: null);
+    bool sameAccount() => _cloud.emailSessionRevision.value == session;
+    String? name, data;
+    try {
+      if (id is String &&
+          id.isNotEmpty &&
+          const {'skill', 'plugin', 'mcp'}.contains(selection['type'])) {
+        if (_kind == 'mcp') {
+          final connections = await _cloud.listMcpConnections();
+          if (!sameAccount()) return scopedFallback;
+          final connection = connections
+              .where((item) => item.id == id)
+              .firstOrNull;
+          if (connection != null) {
+            name = connection.name;
+            catalogId = connection.catalogId ?? catalogId;
+            final presentation = marketConnectionPresentation(connection);
+            asset = marketPresentationAsset(presentation) ?? asset;
+            data = presentation['icon_data'] as String?;
+          }
+        } else {
+          final record = await CapabilityStore.instance.find(id);
+          if (record != null &&
+              record.localOwnerEmail != await _cloud.capabilityOwnerEmail) {
+            return scopedFallback;
+          }
+          if (!sameAccount()) return scopedFallback;
+          if (record != null && selection['component_id'] != null) {
+            final version = record.versions
+                .where((v) => v.id == selection['version_id'])
+                .firstOrNull;
+            final component = version?.components
+                .where((c) => c['id'] == selection['component_id'])
+                .firstOrNull;
+            if (component != null) {
+              catalogId =
+                  marketComponentCatalogId(
+                    record.source['curated_capability_id'],
+                    (component['root'] ?? component['name'])?.toString() ?? '',
+                  ) ??
+                  catalogId;
+              name = catalogId == noteVisualizationSkillId
+                  ? noteVisualizationDisplayName
+                  : (component['display_name'] ?? component['name'])
+                        ?.toString();
+              asset = marketCatalogIconPath(catalogId) ?? asset;
+            }
+          } else if (record != null) {
+            if (!record.isDeleted) name = record.displayName;
+            catalogId =
+                record.source['curated_capability_id']?.toString() ?? catalogId;
+            final presentation = marketRecordPresentation(record);
+            asset = marketPresentationAsset(presentation) ?? asset;
+            data = presentation['icon_data'] as String?;
+          }
+        }
+      }
+      final uri = data == null || data.isEmpty ? null : UriData.parse(data);
+      final tint = uri != null
+          ? await _iconTint(
+              bytes: uri.contentAsBytes(),
+              svg: uri.mimeType == 'image/svg+xml',
+            )
+          : asset == null
+          ? null
+          : catalogId != null && marketCatalogIconPath(catalogId) == asset
+          ? await catalogIconTint(catalogId)
+          : await _assetTint(asset);
+      if (!sameAccount()) return scopedFallback;
+      return (
+        name: name,
+        asset: asset,
+        data: uri == null ? null : data,
+        tint: tint,
       );
+    } catch (_) {
+      if (!sameAccount()) return scopedFallback;
+      return (name: name, asset: asset, data: data, tint: null);
     }
-    if (_vector != null) return SvgPicture(_vector!);
-    if (_artwork != null) {
-      return RawImage(
-        image: _artwork,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-      );
-    }
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(size * .2),
-      ),
-      child: Center(
-        child: Text(
-          name.characters.firstOrNull ?? 'P',
-          textScaler: TextScaler.noScaling,
-          style: TextStyle(color: Colors.white, fontSize: size * .7, height: 1),
-        ),
-      ),
-    );
   }
 
   @override
-  Widget build(BuildContext context) {
-    final name =
-        widget.selection['display_name']?.toString() ??
-        _installedName ??
-        widget.selection['name']?.toString() ??
-        (_isSkill ? '技能' : '插件');
-    final color = _isSkill
-        ? CapabilityInlineLabel.skillInk
-        : _tint ?? _initialColor(widget.selection['id']?.toString() ?? name);
-    return CapabilityInlineLabel(
-      name: name,
-      role: _isSkill ? '技能' : '插件',
-      style: widget.style,
-      color: color,
-      inTextSpan: widget.inTextSpan,
-      onTap: widget.onTap,
-      iconBuilder: (size) => _icon(name, size, color),
-    );
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _art,
+    builder: (context, snapshot) {
+      final art = snapshot.connectionState == ConnectionState.done
+          ? snapshot.data
+          : null;
+      final name = isBuiltinSkillCreator(_selection)
+          ? createSkillDisplayName
+          : _selection['display_name']?.toString() ??
+                art?.name ??
+                _selection['name']?.toString() ??
+                _role;
+      return CapabilityInlineLabel(
+        name: widget.toolName == null ? name : '$name · ${widget.toolName}',
+        role: _role,
+        style: widget.style,
+        color: readableCapabilityInk(
+          art?.tint,
+          Theme.of(context).scaffoldBackgroundColor,
+        ),
+        inTextSpan: widget.inTextSpan,
+        onTap: widget.onTap,
+        iconBuilder: (_) => CapabilityArtwork(
+          catalogId: art?.asset == null ? _catalogId(_selection) : null,
+          presentation: {'asset_path': ?art?.asset, 'icon_data': ?art?.data},
+          kind: _kind,
+        ),
+      );
+    },
+  );
+}
+
+typedef _LabelIdentity = (Object?, Object?, Object?, Object?, Object?);
+typedef _LabelArtwork = ({
+  String? name,
+  String? asset,
+  String? data,
+  Color? tint,
+});
+
+Future<Color?> _assetTint(String path) async => _iconTint(
+  bytes: Uint8List.sublistView(await rootBundle.load(path)),
+  svg: path.endsWith('.svg'),
+);
+
+final _catalogColors = <String, Future<Color?>>{};
+
+/// Bundled catalog art is immutable. Share its sample across all entry points.
+Future<Color?> catalogIconTint(String catalogId) {
+  final asset = marketCatalogIconPath(catalogId);
+  if (asset == null) return SynchronousFuture(null);
+  return _catalogColors.putIfAbsent(asset, () async {
+    final color = await _assetTint(asset).onError((_, _) => null);
+    _catalogColors[asset] = SynchronousFuture(color);
+    return color;
+  });
+}
+
+Future<Color?> _iconTint({required Uint8List bytes, required bool svg}) async {
+  final image = await _rasterizeIcon(bytes, svg: svg);
+  if (image == null) return null;
+  try {
+    return await _sampleIconColor(image);
+  } finally {
+    image.dispose();
   }
 }
 
-/// Rasterize at icon size for display and color sampling, independent of the
-/// dimensions of the original file. The install record owns the full artwork.
-Future<({ui.Image image, SvgBytesLoader? vector})?> _pluginArtwork(
-  Map<String, dynamic> presentation,
-) async {
-  final data = presentation['icon_data']?.toString() ?? '';
-  Uint8List bytes;
-  bool svg;
-  if (data.isNotEmpty) {
-    final uri = UriData.parse(data);
-    bytes = uri.contentAsBytes();
-    svg = uri.mimeType == 'image/svg+xml';
-  } else {
-    final preset = presentation['icon_asset']?.toString() ?? '';
-    if (preset.isEmpty ||
-        const {'extension', 'file-text', 'mcp'}.contains(preset)) {
-      return null;
-    }
-    final path = RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(preset)
-        ? 'assets/icons/extension_market/detail/$preset.svg'
-        : preset;
-    if (!RegExp(r'^assets/icons/(?:[\w-]+/)*[\w-]+\.svg$').hasMatch(path)) {
-      return null;
-    }
-    bytes = Uint8List.sublistView(await rootBundle.load(path));
-    svg = true;
-  }
+Future<ui.Image?> _rasterizeIcon(Uint8List bytes, {required bool svg}) async {
   const side = 64;
   if (svg) {
     final loader = SvgBytesLoader(bytes);
@@ -269,7 +360,7 @@ Future<({ui.Image image, SvgBytesLoader? vector})?> _pluginArtwork(
           math.max(1, (picture.size.width * scale).round()),
           math.max(1, (picture.size.height * scale).round()),
         );
-        return (image: image, vector: loader);
+        return image;
       } finally {
         scaled.dispose();
       }
@@ -284,7 +375,7 @@ Future<({ui.Image image, SvgBytesLoader? vector})?> _pluginArtwork(
         : ui.TargetImageSize(height: math.min(side, height)),
   );
   try {
-    return (image: (await codec.getNextFrame()).image, vector: null);
+    return (await codec.getNextFrame()).image;
   } finally {
     codec.dispose();
   }
@@ -301,17 +392,37 @@ Future<Color?> _sampleIconColor(ui.Image image) async {
     final r = data.getUint8(i),
         g = data.getUint8(i + 1),
         b = data.getUint8(i + 2);
-    if (data.getUint8(i + 3) < 128 || (r > 234 && g > 234 && b > 234)) continue;
+    final maximum = math.max(r, math.max(g, b));
+    final minimum = math.min(r, math.min(g, b));
+    if (data.getUint8(i + 3) < 128 || maximum - minimum < 31 || maximum < 65) {
+      continue;
+    }
     final bin = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
     bins[bin] = (bins[bin] ?? 0) + 1;
     samples[bin] = Color.fromARGB(255, r, g, b);
   }
-  if (bins.isEmpty) return const Color(0xff53575c);
+  if (bins.isEmpty) return null;
   final dominant = bins.entries.reduce((a, b) => a.value >= b.value ? a : b);
-  var ink = samples[dominant.key]!;
-  // Retain the hue of a light logo while keeping its name readable on paper.
-  while (ink.computeLuminance() > .17) {
-    ink = Color.lerp(ink, Colors.black, .08)!;
+  return samples[dominant.key];
+}
+
+Color readableCapabilityInk(Color? sampled, Color background) {
+  final backgroundLuminance = background.computeLuminance();
+  final lightBackground = backgroundLuminance > .4;
+  final source = HSLColor.fromColor(sampled ?? CapabilityInlineLabel.skillInk);
+  final hue = source.withSaturation(source.saturation.clamp(.36, .85));
+  var lightness = source.lightness.clamp(
+    lightBackground ? .27 : .60,
+    lightBackground ? .48 : .77,
+  );
+  while (lightBackground ? lightness >= .26 : lightness <= .82) {
+    final candidate = hue.withLightness(lightness).toColor();
+    final luminance = candidate.computeLuminance();
+    final contrast =
+        (math.max(luminance, backgroundLuminance) + .05) /
+        (math.min(luminance, backgroundLuminance) + .05);
+    if (contrast >= 4.5) return candidate;
+    lightness += lightBackground ? -.02 : .02;
   }
-  return ink;
+  return lightBackground ? const Color(0xFF235487) : const Color(0xFFB7DBFF);
 }

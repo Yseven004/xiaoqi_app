@@ -85,12 +85,19 @@ class CapabilityTagTextController extends TextEditingController {
     final existing = _tags.indexWhere(
       (tag) =>
           tag.data['id'] == metadata['id'] &&
-          tag.data['type'] == metadata['type'],
+          tag.data['type'] == metadata['type'] &&
+          tag.data['component_id'] == metadata['component_id'],
     );
     final containsExample = messageText.contains(prompt);
     if (existing >= 0 && containsExample) {
       final old = _tags[existing];
-      if (!old.isExplicit || old.data['version_id'] != metadata['version_id']) {
+      if (old.data['version_id'] != metadata['version_id']) {
+        return _insertCapability(
+          metadata,
+          selection: TextSelection.collapsed(offset: old.offset),
+        );
+      }
+      if (!old.isExplicit) {
         _tags[existing] = CapabilityTextTag(offset: old.offset, data: metadata);
         notifyListeners();
       }
@@ -126,10 +133,16 @@ class CapabilityTagTextController extends TextEditingController {
     bool isAction(Object? type) => type == 'action' || type == 'builtin_skill';
     for (final tag in List.of(tags.reversed)) {
       final previous = tag.data;
+      final samePackage =
+          previous['id'] == metadata['id'] &&
+          previous['type'] == metadata['type'];
       if (isAction(previous['type']) ||
           isAction(metadata['type']) ||
-          (previous['id'] == metadata['id'] &&
-              previous['type'] == metadata['type'])) {
+          (samePackage &&
+              (previous['version_id'] != metadata['version_id'] ||
+                  previous['component_id'] == null ||
+                  metadata['component_id'] == null ||
+                  previous['component_id'] == metadata['component_id']))) {
         draft = draft.replaceRange(tag.offset, tag.offset + 1, '');
         tags = _afterReplacement(tags, tag.offset, tag.offset + 1, 0);
         if (tag.offset < caret) caret--;
@@ -269,7 +282,9 @@ class CapabilityTagTextController extends TextEditingController {
     Map<String, Object?>? metadata,
   ) sync* {
     for (final tag in _restoreTags(message, metadata)) {
-      final name = (tag.data['display_name'] ?? tag.data['name'])?.toString();
+      final name = isBuiltinSkillCreator(tag.data)
+          ? createSkillDisplayName
+          : (tag.data['display_name'] ?? tag.data['name'])?.toString();
       if (name != null && name.trim().isNotEmpty) yield name;
     }
   }
@@ -491,7 +506,12 @@ WidgetSpan _tagSpan(
   alignment: PlaceholderAlignment.baseline,
   baseline: TextBaseline.alphabetic,
   child: CapabilityInlineTag(
-    key: ValueKey((data['type'], data['id'], data['version_id'])),
+    key: ValueKey((
+      data['type'],
+      data['id'],
+      data['version_id'],
+      data['component_id'],
+    )),
     data: data,
     textStyle: textStyle,
     emphasize: emphasize,
@@ -519,53 +539,59 @@ class CapabilityInlineTag extends StatelessWidget {
   Widget build(BuildContext context) {
     final name = data['name']?.toString() ?? '能力';
     final inheritedStyle = textStyle ?? DefaultTextStyle.of(context).style;
-    if (const {'skill', 'plugin', 'builtin_skill'}.contains(data['type'])) {
+    final creator = isBuiltinSkillCreator(data);
+    if (!creator &&
+        const {
+          'skill',
+          'plugin',
+          'mcp',
+          'builtin_skill',
+          'builtin_plugin',
+        }.contains(data['type'])) {
       return InstalledCapabilityInlineLabel(
-        key: ValueKey((data['type'], data['id'], data['version_id'])),
-        selection: data['type'] == 'builtin_skill'
-            ? {...data, 'type': 'skill', 'display_name': name}
-            : data,
+        selection: data,
         style: inheritedStyle,
         inTextSpan: inTextSpan,
         onTap: onTap,
       );
     }
-    final quickAction = switch ((data['type'], data['id'])) {
-      ('action', 'create-skill') => ComposerQuickAction.createSkill,
-      ('action', 'create-image') => ComposerQuickAction.createImage,
-      _ => null,
-    };
+    final quickAction = creator
+        ? ComposerQuickAction.createSkill
+        : switch ((data['type'], data['id'])) {
+            ('action', 'create-image') => ComposerQuickAction.createImage,
+            _ => null,
+          };
     final builtIn = switch ((data['type'], data['id'])) {
-      ('action', 'revise-skill') => (
-        '修改技能',
-        '技能',
-        CapabilityInlineLabel.skillIconAsset,
-      ),
-      ('draft', _) => ('技能草稿', '技能草稿', CapabilityInlineLabel.skillIconAsset),
+      ('action', 'revise-skill') => ('修改技能', '技能'),
+      ('draft', _) => ('技能草稿', '技能草稿'),
       _ => null,
     };
     final presentation = quickAction == null
         ? builtIn
-        : (quickAction.label, quickAction.role, quickAction.iconAsset);
+        : (quickAction.label, quickAction.role);
     if (presentation != null) {
-      final (fallback, role, iconAsset) = presentation;
-      return CapabilityInlineLabel(
-        name: data['name']?.toString() ?? fallback,
+      final (fallback, role) = presentation;
+      Widget label(Color ink) => CapabilityInlineLabel(
+        name: creator
+            ? createSkillDisplayName
+            : data['name']?.toString() ?? fallback,
         role: role,
         style: inheritedStyle,
-        color: quickAction?.ink ?? CapabilityInlineLabel.skillInk,
+        color: ink,
         inTextSpan: inTextSpan,
         onTap: onTap,
-        iconBuilder: (_) => SvgPicture.asset(
-          iconAsset,
-          colorFilter: quickAction == null
-              ? const ColorFilter.mode(
-                  CapabilityInlineLabel.skillInk,
-                  BlendMode.srcIn,
-                )
-              : null,
-        ),
+        iconBuilder: (_) =>
+            quickAction?.buildIcon() ??
+            SvgPicture.asset(
+              CapabilityInlineLabel.skillIconAsset,
+              colorFilter: const ColorFilter.mode(
+                CapabilityInlineLabel.skillInk,
+                BlendMode.srcIn,
+              ),
+            ),
       );
+      return quickAction?.withLabelInk(label) ??
+          label(CapabilityInlineLabel.skillInk);
     }
     final tagContent = Row(
       mainAxisSize: MainAxisSize.min,

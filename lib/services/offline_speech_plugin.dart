@@ -90,7 +90,7 @@ class OfflineSpeechPlugin extends ChangeNotifier {
 
   Future<OfflineSpeechModel?> enabledModel() async {
     await load();
-    return enabled ? _model : null;
+    return enabled && !_changing ? _model : null;
   }
 
   Future<void> setEnabled(bool value) async {
@@ -113,7 +113,7 @@ class OfflineSpeechPlugin extends ChangeNotifier {
   }
 
   Future<void> install() async {
-    if (!supported || installing || installed) return;
+    if (!supported || installing || installed || _changing) return;
     final cancel = Completer<void>();
     _install = cancel;
     _error = null;
@@ -127,6 +127,12 @@ class OfflineSpeechPlugin extends ChangeNotifier {
       final directory = _directory;
       if (directory == null) throw StateError('Plugin storage unavailable');
       await directory.create(recursive: true);
+      if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        throw const FileSystemException(
+          'Offline speech storage is not a regular directory',
+        );
+      }
       final target = Directory(p.join(directory.path, _release));
       staging = Directory(p.join(directory.path, '.install'));
       if (await staging.exists()) await staging.delete(recursive: true);
@@ -148,9 +154,17 @@ class OfflineSpeechPlugin extends ChangeNotifier {
       if (!await prefs.setBool(_enabledKey, false)) {
         throw StateError('Offline speech plugin setting was not saved');
       }
-      if (await target.exists()) await target.delete(recursive: true);
+      await _removeModelFiles(target);
       if (cancel.isCompleted) return;
-      await staging.rename(target.path);
+      if (await target.exists()) {
+        for (final filename in _files.keys) {
+          await File(
+            p.join(staging.path, filename),
+          ).rename(p.join(target.path, filename));
+        }
+      } else {
+        await staging.rename(target.path);
+      }
       _model = await _readModel(target);
       _enabled = false;
       if (_model == null) {
@@ -171,6 +185,81 @@ class OfflineSpeechPlugin extends ChangeNotifier {
       _install = null;
       _percent = null;
       notifyListeners();
+    }
+  }
+
+  Future<void> uninstall({required bool Function() voiceInUse}) async {
+    if (!supported || installing || _changing) return;
+    if (voiceInUse()) {
+      _error = '语音正在使用，请结束后再卸载。';
+      notifyListeners();
+      return;
+    }
+    _changing = true;
+    _error = null;
+    notifyListeners();
+
+    Directory? target;
+    try {
+      await load();
+      final directory = _directory;
+      if (directory == null) throw StateError('Plugin storage unavailable');
+      target = Directory(p.join(directory.path, _release));
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setBool(_enabledKey, false)) {
+        throw StateError('Offline speech plugin setting was not saved');
+      }
+      _enabled = false;
+      await _removeModelFiles(target);
+      _model = null;
+    } catch (_) {
+      if (target != null) {
+        try {
+          _model = await _readModel(target);
+        } on FileSystemException {
+          _model = null;
+        }
+      }
+      _error = '卸载未完成，请重试。';
+    } finally {
+      _changing = false;
+      notifyListeners();
+    }
+  }
+
+  static Future<void> _removeModelFiles(Directory directory) async {
+    final type = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.directory ||
+        await FileSystemEntity.type(
+              directory.parent.path,
+              followLinks: false,
+            ) !=
+            FileSystemEntityType.directory) {
+      throw const FileSystemException(
+        'Offline speech model directory is not a regular directory',
+      );
+    }
+    final files = <File>[];
+    for (final filename in _files.keys) {
+      final file = File(p.join(directory.path, filename));
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) continue;
+      if (type != FileSystemEntityType.file) {
+        throw const FileSystemException(
+          'Offline speech model is not a regular file',
+        );
+      }
+      files.add(file);
+    }
+    for (final file in files) {
+      await file.delete();
+    }
+    if (await directory.list(followLinks: false).isEmpty) {
+      await directory.delete();
     }
   }
 
@@ -224,9 +313,15 @@ class OfflineSpeechPlugin extends ChangeNotifier {
   }
 
   static Future<OfflineSpeechModel?> _readModel(Directory directory) async {
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return null;
+    }
     for (final file in _files.entries) {
-      final stat = await File(p.join(directory.path, file.key)).stat();
-      if (stat.type != FileSystemEntityType.file || stat.size != file.value) {
+      final modelFile = File(p.join(directory.path, file.key));
+      if (await FileSystemEntity.type(modelFile.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await modelFile.length() != file.value) {
         return null;
       }
     }

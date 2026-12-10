@@ -485,8 +485,10 @@ class McpConnectionService {
     };
     store.put(_key(tenantId, id), value, null);
     if (!entry.requiresLogin && !entry.requiresBearer) {
+      final authorizationRevision = _authorizationRevision(value);
+      late final List<Map<String, dynamic>> result;
       try {
-        final result = await _discoverTools(
+        result = await _discoverTools(
           McpConnectionCredentials(
             id: id,
             name: entry.name,
@@ -496,16 +498,21 @@ class McpConnectionService {
           ),
         );
         _requireDiscoveredTools(result);
-        value['status'] = 'ready';
-        value['tool_count'] = result.length;
       } on Object catch (error) {
-        value['status'] = 'failed';
-        value['error'] = _safeError(error);
+        return _setStatus(
+          tenantId,
+          id,
+          'failed',
+          error: _safeError(error),
+          authorizationRevision: authorizationRevision,
+        );
       }
-      store.put(
-        _key(tenantId, id),
-        value,
-        store.get(_key(tenantId, id))?.revision,
+      return _setStatus(
+        tenantId,
+        id,
+        'ready',
+        tools: result,
+        authorizationRevision: authorizationRevision,
       );
     }
     return _public(value);
@@ -565,7 +572,7 @@ class McpConnectionService {
         tenantId,
         connection.id,
         'ready',
-        toolCount: tools.length,
+        tools: tools,
         authorizationRevision: connection.authorizationRevision,
       );
     } on Object catch (error) {
@@ -602,8 +609,9 @@ class McpConnectionService {
     final keywords = input.containsKey('keywords')
         ? parseCapabilityKeywords(input['keywords'])
         : previous?.value['keywords'] ?? const <String>[];
-    if (previous?.value['catalog_id'] != null && input.containsKey('icon')) {
-      throw const FormatException('市场连接的图标由发布者维护');
+    if (previous?.value['catalog_id'] != null &&
+        (input.containsKey('icon') || input.containsKey('presentation'))) {
+      throw const FormatException('市场连接的展示资料由发布者维护');
     }
     final rawIcon =
         input['icon'] ?? previous?.value['icon'] ?? const {'icon_asset': 'mcp'};
@@ -612,11 +620,36 @@ class McpConnectionService {
       'icon_asset': rawIcon['icon_asset'] ?? 'mcp',
       'icon_data': rawIcon['icon_data'] ?? '',
     });
+    final Map? presentation;
+    if (input.containsKey('presentation')) {
+      final rawForm = input['presentation'];
+      final form = normalizeSkillPresentation(rawForm);
+      final previousForm = previous?.value['presentation'];
+      presentation = {
+        for (final field in const [
+          'short_description',
+          'display_developer',
+          'display_version',
+          'display_source',
+          'project_url',
+          'project_label',
+          'examples',
+        ])
+          if (form.containsKey(field)) field: form[field],
+        if (rawForm is Map && rawForm.containsKey('introduction'))
+          'introduction': form['introduction']
+        else if (previousForm is Map &&
+            previousForm.containsKey('introduction'))
+          'introduction': previousForm['introduction'],
+      };
+    } else {
+      presentation = previous?.value['presentation'] as Map?;
+    }
     final suppliedToken = _validatedToken(input['bearer_token']);
     if (suppliedToken == null &&
         previous?.value['encrypted_bearer_token'] != null &&
-        priorEndpoint?.origin != url.origin) {
-      throw const FormatException('服务器域名已改变，请重新填写访问令牌');
+        priorEndpoint != url) {
+      throw const FormatException('服务器地址已改变，请重新填写访问令牌');
     }
     final encrypted = suppliedToken == null || suppliedToken.isEmpty
         ? previous?.value['encrypted_bearer_token']
@@ -631,6 +664,7 @@ class McpConnectionService {
         'icon_asset': checkedIcon['icon_asset'],
         'icon_data': checkedIcon['icon_data'],
       },
+      if (presentation != null) 'presentation': presentation,
       'url': url.toString(),
       if (encrypted != null) 'encrypted_bearer_token': encrypted,
       'created_at': previous?.value['created_at'] ?? now,
@@ -638,23 +672,34 @@ class McpConnectionService {
     };
     if (priorEndpoint != url || suppliedToken != null) {
       value.remove('tool_count');
+      value.remove('tools');
       value.remove('error');
-      if (previous?.value['status'] != null) value['status'] = 'connecting';
+      if (presentation != null || previous?.value['status'] != null) {
+        value['status'] = 'connecting';
+      }
     }
-    store.put(key, value, previous?.revision);
+    store.writeTransaction(() {
+      store.put(key, value, previous?.revision);
+      if (priorEndpoint != url || suppliedToken != null) {
+        store.delete(_toolsKey(tenantId, id));
+      }
+    });
     return _public(value);
   }
 
   bool delete(String tenantId, String id) {
     final key = _key(tenantId, _safeId(id));
-    final previous = store.get(key);
-    if (previous == null) return false;
-    for (final pending in store.list('mcp-oauth/$tenantId/', limit: 1000)) {
-      if (pending.$2.value['connection_id']?.toString() == id) {
-        store.delete(pending.$1, expectedRevision: pending.$2.revision);
+    return store.writeTransaction(() {
+      final previous = store.get(key);
+      if (previous == null) return false;
+      for (final pending in store.list('mcp-oauth/$tenantId/', limit: 1000)) {
+        if (pending.$2.value['connection_id']?.toString() == id) {
+          store.delete(pending.$1, expectedRevision: pending.$2.revision);
+        }
       }
-    }
-    return store.delete(key, expectedRevision: previous.revision);
+      store.delete(_toolsKey(tenantId, id));
+      return store.delete(key, expectedRevision: previous.revision);
+    });
   }
 
   Future<Map<String, Object?>> test(String tenantId, String id) async {
@@ -677,21 +722,14 @@ class McpConnectionService {
       tenantId,
       connection.id,
       'ready',
-      toolCount: tools.length,
+      tools: tools,
       authorizationRevision: connection.authorizationRevision,
     );
     return {
       'connection_id': connection.id,
       'name': connection.name,
       'tool_count': tools.length,
-      'tools': tools
-          .map(
-            (tool) => {
-              'name': tool['name']?.toString() ?? '',
-              'description': tool['description']?.toString() ?? '',
-            },
-          )
-          .toList(growable: false),
+      'tools': _toolPresentation(tools),
     };
   }
 
@@ -722,8 +760,8 @@ class McpConnectionService {
         allowUnready: true,
       );
       if (token == null && previous.bearerToken != null) {
-        if (url.origin != previous.url.origin) {
-          throw const FormatException('服务器域名已改变，请重新填写访问令牌后测试');
+        if (url != previous.url) {
+          throw const FormatException('服务器地址已改变，请重新填写访问令牌后测试');
         }
         token = previous.bearerToken;
       }
@@ -741,17 +779,8 @@ class McpConnectionService {
         'name': name,
         'saved': false,
         'tool_count': tools.length,
-        'tools': tools
-            .map(
-              (tool) => {
-                'name': tool['name']?.toString() ?? '',
-                'description': tool['description']?.toString() ?? '',
-              },
-            )
-            .toList(growable: false),
+        'tools': _toolPresentation(tools),
       };
-    } on FormatException {
-      rethrow;
     } on Object {
       // Transport errors can contain credentials; never echo them to clients.
       throw StateError('MCP 连接测试失败，请检查地址、访问令牌和服务状态');
@@ -841,8 +870,12 @@ class McpConnectionService {
       ..['status'] = 'connecting'
       ..['error'] = null
       ..remove('tool_count')
+      ..remove('tools')
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
-    store.put(key, value, document.revision);
+    store.writeTransaction(() {
+      store.put(key, value, document.revision);
+      store.delete(_toolsKey(tenantId, connectionId));
+    });
     try {
       final tools = await _discoverTools(
         await _read(tenantId, connectionId, allowUnready: true),
@@ -852,7 +885,7 @@ class McpConnectionService {
         tenantId,
         connectionId,
         'ready',
-        toolCount: tools.length,
+        tools: tools,
         authorizationRevision: _authorizationRevision(value),
       );
       return _oauthPage('登录成功', '已回到小栖，你可以关闭此页面。');
@@ -892,11 +925,52 @@ class McpConnectionService {
     if (tools.isEmpty) throw StateError('连接后没有发现可用的 MCP 工具');
   }
 
+  static List<Map<String, Object?>> _toolPresentation(
+    List<Map<String, dynamic>> tools,
+  ) => [
+    for (final tool in tools)
+      {
+        'name': tool['name']?.toString() ?? '',
+        'description': tool['description']?.toString() ?? '',
+        if (tool['inputSchema'] is Map) 'inputSchema': tool['inputSchema'],
+      },
+  ];
+
+  static String _toolsKey(String tenantId, String id) =>
+      'mcp-tools/$tenantId/$id';
+
+  List<Map<String, Object?>> storedTools(
+    String tenantId,
+    String id, {
+    String? toolName,
+  }) {
+    final record = store.get(_key(tenantId, _safeId(id)))?.value;
+    if (record == null) throw StateError('MCP 连接器不存在');
+    if (record['status'] != 'ready') return const [];
+    final catalog = store.get(_toolsKey(tenantId, id))?.value;
+    if (catalog?['authorization_revision'] != _authorizationRevision(record)) {
+      return const [];
+    }
+    final items = (catalog?['items'] as List? ?? const []).whereType<Map>();
+    if (toolName != null) {
+      final item = items.where((item) => item['name'] == toolName).firstOrNull;
+      return item == null ? const [] : [Map<String, Object?>.from(item)];
+    }
+    return items.map(_toolSummary).toList(growable: false);
+  }
+
+  static Map<String, Object?> _toolSummary(Map tool) => {
+    'name': tool['name'],
+    'description': String.fromCharCodes(
+      (tool['description'] as String).runes.take(256),
+    ),
+  };
+
   Future<Map<String, Object?>> _setStatus(
     String tenantId,
     String id,
     String status, {
-    int? toolCount,
+    List<Map<String, dynamic>>? tools,
     String? error,
     String? authorizationRevision,
   }) async {
@@ -910,24 +984,42 @@ class McpConnectionService {
     final value = Map<String, dynamic>.from(previous.value)
       ..['status'] = status
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
-    if (toolCount != null) value['tool_count'] = toolCount;
-    if (status != 'ready') value.remove('tool_count');
+    final toolKey = _toolsKey(tenantId, id);
+    final presentation = tools == null ? null : _toolPresentation(tools);
+    if (status == 'ready' && presentation != null) {
+      value['tool_count'] = presentation.length;
+      value['tools'] = presentation
+          .where((tool) => (tool['name'] as String).length <= 128)
+          .take(5)
+          .map(_toolSummary)
+          .toList(growable: false);
+    } else if (status != 'ready') {
+      value.remove('tool_count');
+      value.remove('tools');
+    }
     if (error != null) {
       value['error'] = error;
     } else {
       value.remove('error');
     }
-    store.put(key, value, previous.revision);
+    store.writeTransaction(() {
+      store.put(key, value, previous.revision);
+      if (status == 'ready' && presentation != null) {
+        store.put(toolKey, {
+          'authorization_revision': _authorizationRevision(value),
+          'items': presentation,
+        }, store.get(toolKey)?.revision);
+      } else if (status != 'ready') {
+        store.delete(toolKey);
+      }
+    });
     return _public(value);
   }
 
-  static String _safeError(Object error) => error
-      .toString()
-      .replaceAll(RegExp(r'Bearer\s+\S+', caseSensitive: false), 'Bearer [已隐藏]')
-      .replaceAll(
-        RegExp(r'\b(?:sk|ghp|github_pat)_[A-Za-z0-9_]+\b'),
-        '[凭据已隐藏]',
-      );
+  static String _safeError(Object error) =>
+      error is StateError && error.message == '连接后没有发现可用的 MCP 工具'
+          ? error.message
+          : 'MCP 连接失败，请检查服务器地址、访问令牌和服务状态';
 
   Uri _oauthRedirectUri(String path) {
     final host = _publicHost?.trim() ?? '';
@@ -1232,11 +1324,13 @@ class McpConnectionService {
       'has_bearer_token': value['encrypted_bearer_token'] != null,
       'keywords': value['keywords'] ?? const <String>[],
       'icon': value['icon'] ?? const {'icon_asset': 'mcp', 'icon_data': ''},
+      if (value['presentation'] != null) 'presentation': value['presentation'],
       if (value['catalog_id'] != null) 'catalog_id': value['catalog_id'],
       if (value['version'] != null) 'version': value['version'],
       'status': status,
       'auth_mode': value['auth_mode'] ?? 'none',
       if (value['tool_count'] != null) 'tool_count': value['tool_count'],
+      if (status == 'ready' && value['tools'] != null) 'tools': value['tools'],
       if (error != null) 'error': error,
       'created_at': value['created_at'],
       'updated_at': value['updated_at'],

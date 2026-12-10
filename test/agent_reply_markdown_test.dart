@@ -11,6 +11,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_inline_label.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/widgets/agent_reply_markdown.dart';
 
@@ -60,6 +61,57 @@ void main() {
     );
     expect(find.byType(InstalledCapabilityInlineLabel), findsOneWidget);
   });
+  testWidgets(
+    'reply events resolve host skills without claiming versioned installations',
+    (tester) async {
+      const hostIds = [
+        'create-skill',
+        'find-skills',
+        'skill-installer',
+        'online-book-search',
+      ];
+      final events = [
+        for (final id in [...hostIds, 'personal-copy'])
+          <String, Object?>{
+            'kind': 'event',
+            'tool': 'use_skill',
+            'capability_kind': 'skill',
+            'capability_id': id == 'personal-copy' ? 'find-skills' : id,
+            'capability_name': id,
+            if (id == 'personal-copy') 'version_id': 'version-1',
+            'text': '已加载技能',
+          },
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GptMarkdown(
+              presentedAgentReply('完成', events),
+              inlinePatterns: agentCapabilityPatterns(events),
+            ),
+          ),
+        ),
+      );
+      for (final id in hostIds) {
+        final label = find.byWidgetPredicate(
+          (w) =>
+              w is InstalledCapabilityInlineLabel && w.selection['name'] == id,
+        );
+        final artwork = tester.widget<CapabilityArtwork>(
+          find.descendant(of: label, matching: find.byType(CapabilityArtwork)),
+        );
+        expect(artwork.catalogId, id);
+      }
+      final personal = tester.widget<InstalledCapabilityInlineLabel>(
+        find.byWidgetPredicate(
+          (w) =>
+              w is InstalledCapabilityInlineLabel &&
+              w.selection['version_id'] == 'version-1',
+        ),
+      );
+      expect(personal.selection['type'], 'skill');
+    },
+  );
   testWidgets(
     'opens the source beside its claim and ignores unknown file ids after reload',
     (tester) async {

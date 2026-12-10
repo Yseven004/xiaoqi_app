@@ -10,22 +10,21 @@ class _MarkdownConversionPage extends StatefulWidget {
 }
 
 class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
-  final _abort = Completer<void>();
+  var _abort = Completer<void>();
   bool _working = false;
   String? _name, _markdown, _error, _notice;
 
   static const _mimes = {
     'pdf': 'application/pdf',
-    'docx':
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'pptx':
-        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   };
 
   @override
   void initState() {
     super.initState();
+    widget.cloud.emailSessionRevision.addListener(_accountChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_pick());
     });
@@ -33,19 +32,30 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
 
   @override
   void dispose() {
+    widget.cloud.emailSessionRevision.removeListener(_accountChanged);
     _abort.complete();
     super.dispose();
   }
 
+  void _accountChanged() {
+    _abort.complete();
+    _abort = Completer<void>();
+    setState(() {
+      _working = false;
+      _name = _markdown = _error = _notice = null;
+    });
+  }
+
   Future<void> _pick() async {
     if (_working) return;
+    final abort = _abort;
     setState(() => _working = true);
     try {
       final picked = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: _mimes.keys.toList(),
       );
-      if (!mounted || picked.isEmpty) return;
+      if (abort.isCompleted || picked.isEmpty) return;
       final file = picked.first;
       final extension = file.extension?.toLowerCase();
       final mime = _mimes[extension];
@@ -62,14 +72,14 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
       final cloud = widget.cloud;
       final authorization = (await cloud
           .authenticatedHeaders())['Authorization'];
-      if (!mounted) return;
+      if (abort.isCompleted) return;
       final started = await cloud.createAttachment(
         path: path,
         name: file.name,
         mimeType: mime,
         expectedAuthorization: authorization,
         attachmentProfile: documentMarkItDownAttachmentProfile,
-        abortTrigger: _abort.future,
+        abortTrigger: abort.future,
       );
       final id = started['id'];
       if (id is! String || id.isEmpty) {
@@ -84,24 +94,24 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
         id,
         mode: 'full',
         expectedAuthorization: authorization,
-        abortTrigger: _abort.future,
+        abortTrigger: abort.future,
       );
       await cloud.waitForAttachment(
         id,
         initial: request,
         expectedAuthorization: authorization,
-        abortTrigger: _abort.future,
+        abortTrigger: abort.future,
       );
       final result = await cloud.exportAttachmentMarkdown(
         id,
         expectedAuthorization: authorization,
-        abortTrigger: _abort.future,
+        abortTrigger: abort.future,
       );
       final markdown = result['markdown'];
       if (markdown is! String || markdown.trim().isEmpty) {
         throw const FormatException('文件中没有可转换的文字');
       }
-      if (!mounted) return;
+      if (abort.isCompleted) return;
       setState(() {
         _markdown = markdown;
         final skipped = result['skipped_pdf_pages'];
@@ -110,13 +120,14 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
         }
       });
     } catch (error) {
-      if (mounted) setState(() => _error = '文档转换失败：$error');
+      if (!abort.isCompleted) setState(() => _error = '文档转换失败：$error');
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (!abort.isCompleted) setState(() => _working = false);
     }
   }
 
   Future<void> _export() async {
+    final abort = _abort;
     final markdown = _markdown;
     final name = _name;
     if (_working || markdown == null || name == null) return;
@@ -128,11 +139,13 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
         fileName: '$stem.md',
         bytes: Uint8List.fromList(utf8.encode(markdown)),
       );
-      if (path != null && mounted) AppToast.show(context, '已保存 Markdown');
+      if (path != null && mounted && !abort.isCompleted) {
+        AppToast.show(context, '已保存 Markdown');
+      }
     } catch (error) {
-      if (mounted) AppToast.show(context, '保存失败：$error');
+      if (mounted && !abort.isCompleted) AppToast.show(context, '保存失败：$error');
     } finally {
-      if (mounted) setState(() => _working = false);
+      if (!abort.isCompleted) setState(() => _working = false);
     }
   }
 

@@ -103,6 +103,335 @@ void main() {
     },
   };
 
+  test(
+    'author submission limits the visible intro and keeps skill instructions',
+    () async {
+      const longDescription =
+          'Use when the reader asks to compare experimental evidence in supplied papers.';
+      const skill =
+          '---\nname: paper-reader\ndescription: $longDescription\n---\nExplain the evidence.\n';
+      final digest = sha256.convert(utf8.encode(skill)).toString();
+      final authored = record()..['description'] = longDescription;
+      final version = (authored['versions'] as List).single as Map;
+      version['content'] = skill;
+      version['content_hash'] = digest;
+      final presentation = authored['presentation'] as Map;
+      const introduction = '\n用途说明。\n\n适用场景。\n';
+      presentation['introduction'] = introduction;
+      final overlong = List.filled(25, '👩🏽‍🔬').join();
+      presentation['short_description'] = overlong;
+      final pending = await call(
+        'PUT',
+        '/v1/drafts',
+        body: {
+          'expected_revision': 0,
+          'draft': {
+            'id': 'intro-draft',
+            'content': skill,
+            'presentation': presentation,
+          },
+        },
+      );
+      expect(pending.$1, 200);
+      expect(
+        pending.$2['draft']['presentation']['short_description'],
+        overlong,
+      );
+      expect(pending.$2['draft']['presentation']['introduction'], introduction);
+
+      Future<(int, Map<String, dynamic>)> submit() => call(
+        'POST',
+        '/v1/capabilities/sync',
+        body: {'record': authored, 'expected_revision': 0},
+      );
+      final invalid = await submit();
+      expect(invalid.$1, 400);
+      expect(jsonEncode(invalid.$2), contains('简介最多 24 个字符'));
+      expect(store.get('cap/alice/skill-a'), isNull);
+      final artifact = store.taskBlobFile(
+        'tenants/alice/capabilities/skill-a/versions/version-a-$digest.zip',
+      );
+      expect(artifact.existsSync(), isFalse);
+
+      final prefix = List.filled(22, '👩🏽‍🔬').join();
+      presentation['short_description'] = '$prefix\n\t读';
+      final accepted = await submit();
+      expect(accepted.$1, 200, reason: '${accepted.$2}');
+      expect(
+        accepted.$2['record']['presentation']['short_description'],
+        '$prefix 读',
+      );
+      expect(
+        accepted.$2['record']['presentation']['introduction'],
+        introduction,
+      );
+      expect(accepted.$2['record']['description'], longDescription);
+      expect(
+        utf8.decode(
+          store.getImmutable(
+            'tenants/alice/capabilities/skill-a/versions/version-a-$digest.zip',
+          )['SKILL.md']!,
+        ),
+        skill,
+      );
+    },
+  );
+
+  test('unlisted links snapshot saved content without publishing it', () async {
+    final original = record()..['origin'] = 'local';
+    final saved = store.put('cap/alice/skill-a', original, null);
+    final request = {'id': 'skill-a', 'kind': 'skill'};
+    final first = await call('POST', '/v1/capability-shares', body: request);
+    expect(first.$1, 201);
+    final id = first.$2['id'] as String;
+    expect(
+      (await call('POST', '/v1/capability-shares', body: request)).$2['id'],
+      id,
+    );
+    expect(
+      (await call(
+        'POST',
+        '/v1/capability-shares',
+        tenant: 'bob',
+        body: request,
+      )).$1,
+      400,
+    );
+    store.put(
+      'cap/alice/skill-a',
+      record(title: '新版')..['origin'] = 'local',
+      saved.revision,
+    );
+    final link = await api.router.call(
+      Request('GET', Uri.parse('http://localhost/c/personal/skill/$id')),
+    );
+    expect(link.statusCode, 200);
+    expect(
+      await link.readAsString(),
+      contains('xiaoqi://capability/personal/skill/$id'),
+    );
+    final response = await api.router.call(
+      Request('GET', Uri.parse('http://localhost/v1/capability-shares/$id')),
+    );
+    expect(response.headers['cache-control'], 'no-store');
+    final snapshot = jsonDecode(await response.readAsString()) as Map;
+    expect(snapshot['shared_view'], isTrue);
+    expect(snapshot['name'], '论文精读');
+    expect(snapshot['skill_content'], content);
+    expect(snapshot, isNot(contains('capability_id')));
+    expect(
+      (await call('GET', '/v1/skill-market', tenant: 'bob')).$2['items'],
+      isEmpty,
+    );
+    store.delete('cap/alice/skill-a');
+    expect((await call('GET', '/v1/capability-shares/$id')).$1, 404);
+  });
+
+  test(
+    'a saved local plugin draft shares only filtered source and revokes on deletion',
+    () async {
+      const route = '/v1/capability-shares/drafts';
+      final request = {
+        'id': 'draft-local',
+        'kind': 'plugin',
+        'snapshot': {
+          'name': 'paper-bundle',
+          'description': 'Read papers',
+          'content': '{"connection_token":"do-not-share"}',
+          'presentation': {
+            'title': '读书工具包',
+            'short_description': '精读论文',
+            'display_source': 'https://private.invalid',
+            'project_url': 'https://example.com/?token=do-not-share',
+          },
+          'skill_sources': {
+            'skills/paper-reader/SKILL.md': content,
+            'skills/paper-reader/references/secret.txt': 'do-not-share',
+            '../SKILL.md': 'do-not-share',
+          },
+        },
+      };
+      final first = await call('POST', route, body: request);
+      expect(first.$1, 201);
+      final link = first.$2['id'] as String;
+      expect((await call('POST', route, body: request)).$2['id'], link);
+      final view = await call(
+        'GET',
+        '/v1/capability-shares/$link',
+        tenant: 'bob',
+      );
+      expect(view.$1, 200);
+      expect(view.$2['shared_view'], isTrue);
+      expect(view.$2['name'], '读书工具包');
+      expect((view.$2['skills'] as List).single['skill_content'], content);
+      expect(jsonEncode(view.$2), isNot(contains('do-not-share')));
+      expect(jsonEncode(view.$2), isNot(contains('private.invalid')));
+      expect((await call('GET', '/v1/drafts')).$2['items'], isEmpty);
+      expect((await call('GET', '/v1/skill-market')).$2['items'], isEmpty);
+      expect(
+        (await call('DELETE', '/v1/drafts/draft-local', tenant: 'bob')).$1,
+        200,
+      );
+      expect((await call('GET', '/v1/capability-shares/$link')).$1, 200);
+      expect((await call('DELETE', '/v1/drafts/draft-local')).$1, 200);
+      expect((await call('GET', '/v1/capability-shares/$link')).$1, 404);
+      expect((await call('POST', route, body: request)).$1, 400);
+    },
+  );
+
+  test(
+    'a synced skill draft shares only the owner’s requested revision',
+    () async {
+      const id = 'draft-synced';
+      const route = '/v1/capability-shares/drafts';
+      final stored = await call(
+        'PUT',
+        '/v1/drafts',
+        body: {
+          'expected_revision': 0,
+          'draft': {
+            'id': id,
+            'kind': 'skill',
+            'name': 'paper-reader',
+            'description': 'Original model matching description',
+            'content': content,
+            'presentation': {'title': '精读论文', 'short_description': '梳理论文证据'},
+          },
+        },
+      );
+      expect(stored.$1, 200);
+      final revision = stored.$2['cloud_revision'];
+      final request = {
+        'id': id,
+        'kind': 'skill',
+        'expected_revision': revision,
+      };
+      expect((await call('POST', route, tenant: 'bob', body: request)).$1, 409);
+      expect(
+        (await call(
+          'POST',
+          route,
+          body: {...request, 'expected_revision': 0},
+        )).$1,
+        409,
+      );
+      final shared = await call('POST', route, body: request);
+      expect(shared.$1, 201);
+      final read = await api.router.call(
+        Request(
+          'GET',
+          Uri.parse('http://localhost/v1/capability-shares/${shared.$2['id']}'),
+        ),
+      );
+      final result = jsonDecode(await read.readAsString()) as Map;
+      expect(result['name'], '精读论文');
+      expect(result['description'], '梳理论文证据');
+      expect(result['skill_content'], content);
+    },
+  );
+
+  test(
+    'installed document lookup uses the requested version and tenant',
+    () async {
+      final artifactKey = 'tenants/alice/capabilities/paper/old.zip';
+      store.putImmutable(artifactKey, {'SKILL.md': utf8.encode(content)});
+      store.put('cap/alice/skill-a', {
+        ...record(),
+        'origin': 'github',
+        'versions': [
+          {'id': 'v-old', 'artifact_key': artifactKey},
+          {'id': 'version-a', 'content': 'New text'},
+        ],
+      }, null);
+      final route = '/v1/capabilities/skill-a/skill-documents';
+      expect(
+        (await call('GET', '$route?version_id=v-old')).$2['skill_content'],
+        content,
+      );
+      expect((await call('GET', route)).$2['skill_content'], 'New text');
+      expect(
+        (await call('GET', '$route?version_id=v-old', tenant: 'bob')).$1,
+        404,
+      );
+      expect((await call('GET', '$route?version_id=none')).$1, 404);
+    },
+  );
+
+  test(
+    'public link reads only curated records and keeps MCP credentials private',
+    () async {
+      for (final (tenant, id) in [
+        ('_official-curated', 'curated'),
+        ('alice', 'historical'),
+      ]) {
+        store.put('skill-market/$id', {
+          'id': id,
+          'capability_id': 'skill-a',
+          'owner_tenant': tenant,
+          'record': record(),
+        }, null);
+      }
+      final curated = await api.router.call(
+        Request(
+          'GET',
+          Uri.parse(
+            'http://localhost/v1/capability-shares/market/skill/curated',
+          ),
+        ),
+      );
+      expect(curated.statusCode, 200);
+      expect(
+        (jsonDecode(await curated.readAsString()) as Map)['skill_content'],
+        content,
+      );
+      expect(
+        (await call('GET', '/v1/capability-shares/market/skill/historical')).$1,
+        404,
+      );
+      final catalog = await call(
+        'GET',
+        '/v1/capability-shares/market/mcp/github-repositories-readonly',
+      );
+      expect(catalog.$1, 200);
+      expect(catalog.$2, isNot(contains('url')));
+
+      store.put('mcp/alice/mcp-one', {
+        'id': 'mcp-one',
+        'name': '个人资料库',
+        'url': 'https://private.invalid/mcp',
+        'encrypted_bearer_token': {'secret': 'credential'},
+        'presentation': {
+          'display_source': 'https://private.invalid',
+          'short_description': '读资料',
+        },
+        'tools': [
+          {'name': 'private-tool'},
+        ],
+      }, null);
+      final share = await call(
+        'POST',
+        '/v1/capability-shares',
+        body: {'kind': 'mcp', 'id': 'mcp-one'},
+      );
+      expect(share.$1, 201);
+      final view = await call(
+        'GET',
+        '/v1/capability-shares/${share.$2['id']}',
+        tenant: 'bob',
+      );
+      expect(view.$1, 200);
+      expect(view.$2['description'], '读资料');
+      for (final private in [
+        'private.invalid',
+        'credential',
+        'private-tool',
+        'display_source',
+      ]) {
+        expect(jsonEncode(view.$2), isNot(contains(private)));
+      }
+    },
+  );
+
   Map<String, dynamic> pluginRecord() {
     final manifest = jsonEncode({
       r'$schema': 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
@@ -549,12 +878,22 @@ void main() {
             'number': 1,
             'artifact_key': 'test/official-v1.zip',
             'content_hash': 'a' * 64,
+            'market_display': {
+              'name': 'study-notes-studio',
+              'description': 'First installed introduction',
+              'presentation': {'title': 'Version one'},
+            },
           },
           {
             'id': 'version-two',
             'number': 2,
             'artifact_key': 'test/official-v2.zip',
             'content_hash': 'b' * 64,
+            'market_display': {
+              'name': 'study-notes-studio',
+              'description': 'Second installed introduction',
+              'presentation': {'title': 'Version two'},
+            },
             'capability_release': {
               'id': 'study-notes-studio',
               'capabilities': ['learning_notes.append'],
@@ -575,6 +914,8 @@ void main() {
       expect(status, 200, reason: '$value');
       final saved = value['record'] as Map;
       expect(saved['current_version_id'], 'version-one');
+      expect(saved['description'], 'First installed introduction');
+      expect((saved['presentation'] as Map)['title'], 'Version one');
       expect(saved['enabled'], isFalse);
       expect(saved['show_in_menu'], isFalse);
       expect(saved['cloud_revision'], 2);
@@ -593,6 +934,14 @@ void main() {
         body: {'expected_revision': 2, 'version_id': 'version-two'},
       );
       expect(restoreStatus, 200, reason: '$restored');
+      expect(
+        (restored['record'] as Map)['description'],
+        'Second installed introduction',
+      );
+      expect(
+        (restored['record']['presentation'] as Map)['title'],
+        'Version two',
+      );
       expect(
         ((restored['record'] as Map)['source']
             as Map)['capability_release']['capabilities'],

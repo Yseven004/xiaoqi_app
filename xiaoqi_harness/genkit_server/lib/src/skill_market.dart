@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:characters/characters.dart';
 
 import 'beta_auth.dart';
 import 'store.dart';
@@ -24,8 +26,16 @@ const skillIconAssets = {
   'extension',
 };
 
-/// Presentation is data, never HTML, executable SVG or a client-supplied URL.
-Map<String, dynamic> normalizeSkillPresentation(Object? raw) {
+String normalizeSkillIntroduction(String value) {
+  if (value.length > 20000) throw const FormatException('introduction 超过长度限制');
+  return value;
+}
+
+/// Presentation is display data. Project URLs are never fetched by the server.
+Map<String, dynamic> normalizeSkillPresentation(
+  Object? raw, {
+  bool allowIncompleteDraft = false,
+}) {
   if (raw == null) return {};
   if (raw is! Map) throw const FormatException('展示资料格式无效');
   String text(String key, int limit) {
@@ -101,12 +111,51 @@ Map<String, dynamic> normalizeSkillPresentation(Object? raw) {
   final layout = raw['image_layout'] ?? 'horizontal';
   if (layout != 'horizontal' && layout != 'grid')
     throw const FormatException('介绍图片布局无效');
+  if (raw['short_description'] != null && raw['short_description'] is! String) {
+    throw const FormatException('简介必须填写文本');
+  }
+  final shortDescription = text(
+    'short_description',
+    allowIncompleteDraft ? 20000 : 2048,
+  ).replaceAll(RegExp(r'\s+'), ' ');
+  if (!allowIncompleteDraft && shortDescription.characters.length > 24) {
+    throw const FormatException('简介最多 24 个字符');
+  }
+  final website = text('project_url', 2048);
+  if (website.isNotEmpty) {
+    final uri = Uri.tryParse(website);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('请输入有效的项目网站地址');
+    }
+  }
+  final examples = raw['examples'] ?? const [];
+  if (examples is! List ||
+      examples.length > 3 ||
+      examples.any((value) => value is! String || value.length > 500)) {
+    throw const FormatException('最多填写 3 条使用示例，每条不超过 500 个字符');
+  }
   return {
     'image_layout': layout,
     'title': text('title', 128),
-    'introduction': text('introduction', 20000),
+    'introduction': normalizeSkillIntroduction(raw['introduction']?.toString() ?? ''),
     'icon_asset': asset,
     'icon_data': image(raw['icon_data'], icon: true),
+    if (raw.containsKey('short_description'))
+      'short_description': shortDescription,
+    if (raw.containsKey('display_developer'))
+      'display_developer': text('display_developer', 128),
+    if (raw.containsKey('display_version'))
+      'display_version': text('display_version', 128),
+    if (raw.containsKey('display_source'))
+      'display_source': text('display_source', 1024),
+    if (raw.containsKey('project_label'))
+      'project_label': text('project_label', 128),
+    if (raw.containsKey('project_url')) 'project_url': website,
+    if (raw.containsKey('examples'))
+      'examples': examples.cast<String>().map((value) => value.trim()).toList(),
     'images': [
       for (final item in gallery)
         if (item is Map)
@@ -119,6 +168,69 @@ Map<String, dynamic> normalizeSkillPresentation(Object? raw) {
           }
         else
           throw const FormatException('介绍图片格式无效'),
+    ],
+  };
+}
+
+Map<String, dynamic> capabilitySkillDocuments(
+  CloudStore store,
+  Map record, {
+  String? versionId,
+}) {
+  final wanted = versionId ?? record['current_version_id'];
+  final version = (record['versions'] as List? ?? const [])
+      .whereType<Map>()
+      .where((item) => item['id'] == wanted)
+      .firstOrNull;
+  if (version == null) return const {};
+  if (record['kind'] == 'skill' &&
+      version['content'] is String &&
+      (version['content'] as String).isNotEmpty) {
+    return {'skill_content': version['content']};
+  }
+  final artifact = version['artifact_key'];
+  if (artifact is! String) return const {};
+  final components = (version['components'] as List? ?? const [])
+      .whereType<Map>()
+      .where(
+        (item) =>
+            (item['type'] == null || item['type'] == 'skill') &&
+            item['status'] != 'unsupported',
+      )
+      .toList();
+  String path(Map component) {
+    final root = component['root']?.toString() ?? '';
+    return root.isEmpty ? 'SKILL.md' : '$root/SKILL.md';
+  }
+
+  final paths = record['kind'] == 'skill'
+      ? const {'SKILL.md'}
+      : components.map(path).toSet();
+  if (paths.isEmpty) return const {};
+  final files = store.getImmutable(artifact, select: paths.contains);
+  String? content(String path) {
+    final bytes = files[path];
+    if (bytes == null || bytes.isEmpty) return null;
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  if (record['kind'] == 'skill') {
+    final source = content('SKILL.md');
+    return source == null ? const {} : {'skill_content': source};
+  }
+  return {
+    'skills': [
+      for (final component in components)
+        {
+          'id': component['id'],
+          'name': component['name'],
+          'description': component['description'],
+          'skill_content': content(path(component)),
+        },
     ],
   };
 }
@@ -228,6 +340,12 @@ class SkillMarket {
             _isBetaVisible(doc, tenant)
         ? doc
         : null;
+  }
+
+  StoredDocument? curatedPublication(String id) {
+    if (retiredPublications.contains(id)) return null;
+    final doc = store.get('skill-market/$id');
+    return doc?.value['owner_tenant'] == '_official-curated' ? doc : null;
   }
 
   static bool _isBetaVisible(StoredDocument doc, String tenant) =>
@@ -343,12 +461,25 @@ class SkillMarket {
     final presentation = Map<String, dynamic>.from(
       record['presentation'] as Map,
     );
+    final summary = presentation['short_description'];
     if (!detail) presentation.remove('images');
+    Map<String, dynamic> documents = const {};
+    if (detail) {
+      try {
+        documents = capabilitySkillDocuments(store, record);
+      } on FormatException {
+        // A missing or unreadable artifact should not hide the listing.
+      } on FileSystemException {
+        // The immutable artifact may have been removed after publication.
+      }
+    }
     return {
       'id': value['id'],
       'kind': record['kind'],
       'name': record['name'],
-      'description': record['description'],
+      'description': !detail && summary is String && summary.isNotEmpty
+          ? summary
+          : record['description'],
       'author': value['author'],
       if (value['curated_by'] != null) 'curated_by': value['curated_by'],
       if (value['owner_tenant'] == '_official-curated' &&
@@ -372,6 +503,7 @@ class SkillMarket {
         ],
       if (detail && value['capability_release'] is Map)
         'capability_release': value['capability_release'],
+      ...documents,
       'presentation': presentation,
       'published_at': value['published_at'],
       'capability_id': value['owner_tenant'] == tenant
@@ -432,6 +564,10 @@ class SkillMarket {
     }
     // Updates retain versions referenced by unfinished work and user settings.
     final versions = <String, Map>{};
+    Map<String, Object?> displaySnapshot(Map data) => {
+      for (final key in const ['name', 'description', 'presentation'])
+        if (data.containsKey(key)) key: data[key],
+    };
     for (final raw in [
       ...?old?.value['versions'] as List?,
       ...?record['versions'] as List?,
@@ -450,7 +586,23 @@ class SkillMarket {
               jsonEncode(raw['capability_release'])) {
         throw const FormatException('已发布版本的权限声明发生变化，原安装保留');
       }
-      versions[raw['id'] as String] = raw;
+      final versionId = raw['id'] as String;
+      final display = switch (versionId) {
+        _ when versionId == record['current_version_id'] => displaySnapshot(
+          record,
+        ),
+        _ when previous?['market_display'] is Map =>
+          previous!['market_display'],
+        _ when raw['market_display'] is Map => raw['market_display'],
+        _ when versionId == old?.value['current_version_id'] => displaySnapshot(
+          old!.value,
+        ),
+        _ => null,
+      };
+      versions[versionId] = {
+        ...raw,
+        if (display != null) 'market_display': display,
+      };
     }
     return store.put(key, {
       ...record,

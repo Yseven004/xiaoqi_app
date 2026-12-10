@@ -583,21 +583,33 @@ Widget marketSection(String title, {VoidCallback? onTap, String? count}) =>
     );
 
 class MarketGrid extends StatelessWidget {
-  const MarketGrid({required this.children, super.key});
+  const MarketGrid({
+    required this.children,
+    this.minTwoColumnWidth = 541,
+    this.gap = 36,
+    super.key,
+  });
   final List<Widget> children;
+  final double minTwoColumnWidth, gap;
+
+  static bool usesTwoColumns(
+    BuildContext context,
+    double width,
+    double minWidth,
+  ) => width >= minWidth && MediaQuery.textScalerOf(context).scale(17) <= 24;
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (_, constraints) {
       final columns =
-          constraints.maxWidth <= 540 ||
-              MediaQuery.textScalerOf(context).scale(17) > 24
-          ? 1
-          : 2;
-      final width = (constraints.maxWidth - (columns - 1) * 36) / columns;
+          usesTwoColumns(context, constraints.maxWidth, minTwoColumnWidth)
+          ? 2
+          : 1;
+      final width = (constraints.maxWidth - (columns - 1) * gap) / columns;
       return SizedBox(
         width: constraints.maxWidth,
         child: Wrap(
-          spacing: 36,
+          spacing: gap,
           children: children
               .map((child) => SizedBox(width: width, child: child))
               .toList(),

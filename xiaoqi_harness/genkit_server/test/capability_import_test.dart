@@ -49,6 +49,57 @@ void main() {
   );
 
   test(
+    'import drafts prefill upstream display metadata and verified packaged icon',
+    () async {
+      final importer = service({
+        '.codex-plugin/plugin.json': jsonEncode({
+          'name': 'reading-kit',
+          'description': 'Full upstream purpose',
+          'version': '1.0.0',
+          'author': {'name': 'Upstream Team'},
+          'interface': {
+            'displayName': 'Reading Kit',
+            'shortDescription': 'Read books',
+            'websiteURL': 'https://example.com/reading',
+            'logo': './assets/logo.svg',
+            'defaultPrompt': ['Summarize a book'],
+          },
+        }),
+        'assets/logo.svg':
+            '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+        'skills/read-books/SKILL.md': skill('read-books'),
+      });
+      final inspection = await importer.inspect(
+        'alice',
+        'https://github.com/example/reading',
+      );
+      final candidate = (inspection['candidates'] as List).single as Map;
+      final draft = importer.skillDraft(
+        'alice',
+        inspection['id'] as String,
+        candidate['id'] as String,
+      );
+      final presentation = draft['presentation'] as Map;
+      expect(draft['name'], 'reading-kit');
+      expect(draft['description'], 'Full upstream purpose');
+      expect(presentation['title'], 'Reading Kit');
+      expect(presentation['short_description'], 'Read books');
+      expect(presentation['display_developer'], 'Upstream Team');
+      expect(presentation['display_version'], '1.0.0');
+      expect(presentation['project_url'], 'https://example.com/reading');
+      expect(presentation['examples'], ['Summarize a book']);
+      expect(
+        presentation['icon_data'],
+        startsWith('data:image/svg+xml;base64,'),
+      );
+      expect(
+        (draft['import_source'] as Map)['source_url'],
+        'https://github.com/example/reading',
+      );
+    },
+  );
+
+  test(
     'rejects URLs and paths outside public GitHub / repository boundaries',
     () {
       for (final url in [

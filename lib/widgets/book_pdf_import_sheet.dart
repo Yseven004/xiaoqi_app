@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../config/book_flow_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/presentation/skill_presentation.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../models/book_source.dart';
@@ -267,22 +268,32 @@ class _BookAddSourceCardState extends State<BookAddSourceCard> {
           const SizedBox(height: 7),
           if (!widget.forExistingBook)
             _SourceActionCard(
-              iconAsset: 'assets/images/book_import_scan.svg',
+              icon: const CapabilityArtwork(
+                catalogId: 'isbn-scanner',
+                kind: 'plugin',
+              ),
               title: '扫描/输入 ISBN',
               onTap: () => _finish(BookAddAction.scan),
             ),
           _SourceActionCard(
-            iconAsset: 'assets/icons/extension_market/detail/folder.svg',
+            icon: _sourceActionGlyph(
+              'assets/icons/extension_market/detail/folder.svg',
+            ),
             title: '本机导入',
             onTap: () => _finish(BookAddAction.importPdf),
           ),
           _SourceActionCard(
-            iconAsset: 'assets/images/home_attachment_wechat.svg',
+            icon: _sourceActionGlyph(
+              'assets/images/home_attachment_wechat.svg',
+            ),
             title: '微信导入',
             onTap: () => _finish(BookAddAction.importFromWechat),
           ),
           _SourceActionCard(
-            iconAsset: 'assets/images/online_book_search.svg',
+            icon: const CapabilityArtwork(
+              catalogId: 'online-book-search',
+              kind: 'plugin',
+            ),
             title: '网上找书',
             onTap: () => _finish(BookAddAction.findOnline),
           ),
@@ -316,14 +327,20 @@ class _BookAddSourceCardState extends State<BookAddSourceCard> {
   }
 }
 
+Widget _sourceActionGlyph(String asset) => SvgPicture.asset(
+  asset,
+  colorFilter: const ColorFilter.mode(BookFlowTheme.ink, BlendMode.srcIn),
+  excludeFromSemantics: true,
+);
+
 class _SourceActionCard extends StatelessWidget {
   const _SourceActionCard({
-    required this.iconAsset,
+    required this.icon,
     required this.title,
     required this.onTap,
   });
 
-  final String iconAsset;
+  final Widget icon;
   final String title;
   final VoidCallback? onTap;
 
@@ -337,15 +354,7 @@ class _SourceActionCard extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
         child: Row(
           children: [
-            SvgPicture.asset(
-              iconAsset,
-              width: 24,
-              height: 24,
-              colorFilter: const ColorFilter.mode(
-                BookFlowTheme.ink,
-                BlendMode.srcIn,
-              ),
-            ),
+            SizedBox.square(dimension: 24, child: icon),
             const SizedBox(width: 22),
             Expanded(
               child: Text(

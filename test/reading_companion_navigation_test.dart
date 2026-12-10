@@ -13,11 +13,13 @@ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/reader_pagination.dart';
 import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
+import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
@@ -27,6 +29,7 @@ import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_explanation.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_sources.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
+import 'package:xiaoqi_app/widgets/reading_task_switcher.dart';
 import 'package:xiaoqi_app/widgets/reflow_document_pager.dart';
 
 void main() {
@@ -144,30 +147,42 @@ void main() {
     },
   );
 
+  testWidgets(
+    'home capability shortcuts show catalog art and respond to taps',
+    (tester) async {
+      await _setUpHome(tester);
+      await tester.pumpWidget(const MaterialApp(home: HomePage()));
+      await tester.pumpAndSettle();
+      final companionButton = find.byTooltip('沉浸伴读');
+      final notesButton = find.bySemanticsLabel('笔记');
+      for (final (button, catalogId) in [
+        (companionButton, 'reading-companion'),
+        (notesButton, 'notes'),
+      ]) {
+        expect(tester.getSize(button).shortestSide, greaterThanOrEqualTo(44));
+        expect(
+          find.descendant(
+            of: button,
+            matching: find.image(AssetImage(marketCatalogIconPath(catalogId)!)),
+          ),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(companionButton);
+      await _waitFor(tester, find.text('请先在「学习任务」中选择一本书'), settle: false);
+      await tester.tap(notesButton);
+      await _waitFor(tester, find.text('还没有笔记'));
+      expect(find.byType(NoteManagementPage), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 2));
+    },
+  );
+
   testWidgets('companion slides beside home and keeps its sidebar context', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
-    FlutterSecureStorage.setMockInitialValues({
-      'xiaoqi.capabilities.device_token.v1': 'companion-test',
-      'xiaoqi.auth.method.v1': 'email',
-      'xiaoqi.auth.email.v1': 'reader@example.com',
-    });
-    final originalSharing = ReceiveSharingIntent.instance;
-    ReceiveSharingIntent.setMockValues(
-      initialMedia: const [],
-      mediaStream: const Stream.empty(),
-    );
-    addTearDown(() => ReceiveSharingIntent.instance = originalSharing);
-    const recorder = MethodChannel('com.llfbandit.record/messages');
-    const appLinks = MethodChannel('com.llfbandit.app_links/events');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(recorder, (_) async => null);
-    messenger.setMockMethodCallHandler(appLinks, (_) async => null);
-    addTearDown(() => messenger.setMockMethodCallHandler(recorder, null));
-    addTearDown(() => messenger.setMockMethodCallHandler(appLinks, null));
-    await tester.binding.setSurfaceSize(const Size(800, 1280));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
     final directory = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('companion-navigation-'),
     ))!;
@@ -187,12 +202,8 @@ void main() {
         }
       }
     });
-    final db = (await tester.runAsync(() async {
-      final database = await databaseFactoryFfi.openDatabase(
-        inMemoryDatabasePath,
-      );
-      DatabaseService().useDatabaseForTesting(database);
-      await DatabaseService().createForTesting(database);
+    final database = await _setUpHome(tester);
+    await tester.runAsync(() async {
       final bookId = await BookLibraryService().saveBook(
         BookRecord(title: '伴读测试书'),
       );
@@ -267,11 +278,6 @@ void main() {
         source: '已移除的资料.epub',
         quote: '资料移除后保留的引文',
       );
-      return database;
-    }))!;
-    addTearDown(() async {
-      DatabaseService().useDatabaseForTesting(null);
-      await db.close();
     });
 
     await tester.pumpWidget(const MaterialApp(home: HomePage()));
@@ -287,7 +293,9 @@ void main() {
     await tester.pumpAndSettle();
 
     final reader = find.byType(ReadingCompanion);
+    final companionEntry = find.byTooltip('沉浸伴读');
     await _selectSidebarBook(tester, '另一本在读书');
+    await tester.tap(companionEntry);
     await _waitFor(tester, reader);
     expect(
       tester.widget<ReadingCompanion>(reader).target?.source.displayName,
@@ -303,11 +311,13 @@ void main() {
     await tester.tap(independentChat);
     final homeMessage = find.text('上次的阅读问题');
     await _waitFor(tester, homeMessage);
-    final initialHomeX = tester.getCenter(homeMessage).dx;
     await _selectSidebarBook(tester, '伴读测试书');
+    expect(homeMessage, findsNothing);
+    final initialHomeX = tester.getCenter(companionEntry).dx;
+    await tester.tap(companionEntry);
     await _waitFor(tester, reader, settle: false);
     await tester.pump(const Duration(milliseconds: 100));
-    expect(tester.getCenter(homeMessage).dx, lessThan(initialHomeX));
+    expect(tester.getCenter(companionEntry).dx, lessThan(initialHomeX));
     final firstReaderX = tester.getTopLeft(reader).dx;
     expect(firstReaderX, greaterThan(0));
     await tester.pump(const Duration(milliseconds: 200));
@@ -323,6 +333,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(await readingPreferences.recentBooks(), isEmpty);
     await _selectSidebarBook(tester, '伴读测试书');
+    await tester.tap(companionEntry);
     await _waitFor(tester, body);
     await tester.tap(find.byTooltip('AI 问答'));
     await _waitFor(
@@ -426,7 +437,7 @@ void main() {
     await tester.tap(body);
     await _waitFor(tester, doodle);
     final inkCount = await tester.runAsync(() async {
-      final rows = await db.query('companion_ink');
+      final rows = await database.query('companion_ink');
       final drawing = jsonDecode(rows.single['drawing']! as String) as Map;
       final document = drawing['drawingDocument'] as Map;
       return (document['drawables'] as List).length;
@@ -476,7 +487,7 @@ void main() {
     final bookId = tester.widget<ReadingCompanion>(reader).bookId!;
     const editionText = '这里是另一版资料的原文。';
     await tester.runAsync(() async {
-      await _addChapter(db, directory, bookId, '原文版本', text: editionText);
+      await _addChapter(database, directory, bookId, '原文版本', text: editionText);
       await _saveCompanionHistory(
         bookId,
         title: '跨版本出处',
@@ -545,9 +556,11 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(reader, findsNothing);
-    expect(homeMessage, findsOneWidget);
+    await _waitFor(tester, _selectedTaskTitle('伴读测试书'));
+    expect(homeMessage, findsNothing);
 
     await _selectSidebarBook(tester, '另一本在读书');
+    await tester.tap(companionEntry);
     await _waitFor(
       tester,
       find.byWidgetPredicate(
@@ -621,6 +634,10 @@ void main() {
         const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await tester.pump();
+    await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+    await _waitFor(tester, independentChat);
+    await tester.tap(independentChat);
+    await _waitFor(tester, homeMessage);
     await tester.tap(find.byTooltip('新建会话'));
     final continueReading = find.text('继续阅读');
     await _waitFor(tester, continueReading);
@@ -711,6 +728,44 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 2));
   });
+}
+
+Future<Database> _setUpHome(WidgetTester tester) async {
+  SharedPreferences.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues({
+    'xiaoqi.capabilities.device_token.v1': 'companion-test',
+    'xiaoqi.auth.method.v1': 'email',
+    'xiaoqi.auth.email.v1': 'reader@example.com',
+  });
+  final originalSharing = ReceiveSharingIntent.instance;
+  ReceiveSharingIntent.setMockValues(
+    initialMedia: const [],
+    mediaStream: const Stream.empty(),
+  );
+  addTearDown(() => ReceiveSharingIntent.instance = originalSharing);
+  const recorder = MethodChannel('com.llfbandit.record/messages');
+  const appLinks = MethodChannel('com.llfbandit.app_links/events');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(recorder, (_) async => null);
+  messenger.setMockMethodCallHandler(appLinks, (_) async => null);
+  addTearDown(() => messenger.setMockMethodCallHandler(recorder, null));
+  addTearDown(() => messenger.setMockMethodCallHandler(appLinks, null));
+  await tester.binding.setSurfaceSize(const Size(800, 1280));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final db = (await tester.runAsync(() async {
+    final database = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+    );
+    DatabaseService().useDatabaseForTesting(database);
+    await DatabaseService().createForTesting(database);
+    return database;
+  }))!;
+  addTearDown(() async {
+    DatabaseService().useDatabaseForTesting(null);
+    await db.close();
+  });
+
+  return db;
 }
 
 Future<void> _exerciseCompanionHistory(
@@ -1115,7 +1170,13 @@ Future<void> _selectSidebarBook(WidgetTester tester, String title) async {
   );
   await _waitFor(tester, book);
   await tester.tap(book);
+  await _waitFor(tester, _selectedTaskTitle(title));
+  expect(find.byType(ReadingCompanion), findsNothing);
 }
+
+Finder _selectedTaskTitle(String title) => find
+    .descendant(of: find.byType(ReadingTaskSwitcher), matching: find.text(title))
+    .hitTestable();
 
 Future<void> _addChapter(
   Database database,

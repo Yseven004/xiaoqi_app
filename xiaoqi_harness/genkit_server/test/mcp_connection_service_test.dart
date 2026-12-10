@@ -386,7 +386,79 @@ void main() {
   );
 
   test(
-    'draft edits keep stored credentials tenant-scoped and never forward them to another host',
+    'saved view reads actual tools and clears them after endpoint edit',
+    () async {
+      final schema = {
+        'type': 'object',
+        'properties': {
+          'query': {'type': 'string'},
+        },
+      };
+      final connections = McpConnectionService(
+        store,
+        discoverTools: (_) async => [
+          {
+            'name': 'search',
+            'description': 'Search documents',
+            'inputSchema': schema,
+          },
+        ],
+      );
+      const introduction = '\n用途第一段。\n\n用途第二段。\n';
+      final saved = await connections.save('tenant-a', {
+        'name': 'Reading',
+        'url': 'https://example.com/mcp',
+        'presentation': {
+          'short_description': '查资料',
+          'display_developer': 'Reading Team',
+          'introduction': introduction,
+        },
+      });
+      final id = saved['id'] as String;
+      expect(saved['status'], 'connecting');
+      final tested = await connections.test('tenant-a', id);
+      expect((tested['tools'] as List).single['inputSchema'], schema);
+      final ready = connections.list('tenant-a').single;
+      expect((ready['tools'] as List).single['name'], 'search');
+      expect((ready['tools'] as List).single, isNot(contains('inputSchema')));
+      expect(
+        connections.storedTools('tenant-a', id).single,
+        isNot(contains('inputSchema')),
+      );
+      expect(
+        connections
+            .storedTools('tenant-a', id, toolName: 'search')
+            .single['inputSchema'],
+        schema,
+      );
+      expect(() => connections.storedTools('tenant-b', id), throwsStateError);
+      expect(
+        (ready['presentation'] as Map)['display_developer'],
+        'Reading Team',
+      );
+      expect((ready['presentation'] as Map)['introduction'], introduction);
+      final edited = await connections.save('tenant-a', {
+        'id': id,
+        'name': 'New',
+        'url': 'https://example.com/new',
+        'presentation': {'short_description': '搜索资料'},
+      });
+      expect(edited['status'], 'connecting');
+      expect((edited['presentation'] as Map)['introduction'], introduction);
+      expect(edited, isNot(contains('tools')));
+      expect(connections.storedTools('tenant-a', id), isEmpty);
+      final cleared = await connections.save('tenant-a', {
+        'id': id,
+        'name': 'New',
+        'url': 'https://example.com/new',
+        'presentation': {'introduction': ''},
+      });
+      expect((cleared['presentation'] as Map)['introduction'], '');
+    },
+  );
+
+  test(
+    'draft edits keep stored credentials bound to the tenant and endpoint',
     () async {
       final saved = await service.save('tenant-a', {
         'name': 'Original',
@@ -407,8 +479,16 @@ void main() {
       await preview.testDraft('tenant-a', {
         'id': saved['id'],
         'name': 'Unsaved name',
-        'url': 'https://example.com/new',
+        'url': 'https://example.com/mcp',
       });
+      await expectLater(
+        preview.testDraft('tenant-a', {
+          'id': saved['id'],
+          'name': 'Different service on the same host',
+          'url': 'https://example.com/new',
+        }),
+        throwsFormatException,
+      );
       expect(
         jsonEncode(store.get('mcp/tenant-a/${saved['id']}')!.value),
         before,

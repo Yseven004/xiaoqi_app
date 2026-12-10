@@ -125,12 +125,13 @@ Map<String, dynamic> installOfficialPackage(
     throw const FormatException('已发布版本的内容发生变化，现有目录保持不变');
   }
   oldVersions[version] = versionRecord;
-  store.putImmutable(artifact, files);
   final now = DateTime.now().toUtc().toIso8601String();
   final title = (manifest['display_name'] as String).trim();
   final description = (manifest['description'] as String).trim();
   final presentation = normalizeSkillPresentation({
     'title': title,
+    if (manifest.containsKey('short_description'))
+      'short_description': manifest['short_description'],
     'introduction': original
         ? '第七世界官方原创\n\n${provenance['adaptation']}\n\n${provenance['limitations']}'
         : '第七世界官方精选开源能力\n'
@@ -142,6 +143,7 @@ Map<String, dynamic> installOfficialPackage(
               '按能力包说明使用小七现有工具；需要授权的操作仍由小七检查。',
     'icon_asset': 'book',
   });
+  store.putImmutable(artifact, files);
   final saved = store.put(key, {
     'id': publicId,
     'owner_tenant': _curatedTenant,

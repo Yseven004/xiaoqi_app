@@ -16,7 +16,7 @@ class SpeechRecognitionService {
   static final SpeechRecognitionService instance = SpeechRecognitionService._();
   static const _speech = offlineSpeechChannel;
 
-  final AudioRecorder _recorder = AudioRecorder();
+  late final AudioRecorder _recorder = AudioRecorder();
   Object? _sessionOwner;
   int _sessionId = 0;
   bool _systemSession = false;
@@ -24,6 +24,7 @@ class SpeechRecognitionService {
   bool _systemNeedsRetry = false;
   bool _cancelling = false;
   OfflineSpeechModel? _localModel;
+  int _offlineTranscriptions = 0;
   Future<({Uint8List? data, Object? error})>? _localAudio;
   void Function(double level)? _systemSoundLevel;
   StreamSubscription<Amplitude>? _amplitudeSubscription;
@@ -50,6 +51,8 @@ class SpeechRecognitionService {
   }
 
   bool ownsSession(Object owner) => identical(_sessionOwner, owner);
+
+  bool get hasVoiceWork => _sessionOwner != null || _offlineTranscriptions > 0;
 
   void releaseSession(Object owner) {
     if (!ownsSession(owner)) return;
@@ -204,8 +207,13 @@ class SpeechRecognitionService {
       final captured = await audio?.timeout(const Duration(seconds: 4));
       if (!_isCurrentSession(owner, session) || captured == null) return '';
       if (captured.error case final cause?) throw cause;
-      final text = await transcribeOfflineSpeech(model, captured.data!);
-      return _isCurrentSession(owner, session) ? text : '';
+      _offlineTranscriptions++;
+      try {
+        final text = await transcribeOfflineSpeech(model, captured.data!);
+        return _isCurrentSession(owner, session) ? text : '';
+      } finally {
+        _offlineTranscriptions--;
+      }
     }
     if (!_systemSession) return '';
     _systemSoundLevel = null;

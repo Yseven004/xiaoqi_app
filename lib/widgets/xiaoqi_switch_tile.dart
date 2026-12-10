@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 class XiaoqiSwitchTile extends StatelessWidget {
   const XiaoqiSwitchTile({
@@ -8,25 +7,22 @@ class XiaoqiSwitchTile extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.subtitle,
-    this.iconAsset,
+    this.leading,
     this.onRetry,
-    this.iconPadding = 3,
   });
 
   final String title;
   final String? subtitle;
-  final String? iconAsset;
+  final Widget? leading;
   final bool? value;
   final ValueChanged<bool>? onChanged;
   final VoidCallback? onRetry;
-  final double iconPadding;
 
   @override
   Widget build(BuildContext context) {
     final currentValue = value;
     final toggle = onChanged;
     final description = subtitle;
-    final asset = iconAsset;
     return MergeSemantics(
       child: Semantics(
         toggled: currentValue,
@@ -37,19 +33,7 @@ class XiaoqiSwitchTile extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          leading: asset == null
-              ? null
-              : Container(
-                  width: 40,
-                  height: 40,
-                  padding: EdgeInsets.all(iconPadding),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    border: Border.all(color: const Color(0xFFE8E8E8)),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: SvgPicture.asset(asset, excludeFromSemantics: true),
-                ),
+          leading: leading,
           title: Text(
             title,
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500),

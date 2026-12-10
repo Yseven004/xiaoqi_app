@@ -20,6 +20,7 @@ import 'package:flutter/rendering.dart';
 import '../widgets/chat_message_scroll_view.dart';
 
 import 'package:flutter/services.dart';
+import 'package:app_links/app_links.dart';
 import 'package:a2ui_core/a2ui_core.dart' as a2ui_core;
 import 'package:a2ui_flutter/a2ui_flutter.dart' as a2ui_flutter;
 import 'package:a2ui_flutter/v0_9/basic_catalog.dart' as a2ui_v09;
@@ -39,7 +40,6 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
-import '../config/book_flow_theme.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
@@ -50,6 +50,7 @@ import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/presentation/agent_capability_actions.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
 import '../features/capabilities/presentation/created_skill_reply.dart';
+import '../features/capabilities/presentation/skill_presentation.dart';
 import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
 import '../features/capabilities/presentation/mcp_app_card.dart';
 import '../models/book_library_item.dart';
@@ -566,6 +567,8 @@ ThemeData _buildHomeAssistantMarkdownTheme(ThemeData parentTheme) {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   static const _chatHorizontalInset = 20.0;
   static const _chatBottomInset = 12.0;
+  StreamSubscription<Uri>? _capabilityLinks;
+  final _openingCapabilityLinks = <(String, String, String)>{};
   final _sidebarStatus = ConversationSidebarStatusStore.instance;
   final _composerController = CapabilityTagTextController();
   final _composerKey = GlobalKey<_HomeComposerState>();
@@ -769,6 +772,50 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _composerFocusNode.addListener(_onComposerFocusChanged);
     _messagesScrollController.addListener(_onMessagesScrolled);
     _listenForSharedMedia();
+    _listenForCapabilityLinks();
+  }
+
+  void _listenForCapabilityLinks() {
+    final appLinks = AppLinks();
+    _capabilityLinks = appLinks.uriLinkStream.listen(
+      _openCapabilityLink,
+      onError: (Object _) {},
+    );
+    unawaited(
+      appLinks
+          .getInitialLink()
+          .then((uri) {
+            if (uri != null) _openCapabilityLink(uri);
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  void _openCapabilityLink(Uri uri) {
+    final link = CapabilityShareLink.parse(uri);
+    if (!mounted || link == null) return;
+    final key = (link.scope, link.kind, link.id);
+    if (!_openingCapabilityLinks.add(key)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      _dismissComposerFocus();
+      try {
+        final canReturnToComposer = ModalRoute.isCurrentOf(context) == true;
+        final request = await Navigator.of(context).push<ExtensionChatRequest>(
+          MaterialPageRoute(
+            builder: (_) => ExtensionMarketPage(
+              initialKind: ExtensionKind.values.byName(link.kind),
+              shareLink: link,
+              canReturnToComposer: canReturnToComposer,
+            ),
+          ),
+        );
+        if (mounted && request != null) await _applyMarketRequest(request);
+      } finally {
+        _openingCapabilityLinks.remove(key);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _refreshEmailSession() async {
@@ -851,6 +898,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    unawaited(_capabilityLinks?.cancel());
     CapabilityCloudSync.instance.emailSessionRevision.removeListener(
       _onLearningAccountChanged,
     );
@@ -3115,16 +3163,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         createdAt: now,
         attachments: preparedAttachments,
         capabilityMetadata: capabilityMetadata,
-        capabilityScopeOperation:
-            const {
-              'skill',
-              'plugin',
-              'mcp',
-            }.contains(capabilityMetadata?['type'])
-            ? 'replace'
-            : sourceHasCompletedAnswer || capabilityMetadata != null
-            ? 'clear'
-            : source.capabilityScopeOperation,
+        capabilityScopeOperation: composerCapabilityScope(
+          capabilityMetadata,
+          explicit: capabilityTagOrigin == 'explicit',
+          whenUnselected:
+              sourceHasCompletedAnswer ||
+                  source.capabilityScopeOperation == 'clear' ||
+                  (capabilityMetadata == null &&
+                      source.capabilityMetadata != null)
+              ? 'clear'
+              : 'inherit',
+        ),
       );
       final updateRootTitle =
           source.parentMessageId == null && latest.titleRevision < 2;
@@ -3537,7 +3586,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final isAnnotationBatch = annotationsForMessage.isNotEmpty || batch != null;
     final selectedCapability = _composerController.messageMetadata();
     if ((selectedCapability?['type'] == 'builtin_skill' ||
-            selectedCapability?['id'] == 'create-skill') &&
+            isBuiltinSkillCreator(selectedCapability)) &&
         CapabilityCloudSync
                 .instance
                 .builtinSkillSettings
@@ -3598,13 +3647,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _activeSkillWorkflow ?? current.activeCapabilityMetadata,
               )
             : null);
-    final capabilityScopeOperation = hasExplicitCapability
-        ? const {'skill', 'plugin', 'mcp'}.contains(selectedCapability['type'])
-              ? 'replace'
-              : 'clear'
-        : continuesWork
-        ? 'inherit'
-        : 'clear';
+    final capabilityScopeOperation = composerCapabilityScope(
+      selectedCapability,
+      explicit: hasExplicitCapability,
+      whenUnselected: continuesWork ? 'inherit' : 'clear',
+    );
     if (rawText.trim().isEmpty &&
         annotationsForMessage.isEmpty &&
         _attachments.isEmpty &&
@@ -3738,13 +3785,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : Map<String, Object?>.from(capabilityForMessage),
       capabilityScopeOperation: capabilityScopeOperation,
     );
-    if (((selectedCapability?['type'] == 'action' ||
-                selectedCapability?['type'] == 'builtin_skill') &&
-            selectedCapability?['id'] == 'create-skill') ||
+    if (isBuiltinSkillCreator(selectedCapability) ||
         (selectedCapability?['type'] == 'action' &&
             selectedCapability?['id'] == 'revise-skill')) {
       _activeSkillWorkflow = Map<String, Object?>.from(selectedCapability!)
         ..remove('composer_text_offset');
+    } else if (capabilityScopeOperation != 'inherit') {
+      _activeSkillWorkflow = null;
     }
     final capabilityTitle = capabilityForMessage == null
         ? null
@@ -4876,7 +4923,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             orElse: () => question.text.trim(),
           ),
       'user_message_id': question.id,
-      'capability_scope_operation': question.capabilityScopeOperation,
+      'capability_scope_operation': question.effectiveCapabilityScopeOperation,
       'model_id': modelId,
       'reasoning_level': reasoningLevel,
       if (question.capabilityTagOrigin != 'inherited' && capability != null)
@@ -6590,7 +6637,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }) async {
     if (parent == null || parent.isIncomplete) return null;
     final metadata = parent.capabilityMetadata;
-    if (metadata?['type'] != 'action') return null;
+    if (metadata?['type'] != 'action' && !isBuiltinSkillCreator(metadata)) {
+      return null;
+    }
     final actionId = metadata?['id']?.toString();
     if (actionId != 'create-skill' && actionId != 'revise-skill') {
       return null;
@@ -10467,7 +10516,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (mounted && openMarket == true) await _openExtensionMarket();
+    if (mounted && openMarket == true) {
+      await _openExtensionMarket(initialOfficial: true);
+    }
   }
 
   void _resetVoicePanel({bool releaseSession = true}) {
@@ -11114,6 +11165,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _applyMarketRequest(ExtensionChatRequest request) async {
     switch (request.nativeAction) {
+      case ExtensionNativeAction.voiceInput:
+        if (_readingCompanionOpen && !_companionChatOpen) {
+          await _openCurrentCompanionChat();
+        }
+        return;
       case ExtensionNativeAction.drawing:
         if (_conversation == null) await _startNewConversation();
         if (mounted) await _openDrawingBoard();
@@ -11381,16 +11437,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _openExtensionMarket({
     ExtensionKind kind = ExtensionKind.plugin,
+    bool initialOfficial = false,
     NavigatorState? replacingSidebarOn,
   }) async {
+    final market = ExtensionMarketPage(
+      initialKind: kind,
+      initialOfficial: initialOfficial,
+    );
     final route = replacingSidebarOn == null
         ? MaterialPageRoute<ExtensionChatRequest>(
-            builder: (_) => ExtensionMarketPage(initialKind: kind),
+            builder: (_) => market,
           )
         : PageRouteBuilder<ExtensionChatRequest>(
             transitionDuration: Duration.zero,
             reverseTransitionDuration: Duration.zero,
-            pageBuilder: (_, _, _) => ExtensionMarketPage(initialKind: kind),
+            pageBuilder: (_, _, _) => market,
           );
     final request = replacingSidebarOn == null
         ? await Navigator.of(context).push(route)
@@ -11398,7 +11459,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             route,
           );
     if (request == null || !mounted) return;
-    if (request.nativeAction == ExtensionNativeAction.notes ||
+    if (request.nativeAction == ExtensionNativeAction.voiceInput ||
+        request.nativeAction == ExtensionNativeAction.notes ||
         request.nativeAction == ExtensionNativeAction.library) {
       await _applyMarketRequest(request);
       return;
@@ -12632,17 +12694,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final ink = dark ? const Color(0xFFE6E3DC) : const Color(0xFF262626);
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final title = _spaceSwitcher(companion: true, ink: ink, compact: !wide);
-    Widget action(String label, String asset, VoidCallback onPressed) =>
-        IconButton(
-          tooltip: label,
-          onPressed: onPressed,
-          icon: SvgPicture.asset(
-            asset,
-            width: wide ? 25.5 : 22,
-            height: wide ? 25.5 : 22,
-            colorFilter: ColorFilter.mode(ink, BlendMode.srcIn),
-          ),
-        );
 
     void openSidebar() {
       _readingCompanionKey.currentState?.closeReaderPanelForBack();
@@ -12657,10 +12708,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       mainAxisSize: MainAxisSize.min,
       children: [
         readerTools,
-        action('笔记', 'assets/images/home_reply_note.svg', () {
-          _readingCompanionKey.currentState?.closeReaderPanelForBack();
-          unawaited(_openNotesPanel());
-        }),
+        IconButton(
+          tooltip: '笔记',
+          icon: CapabilityArtwork(
+            catalogId: 'notes',
+            kind: 'plugin',
+            size: wide ? 25.5 : 22,
+          ),
+          onPressed: () {
+            _readingCompanionKey.currentState?.closeReaderPanelForBack();
+            unawaited(_openNotesPanel());
+          },
+        ),
       ],
     );
 
@@ -12751,11 +12810,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         unawaited(_openSelectedTaskCompanion());
                       },
                       padding: EdgeInsets.zero,
-                      icon: SvgPicture.asset(
-                        BookFlowTheme.companionIconAsset,
-                        width: _topBarIconSize,
-                        height: _topBarIconSize,
-                        excludeFromSemantics: true,
+                      icon: const CapabilityArtwork(
+                        catalogId: 'reading-companion',
+                        kind: 'plugin',
+                        size: _topBarIconSize,
                       ),
                     ),
                   ),
@@ -12769,10 +12827,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       width: 44,
                       height: 44,
                       child: Center(
-                        child: SvgPicture.asset(
-                          'assets/images/home_reply_note.svg',
-                          width: _topBarIconSize,
-                          height: _topBarIconSize,
+                        child: const CapabilityArtwork(
+                          catalogId: 'notes',
+                          kind: 'plugin',
+                          size: _topBarIconSize,
                         ),
                       ),
                     ),

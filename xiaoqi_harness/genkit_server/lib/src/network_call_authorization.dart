@@ -21,7 +21,7 @@ class NetworkCallAuthorization {
          authority: {
            ...authority,
            'domains': domains,
-           'runtime_release': releaseId,
+           'runtime_release': networkCheckpointReleaseId,
            'runtime_contract': apiContractVersion,
          },
        ),

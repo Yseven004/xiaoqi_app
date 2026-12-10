@@ -17,6 +17,7 @@ void main() {
     tester,
   ) async {
     const owner = 'reader@example.com';
+    const importedIcon = 'assets/icons/extension_market/catalog/notes.png';
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({
       'xiaoqi.capabilities.device_token.v1': 'test-token',
@@ -35,7 +36,7 @@ void main() {
             content: 'Instructions',
             updatedAt: DateTime(2026),
             cloudOwnerEmail: email,
-            presentation: {'title': title},
+            presentation: {'title': title, 'icon_asset': importedIcon},
           ),
         );
     final ready = await save('ready', '我的已同步技能', owner);
@@ -74,6 +75,7 @@ void main() {
     await tester.tap(find.text('技能 / 插件'));
     await tester.pumpAndSettle();
     expect(find.text('我的已同步技能'), findsOneWidget);
+    expect(find.image(const AssetImage(importedIcon)), findsOneWidget);
     expect(find.text('我的新技能'), findsNothing);
     expect(find.text('其他账号技能'), findsNothing);
 
@@ -285,7 +287,15 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('创建技能'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.textSpan?.toPlainText(includePlaceholders: false) == '创建技能',
+      ),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel(RegExp('创建技能，技能')), findsOneWidget);
     expect(find.text('继续上一问'), findsOneWidget);
     expect(find.text('继续旧版任务'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());

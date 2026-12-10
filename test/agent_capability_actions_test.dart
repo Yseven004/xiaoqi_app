@@ -148,7 +148,7 @@ void main() {
         find.widgetWithText(TextField, endpoint),
       );
       expect(address.readOnly, isTrue);
-      await tester.tap(find.text('添加'));
+      await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       expect(savedIds, [null]);
       expect(checks, 1);

@@ -10,6 +10,7 @@ import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
 import '../features/capabilities/data/note_visualization_selection.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
+import '../features/capabilities/presentation/composer_quick_action.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';

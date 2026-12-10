@@ -83,6 +83,7 @@ flutter:
     - assets/
     - assets/builtin_plugins/skill_creator/plugin.json
     - assets/builtin_plugins/skill_creator/skills/create-skill/SKILL.md
+    - assets/builtin_plugins/market_documents/
     - third_party/anthropic-skill-creator/SKILL.md
     - third_party/anthropic-skill-creator/agents/grader.md
     - assets/images/
@@ -92,6 +93,7 @@ flutter:
     - assets/icons/extensions/
     - assets/icons/extension_market/
     - assets/icons/extension_market/detail/
+    - assets/icons/extension_market/catalog/
     - assets/icons/chat_note_editor/
     - assets/icons/drawing/
     - assets/icons/chat_annotations/

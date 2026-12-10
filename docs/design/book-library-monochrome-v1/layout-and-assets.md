@@ -30,10 +30,10 @@ reference-49 至 reference-54 均为 965×1629／1630 px；reference-55 为 1487
 
 | 图形 | SVG 与来源 | viewBox、尺寸及使用状态 |
 | --- | --- | --- |
-| 扫描框 | `assets/images/book_import_scan.svg`，[Lucide 0.468.0 scan-line，ISC](https://github.com/lucide-icons/lucide/blob/0.468.0/icons/scan-line.svg)，描边调至 1.75 | 0 0 24 24，24 dp，导入卡 ISBN 行 |
+| ISBN 扫描器 | 市场插件 `isbn-scanner` | 24 dp，导入卡 ISBN 行 |
 | 文件夹 | `assets/icons/extension_market/detail/folder.svg`，仓库已有 Phosphor MIT 资产 | 0 0 256 256，24 dp，导入卡本机行 |
 | 双对话气泡 | `assets/images/home_attachment_wechat.svg`，仓库已有 IconPark 1.4.2 Apache-2.0 资产 | 0 0 48 48，24 dp，导入卡微信行 |
-| 地球放大镜 | `assets/images/book_import_web_search.svg`，[Tabler v3.34.1 world-search，MIT](https://github.com/tabler/tabler-icons/blob/v3.34.1/icons/outline/world-search.svg)，描边调至 1.75 | 0 0 24 24，24 dp，导入卡网上找书行 |
+| 网上找书 | 市场插件 `online-book-search` | 24 dp，导入卡网上找书行 |
 | 关闭 | `assets/icons/extension_market/detail/close.svg`，仓库已有 Phosphor MIT 资产 | 0 0 256 256，18 dp，居中卡标题行 |
 | 指向尖角 | `assets/images/book_import_menu_pointer.svg`，按定稿几何轮廓制作 | 0 0 26 15，26 × 15 dp，仅贴在书库锚定卡上沿 |
 
@@ -41,7 +41,7 @@ reference-49 至 reference-54 均为 965×1629／1630 px；reference-55 为 1487
 
 | 图形 | 来源和路径 | viewBox／尺寸 | 状态与消费组件 | 预览 |
 | --- | --- | --- | --- | --- |
-| 纸笔笔记图标 | 复用 `assets/images/home_reply_note.svg` | viewBox `0 0 24 24`；BookLearningBottomBar 显示 27×27 dp | 默认灰、选中黑；`BookLearningBottomBar` | [bottom-note-icon-96.png](previews/bottom-note-icon-96.png)，独立 27×27 状态预览；原资产保持不改 |
+| 笔记编辑器 | 市场插件 `notes` | `BookLearningBottomBar` 显示 27×27 dp | 图标沿用原色，文字和无障碍选中状态随标签切换 | [市场图标](../../../assets/icons/extension_market/catalog/notes.png) |
 | 网格／列表、筛选、排序、多选、添加、ISBN、返回、分享、编辑、删除、相机 | 优先搜现有 SVG 和已安装 Phosphor 组件；缺失才取 Phosphor 原始 SVG（MIT），记录实际 tag／来源 | 沿用源 viewBox；触控盒最少 48dp | 单一线性图标系列；激活和错误色由 DESIGN.md 及真实状态决定 | 每个实际选定资产在 64×64 或实用显示尺寸独立预览；图形与许可证待逐项登记 |
 
 封面照片、书籍封面保持真实栅格图。以上不把概念截图裁片当生产图标。笔记空态保留原文字和行为，不新建插画。其余未改变的 Material 控件图标沿用 Flutter 的平台图标组件；本次变更新增或复用的固定图形须登记来源、许可、独立预览、viewBox 与显示尺寸。

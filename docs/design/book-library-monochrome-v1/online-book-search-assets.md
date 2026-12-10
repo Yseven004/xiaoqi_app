@@ -1,10 +1,13 @@
 # 网上找书图标
 
-用户选中第三版「书架拾书」，并确认采用去掉红色书签带的版本。初稿来自本轮 Product Design 生成的第三张方案图，产物编号 `exec-265a07f3-ca38-45bc-bb1c-805dc0ede6c0`。设计用图由小七项目生成并确认。[确认稿](confirmed/online-book-search-icon-2026-11-21.png)
+资料库导入面板、设置和市场均按插件 ID `online-book-search` 显示同一幅彩图。[市场图标](../../../assets/icons/extension_market/catalog/online-book-search.png)
+
+## 2026-11-21 历史设计
+
+用户选中第三版「书架拾书」，并确认采用去掉红色书签带的版本。初稿来自本轮 Product Design 生成的第三张方案图，产物编号 `exec-265a07f3-ca38-45bc-bb1c-805dc0ede6c0`。[历史确认稿](confirmed/online-book-search-icon-2026-11-21.png)
 
 | 项目 | 规格 |
 | --- | --- |
-| 固定资产 | [online_book_search.svg](../../../assets/images/online_book_search.svg) |
 | SVG 画布 | `viewBox="0 0 64 64"`，透明背景，无描边 |
 | 图形 | 双藏蓝直立书脊与一册倾斜 15° 的金色书脊，米白标签和饰线 |
 | 颜色 | 藏蓝 `#203158`，金色 `#C78E25`，米白 `#FDF1D4`，取样后以纯色表达 |

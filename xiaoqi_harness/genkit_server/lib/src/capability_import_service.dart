@@ -813,6 +813,7 @@ class CapabilityImportService {
           components,
           unsupported,
           keywords: manifest['keywords'],
+          manifestPath: root.isEmpty ? path : path.substring(root.length + 1),
         ),
       );
     }
@@ -850,6 +851,7 @@ class CapabilityImportService {
     List<Map<String, dynamic>> components,
     List<String> warnings, {
     Object? keywords,
+    String? manifestPath,
   }) {
     final usable = components.where((c) => c['status'] != 'unsupported').length;
     final hasPartialComponent = components.any(
@@ -862,6 +864,7 @@ class CapabilityImportService {
           .substring(0, 20),
       'root': root,
       'kind': kind,
+      if (manifestPath != null) 'manifest_path': manifestPath,
       'name': name,
       'description': description,
       if (keywords is List)
@@ -1023,6 +1026,132 @@ class CapabilityImportService {
   static Map<String, dynamic> publicInspection(Map<String, dynamic> value) =>
       {...value}..remove('artifact_key');
 
+  static Map<String, dynamic> _importPresentation({
+    required Map inspection,
+    required Map candidate,
+    required Map<String, List<int>> files,
+    required String content,
+    required bool plugin,
+  }) {
+    Map readable = const {};
+    if (plugin) {
+      final data = jsonDecode(content);
+      if (data is Map) readable = data;
+    } else {
+      final front = RegExp(
+        r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)',
+      ).firstMatch(content);
+      final metadata = front == null ? null : loadYaml(front.group(1)!);
+      if (metadata is Map) readable = metadata;
+    }
+    final extensions = readable['extensions'];
+    final openAi = extensions is Map ? extensions['com.openai'] : null;
+    Map? overlay;
+    final overlayBytes = files['.codex-plugin/plugin.json'];
+    if (plugin &&
+        openAi is! Map &&
+        overlayBytes != null &&
+        overlayBytes.length <= 128 * 1024) {
+      try {
+        final decoded = jsonDecode(utf8.decode(overlayBytes));
+        if (decoded is Map) overlay = decoded;
+      } on FormatException {
+        // A malformed optional overlay does not invalidate the package manifest.
+      }
+    }
+    final ui = openAi is Map
+        ? openAi['interface']
+        : overlay?['interface'] ?? readable['interface'];
+    final interface = ui is Map ? ui : const {};
+    final extra = readable['metadata'] is Map
+        ? readable['metadata'] as Map
+        : const {};
+    String? first(Iterable<Object?> values, int limit) => values
+        .whereType<String>()
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty && value.length <= limit)
+        .firstOrNull;
+    final title = first([interface['displayName'], candidate['name']], 128);
+    final author = readable['author'];
+    final developer = first([
+      interface['developerName'],
+      author is Map ? author['name'] : author,
+      extra['author'],
+    ], 128);
+    final version = first([readable['version'], extra['version']], 128);
+    final sourceUrl = first([inspection['source_url']], 1024);
+    final source = sourceUrl ?? first([inspection['file_name']], 1024);
+    final projectUrl =
+        [
+          interface['websiteURL'],
+          readable['homepage'],
+          readable['repository'],
+          extra['homepage'],
+          extra['repository'],
+          sourceUrl,
+        ].whereType<String>().map((value) => value.trim()).where((value) {
+          final uri = Uri.tryParse(value);
+          return value.length <= 2048 &&
+              uri != null &&
+              const {'http', 'https'}.contains(uri.scheme) &&
+              uri.host.isNotEmpty &&
+              uri.userInfo.isEmpty;
+        }).firstOrNull;
+    final iconAsset = plugin ? 'plugs' : 'file-text';
+    String? iconData;
+    for (final declared in [
+      interface['logo'],
+      interface['composerIcon'],
+      extra['icon'],
+    ]) {
+      if (declared is! String) continue;
+      final path = declared.startsWith('./') ? declared.substring(2) : declared;
+      final bytes = files[path];
+      if (bytes == null || bytes.length > 128 * 1024) continue;
+      final type = switch (path.split('.').last.toLowerCase()) {
+        'png' => 'png',
+        'jpg' || 'jpeg' => 'jpeg',
+        'webp' => 'webp',
+        'svg' => 'svg+xml',
+        _ => null,
+      };
+      if (type == null) continue;
+      final data = 'data:image/$type;base64,${base64Encode(bytes)}';
+      try {
+        normalizeSkillPresentation({
+          'icon_asset': iconAsset,
+          'icon_data': data,
+        });
+        iconData = data;
+        break;
+      } on FormatException {
+        // Preserve the default icon when the supplied asset cannot be rendered.
+      }
+    }
+    final prompts = interface['defaultPrompt'];
+    final examples = (prompts is List ? prompts : [prompts])
+        .whereType<String>()
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty && value.length <= 500)
+        .take(3)
+        .toList();
+    final shortDescription = first([
+      interface['shortDescription'],
+      candidate['description'],
+    ], 20000);
+    return {
+      if (title != null) 'title': title,
+      if (shortDescription != null) 'short_description': shortDescription,
+      if (developer != null) 'display_developer': developer,
+      if (version != null) 'display_version': version,
+      if (source != null) 'display_source': source,
+      if (projectUrl != null) 'project_url': projectUrl,
+      if (examples.isNotEmpty) 'examples': examples,
+      if (iconData != null) 'icon_data': iconData,
+      'icon_asset': iconAsset,
+    };
+  }
+
   Map<String, dynamic> skillDraft(
     String tenant,
     String inspectionId,
@@ -1043,13 +1172,13 @@ class CapabilityImportService {
       candidate['root'].toString(),
     );
     final plugin = candidate['kind'] == 'plugin';
-    final mainPath = plugin
-        ? const [
-            'plugin.json',
-            '.claude-plugin/plugin.json',
-            '.codex-plugin/plugin.json',
-          ].firstWhere(files.containsKey, orElse: () => 'plugin.json')
-        : 'SKILL.md';
+    // Older inspections did not persist which manifest passed discovery.
+    final mainPath = !plugin
+        ? 'SKILL.md'
+        : candidate['manifest_path'] ??
+              discover(files, '').where(
+                (entry) => entry['kind'] == 'plugin' && entry['root'] == '',
+              ).firstOrNull?['manifest_path'];
     final main = files[mainPath];
     if (main == null ||
         files.length > 128 ||
@@ -1057,13 +1186,32 @@ class CapabilityImportService {
             2 * 1024 * 1024) {
       throw const FormatException('草稿必须包含主文件，最多 128 个文件、总量 2 MB');
     }
+    final content = utf8.decode(main);
     return {
       'id':
           'draft-${sha256.convert(utf8.encode('$tenant/$inspectionId/$candidateId')).toString().substring(0, 32)}',
       'kind': candidate['kind'],
       'name': candidate['name'],
       'description': candidate['description'],
-      'content': utf8.decode(main),
+      'content': content,
+      'presentation': _importPresentation(
+        inspection: inspection,
+        candidate: candidate,
+        files: files,
+        content: content,
+        plugin: plugin,
+      ),
+      'import_source': {
+        if (plugin) 'manifest_path': mainPath,
+        for (final key in const [
+          'source_type',
+          'source_url',
+          'file_name',
+          'commit',
+          'ref',
+        ])
+          if (inspection[key] != null) key: inspection[key],
+      },
       'updated_at': DateTime.now().toUtc().toIso8601String(),
       'files': {
         for (final entry in files.entries)

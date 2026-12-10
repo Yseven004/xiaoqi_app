@@ -47,7 +47,7 @@ class NetworkResume {
         'request_digest': _requestDigest(request),
         'object_key': objectKey,
         'approval_hash': hash,
-        'release_id': releaseId,
+        'release_id': networkCheckpointReleaseId,
         'api_contract_version': apiContractVersion,
       },
     }, current.revision);
@@ -72,8 +72,8 @@ class NetworkResume {
         saved['completed'] == true ||
         saved['request_digest'] != _requestDigest(request))
       return null;
-    if ((saved['release_id'] != releaseId &&
-            saved['release_id'] != previousCompatibleReleaseId) ||
+    if ((saved['release_id'] != networkCheckpointReleaseId &&
+            saved['release_id'] != legacyAndroidReleaseId) ||
         saved['api_contract_version'] != apiContractVersion) {
       throw StateError('待确认任务来自旧服务版本，请按当前版本重新开始任务');
     }

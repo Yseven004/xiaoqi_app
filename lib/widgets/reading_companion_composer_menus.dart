@@ -15,11 +15,15 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
           child: Column(
             children: [
-              _menuRow('文件', _paperclip, () => _showMenu(_CompanionMenu.files)),
-              _menuRow('技能 / 插件', _skillsIcon, () {
+              _menuRow(
+                '文件',
+                const _CompanionIcon(_paperclip),
+                () => _showMenu(_CompanionMenu.files),
+              ),
+              _menuRow('技能 / 插件', const _CompanionIcon(_skillsIcon), () {
                 _showMenu(_CompanionMenu.skills);
               }),
-              _menuRow('MCP 连接器', _mcpIcon, () {
+              _menuRow('MCP 连接器', const _CompanionIcon(_mcpIcon), () {
                 _showMenu(_CompanionMenu.mcp);
               }),
             ],
@@ -48,21 +52,21 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
     children: [
       _menuRow(
         '图片',
-        _fileImage,
+        const _CompanionIcon(_fileImage),
         () => _showMenu(_CompanionMenu.imageSource),
         subtitle: '从相册选择或拍照',
       ),
       const Divider(height: 1, color: _line),
       _menuRow(
         '本地文件',
-        'assets/images/home_attachment_file.svg',
+        const _CompanionIcon('assets/images/home_attachment_file.svg'),
         () => _pickAttachment(2),
         subtitle: '浏览设备文件',
       ),
       const Divider(height: 1, color: _line),
       _menuRow(
         '微信文件',
-        'assets/images/home_attachment_wechat.svg',
+        const _CompanionIcon('assets/images/home_attachment_wechat.svg'),
         () => _pickAttachment(3),
         subtitle: '从微信添加附件',
       ),
@@ -73,11 +77,19 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
     '图片',
     onClose: () => _showMenu(_CompanionMenu.files),
     children: [
-      _menuRow('从相册选择', _fileImage, () => _pickAttachment(0)),
+      _menuRow(
+        '从相册选择',
+        const _CompanionIcon(_fileImage),
+        () => _pickAttachment(0),
+      ),
       const Divider(height: 1, color: _line),
-      _menuRow('拍照', 'assets/images/home_attachment_camera.svg', () {
-        _pickAttachment(1);
-      }),
+      _menuRow(
+        '拍照',
+        const _CompanionIcon('assets/images/home_attachment_camera.svg'),
+        () {
+          _pickAttachment(1);
+        },
+      ),
     ],
   );
 
@@ -100,14 +112,14 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
           children: [
             Expanded(
               child: _quickAction(
-                '创建可视化',
-                'assets/icons/capabilities/image.svg',
+                ComposerQuickAction.visualize,
                 () => _activate(() async {
                   try {
-                    final selection = await noteVisualizationSelection(onlyComponent: false);
+                    final selection = await noteVisualizationSelection();
                     if (mounted) widget.onCapabilitySelected(selection);
                   } on StateError catch (error) {
-                    if (mounted) AppToast.show(context, error.message.toString());
+                    if (mounted)
+                      AppToast.show(context, error.message.toString());
                   }
                 }),
               ),
@@ -115,8 +127,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
             const SizedBox(width: 8),
             Expanded(
               child: _quickAction(
-                '绘图',
-                'assets/icons/capabilities/brush.svg',
+                ComposerQuickAction.drawing,
                 () => _activate(widget.onDrawingSelected),
               ),
             ),
@@ -141,14 +152,12 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
           ..._capabilityGroup(
             skills,
             '技能',
-            'assets/icons/capabilities/capability_skill_book.svg',
             widget.onInstallSkills,
             installed: _capabilities.any((r) => r.kind == CapabilityKind.skill),
           ),
           ..._capabilityGroup(
             plugins,
             '插件',
-            'assets/icons/capabilities/capability_plugin_document.svg',
             widget.onInstallPlugins,
             installed: _capabilities.any(
               (r) => r.kind == CapabilityKind.plugin,
@@ -162,7 +171,6 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
   List<Widget> _capabilityGroup(
     Iterable<CapabilityRecord> records,
     String name,
-    String asset,
     VoidCallback install, {
     required bool installed,
   }) => [
@@ -182,18 +190,26 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
       )
     else
       for (final record in records)
-        _menuRow(record.displayName, asset, () {
-          _activate(() {
-            widget.onCapabilitySelected({
-              'type': record.kind.name,
-              'id': record.id,
-              'name': record.name,
-              'display_name': record.displayName,
-              'description': record.description,
-              'version_id': record.currentVersion?.id,
+        _menuRow(
+          record.displayName,
+          SkillPresentationIcon(
+            marketRecordPresentation(record),
+            size: 20,
+            defaultAsset: record.kind.name,
+          ),
+          () {
+            _activate(() {
+              widget.onCapabilitySelected({
+                'type': record.kind.name,
+                'id': record.id,
+                'name': record.name,
+                'display_name': record.displayName,
+                'description': record.description,
+                'version_id': record.currentVersion?.id,
+              });
             });
-          });
-        }),
+          },
+        ),
   ];
 
   Widget _connectorsMenu() {
@@ -211,7 +227,9 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
                 const Divider(height: 1, color: _line),
                 _menuRow(
                   '管理连接器',
-                  'assets/icons/capabilities/settings.svg',
+                  const _CompanionIcon(
+                    'assets/icons/capabilities/settings.svg',
+                  ),
                   () => _activate(widget.onManageMcp),
                   compact: true,
                 ),
@@ -261,7 +279,11 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
     final host = Uri.tryParse(record.url)?.host ?? '';
     return _menuRow(
       record.name,
-      _mcpIcon,
+      SkillPresentationIcon(
+        marketConnectionPresentation(record),
+        size: 20,
+        defaultAsset: 'mcp',
+      ),
       () => _activate(() {
         widget.onCapabilitySelected({
           'type': 'mcp',
@@ -269,14 +291,10 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
           'name': record.name,
           'url': record.url,
           'has_bearer_token': record.hasBearerToken,
+          if (record.catalogId != null) 'catalog_id': record.catalogId,
         });
       }),
       subtitle: host.isEmpty ? null : host,
-      leading: SkillPresentationIcon(
-        record.icon,
-        size: 20,
-        defaultAsset: 'mcp',
-      ),
     );
   }
 
@@ -373,11 +391,11 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
 
   Widget _menuRow(
     String title,
-    String asset,
+    Widget leading,
     VoidCallback onTap, {
     String? subtitle,
-    Widget? leading,
     bool compact = false,
+    Color titleColor = _bodyInk,
   }) => InkWell(
     borderRadius: BorderRadius.circular(7),
     onTap: onTap,
@@ -387,10 +405,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 6),
         child: Row(
           children: [
-            SizedBox.square(
-              dimension: 20,
-              child: Center(child: leading ?? _CompanionIcon(asset)),
-            ),
+            SizedBox.square(dimension: 20, child: Center(child: leading)),
             const SizedBox(width: 9),
             Expanded(
               child: Column(
@@ -400,7 +415,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
                   Text(
                     title,
                     style: TextStyle(
-                      color: _bodyInk,
+                      color: titleColor,
                       fontSize: compact ? 13 : 15,
                     ),
                   ),
@@ -418,14 +433,22 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
     ),
   );
 
-  Widget _quickAction(String title, String asset, VoidCallback onTap) =>
+  Widget _quickAction(ComposerQuickAction action, VoidCallback onTap) =>
       Material(
         color: const Color(0xFFF3F3F3),
         shape: RoundedRectangleBorder(
           side: const BorderSide(color: _line),
           borderRadius: BorderRadius.circular(9),
         ),
-        child: _menuRow(title, asset, onTap),
+        child: action.withLabelInk(
+          (ink) => _menuRow(
+            action.label,
+            action.buildIcon(),
+            onTap,
+            titleColor: ink,
+          ),
+          background: const Color(0xFFF3F3F3),
+        ),
       );
 
   Widget _statusRow(String explanation, String action, VoidCallback onTap) =>

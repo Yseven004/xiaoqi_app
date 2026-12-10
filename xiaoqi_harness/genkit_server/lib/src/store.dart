@@ -168,11 +168,15 @@ class CloudStore {
     _writeObject(key, bytes, immutable: true);
   }
 
-  Map<String, List<int>> getImmutable(String key) {
+  Map<String, List<int>> getImmutable(
+    String key, {
+    bool Function(String path)? select,
+  }) {
     final archive = ZipDecoder().decodeBytes(getObject(key));
     return {
-      for (final file in archive.files.where((file) => file.isFile))
-        _safeKey(file.name): List<int>.from(file.content as List<int>),
+      for (final file in archive.files)
+        if (file.isFile && (select?.call(file.name) ?? true))
+          _safeKey(file.name): List<int>.from(file.content as List<int>),
     };
   }
 

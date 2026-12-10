@@ -5,8 +5,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import 'market_ui.dart';
 import '../../../widgets/app_toast.dart';
+import '../data/capability_models.dart';
+import 'market_ui.dart';
 
 Widget skillDataImage(String data, {BoxFit fit = BoxFit.contain}) {
   try {
@@ -26,25 +27,158 @@ Widget skillDataImage(String data, {BoxFit fit = BoxFit.contain}) {
   }
 }
 
+const _catalogIconDirectory = 'assets/icons/extension_market/catalog/';
+
+String? marketCatalogIconPath(String? id) => switch (id) {
+  'reading-companion' ||
+  'online-book-search' ||
+  'isbn-scanner' ||
+  'drawing-board' ||
+  'notes' ||
+  'conversation-notes' ||
+  'find-skills' ||
+  'skill-installer' ||
+  'online-book-search-workflow' ||
+  'conversation-notes-skill' ||
+  'note-visualize' => '$_catalogIconDirectory$id.png',
+  'markitdown' ||
+  'create-skill' ||
+  'github-repositories-readonly' => '$_catalogIconDirectory$id.svg',
+  'offline-speech-input' => 'assets/icons/extensions/sherpa_onnx.webp',
+  _ => null,
+};
+
+String? marketComponentCatalogId(
+  Object? parentCatalogId,
+  String componentName,
+) {
+  if (parentCatalogId != 'conversation-notes') return null;
+  return switch (componentName) {
+    'conversation-notes' ||
+    'skills/conversation-notes' => 'conversation-notes-skill',
+    noteVisualizationSkillId ||
+    'skills/$noteVisualizationSkillId' => noteVisualizationSkillId,
+    _ => null,
+  };
+}
+
+Map<String, dynamic> marketRecordPresentation(
+  CapabilityRecord record, {
+  String? fallbackCatalogId,
+}) => {
+  ...record.presentation,
+  'asset_path': ?marketCatalogIconPath(
+    record.source['curated_capability_id']?.toString() ?? fallbackCatalogId,
+  ),
+};
+
+Map<String, dynamic> marketConnectionPresentation(
+  McpConnectionRecord connection, {
+  String? catalogAsset,
+}) => {
+  ...connection.presentation,
+  ...connection.icon,
+  if ((connection.icon['icon_data'] ?? '') == '' &&
+      connection.presentation['icon_data'] is String)
+    'icon_data': connection.presentation['icon_data'],
+  'asset_path':
+      ?(marketCatalogIconPath(connection.catalogId) ??
+      marketPresentationAsset(connection.icon) ??
+      marketPresentationAsset(connection.presentation) ??
+      catalogAsset),
+};
+
+Widget marketFallbackIcon(String kind) => switch (kind) {
+  'plugin' || 'extension' => const FittedBox(
+    child: Icon(Icons.power_rounded, color: marketInk),
+  ),
+  'mcp' => marketIconArtwork('assets/icons/capabilities/mcp_connector.svg'),
+  'tool' => marketIconArtwork('assets/images/reading_sidebar_wrench.svg'),
+  _ => marketIconArtwork('assets/icons/capabilities/extension.svg'),
+};
+
+String? marketPresentationAsset(Map<String, Object?> presentation) {
+  final path = presentation['asset_path'] ?? presentation['icon_asset'];
+  return path is String &&
+          RegExp(
+            r'^assets/icons/(?:[\w-]+/)*[\w-]+\.(svg|png|webp)$',
+          ).hasMatch(path)
+      ? path
+      : null;
+}
+
+Widget marketIconArtwork(String path, {Widget? fallback}) =>
+    path.endsWith('.svg')
+    ? SvgPicture.asset(
+        path,
+        excludeFromSemantics: true,
+        errorBuilder: fallback == null ? null : (_, _, _) => fallback,
+      )
+    : Image.asset(
+        path,
+        excludeFromSemantics: true,
+        fit: BoxFit.contain,
+        errorBuilder: fallback == null ? null : (_, _, _) => fallback,
+      );
+
+/// The same capability artwork is used in app entry points, menus and market cards.
+/// Supply a catalog ID only for a known catalog item, never a personal record ID.
+class CapabilityArtwork extends StatelessWidget {
+  const CapabilityArtwork({
+    this.catalogId,
+    this.presentation = const {},
+    this.kind = 'skill',
+    this.size,
+    super.key,
+  });
+
+  final String? catalogId;
+  final Map<String, dynamic> presentation;
+  final String kind;
+  final double? size;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = presentation['icon_data'];
+    final asset =
+        marketCatalogIconPath(catalogId) ??
+        marketPresentationAsset(presentation);
+    final fallback = marketFallbackIcon(kind);
+    final art = data is String && data.isNotEmpty
+        ? skillDataImage(data)
+        : asset == null
+        ? fallback
+        : marketIconArtwork(asset, fallback: fallback);
+    return size == null ? art : SizedBox.square(dimension: size, child: art);
+  }
+}
+
 class SkillPresentationIcon extends StatelessWidget {
   const SkillPresentationIcon(
     this.presentation, {
+    this.catalogId,
     this.size = 82,
     this.defaultAsset = 'file-text',
     super.key,
   });
   final Map<String, dynamic> presentation;
+  final String? catalogId;
   final double size;
   final String defaultAsset;
   @override
   Widget build(BuildContext context) {
-    final data = presentation['icon_data']?.toString() ?? '';
-    // The caller knows the content type; old selected glyphs do not define it.
-    final asset = switch (defaultAsset) {
-      'mcp' => 'assets/icons/capabilities/mcp_connector.svg',
-      'extension' => 'assets/icons/capabilities/extension.svg',
-      _ => 'assets/icons/capabilities/extension.svg',
-    };
+    final asset =
+        marketCatalogIconPath(catalogId) ??
+        marketPresentationAsset(presentation);
+    final art = CapabilityArtwork(
+      catalogId: catalogId,
+      presentation: presentation,
+      kind: defaultAsset,
+    );
+    if (asset == marketCatalogIconPath('offline-speech-input') &&
+        (presentation['icon_data'] ?? '') == '') {
+      return SizedBox.square(dimension: size, child: art);
+    }
     return SizedBox(
       width: size,
       height: size,
@@ -56,13 +190,7 @@ class SkillPresentationIcon extends StatelessWidget {
             SvgPicture.asset(
               '${marketAssets}detail/presentation-icon-frame.svg',
             ),
-            if (data.isNotEmpty)
-              skillDataImage(data, fit: BoxFit.cover)
-            else
-              Padding(
-                padding: EdgeInsets.all(size * .22),
-                child: SvgPicture.asset(asset),
-              ),
+            Padding(padding: EdgeInsets.all(size * .16), child: art),
           ],
         ),
       ),
@@ -153,348 +281,4 @@ Future<Map<String, dynamic>?> chooseSkillIcon(
     if (context.mounted) AppToast.show(context, '$error');
     return null;
   }
-}
-
-class SkillPresentationBody extends StatelessWidget {
-  const SkillPresentationBody({
-    required this.presentation,
-    required this.name,
-    required this.description,
-    this.author = '我',
-    this.kindLabel = '技能',
-    super.key,
-  });
-  final Map<String, dynamic> presentation;
-  final String name, description, author, kindLabel;
-  @override
-  Widget build(BuildContext context) {
-    final phone = MediaQuery.sizeOf(context).width <= 600;
-    final title = presentation['title']?.toString().trim();
-    final introduction = presentation['introduction']?.toString().trim() ?? '';
-    final images = (presentation['images'] as List? ?? [])
-        .whereType<Map>()
-        .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SkillPresentationIcon(
-              presentation,
-              size: phone ? 70 : 92,
-              defaultAsset: kindLabel == 'MCP'
-                  ? 'mcp'
-                  : kindLabel == '插件'
-                  ? 'extension'
-                  : 'file-text',
-            ),
-            SizedBox(width: phone ? 18 : 24),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title?.isNotEmpty == true ? title! : name,
-                    style: TextStyle(
-                      fontSize: phone ? 25 : 30,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    description,
-                    style: const TextStyle(fontSize: 16, height: 1.7),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '$kindLabel · 作者：$author',
-                    style: const TextStyle(color: marketMuted, fontSize: 14),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        if (introduction.isNotEmpty) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 30),
-            child: Divider(height: 1, color: marketLine),
-          ),
-          const Text(
-            '详细介绍',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 16),
-          SelectableText(
-            introduction,
-            style: const TextStyle(fontSize: 16, height: 1.8),
-          ),
-        ],
-        if (images.isNotEmpty) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 30),
-            child: Divider(height: 1, color: marketLine),
-          ),
-          const Text(
-            '介绍图片',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 18),
-          SkillPresentationGallery(
-            images: images,
-            layout: presentation['image_layout']?.toString() ?? 'horizontal',
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class SkillPresentationGallery extends StatefulWidget {
-  const SkillPresentationGallery({
-    required this.images,
-    required this.layout,
-    super.key,
-  });
-  final List<Map> images;
-  final String layout;
-  @override
-  State<SkillPresentationGallery> createState() =>
-      _SkillPresentationGalleryState();
-}
-
-class _SkillPresentationGalleryState extends State<SkillPresentationGallery> {
-  final Map<String, double> _ratios = {};
-  @override
-  void initState() {
-    super.initState();
-    _measure();
-  }
-
-  @override
-  void didUpdateWidget(covariant SkillPresentationGallery oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _measure();
-  }
-
-  Future<void> _measure() async {
-    for (final image in widget.images) {
-      final data = image['data']?.toString() ?? '';
-      if (_ratios.containsKey(data)) continue;
-      _ratios[data] = .75;
-      try {
-        final codec = await ui.instantiateImageCodec(
-          UriData.parse(data).contentAsBytes(),
-        );
-        try {
-          final frame = await codec.getNextFrame();
-          try {
-            _ratios[data] = frame.image.width / frame.image.height;
-          } finally {
-            frame.image.dispose();
-          }
-        } finally {
-          codec.dispose();
-        }
-      } catch (_) {
-        /* Display the existing unreadable-image placeholder. */
-      }
-      if (mounted) setState(() {});
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      final grid = widget.layout == 'grid';
-      final columns = box.maxWidth < 320 ? 1 : 2;
-      final height = box.maxWidth < 400 ? 200.0 : 280.0;
-      Widget tile(Map image) {
-        final data = image['data']?.toString() ?? '';
-        final ratio = _ratios[data] ?? .75;
-        final width = grid
-            ? (box.maxWidth - (columns - 1) * 16) / columns
-            : height * ratio;
-        return SizedBox(
-          width: width,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              InkWell(
-                onTap: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => Dialog(
-                    child: InteractiveViewer(child: skillDataImage(data)),
-                  ),
-                ),
-                child: SizedBox(
-                  height: grid ? width / ratio : height,
-                  child: skillDataImage(data),
-                ),
-              ),
-            ],
-          ),
-        );
-      }
-
-      if (grid)
-        return Wrap(
-          spacing: 16,
-          runSpacing: 20,
-          children: widget.images.map(tile).toList(),
-        );
-      return SizedBox(
-        height: height,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: widget.images.length,
-          separatorBuilder: (_, index) => const SizedBox(width: 16),
-          itemBuilder: (_, i) => tile(widget.images[i]),
-        ),
-      );
-    },
-  );
-}
-
-class SkillPublicationPreview extends StatefulWidget {
-  const SkillPublicationPreview({
-    required this.presentation,
-    required this.name,
-    required this.description,
-    required this.onPublish,
-    this.published = false,
-    this.kindLabel = '技能',
-    super.key,
-  });
-  final Map<String, dynamic> presentation;
-  final String name, description, kindLabel;
-  final bool published;
-  final Future<void> Function() onPublish;
-  @override
-  State<SkillPublicationPreview> createState() =>
-      _SkillPublicationPreviewState();
-}
-
-class _SkillPublicationPreviewState extends State<SkillPublicationPreview> {
-  bool _busy = false;
-  String? _error;
-  Future<void> _publish() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.onPublish();
-      if (mounted) Navigator.pop(context, true);
-    } catch (error) {
-      if (mounted) setState(() => _error = '发布未完成，草稿已保留：$error');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Theme(
-    data: marketTheme(context),
-    child: PopScope(
-      canPop: !_busy,
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        marketIconButton(
-                          'back',
-                          '返回编辑',
-                          _busy ? null : () => Navigator.pop(context),
-                        ),
-                        const Expanded(
-                          child: Center(
-                            child: Text(
-                              '预览',
-                              style: TextStyle(
-                                fontSize: 24,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 48),
-                      ],
-                    ),
-                    Text(
-                      widget.published ? '仅自己可见 · 修改尚未发布' : '仅自己可见 · 尚未发布',
-                      style: const TextStyle(color: marketMuted, fontSize: 14),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1, color: marketLine),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(28),
-                  child: SkillPresentationBody(
-                    presentation: widget.presentation,
-                    name: widget.name,
-                    description: widget.description,
-                    kindLabel: widget.kindLabel,
-                  ),
-                ),
-              ),
-              const Divider(height: 1, color: marketLine),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
-                child: Column(
-                  children: [
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(
-                          _error!,
-                          style: const TextStyle(color: Colors.red),
-                        ),
-                      ),
-                    const Text(
-                      '发布后，其他用户可在市场查看并安装。',
-                      style: TextStyle(color: marketMuted, fontSize: 14),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: marketButton(
-                            '返回编辑',
-                            _busy ? null : () => Navigator.pop(context),
-                          ),
-                        ),
-                        const SizedBox(width: 18),
-                        Expanded(
-                          child: marketButton(
-                            _busy
-                                ? '正在发布…'
-                                : widget.published
-                                ? '确认发布更新'
-                                : '确认发布',
-                            _busy ? null : _publish,
-                            primary: true,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ),
-  );
 }

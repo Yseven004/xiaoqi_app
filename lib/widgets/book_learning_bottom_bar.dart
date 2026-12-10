@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../config/book_flow_theme.dart';
+import '../features/capabilities/presentation/skill_presentation.dart';
 
 enum BookLearningDestination { books, notes, discover, profile }
 
@@ -39,9 +39,11 @@ class BookLearningBottomBar extends StatelessWidget {
           ),
           _DestinationItem(
             label: '笔记',
-            icon: null,
-            selectedIcon: null,
-            asset: 'assets/images/home_reply_note.svg',
+            artwork: const CapabilityArtwork(
+              catalogId: 'notes',
+              kind: 'plugin',
+              size: 27,
+            ),
             selected: selected == BookLearningDestination.notes,
             onTap: () => onDestinationSelected(BookLearningDestination.notes),
           ),
@@ -69,17 +71,17 @@ class BookLearningBottomBar extends StatelessWidget {
 class _DestinationItem extends StatelessWidget {
   const _DestinationItem({
     required this.label,
-    required this.icon,
-    required this.selectedIcon,
-    this.asset,
+    this.icon,
+    this.selectedIcon,
+    this.artwork,
     required this.selected,
     required this.onTap,
-  });
+  }) : assert(artwork != null || (icon != null && selectedIcon != null));
 
   final String label;
   final IconData? icon;
   final IconData? selectedIcon;
-  final String? asset;
+  final Widget? artwork;
   final bool selected;
   final VoidCallback onTap;
 
@@ -99,19 +101,12 @@ class _DestinationItem extends StatelessWidget {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (asset case final path?)
-                    SvgPicture.asset(
-                      path,
-                      width: 27,
-                      height: 27,
-                      colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-                    )
-                  else
-                    Icon(
-                      selected ? selectedIcon : icon,
-                      color: color,
-                      size: 27,
-                    ),
+                  artwork ??
+                      Icon(
+                        selected ? selectedIcon : icon,
+                        color: color,
+                        size: 27,
+                      ),
                   const SizedBox(height: 5),
                   Text(
                     label,

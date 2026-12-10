@@ -13,7 +13,6 @@ import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
-import 'package:xiaoqi_app/features/capabilities/presentation/market_skill_editor.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 
 class _FailingDraftWrites extends InMemorySharedPreferencesStore {
@@ -57,16 +56,19 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(
-          body: MarketSkillEditor(draft: draft(), cloud: cloud),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () =>
+                  showExtensionCreation(context, draft: draft(), cloud: cloud),
+              child: const Text('打开编辑器'),
+            ),
+          ),
         ),
       ),
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('下一步'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('下一步'));
-    await tester.pumpAndSettle();
+    await tester.tap(find.text('打开编辑器'));
+    await flush(tester);
   }
 
   TextButton button(WidgetTester tester, String text) =>
@@ -120,8 +122,6 @@ void main() {
       );
       expect(find.text('正在同步，你可以继续编辑。'), findsOneWidget);
       expect(button(tester, '保存草稿').onPressed, isNotNull);
-      expect(button(tester, '上一步').onPressed, isNotNull);
-      expect(button(tester, '确认发布').onPressed, isNull);
       expect(tester.getRect(find.byType(Scaffold).last), frame);
 
       upload.complete(
@@ -138,7 +138,6 @@ void main() {
       expect(find.text('处理同步'), findsOneWidget);
       expect(find.text('重试同步'), findsNothing);
       expect(find.textContaining('另一设备'), findsNothing);
-      expect(button(tester, '确认发布').onPressed, isNull);
       expect(tester.getRect(find.byType(Scaffold).last), frame);
       await tester.tap(find.text('处理同步'));
       await tester.pumpAndSettle();
@@ -174,8 +173,6 @@ void main() {
     expect(find.text('重试保存'), findsOneWidget);
     expect(find.text('草稿已保存'), findsNothing);
     expect(find.text('草稿已保存在本机。'), findsNothing);
-    expect(button(tester, '确认发布').onPressed, isNull);
-    expect(button(tester, '上一步').onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
 
@@ -186,10 +183,8 @@ void main() {
         MockClient((_) async => health()),
       );
       await open(tester, cloud);
-      await tester.tap(find.text('上一步'));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, '未保存的修改');
-      await tester.tap(find.byTooltip('关闭创建'));
+      await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
       expect(find.text('有未保存修改'), findsOneWidget);
       expect(find.text('保存后退出'), findsOneWidget);
@@ -197,7 +192,7 @@ void main() {
       await tester.tap(find.text('继续编辑'));
       await tester.pumpAndSettle();
       expect(find.text('未保存的修改'), findsOneWidget);
-      await tester.tap(find.byTooltip('关闭创建'));
+      await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
       expect(find.text('不保存退出'), findsNothing);
       await tester.tap(find.byTooltip('关闭').last);
@@ -244,6 +239,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('我的'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('我的技能'));
+      await tester.pumpAndSettle();
       expect(find.text('本机已保存 · 同步待处理'), findsOneWidget);
       expect(find.bySemanticsLabel('正在加载扩展'), findsNothing);
       expect(draftRequests, 0);
@@ -251,69 +248,6 @@ void main() {
       pending.complete(reply({'items': []}));
       await flush(tester);
       expect(find.textContaining('安装记录同步失败'), findsNothing);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
-    'closing also protects unsaved edits in the other creation page',
-    (tester) async {
-      final firstController = MarketSkillEditorController();
-      final secondController = MarketSkillEditorController();
-      final cloud = CapabilityCloudSync.forTesting(
-        MockClient((_) async => health()),
-      );
-      var index = 0;
-      late StateSetter update;
-      await tester.binding.setSurfaceSize(const Size(834, 1194));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: StatefulBuilder(
-              builder: (context, setState) {
-                update = setState;
-                return IndexedStack(
-                  index: index,
-                  children: [
-                    MarketSkillEditor(
-                      key: const ValueKey('first'),
-                      draft: draft(),
-                      cloud: cloud,
-                      active: index == 0,
-                      controller: firstController,
-                      otherEditor: secondController,
-                    ),
-                    MarketSkillEditor(
-                      key: const ValueKey('second'),
-                      cloud: cloud,
-                      active: index == 1,
-                      controller: secondController,
-                      otherEditor: firstController,
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('下一步'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField).first, '另一页未保存的修改');
-      update(() => index = 1);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('关闭创建'));
-      await tester.pumpAndSettle();
-      expect(find.text('有未保存修改'), findsOneWidget);
-      expect(find.textContaining('另一创建页有未保存修改'), findsOneWidget);
-      await tester.tap(find.text('继续编辑'));
-      await tester.pumpAndSettle();
-      update(() => index = 0);
-      await tester.pumpAndSettle();
-      expect(find.text('另一页未保存的修改'), findsOneWidget);
-      expect(await store.authoringDrafts(owner), isEmpty);
       expect(tester.takeException(), isNull);
     },
   );

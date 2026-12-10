@@ -310,6 +310,7 @@ Map<String, dynamic> normalizeAuthoredSkill(
   final versions = raw['versions'];
   if (versions is! List || versions.length > 100)
     throw const FormatException('技能版本列表无效');
+  final presentation = normalizeSkillPresentation(raw['presentation']);
   final normalized = <Map<String, dynamic>>[];
   for (final rawVersion in versions) {
     if (rawVersion is! Map) throw const FormatException('技能版本格式无效');
@@ -409,6 +410,6 @@ Map<String, dynamic> normalizeAuthoredSkill(
     'deleted_at': raw['deleted_at'],
     'origin': 'local',
     'owner_tenant': tenant,
-    'presentation': normalizeSkillPresentation(raw['presentation']),
+    'presentation': presentation,
   };
 }

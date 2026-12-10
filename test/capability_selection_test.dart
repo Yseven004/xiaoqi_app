@@ -2,14 +2,187 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
+import 'package:xiaoqi_app/features/capabilities/data/note_visualization_selection.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_inline_label.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/composer_quick_action.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/created_skill_reply.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 
 void main() {
+  testWidgets(
+    'visualization pins the installed child and renders its own skill artwork',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'fixture-token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': 'reader@example.test',
+      });
+      final installed = {
+        'id': 'installed-notes',
+        'kind': 'plugin',
+        'name': '笔记插件',
+        'sync_state': 'synced',
+        'local_owner_email': 'reader@example.test',
+        'origin': 'market',
+        'source': {'curated_capability_id': 'conversation-notes'},
+        'current_version_id': 'v3',
+        'versions': [
+          {
+            'id': 'v3',
+            'components': [
+              {
+                'id': 'notes-child',
+                'root': 'skills/conversation-notes',
+                'type': 'skill',
+              },
+              {
+                'id': 'visual-child',
+                'root': 'skills/note-visualize',
+                'type': 'skill',
+              },
+            ],
+          },
+        ],
+      };
+      SharedPreferences.setMockInitialValues({
+        'xiaoqi_capabilities_v1': jsonEncode([
+          {
+            ...installed,
+            'id': 'another-account',
+            'local_owner_email': 'other@example.test',
+          },
+          {...installed, 'id': 'disabled', 'enabled': false},
+          installed,
+        ]),
+      });
+      final selection = await noteVisualizationSelection();
+      expect(selection, containsPair('id', 'installed-notes'));
+      expect(selection, containsPair('version_id', 'v3'));
+      expect(selection, containsPair('component_id', 'visual-child'));
+      final controller = CapabilityTagTextController()
+        ..insertCapability(selection);
+      addTearDown(controller.dispose);
+      final execution = CapabilityTagTextController.executionMetadata(
+        controller.messageMetadata()!,
+      );
+      expect(execution['component_id'], 'visual-child');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CapabilityMessageText(
+              message: '',
+              metadata: controller.messageMetadata(),
+              textStyle: const TextStyle(),
+            ),
+          ),
+        ),
+      );
+      final skill = tester.widget<CapabilityInlineLabel>(
+        find.byType(CapabilityInlineLabel),
+      );
+      expect((skill.name, skill.role), ('创建可视化', '技能'));
+      final art = tester.widget<Image>(find.byType(Image));
+      expect(
+        (art.image as AssetImage).assetName,
+        endsWith('/note-visualize.png'),
+      );
+    },
+  );
+
+  testWidgets(
+    'a historical tool call keeps its event name when the installed version is missing',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: InstalledCapabilityInlineLabel(
+              selection: {
+                'type': 'skill',
+                'id': 'gone-package',
+                'version_id': 'v1',
+                'component_id': 'child',
+                'name': '已归档技能',
+              },
+              toolName: '读取文件',
+              style: TextStyle(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final label = tester.widget<CapabilityInlineLabel>(
+        find.byType(CapabilityInlineLabel),
+      );
+      expect(label.name, '已归档技能 · 读取文件');
+    },
+  );
+
+  testWidgets('legacy and current creator references share the Chinese label', (
+    tester,
+  ) async {
+    for (final type in ['action', 'builtin_skill']) {
+      final old = {'id': 'create-skill', 'type': type, 'name': 'Create Skill'};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CapabilityMessageText(
+              message: '',
+              metadata: old,
+              textStyle: const TextStyle(),
+            ),
+          ),
+        ),
+      );
+      final label = tester.widget<CapabilityInlineLabel>(
+        find.byType(CapabilityInlineLabel),
+      );
+      expect((label.name, label.role), ('创建技能', '技能'));
+      expect(
+        find.byWidgetPredicate((widget) {
+          if (widget is! SvgPicture) return false;
+          final loader = widget.bytesLoader;
+          return loader is SvgAssetLoader &&
+              loader.assetName == marketCatalogIconPath('create-skill');
+        }),
+        findsOneWidget,
+      );
+      expect(CapabilityTagTextController.submittedLabels('', old), ['创建技能']);
+    }
+  });
+
+  testWidgets('personal record IDs cannot claim built-in artwork', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: InstalledCapabilityInlineLabel(
+            selection: {
+              'type': 'plugin',
+              'id': 'reading-companion',
+              'name': '我的插件',
+            },
+            style: TextStyle(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.power_rounded), findsOneWidget);
+    expect(
+      find.image(AssetImage(marketCatalogIconPath('reading-companion')!)),
+      findsNothing,
+    );
+  });
+
   test('submitted labels preserve display names and mixed composer order', () {
     final controller = CapabilityTagTextController()..text = '  原话🙂\n ';
     addTearDown(controller.dispose);
@@ -92,6 +265,29 @@ void main() {
     'name': id,
     'version_id': 'version-$id',
   };
+
+  test(
+    'sibling skills keep separate identities and a whole-plugin selection replaces them',
+    () {
+      final controller = CapabilityTagTextController();
+      addTearDown(controller.dispose);
+      final parent = selection('notes', type: 'plugin');
+      final reader = {...parent, 'component_id': 'reader'};
+      final visual = {...parent, 'component_id': 'diagram'};
+      controller.insertCapability(reader);
+      controller.insertCapability(visual);
+      expect(controller.messageMetadata()?['selected_capabilities'], [
+        reader,
+        visual,
+      ]);
+      controller.insertCapability(parent);
+      expect(controller.messageMetadata()?['component_id'], isNull);
+      expect(controller.messageMetadata()?['selected_capabilities'], isNull);
+      controller.insertCapability(visual);
+      expect(controller.messageMetadata()?['component_id'], 'diagram');
+      expect(controller.messageMetadata()?['selected_capabilities'], isNull);
+    },
+  );
 
   test(
     'new drafts drop official retired tags but retain private selections',
@@ -385,7 +581,8 @@ void main() {
       expect(plugins.map((s) => s.fontSize), [19, 16]);
       expect(skills[0].color, skills[1].color);
       expect(plugins[0].color, plugins[1].color);
-      expect(skills[0].color, isNot(plugins[0].color));
+      expect(skills[0].color, plugins[0].color);
+      expect(skills[0].color!.b, greaterThan(skills[0].color!.r));
     },
   );
 
@@ -394,8 +591,8 @@ void main() {
   ) async {
     final controller = CapabilityTagTextController()..text = '处理材料';
     addTearDown(controller.dispose);
-    for (final (id, name, color) in [
-      ('create-skill', '创建技能', const Color(0xFF57338A)),
+    for (final (id, name, fixedColor) in [
+      ('create-skill', '创建技能', null),
       ('create-image', '创建图像', const Color(0xFF19498D)),
     ]) {
       controller.clearCapabilities();
@@ -419,6 +616,14 @@ void main() {
           ),
         ),
       );
+      final color =
+          fixedColor ??
+          readableCapabilityInk(
+            null,
+            Theme.of(
+              tester.element(find.byType(CapabilityInlineLabel).first),
+            ).scaffoldBackgroundColor,
+          );
       expect(
         tester
             .widgetList<CapabilityInlineLabel>(
@@ -433,6 +638,42 @@ void main() {
       expect(controller.messageMetadata()?['id'], id);
     }
   });
+
+  testWidgets(
+    'drawing labels reuse their orange artwork tint on light and dark surfaces',
+    (tester) async {
+      const action = ComposerQuickAction.drawing;
+      final sample = await tester.runAsync(() async {
+        final pending = catalogIconTint('drawing-board');
+        expect(identical(pending, catalogIconTint('drawing-board')), isTrue);
+        return await pending;
+      });
+      expect(sample, isNotNull);
+      for (final surface in [Colors.white, Colors.black]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(scaffoldBackgroundColor: surface),
+            home: Scaffold(
+              body: action.withLabelInk(
+                (ink) => Text(action.label, style: TextStyle(color: ink)),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final ink = tester.widget<Text>(find.text(action.label)).style!.color!;
+        expect(ink, readableCapabilityInk(sample, surface));
+        expect(HSLColor.fromColor(ink).hue, inInclusiveRange(5, 55));
+        final luminance = ink.computeLuminance();
+        expect(
+          surface == Colors.white
+              ? 1.05 / (luminance + .05)
+              : (luminance + .05) / .05,
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+    },
+  );
 
   testWidgets('the new skill draft label still opens the review', (
     tester,

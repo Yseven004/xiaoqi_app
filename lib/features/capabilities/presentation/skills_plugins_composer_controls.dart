@@ -208,12 +208,12 @@ class _SkillsPluginsComposerControlsState
     }
   }
 
-  void _selectAction(ComposerQuickAction action) {
+  void _selectCreateSkill() {
     _closeMenu();
     widget.onCapabilitySelected({
-      'type': 'action',
-      'id': action.id,
-      'name': action.label,
+      'type': 'builtin_skill',
+      'id': ComposerQuickAction.createSkill.id,
+      'name': ComposerQuickAction.createSkill.label,
     });
   }
 
@@ -232,7 +232,7 @@ class _SkillsPluginsComposerControlsState
   Future<void> _selectVisualization() async {
     _closeMenu();
     try {
-      final selection = await noteVisualizationSelection(onlyComponent: false);
+      final selection = await noteVisualizationSelection();
       if (mounted) widget.onCapabilitySelected(selection);
     } on StateError catch (error) {
       if (mounted) AppToast.show(context, error.message.toString());
@@ -282,7 +282,7 @@ class _SkillsPluginsComposerControlsState
   void _selectMcp(McpConnectionRecord connection) {
     if (!connection.isReady) {
       _showStatus(
-        connection.needsLogin ? '请到扩展市场的连接管理完成授权' : '请到扩展市场的连接管理检查连接状态',
+        connection.needsLogin ? '打开插件详情，在连接设置中完成授权' : '打开插件详情，检查连接状态',
       );
       return;
     }
@@ -346,7 +346,11 @@ class _SkillsPluginsComposerControlsState
   }
 
   Widget _connectionRow(McpConnectionRecord connection) => _featureRow(
-    SkillPresentationIcon(connection.icon, size: 19, defaultAsset: 'mcp'),
+    SkillPresentationIcon(
+      marketConnectionPresentation(connection),
+      size: 19,
+      defaultAsset: 'mcp',
+    ),
     connection.name,
     switch (connection.status) {
       McpInstallationState.ready =>
@@ -401,7 +405,7 @@ class _SkillsPluginsComposerControlsState
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
-              SizedBox(width: 19, child: Center(child: icon)),
+              SizedBox.square(dimension: 19, child: Center(child: icon)),
               const SizedBox(width: 10),
               Expanded(
                 child: LayoutBuilder(
@@ -420,8 +424,6 @@ class _SkillsPluginsComposerControlsState
                         MediaQuery.textScalerOf(context).scale(14) < 19;
                     final detail = Text(
                       description,
-                      maxLines: inline ? 1 : 2,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Color(0xFF62666D),
                         fontSize: 13,
@@ -429,10 +431,11 @@ class _SkillsPluginsComposerControlsState
                     );
                     return inline
                         ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Flexible(child: name),
                               const SizedBox(width: 8),
-                              Expanded(child: detail),
+                              Expanded(flex: 3, child: detail),
                             ],
                           )
                         : Column(
@@ -454,22 +457,23 @@ class _SkillsPluginsComposerControlsState
     ComposerQuickAction action,
     String description,
     VoidCallback onTap,
-  ) => _featureRow(
-    SvgPicture.asset(action.iconAsset, width: 19, height: 19),
-    action.label,
-    description,
-    onTap,
-    titleColor: action.ink,
+  ) => action.withLabelInk(
+    (ink) => _featureRow(
+      action.buildIcon(),
+      action.label,
+      description,
+      onTap,
+      titleColor: ink,
+    ),
+    background: Colors.white,
   );
 
   Widget _recordRow(CapabilityRecord record) => _featureRow(
-    record.kind == CapabilityKind.plugin
-        ? SkillPresentationIcon(
-            record.presentation,
-            size: 19,
-            defaultAsset: 'extension',
-          )
-        : _icon('skill_plugin_capsule'),
+    SkillPresentationIcon(
+      marketRecordPresentation(record),
+      size: 19,
+      defaultAsset: record.kind.name,
+    ),
     record.displayName,
     record.description,
     () => _selectRecord(record),
@@ -491,7 +495,7 @@ class _SkillsPluginsComposerControlsState
       _quickAction(
         ComposerQuickAction.createSkill,
         '根据描述生成技能',
-        () => _selectAction(ComposerQuickAction.createSkill),
+        _selectCreateSkill,
       ),
       _quickAction(
         ComposerQuickAction.visualize,

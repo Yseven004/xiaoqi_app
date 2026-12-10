@@ -201,18 +201,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('当前版本 v'), findsNothing);
       expect(find.text('我的阅读助手'), findsOneWidget);
-      expect(find.text('128 KB'), findsOneWidget);
       expect(find.text('过期名称'), findsNothing);
-      await tester.tap(find.text('下一步'));
-      await tester.pumpAndSettle();
-      final fields = tester.widgetList<TextField>(find.byType(TextField));
-      expect(
-        fields.map((f) => f.controller?.text),
-        containsAll(['我的阅读助手', '当前版本简介']),
+      expect(find.text('编辑技能'), findsOneWidget);
+      expect(find.text('保存草稿'), findsOneWidget);
+      final source = find.descendant(
+        of: find.byKey(const ValueKey('market-authoring-document-SKILL.md')),
+        matching: find.byType(TextField),
       );
-      await tester.tap(find.text('详细介绍（可选）'));
+      expect(
+        tester.widget<TextField>(source).controller!.text,
+        current.currentVersion!.content,
+      );
+      await tester.tap(find.text('资料'));
       await tester.pumpAndSettle();
-      expect(find.text('当前版本详细介绍'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const ValueKey('market-authoring-导入来源')),
+            )
+            .controller!
+            .text,
+        '本地压缩包',
+      );
       expect(tester.takeException(), isNull);
     },
   );
@@ -315,39 +325,27 @@ void main() {
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.byTooltip('管理 我的阅读助手'),
-      findsOneWidget,
-      reason: tester
-          .widgetList<Text>(find.byType(Text))
-          .map((t) => t.data)
-          .join(' | '),
-    );
-    await tester.tap(find.byTooltip('管理 我的阅读助手'));
+    await tester.tap(find.text('我的阅读助手'));
     await tester.pumpAndSettle();
-    expect(find.text('编辑技能'), findsNothing);
-    await tester.tap(find.text('查看详情'));
+    await tester.tap(find.byTooltip('更多操作'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('更多 我的阅读助手 操作'));
-    await tester.pumpAndSettle();
-    expect(find.text('编辑技能'), findsNothing);
+    expect(find.text('编辑'), findsNothing);
     await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('返回技能'));
+    await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
+
     await tester.tap(find.text('我的'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('管理 他人技能'));
+    await tester.tap(find.text('我的技能'));
     await tester.pumpAndSettle();
-    expect(find.text('编辑技能'), findsNothing);
-    await tester.tapAt(const Offset(5, 5));
+    await tester.tap(find.text('我的阅读助手'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('管理 我的阅读助手'));
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('编辑'));
     await tester.pumpAndSettle();
     expect(find.text('编辑技能'), findsOneWidget);
-    await tester.tap(find.text('编辑技能'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('当前版本 v'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

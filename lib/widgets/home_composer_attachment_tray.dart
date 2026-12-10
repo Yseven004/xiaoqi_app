@@ -218,14 +218,15 @@ class _AttachmentCard extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: ExcludeSemantics(
-            child: CapabilityInlineLabel(
-              name: ComposerQuickAction.drawing.label,
-              role: ComposerQuickAction.drawing.role,
-              style: const TextStyle(fontSize: 12),
-              color: ComposerQuickAction.drawing.ink,
-              iconBuilder: (_) =>
-                  SvgPicture.asset(ComposerQuickAction.drawing.iconAsset),
-              inTextSpan: false,
+            child: ComposerQuickAction.drawing.withLabelInk(
+              (ink) => CapabilityInlineLabel(
+                name: ComposerQuickAction.drawing.label,
+                role: ComposerQuickAction.drawing.role,
+                style: const TextStyle(fontSize: 12),
+                color: ink,
+                iconBuilder: (_) => ComposerQuickAction.drawing.buildIcon(),
+                inTextSpan: false,
+              ),
             ),
           ),
         ),

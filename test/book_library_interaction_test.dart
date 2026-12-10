@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/models/book_library_item.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/widgets/book_pdf_import_sheet.dart';
@@ -97,6 +98,21 @@ void main() {
       '网上找书',
     ].map((label) => tester.getTopLeft(find.text(label)).dy).toList();
     expect(sourceRows, orderedEquals([...sourceRows]..sort()));
+    for (final entry in {
+      '扫描/输入 ISBN': 'isbn-scanner',
+      '网上找书': 'online-book-search',
+    }.entries) {
+      final row = find
+          .ancestor(of: find.text(entry.key), matching: find.byType(InkWell))
+          .first;
+      final image = tester.widget<Image>(
+        find.descendant(of: row, matching: find.byType(Image)),
+      );
+      expect(
+        (image.image as AssetImage).assetName,
+        marketCatalogIconPath(entry.value),
+      );
+    }
     await tester.ensureVisible(find.text('扫描/输入 ISBN'));
     await tester.tap(find.text('扫描/输入 ISBN'));
     await tester.pumpAndSettle();

@@ -42,6 +42,9 @@ void main() {
           case 'verify':
             return json({
               'access_token': secondToken,
+              'account_id': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              'role': 'tester',
+              'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
               'email': 'b@example.com',
             }, 201);
           case 'me':
