@@ -25,6 +25,11 @@
 
 日常运行 Flutter 客户端与调试 Genkit 服务端是不同操作。启动 App 使用项目根目录的 `./flutterw.cmd run`（项目 Flutter 包装入口）。排查 Agent、工具、技能/插件、流式、停止/继续/重新生成时，默认只启动本地服务和 Genkit Developer UI；不启动 Flutter App，也不要求用户先操作平板。只有问题明确属于 Flutter 展示/客户端状态/平台行为，或用户明确要求客户端/真机验收时，才启动 App。
 
+### Windows 命令执行
+
+- 仓库状态、源码检索、可选工具检查分开执行，不要把 `git`、`rg` 和 `Get-Command git,gh,dart` 串在同一次 PowerShell 调用里。可选的 `gh` 不在当前 shell 时，单独报告「未找到」并继续本地 Git 工作；只在当前任务确实需要 GitHub CLI 时处理依赖。若需检查多项，用单条查询加针对 `CommandNotFoundException` 的处理，不用 `SilentlyContinue` 隐藏后再按整条命令失败归类。
+- `rg` 返回 1 表示没有匹配，返回 2 才是搜索错误。实际错误保留命令、工作目录、退出码和 stderr；不要用统一的 `exit 0` 掩盖错误，也不要将开发工具探测与 Flutter 启动锁混为一谈。Flutter 客户端继续使用根目录的 `.\\flutterw.cmd`，不拿当前 PATH 中的全局 Dart 代替项目指定版本。
+
 ### 固定调试顺序
 
 1. **先核对运行目标与隔离边界。** 看当前 Genkit CLI/SDK 锁定版本、端口、模型配置和本地数据目录；不为 Agent 链路问题先查或启动 Android 设备。先看 `git status`，不覆盖用户已有改动。测试数据默认写入本地隔离目录，不接生产数据，不把密钥放入 Flow 输入、Trace 或命令输出。
