@@ -14,21 +14,36 @@ class CompiledRuntimeFixture {
     String source,
     List<String> arguments, {
     required Map<String, String> environment,
-  }) {
+  }) async {
     final executable = Platform.environment['XIAOQI_TEST_FIXTURE_EXECUTABLE'];
-    return Process.run(
-      executable ?? Platform.resolvedExecutable,
-      [
-        if (executable == null) ...[
-          '--disable-dart-dev',
-          '--packages=.dart_tool/package_config.json',
+    // Windows can deny fixture subprocesses writes to the user's Temp folder.
+    // Keep these test files in the checkout's disposable cache instead.
+    final scratch = Platform.isWindows
+        ? await Directory('.dart_tool').createTemp('runtime-fixture-')
+        : null;
+    try {
+      return await Process.run(
+        executable ?? Platform.resolvedExecutable,
+        [
+          if (executable == null) ...[
+            '--disable-dart-dev',
+            '--packages=.dart_tool/package_config.json',
+          ],
+          source,
+          ...arguments,
         ],
-        source,
-        ...arguments,
-      ],
-      environment: environment,
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
-    );
+        environment: {
+          if (scratch != null) ...{
+            'TEMP': scratch.absolute.path,
+            'TMP': scratch.absolute.path,
+          },
+          ...environment,
+        },
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+    } finally {
+      await scratch?.delete(recursive: true);
+    }
   }
 }

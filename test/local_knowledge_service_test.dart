@@ -292,6 +292,17 @@ void main() {
       expect(foundBook.chapter, 'epub:fruit');
       expect((foundBook.anchor as FlowReaderAnchor).chapterId, 'epub:fruit');
       expect(await service.originalSection(foundBook), contains('秋天成熟'));
+      var current = true;
+      final pendingHandles = service.rankAgentMaterials(
+        '',
+        [
+          (bookMaterial.id, <String, Object?>{'id': 'authorized-book'}),
+        ],
+        taskId: task.id,
+        isCurrent: () => current,
+      );
+      current = false;
+      expect(await pendingHandles, isEmpty);
       final handles = await service.rankAgentMaterials(
         '苹果树结的水果味道如何',
         [

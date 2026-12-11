@@ -135,6 +135,7 @@ class _UiExtensionHostState extends State<UiExtensionHost>
   }
 
   void _invalidate() {
+    if (refresh?.isActive != true) return;
     setState(() => entries = const []);
     unawaited(_reload());
   }
@@ -185,9 +186,8 @@ class _UiExtensionHostState extends State<UiExtensionHost>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _invalidate();
-      refresh?.cancel();
-      refresh = Timer.periodic(const Duration(minutes: 1), (_) => _reload());
+      setState(() => entries = const []);
+      _start();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       refresh?.cancel();

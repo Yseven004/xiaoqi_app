@@ -256,6 +256,7 @@ void main() {
       var allowed = true;
       final pending = Completer<http.Response>();
       final calls = <Map>[];
+      var requests = 0;
       http.Response reply(Object body) => http.Response(
         jsonEncode(body),
         200,
@@ -269,6 +270,7 @@ void main() {
               'ui_extensions_v1': true,
             });
           case '/v1/ui-extensions':
+            requests++;
             return reply({
               'items': [
                 entry(
@@ -288,12 +290,10 @@ void main() {
         }
       });
       addTearDown(client.close);
+      final cloud = CapabilityCloudSync.forTesting(client);
       await tester.pumpWidget(
         MaterialApp(
-          builder: (_, child) => UiExtensionHost(
-            cloud: CapabilityCloudSync.forTesting(client),
-            child: child!,
-          ),
+          builder: (_, child) => UiExtensionHost(cloud: cloud, child: child!),
           home: const Scaffold(body: UiExtensionSlot(slot: 'chat.action')),
         ),
       );
@@ -304,6 +304,10 @@ void main() {
       version = 'v2';
       allowed = false;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final before = requests;
+      (cloud.uiExtensionsRevision as ValueNotifier<int>).value++;
+      await tester.pumpAndSettle();
+      expect(requests, before);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       pending.complete(reply({'ok': true}));

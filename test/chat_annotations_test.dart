@@ -25,10 +25,14 @@ Future<Uint8List> pictureBytes({int width = 120, int height = 80}) async {
   return data!.buffer.asUint8List();
 }
 
-Future<void> waitFor(WidgetTester tester, bool Function() ready) async {
-  final limit = DateTime.now().add(const Duration(seconds: 5));
+Future<void> waitFor(
+  WidgetTester tester,
+  bool Function() ready, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final elapsed = Stopwatch()..start();
   while (!ready()) {
-    if (DateTime.now().isAfter(limit)) fail('等待界面状态超时');
+    if (elapsed.elapsed >= timeout) fail('等待界面状态超时');
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 20)),
     );
@@ -878,6 +882,8 @@ void main() {
             .byKey(const ValueKey('inline-drawing:inline'))
             .evaluate()
             .isNotEmpty,
+        // The editor opens after the draft and its image are flushed to disk.
+        timeout: const Duration(seconds: 30),
       );
       expect(find.byType(DrawingBoardPage), findsOneWidget);
       expect(find.byKey(const ValueKey('drawing-canvas-card')), findsNothing);

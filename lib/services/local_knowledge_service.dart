@@ -150,9 +150,12 @@ class LocalKnowledgeService {
       }
     }
     if (!isCurrent()) return [];
-    final linked = (await store.materials(
-      taskId: taskId,
-    )).map((s) => s.id).toSet();
+    final materials = await store.materials(taskId: taskId);
+    if (!isCurrent()) return [];
+    final linked = {
+      for (final material in materials)
+        if (!material.unavailable) material.id,
+    };
     final allowed = [
       for (final (id, material) in ready)
         if (linked.contains(id)) material,
@@ -393,6 +396,9 @@ class LocalKnowledgeService {
       }
     }
     await store.checkAccount();
+    if (cancelled?.call() == true) {
+      return (hits: <KnowledgeHit>[], unavailable: 0);
+    }
     return (
       hits: best
           .where((hit) => checked[hit.source.key] == hit.version)
