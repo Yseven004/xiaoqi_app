@@ -22,7 +22,7 @@ void main() {
       final history = AiConversationHistoryService(
         preferences: await SharedPreferences.getInstance(),
       );
-      final unread = ValueNotifier(true);
+      final unread = ValueNotifier(100);
       final profile = ValueNotifier(const PiProfile());
       addTearDown(unread.dispose);
       addTearDown(profile.dispose);
@@ -69,7 +69,7 @@ void main() {
                   onOpenExtensionMarket: () => actions.add('市场'),
                   onOpenAccount: () => actions.add('用户'),
                   accountProfile: profile,
-                  hasUnreadProductMessages: unread,
+                  unreadProductMessageCount: unread,
                   onOpenProductMessages: () => actions.add('产品消息'),
                   onOpenSettings: () => actions.add('设置'),
                 ),
@@ -84,7 +84,7 @@ void main() {
       expect(find.text('市场'), findsOneWidget);
       expect(find.text('知识库'), findsOneWidget);
       expect(find.byTooltip('π 账号'), findsNothing);
-      final messages = find.byTooltip('产品消息，有未读消息');
+      final messages = find.byTooltip('产品消息，100 条未读');
       final settings = find.byTooltip('设置');
       final account = find.text('π 用户');
       final footer = find.byKey(const ValueKey('reading-space-account-bar'));
@@ -124,12 +124,33 @@ void main() {
         tester.getRect(messages).right,
         lessThanOrEqualTo(tester.getRect(settings).left),
       );
+      final threeDigitBadge = find.descendant(
+        of: messages,
+        matching: find.text('100'),
+      );
+      expect(threeDigitBadge, findsOneWidget);
+      final badgeBackground = find.ancestor(
+        of: threeDigitBadge,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Container && widget.decoration is ShapeDecoration,
+        ),
+      );
+      expect(
+        tester.getRect(badgeBackground).right,
+        lessThanOrEqualTo(tester.getRect(messages).right),
+      );
       expect(tester.getSize(messages).width, greaterThanOrEqualTo(48));
-      unread.value = false;
+      unread.value = 1;
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('产品消息，1 条未读'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      unread.value = 0;
       profile.value = const PiProfile(nickname: '这是用于验证侧边栏的超长昵称');
       await tester.pumpAndSettle();
       expect(find.byTooltip('产品消息'), findsOneWidget);
       expect(messages, findsNothing);
+      expect(find.text('0'), findsNothing);
       expect(find.text('这是用于验证侧边栏的超长昵称'), findsOneWidget);
       expect(tester.takeException(), isNull);
 

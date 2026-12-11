@@ -457,20 +457,29 @@ void main() {
       expect(tester.widget<TextField>(composer).controller!.text, draft);
 
       final sidebar = find.byType(ReadingSpaceSidebar);
-      for (final (tooltip, pageText) in [('设置', '关于 π'), ('产品消息', '产品消息')]) {
-        await tester.tap(find.bySemanticsLabel('打开侧边栏'));
-        final action = find.descendant(
-          of: sidebar,
-          matching: find.byTooltip(tooltip),
-        );
-        await _waitFor(tester, action);
-        await tester.tap(action);
-        await _waitFor(tester, find.text(pageText));
-        expect(sidebar, findsNothing);
-        await tester.binding.handlePopRoute();
-        await _waitFor(tester, taskChip(taskTitle));
-        expect(tester.widget<TextField>(composer).controller!.text, draft);
-      }
+      await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+      final bell = find.descendant(
+        of: sidebar,
+        matching: find.byTooltip('产品消息'),
+      );
+      await _waitFor(tester, bell);
+      await tester.tap(bell, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsOneWidget);
+      expect(find.byTooltip('刷新产品消息'), findsNothing);
+      expect(tester.widget<TextField>(composer).controller!.text, draft);
+
+      final settings = find.descendant(
+        of: sidebar,
+        matching: find.byTooltip('设置'),
+      );
+      await tester.tap(settings);
+      await _waitFor(tester, find.text('关于 π'));
+      expect(sidebar, findsNothing);
+      await tester.binding.handlePopRoute();
+      await _waitFor(tester, taskChip(taskTitle));
+      expect(tester.widget<TextField>(composer).controller!.text, draft);
+
       await tester.tap(find.bySemanticsLabel('打开侧边栏'));
       final addFromSidebar = find.descendant(
         of: sidebar,

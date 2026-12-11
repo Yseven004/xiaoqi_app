@@ -54,7 +54,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.onOpenProductMessages,
     this.onOpenSettings,
     this.accountProfile,
-    this.hasUnreadProductMessages,
+    this.unreadProductMessageCount,
     this.onConversationChanged,
     this.onBeforeConversationDeleted,
     this.onConversationDeleted,
@@ -84,7 +84,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final VoidCallback? onOpenProductMessages;
   final VoidCallback? onOpenSettings;
   final ValueListenable<PiProfile>? accountProfile;
-  final ValueListenable<bool>? hasUnreadProductMessages;
+  final ValueListenable<int>? unreadProductMessageCount;
   final ValueChanged<AiConversationRecord>? onConversationChanged;
   final Future<void> Function(AiConversationRecord)?
   onBeforeConversationDeleted;
@@ -1769,7 +1769,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildAccountBar() {
     final profile = widget.accountProfile;
-    final unread = widget.hasUnreadProductMessages;
+    final unreadCount = widget.unreadProductMessageCount;
     return SizedBox(
       key: const ValueKey('reading-space-account-bar'),
       height: 66,
@@ -1800,13 +1800,13 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                           builder: (_, value, _) => _buildProfileButton(value),
                         ),
                 ),
-                if (unread == null)
-                  _buildProductMessagesButton(false)
+                if (unreadCount == null)
+                  _buildProductMessagesButton(0)
                 else
-                  ValueListenableBuilder<bool>(
-                    valueListenable: unread,
-                    builder: (_, value, _) =>
-                        _buildProductMessagesButton(value),
+                  ValueListenableBuilder<int>(
+                    valueListenable: unreadCount,
+                    builder: (_, count, _) =>
+                        _buildProductMessagesButton(count),
                   ),
                 const SizedBox(width: 4),
                 IconButton(
@@ -1863,14 +1863,30 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildProductMessagesButton(bool unread) => IconButton(
-    tooltip: unread ? '产品消息，有未读消息' : '产品消息',
+  Widget _buildProductMessagesButton(int unreadCount) => IconButton(
+    tooltip: unreadCount > 0 ? '产品消息，$unreadCount 条未读' : '产品消息',
     style: _accountActionStyle,
     onPressed: widget.onOpenProductMessages,
     icon: Badge(
-      isLabelVisible: unread,
-      smallSize: 8,
+      isLabelVisible: unreadCount > 0,
+      alignment: Alignment.topRight,
+      offset: const Offset(-5, -6),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       backgroundColor: AppColors.productMessageUnread,
+      textColor: Colors.white,
+      textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+      label: ExcludeSemantics(
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.25,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 24, maxHeight: 16),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('$unreadCount', maxLines: 1),
+            ),
+          ),
+        ),
+      ),
       child: const Icon(PhosphorIconsRegular.bell, color: _ink),
     ),
   );

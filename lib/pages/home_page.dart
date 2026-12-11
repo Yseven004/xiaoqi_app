@@ -86,7 +86,6 @@ import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
     show ConversationSidebarStatusStore;
 import '../services/pi_profile_store.dart';
-import '../services/product_messages.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_drawing_draft_store.dart';
 import '../models/chat_annotation.dart';
@@ -121,7 +120,6 @@ import 'note_management_page.dart';
 import 'learning_material_library_page.dart';
 import 'drawing_board_page.dart';
 import 'extension_market_page.dart';
-import 'pi_product_messages_page.dart';
 import 'pi_settings_page.dart';
 
 class _AgentTaskFailure extends AiException {
@@ -11634,13 +11632,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ? null
                   : () => openAfterClose(() async => widget.onOpenAccount!()),
               accountProfile: widget.accountProfile,
-              hasUnreadProductMessages: ProductMessages.instance.unread,
-              onOpenProductMessages: () => openAfterClose(
-                () => openPage(
-                  PiProductMessagesPage.routeName,
-                  const PiProductMessagesPage(),
-                ),
-              ),
               onOpenSettings: () => openAfterClose(
                 () =>
                     openPage(PiSettingsPage.routeName, const PiSettingsPage()),

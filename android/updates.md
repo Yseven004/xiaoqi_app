@@ -23,6 +23,8 @@
 
 ## 站内产品消息
 
+产品消息暂缓开放。以下为启用时使用的清单配置与发布步骤。
+
 产品消息使用独立的 HTTPS 清单。默认在更新清单所在目录读取 `product-messages.json`。可使用 `--dart-define=ANDROID_PRODUCT_MESSAGES_URL=https://你的正式地址/product-messages.json` 单独配置。静态托管需直接返回 UTF-8 JSON，客户端读取时无需账号凭据，并要求 HTTPS 无重定向。以下为清单示例。
 
 ```json

@@ -43,7 +43,7 @@ class ProductMessages extends ChangeNotifier {
 
   final Uri? _source;
   final http.Client Function() _createClient;
-  final _unread = ValueNotifier(false);
+  final _unreadCount = ValueNotifier(0);
   List<ProductMessage> _messages = const [];
   Set<String> _readIds = {};
   Future<void>? _restore;
@@ -57,7 +57,7 @@ class ProductMessages extends ChangeNotifier {
   bool _disposed = false;
 
   List<ProductMessage> get messages => _messages;
-  ValueListenable<bool> get unread => _unread;
+  ValueListenable<int> get unreadCount => _unreadCount;
   bool get loading => _loading;
   bool get failed => _failed;
 
@@ -265,14 +265,14 @@ class ProductMessages extends ChangeNotifier {
 
   void _publish() {
     if (_disposed) return;
-    _unread.value = _messages.any(isUnread);
+    _unreadCount.value = _messages.where(isUnread).length;
     notifyListeners();
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _unread.dispose();
+    _unreadCount.dispose();
     super.dispose();
   }
 }

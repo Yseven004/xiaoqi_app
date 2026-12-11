@@ -43,26 +43,29 @@ void main() {
     await feed.selectAccount('account-a');
     await feed.refresh();
     expect(feed.messages.map((entry) => entry.id), ['release-1', 'older']);
-    expect(feed.unread.value, isTrue);
+    expect(feed.unreadCount.value, 2);
     await feed.markRead('release-1');
     expect(
-      feed.unread.value,
-      isTrue,
+      feed.unreadCount.value,
+      1,
       reason: 'one other message is still unread',
     );
     await feed.markRead('older');
-    expect(feed.unread.value, isFalse);
+    expect(feed.unreadCount.value, 0);
 
     published = [_message(title: '更正后的版本公告')];
     await feed.refresh();
     expect(feed.messages.single.title, '更正后的版本公告');
-    expect(feed.unread.value, isFalse);
+    expect(feed.unreadCount.value, 0);
+    published = [...published, _message(id: 'new-announcement')];
+    await feed.refresh();
+    expect(feed.unreadCount.value, 1);
     await feed.selectAccount('account-b');
-    expect(feed.unread.value, isTrue);
+    expect(feed.unreadCount.value, 2);
     await feed.selectAccount(null);
-    expect(feed.unread.value, isFalse);
+    expect(feed.unreadCount.value, 0);
     await feed.selectAccount('account-a');
-    expect(feed.unread.value, isFalse);
+    expect(feed.unreadCount.value, 1);
   });
 
   test(
@@ -88,7 +91,7 @@ void main() {
       await restarted.refresh();
       expect(restarted.failed, isTrue);
       expect(restarted.messages.single.id, 'release-1');
-      expect(restarted.unread.value, isFalse);
+      expect(restarted.unreadCount.value, 0);
 
       response = _feed([_message(), _message()]);
       await restarted.refresh();
@@ -108,7 +111,7 @@ void main() {
   );
 
   testWidgets(
-    'opens update details and clears the unread dot on a narrow screen',
+    'opens update details and clears the unread count on a narrow screen',
     (tester) async {
       tester.view.physicalSize = const Size(320, 620);
       tester.view.devicePixelRatio = 1;
@@ -137,12 +140,12 @@ void main() {
       await tester.pumpAndSettle();
       final item = find.text('产品版本更新说明和已知改进' * 4);
       expect(item, findsOneWidget);
-      expect(feed.unread.value, isTrue);
+      expect(feed.unreadCount.value, 1);
       expect(tester.takeException(), isNull);
 
       await tester.tap(item);
       await tester.pumpAndSettle();
-      expect(feed.unread.value, isFalse);
+      expect(feed.unreadCount.value, 0);
       await tester.scrollUntilVisible(
         find.byType(SelectableText),
         180,
