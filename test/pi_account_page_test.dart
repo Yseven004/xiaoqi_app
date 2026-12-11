@@ -63,6 +63,7 @@ void main() {
     expect(find.text('豆包号'), findsNothing);
     expect(find.text('重新读取个人资料'), findsNothing);
     expect(tester.getCenter(find.byTooltip('更换头像')).dx, 160);
+    _expectAvatarOutline(tester);
     final done = find.widgetWithText(TextButton, '完成');
     expect(tester.widget<TextButton>(done).onPressed, isNull);
     await tester.tapAt(const Offset(5, 200));
@@ -122,7 +123,7 @@ void main() {
     );
     expect(find.text('重新读取个人资料'), findsNothing);
     final avatar = find.byType(PiProfileAvatar);
-    expect(tester.widget<PiProfileAvatar>(avatar).outlined, isTrue);
+    _expectAvatarOutline(tester);
     expect(tester.getSize(avatar), const Size.square(60));
     final avatarImage = tester.widget<Image>(
       find.descendant(of: avatar, matching: find.byType(Image)),
@@ -163,6 +164,21 @@ void main() {
       );
     });
   }
+}
+
+void _expectAvatarOutline(WidgetTester tester) {
+  final frame = tester.widget<DecoratedBox>(
+    find.descendant(
+      of: find.byType(PiProfileAvatar),
+      matching: find.byType(DecoratedBox),
+    ),
+  );
+  final decoration = frame.decoration as BoxDecoration;
+  expect(
+    decoration.border,
+    const Border.fromBorderSide(BorderSide(color: Color(0xFFA0A9B2))),
+  );
+  expect(frame.position, DecorationPosition.foreground);
 }
 
 class _AccountFixture extends StatelessWidget {

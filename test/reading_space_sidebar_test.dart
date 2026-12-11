@@ -9,6 +9,7 @@ import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/pi_profile_store.dart';
 import 'package:xiaoqi_app/services/reading_task_context.dart';
+import 'package:xiaoqi_app/widgets/pi_profile_avatar.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 
 void main() {
@@ -89,6 +90,16 @@ void main() {
       final footer = find.byKey(const ValueKey('reading-space-account-bar'));
       expect(tester.getRect(footer), const Rect.fromLTWH(12, 456, 210, 66));
       expect(tester.getRect(footer).right - tester.getCenter(settings).dx, 26);
+      final avatarFrame = tester.widget<DecoratedBox>(
+        find.descendant(
+          of: find.byType(PiProfileAvatar),
+          matching: find.byType(DecoratedBox),
+        ),
+      );
+      expect(
+        (avatarFrame.decoration as BoxDecoration).border,
+        const Border.fromBorderSide(BorderSide(color: Color(0xFFA0A9B2))),
+      );
       final inkWells = tester.widgetList<InkWell>(
         find.descendant(of: footer, matching: find.byType(InkWell)),
       );

@@ -3,22 +3,14 @@ import 'package:flutter/material.dart';
 import '../services/pi_profile_store.dart';
 
 class PiProfileAvatar extends StatelessWidget {
-  const PiProfileAvatar({
-    super.key,
-    required this.profile,
-    required this.size,
-    this.borderRadius,
-    this.outlined = false,
-  });
+  const PiProfileAvatar({super.key, required this.profile, required this.size});
 
   final PiProfile profile;
   final double size;
-  final BorderRadius? borderRadius;
-  final bool outlined;
 
   @override
   Widget build(BuildContext context) {
-    final radius = borderRadius ?? BorderRadius.circular(size / 2);
+    final radius = BorderRadius.circular(size / 2);
     final bytes = profile.avatarBytes;
     final fallback = Image.asset(
       'assets/images/pi_default_avatar.png',
@@ -37,16 +29,14 @@ class PiProfileAvatar extends StatelessWidget {
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
-        child: outlined
-            ? DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  border: Border.all(color: const Color(0xFFA0A9B2)),
-                ),
-                child: avatar,
-              )
-            : avatar,
+        child: DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: radius,
+            border: Border.all(color: const Color(0xFFA0A9B2)),
+          ),
+          child: avatar,
+        ),
       ),
     );
   }

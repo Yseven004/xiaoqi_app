@@ -163,11 +163,7 @@ class _PiAccountPageState extends State<PiAccountPage> {
                           padding: const EdgeInsets.only(bottom: 14),
                           child: Row(
                             children: [
-                              PiProfileAvatar(
-                                profile: profile,
-                                size: 60,
-                                outlined: true,
-                              ),
+                              PiProfileAvatar(profile: profile, size: 60),
                               const SizedBox(width: 14),
                               Expanded(
                                 child: Text(
