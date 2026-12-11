@@ -45,6 +45,32 @@ try {
     Remove-Item -LiteralPath $resolved -Recurse -Force
 }
 
+# A push uses the clean reviewed SHA and an expected origin, without writing to GitHub.
+$script:localSha = 'c' * 40
+$script:pushUrls = @('https://github.com/Yseven004/xiaoqi_app.git')
+$script:pushCalls = 0
+$script:pushExitCode = 0
+function Get-ReviewedLocalMain { param([string]$RepositoryRoot) $script:localSha }
+function git {
+    $global:LASTEXITCODE = 0
+    if ($args[2] -eq 'remote') { return $script:pushUrls }
+    $script:pushCalls++
+    if (($args -join ' ') -ne "-C . -c push.followTags=false push --no-follow-tags origin ${script:localSha}:refs/heads/main") {
+        throw 'Push did not use the exact SHA, or unexpected flags were added.'
+    }
+    $global:LASTEXITCODE = $script:pushExitCode
+}
+if ((Publish-ReviewedMain -RepositoryRoot .) -ne $script:localSha) { throw 'The published SHA was not returned.' }
+if ($script:pushCalls -ne 1) { throw 'Expected exactly one normal push.' }
+$script:pushExitCode = 1
+Assert-Rejected { Publish-ReviewedMain -RepositoryRoot . } 'Git push failed'
+if ($script:pushCalls -ne 2) { throw 'An ambiguous push was replayed.' }
+$script:pushUrls += 'https://example.invalid/other.git'
+Assert-Rejected { Publish-ReviewedMain -RepositoryRoot . } 'single expected GitHub origin'
+if ($script:pushCalls -ne 2) { throw 'A ref was pushed to an unexpected destination.' }
+Remove-Item Function:git
+Remove-Item Function:Get-ReviewedLocalMain
+
 # Exercise the real HTTP policy without credentials or external requests.
 $script:httpCalls = 0
 $script:httpScenario = 'recover'

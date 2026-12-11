@@ -30,7 +30,7 @@ function Invoke-GitHubBuildApi {
     }
 }
 
-function Get-MainReleaseCommit {
+function Get-ReviewedLocalMain {
     param([string]$RepositoryRoot)
     $branch = (& git -C $RepositoryRoot symbolic-ref --quiet --short HEAD | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Deployment requires the main branch.' }
@@ -38,20 +38,52 @@ function Get-MainReleaseCommit {
     if ($LASTEXITCODE -ne 0 -or $status) { throw 'Commit the reviewed changes to main before deployment; the working tree must be clean.' }
     $commit = (& git -C $RepositoryRoot rev-parse HEAD | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') { throw 'Could not identify the main commit.' }
+    return $commit
+}
+
+function Publish-ReviewedMain {
+    param([string]$RepositoryRoot)
+    $commit = Get-ReviewedLocalMain -RepositoryRoot $RepositoryRoot
+    $pushUrls = @(& git -C $RepositoryRoot remote get-url --push --all origin)
+    if ($LASTEXITCODE -ne 0 -or $pushUrls.Count -ne 1 -or
+        $pushUrls[0] -notmatch '^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)Yseven004/xiaoqi_app(?:\.git)?/?$') {
+        throw 'Push requires the single expected GitHub origin.'
+    }
+    # Push the inspected SHA, not a branch that could move while Git starts.
+    # Do not force, disable hooks, or automatically retry the write.
+    Write-Host "RELEASE_TIMING push_started=$([DateTimeOffset]::UtcNow.ToString('o')) commit=$commit"
+    & git -C $RepositoryRoot -c push.followTags=false push --no-follow-tags origin "${commit}:refs/heads/main" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Git push failed; no deployment was started. Check the remote before retrying.' }
+    Write-Host "RELEASE_TIMING push_finished=$([DateTimeOffset]::UtcNow.ToString('o')) commit=$commit"
+    if ((Get-ReviewedLocalMain -RepositoryRoot $RepositoryRoot) -ne $commit) {
+        throw 'Local main changed during push; no deployment was started.'
+    }
+    return $commit
+}
+
+function Get-MainReleaseCommit {
+    param([string]$RepositoryRoot)
+    $commit = Get-ReviewedLocalMain -RepositoryRoot $RepositoryRoot
     $remote = (& git -C $RepositoryRoot ls-remote origin refs/heads/main | Out-String).Trim().Split("`t")[0]
     if ($LASTEXITCODE -ne 0 -or $remote -ne $commit) { throw 'Push the reviewed main commit first; local main must match origin/main.' }
     return $commit
 }
 
 function Get-ServerBuildArtifact {
-    param([string]$RepositoryRoot)
-    $commit = Get-MainReleaseCommit -RepositoryRoot $RepositoryRoot
+    param(
+        [string]$RepositoryRoot,
+        [ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit
+    )
+    $commit = if ($ExpectedCommit) { $ExpectedCommit } else {
+        Get-MainReleaseCommit -RepositoryRoot $RepositoryRoot
+    }
     Write-Host "BUILD_SOURCE branch=main commit=$commit"
-    $deadline = (Get-Date).AddMinutes(50)
+    $deadline = (Get-Date).AddMinutes(90)
     $lastState = ''
     $minimumRunId = 0L
     $emptyPolls = 0
     $dispatched = $false
+    $dispatchAfter = (Get-Date).AddSeconds(40)
     do {
         $runs = Invoke-GitHubBuildApi -Path "/repos/Yseven004/xiaoqi_app/actions/runs?head_sha=$commit&branch=main"
         $run = @($runs.workflow_runs | Where-Object {
@@ -86,7 +118,7 @@ function Get-ServerBuildArtifact {
             }
         } else {
             $emptyPolls++
-            $needsDispatch = $emptyPolls -ge 3 -and -not $dispatched
+            $needsDispatch = $emptyPolls -ge 3 -and -not $dispatched -and (Get-Date) -ge $dispatchAfter
         }
         if ($needsDispatch) {
             if ((Get-MainReleaseCommit -RepositoryRoot $RepositoryRoot) -ne $commit) { throw 'Main changed while waiting; restart deployment with the current reviewed commit.' }
@@ -95,7 +127,7 @@ function Get-ServerBuildArtifact {
             Write-Host 'BUILD_DISPATCH main: no retained artifact; rebuilding the same main commit.'
         }
         Write-Host 'BUILD_WAIT: GitHub is building/testing; the production service is unchanged.'
-        Start-Sleep -Seconds 20
+        Start-Sleep -Seconds $(if ($null -eq $run -or $run.status -eq 'queued') { 5 } else { 10 })
     } while ((Get-Date) -lt $deadline)
     throw 'Off-host build timed out. Production was not changed.'
 }

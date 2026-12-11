@@ -11,8 +11,7 @@ COPY --from=compression-deps /compression /app/context_compression
 COPY genkit_server/pubspec.yaml genkit_server/pubspec.lock ./
 RUN dart pub get --no-precompile
 
-FROM dart-deps AS tests
-ARG DART_TEST_ARGS="--concurrency=1"
+FROM dart-deps AS test-deps
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv \
  && rm -rf /var/lib/apt/lists/*
 COPY genkit_server/bin/requirements-book-markitdown.txt /tmp/requirements-book-markitdown.txt
@@ -20,8 +19,14 @@ RUN python3 -m venv /opt/book-markitdown \
  && /opt/book-markitdown/bin/pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements-book-markitdown.txt
 COPY genkit_server/ ./
 ENV XIAOQI_BOOK_MARKITDOWN_PYTHON=/opt/book-markitdown/bin/python XIAOQI_BOOK_MARKITDOWN_PATH=/app/bin/book_markitdown.py
+FROM test-deps AS tests-dart-only
+ARG DART_TEST_ARGS="--concurrency=1"
+RUN bash test/support/run_server_tests.sh ${DART_TEST_ARGS}
+
+FROM test-deps AS tests
+ARG DART_TEST_ARGS="--concurrency=1"
 RUN /opt/book-markitdown/bin/python test/test_book_markitdown.py \
- && dart analyze && dart test ${DART_TEST_ARGS}
+ && dart analyze && bash test/support/run_server_tests.sh ${DART_TEST_ARGS}
 
 FROM dart-deps AS build
 COPY genkit_server/lib/ ./lib/

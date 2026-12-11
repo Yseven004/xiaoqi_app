@@ -3,7 +3,13 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'support/compiled_runtime_fixture.dart';
+
 void main() {
+  const mcpFixture = 'test/support/mcp_runtime_fixture.dart';
+  const capabilityFixture = 'test/support/capability_runtime_fixture.dart';
+  final fixtures = CompiledRuntimeFixture();
+
   for (final scenario in [
     'explicit',
     'explicit-partial',
@@ -704,16 +710,9 @@ void main() {
           await request.response.close();
         });
         try {
-          final process = await Process.run(
-            Platform.resolvedExecutable,
-            [
-              '--disable-dart-dev',
-              '--packages=.dart_tool/package_config.json',
-              scenario.startsWith('mcp-')
-                  ? 'test/support/mcp_runtime_fixture.dart'
-                  : 'test/support/capability_runtime_fixture.dart',
-              scenario,
-            ],
+          final process = await fixtures.run(
+            scenario.startsWith('mcp-') ? mcpFixture : capabilityFixture,
+            scenario,
             environment: {
               'DEEPSEEK_API_KEY': 'local-test',
               'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
@@ -723,8 +722,6 @@ void main() {
                     'http://127.0.0.1:${server.port}/v1',
               },
             },
-            stdoutEncoding: utf8,
-            stderrEncoding: utf8,
           );
           expect(
             process.exitCode,

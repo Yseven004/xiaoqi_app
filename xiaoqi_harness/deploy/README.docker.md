@@ -88,3 +88,36 @@ Agent 会话使用 `on`、`off` 两种联网模式；新会话和缺省值为 `o
 | [Docker Engine security](https://docs.docker.com/engine/security/) | 2026-10-10 | Docker socket 权限与容器隔离边界 |
 | [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/) | 2026-10-10 | 沙箱内存与 CPU 限制 |
 | [Squid `http_access`](https://www.squid-cache.org/Doc/config/http_access/) | 2026-10-10 | 每个任务的域名访问控制 |
+
+### 从已审核提交到后端发布
+
+工作区已经提交、干净且处于 `main` 时，可以在项目根目录运行
+`./xiaoqi_harness/deploy/deploy_current.ps1 -Push`。它只正常推送已审核的
+准确提交，不自动提交文件、不强推、不跳过 Git hooks；随后跟踪该提交的
+GitHub 成品。已推送时继续使用原命令（不带 `-Push`）。遇到模糊的推送/
+云助手错误，先核对已有推送或发布任务，再决定是否重试。
+
+发布检查中的长依赖构建与其他 stdio 检查使用独立 runner、网络和任务记录，
+可以重叠执行；两项真实超时检查不缩短，任一路失败仍会阻断发布。
+发布包继续包含全部四个镜像。外层保持兼容格式，但不再重复压缩已压缩内容；
+上一成品的解包和内容哈希合为一次读取。生产仍保留同一套镜像身份、备份、
+健康与契约、数据核对及回滚检查。
+
+比较耗时时，分别记录推送、GitHub 排队与每个 step、ECS 日志的
+`PHASE=` 时间及恢复流量的时间。正常回归与会走完整镜像重建的发布分开比较，
+不要把本地打包基准或并行节省的理论值当成线上实测。
+
+服务端 Dart 检查先在独立 GitHub runner 上跑完，才开始拉取上一份成品、
+加载镜像和打包。慢的 capability runtime 与 plugin agent runtime 测试分开排队，
+每个分片内部保持原来的单并发；Dart 分析和 Python 文档转换检查仍跑一次。
+任一必跑分片失败或取消都不产出发布包。检查策略更新后的第一次运行以完整
+测试集建立基线，之后仍按累计改动选检查，失败或取消不能冲掉未验收的改动。
+
+这两套测试每个场景仍独立启动 Dart 进程，只把重复编译的合成测试入口
+改为每套编译一次，不共享环境、假服务端或运行时状态。需要复核旧执行方式时，
+可用 `XIAOQI_TEST_COMPILE_FIXTURES=0 bash test/support/run_server_tests.sh` 重跑同一套测试。
+
+普通客户端 UI 或文档提交用常规 Git 推送即可；不需要调用部署命令。部署仍
+只接受 GitHub Actions 为目标 main 提交生成的成品，不在 ECS 编译。比较时间时，
+以 `RELEASE_TIMING` 记录这次推送的起止，远端的 `PHASE=TRAFFIC_RESUMED`
+只在代理实际重新放行后记录，最后仍核对 `DEPLOYMENT_VERIFIED`。

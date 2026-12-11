@@ -5,7 +5,8 @@ param(
     [string]$Profile = 'xiaoqi-remote-deploy',
     [string]$Endpoint = '',
     [string]$PublicHealthUrl = 'https://47-76-60-77.sslip.io/health',
-    [ValidateSet('auto', 'full', 'non-image', 'component', 'deploy-only')][string]$VerificationProfile = 'auto'
+    [ValidateSet('auto', 'full', 'non-image', 'component', 'deploy-only')][string]$VerificationProfile = 'auto',
+    [switch]$Push
 )
 
 $ErrorActionPreference = 'Stop'
@@ -295,7 +296,16 @@ if (-not (Test-Path -LiteralPath $ManagerPath -PathType Leaf)) {
     throw "Missing release manager: $ManagerPath"
 }
 
+$pushedCommit = $null
+if ($Push) {
+    Write-Host '[GitHub] Publishing the already-reviewed local main commit'
+    $pushedCommit = Publish-ReviewedMain -RepositoryRoot (Split-Path -Parent $HarnessDir)
+}
+
 $mainCommit = Get-MainReleaseCommit -RepositoryRoot (Split-Path -Parent $HarnessDir)
+if ($pushedCommit -and $mainCommit -ne $pushedCommit) {
+    throw 'Main changed after push; no deployment was started.'
+}
 $gitRevision = $mainCommit.Substring(0, 7)
 $releaseId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-$gitRevision"
 $incomingDir = "$RemoteRoot/incoming/$releaseId"
@@ -320,7 +330,7 @@ try {
     Invoke-RemoteCommand -Script "set -eu; bash -n '$incomingDir/release_manager.sh'; bash -n '$incomingDir/run_release_job.sh'; bash '$incomingDir/release_manager.sh' preflight" -TimeoutSeconds 180 | Write-Host
 
     Write-Host '[2/5] Building and testing on GitHub Actions (not on production)'
-    $build = Get-ServerBuildArtifact -RepositoryRoot (Split-Path -Parent $HarnessDir)
+    $build = Get-ServerBuildArtifact -RepositoryRoot (Split-Path -Parent $HarnessDir) -ExpectedCommit $mainCommit
     if ($build.Commit -ne $mainCommit -or (Get-MainReleaseCommit -RepositoryRoot (Split-Path -Parent $HarnessDir)) -ne $mainCommit) {
         throw 'Main changed during the build. The current server was not switched; restart with the current reviewed main.'
     }

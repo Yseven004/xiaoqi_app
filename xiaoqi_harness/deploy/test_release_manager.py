@@ -189,6 +189,7 @@ class ManagerTests(unittest.TestCase):
         phases = [line.split('PHASE=')[1] for line in result.stdout.splitlines() if 'PHASE=' in line]
         self.assertLess(phases.index('HOLD_WRITES'), phases.index('BACKUP_DATA'))
         self.assertLess(phases.index('VERIFY_HEALTH_AND_DATA'), phases.index('RESUME_TRAFFIC'))
+        self.assertLess(phases.index('RESUME_TRAFFIC'), phases.index('TRAFFIC_RESUMED'))
 
     def test_complete_interrupted_snapshot_recovers_before_new_deploy(self):
         next_dir = self.root/'restore/next'

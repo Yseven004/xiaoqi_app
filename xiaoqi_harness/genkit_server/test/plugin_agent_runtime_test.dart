@@ -2,7 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:test/test.dart';
 
+import 'support/compiled_runtime_fixture.dart';
+
 void main() {
+  const pluginFixture = 'test/support/plugin_agent_runtime_fixture.dart';
+  final fixtures = CompiledRuntimeFixture();
+
   for (final scenario in [
     'write',
     'official-skill-reviewer',
@@ -381,21 +386,14 @@ void main() {
           await request.response.close();
         });
         try {
-          final result = await Process.run(
-            Platform.resolvedExecutable,
-            [
-              '--disable-dart-dev',
-              '--packages=.dart_tool/package_config.json',
-              'test/support/plugin_agent_runtime_fixture.dart',
-              scenario,
-            ],
+          final result = await fixtures.run(
+            pluginFixture,
+            scenario,
             environment: {
               'DEEPSEEK_API_KEY': 'fixture-only',
               'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
               'XIAOQI_CAPTURE_TRACES': '0',
             },
-            stdoutEncoding: utf8,
-            stderrEncoding: utf8,
           );
           if (scenario == 'root-life-deny') {
             expect(result.exitCode, isNot(0));
