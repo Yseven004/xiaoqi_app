@@ -8,6 +8,7 @@ import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 import 'support/attachment_runtime_fixture.dart' show RecordingAttachments;
+import 'support/compiled_runtime_fixture.dart';
 
 void main() {
   test(
@@ -262,16 +263,9 @@ void main() {
           await request.response.close();
         });
         try {
-          final result = await Process.run(
-            Platform.resolvedExecutable,
-            [
-              '--disable-dart-dev',
-              '--packages=.dart_tool/package_config.json',
-              'test/support/attachment_runtime_fixture.dart',
-              scenario,
-            ],
-            stdoutEncoding: utf8,
-            stderrEncoding: utf8,
+          final result = await CompiledRuntimeFixture().run(
+            'test/support/attachment_runtime_fixture.dart',
+            scenario,
             environment: {
               'DEEPSEEK_API_KEY': 'test-local-key',
               'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',

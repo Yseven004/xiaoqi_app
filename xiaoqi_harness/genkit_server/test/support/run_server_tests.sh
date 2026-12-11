@@ -10,7 +10,7 @@ use_compiled=0
 explicit_suites=0
 for arg in "$@"; do
   case "$arg" in
-    test/capability_runtime_test.dart|test/plugin_agent_runtime_test.dart) use_compiled=1 ;;
+    test/capability_runtime_test.dart|test/plugin_agent_runtime_test.dart|test/book_search_agent_test.dart|test/attachment_agent_runtime_test.dart) use_compiled=1 ;;
   esac
   case "$arg" in
     test/*_test.dart) explicit_suites=1 ;;

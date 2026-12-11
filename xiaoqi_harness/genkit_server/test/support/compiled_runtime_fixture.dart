@@ -8,6 +8,12 @@ class CompiledRuntimeFixture {
     String source,
     String scenario, {
     required Map<String, String> environment,
+  }) => runWithArguments(source, [scenario], environment: environment);
+
+  Future<ProcessResult> runWithArguments(
+    String source,
+    List<String> arguments, {
+    required Map<String, String> environment,
   }) {
     final executable = Platform.environment['XIAOQI_TEST_FIXTURE_EXECUTABLE'];
     return Process.run(
@@ -18,7 +24,7 @@ class CompiledRuntimeFixture {
           '--packages=.dart_tool/package_config.json',
         ],
         source,
-        scenario,
+        ...arguments,
       ],
       environment: environment,
       stdoutEncoding: utf8,
