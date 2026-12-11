@@ -20,19 +20,6 @@ class PluginAgentPolicy {
   final bool readOnly, dontAsk;
   final int maxTurns;
 
-  static String executionModel(
-    PluginAgentDefinition definition,
-    String parent,
-  ) =>
-      const {
-        'sonnet',
-        'haiku',
-        'opus',
-        'deepseek-flash',
-      }.contains(definition.model)
-      ? 'deepseek-flash'
-      : parent;
-
   static const _control = {'set_task_deliverables'};
   static const _readTools = {
     'list_task_files',

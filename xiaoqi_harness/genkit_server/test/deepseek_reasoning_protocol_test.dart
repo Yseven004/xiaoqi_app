@@ -5,16 +5,13 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_presentation_middleware.dart';
-import 'package:xiaoqi_genkit_server/src/mimo_model_client.dart';
 
 void main() {
   for (final (model, effort) in [
     ('deepseek-flash', 'low'),
     ('deepseek-flash', 'high'),
     ('deepseek-flash', 'max'),
-    ('mimo-v2.6-flash', 'high'),
   ]) {
-    final isMimo = model == 'mimo-v2.6-flash';
     test(
       '$model $effort enables thinking and replays private tool reasoning',
       () async {
@@ -23,7 +20,7 @@ void main() {
         final client = MockClient((request) async {
           final body = jsonDecode(request.body) as Map;
           expect(body['thinking'], {'type': 'enabled'});
-          expect(body['reasoning_effort'], isMimo ? isNull : effort);
+          expect(body['reasoning_effort'], effort);
           calls++;
           if (calls == 2) {
             final history = (body['messages'] as List).whereType<Map>();
@@ -66,7 +63,7 @@ void main() {
           plugins: [
             deepSeek(
               apiKey: 'test-only',
-              httpClient: isMimo ? MimoModelClient(client) : client,
+              httpClient: client,
               models: [CustomModelDefinition(name: model)],
             ),
           ],

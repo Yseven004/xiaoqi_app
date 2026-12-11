@@ -33,7 +33,7 @@ Future<void> main() async {
             request: {
               'current_turn_text': prompt,
               'network_mode': search ? 'on' : 'off',
-              'reasoning_level': 'medium',
+              'reasoning_level': 'high',
             },
             messages: [
               Message(

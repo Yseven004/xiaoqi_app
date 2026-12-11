@@ -510,8 +510,6 @@ void checkChatFixture({required bool notesOnly}) {
           if (notesOnly) '--notes-only',
         ],
         environment: {
-          'MIMO_API_KEY': 'chat-fixture',
-          'MIMO_BASE_URL': base,
           'DEEPSEEK_API_KEY': 'chat-fixture',
           'DEEPSEEK_BASE_URL': base,
           'DEEPSEEK_SEARCH_BASE_URL': base,

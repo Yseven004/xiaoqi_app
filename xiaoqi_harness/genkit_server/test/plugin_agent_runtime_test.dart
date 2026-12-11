@@ -390,13 +390,9 @@ void main() {
               scenario,
             ],
             environment: {
-              'MIMO_API_KEY': 'fixture-only',
-              'MIMO_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+              'DEEPSEEK_API_KEY': 'fixture-only',
+              'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
               'XIAOQI_CAPTURE_TRACES': '0',
-              if (scenario.startsWith('model-alias')) ...{
-                'DEEPSEEK_API_KEY': 'fixture-only',
-                'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
-              },
             },
             stdoutEncoding: utf8,
             stderrEncoding: utf8,

@@ -2888,27 +2888,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   HomeChatModelSelection get _selectedModel => _selectionFor(_conversation);
 
   HomeChatModelSelection _selectionFor(AiConversationRecord? conversation) {
-    final modelId = conversation?.modelId;
-    if (conversation?.usesDedicatedCompanion == true) {
-      const model = HomeChatModelOption.deepSeek;
-      final storedLevel = HomeChatReasoningLevelLabel.parse(
-        conversation?.reasoningLevel,
-      );
-      return HomeChatModelSelection(
-        model: model,
-        reasoningLevel: model.normalize(
-          storedLevel ?? model.defaultReasoningLevel,
-        ),
-      );
+    if (conversation?.usesDedicatedCompanion != true &&
+        conversation?.modelId == null) {
+      return _modelPreferences.defaultSelection.value;
     }
-    if (modelId == null) return _modelPreferences.defaultSelection.value;
-    final model = HomeChatModelOption.fromId(modelId);
-    final level =
-        HomeChatReasoningLevelLabel.parse(conversation?.reasoningLevel) ??
-        model.defaultReasoningLevel;
     return HomeChatModelSelection(
-      model: model,
-      reasoningLevel: model.normalize(level),
+      reasoningLevel:
+          HomeChatReasoningLevelLabel.parse(conversation?.reasoningLevel) ??
+          HomeChatReasoningLevel.high,
     );
   }
 
@@ -2924,12 +2911,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final current =
         _conversation ?? AiConversationRecord.empty(enableAutoTitle: true);
     final previous = _selectionFor(current);
-    if (previous.model.id == selection.model.id &&
-        previous.reasoningLevel == selection.reasoningLevel) {
+    if (previous.reasoningLevel == selection.reasoningLevel) {
       return;
     }
     final updated = current.copyWith(
-      modelId: selection.model.id,
+      modelId: selection.modelId,
       reasoningLevel: selection.reasoningLevel.name,
       updatedAt: current.messages.isEmpty ? current.updatedAt : DateTime.now(),
     );
@@ -2943,7 +2929,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (updated.messages.isNotEmpty) {
       unawaited(
         _historyService.save(updated).catchError((_) {
-          if (mounted) AppToast.show(context, '会话模型设置保存失败');
+          if (mounted) AppToast.show(context, '思考强度保存失败');
         }),
       );
     }
@@ -3194,7 +3180,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ? 2
                 : latest.titleRevision,
             updatedAt: now,
-            modelId: selection.model.id,
+            modelId: selection.modelId,
             reasoningLevel: selection.reasoningLevel.name,
           );
       try {
@@ -3263,7 +3249,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           question: editedQuestion,
           history: updated.messages,
           aiMessages: aiMessages,
-          modelId: selection.model.id,
+          modelId: selection.modelId,
           reasoningLevel: selection.reasoningLevel.name,
         );
         if (taskReply == null ||
@@ -3819,7 +3805,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (node.id == userMessage.id) userMessage else node,
             ],
       updatedAt: now,
-      modelId: selection.model.id,
+      modelId: selection.modelId,
       reasoningLevel: selection.reasoningLevel.name,
     );
     _clearEmptyStoppedReply();
@@ -3991,7 +3977,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         question: userMessage,
         history: withUserMessage.messages,
         aiMessages: aiMessages,
-        modelId: selection.model.id,
+        modelId: selection.modelId,
         reasoningLevel: selection.reasoningLevel.name,
         annotationTaskId: annotationTaskId,
       );
@@ -8776,10 +8762,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ? question.text
             : question.capabilityMetadata?['name']?.toString() ?? '能力任务',
         assistantMessage: answer,
-        modelId:
-            record.modelId ??
-            started.modelId ??
-            HomeChatModelOption.deepSeek.id,
       );
       if (title == null) return;
       final titled = await _historyService.completeAutoTitleGeneration(
@@ -10032,7 +10014,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         question: question,
         history: requestPath,
         aiMessages: aiMessages,
-        modelId: selection.model.id,
+        modelId: selection.modelId,
         reasoningLevel: selection.reasoningLevel.name,
       );
       if (taskReply == null ||
@@ -10243,7 +10225,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         question: question,
         history: requestPath,
         aiMessages: aiMessages,
-        modelId: selection.model.id,
+        modelId: selection.modelId,
         reasoningLevel: selection.reasoningLevel.name,
         resumeTaskId: resumeTaskId,
       );
@@ -11091,7 +11073,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'chapter_id': chapterId,
             if (passage.anchor case PdfReaderAnchor(:final pageNumber))
               'page': pageNumber,
-            'model_id': _selectedModel.model.id,
+            'model_id': _selectedModel.modelId,
           },
         },
       ),
@@ -13972,7 +13954,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                   key: _composerModelButtonKey,
                                   width: _homeComposerTapTargetSize,
                                   height: _homeComposerTapTargetSize,
-                                  child: HomeChatModelSelector(
+                                  child: HomeChatReasoningSelector(
                                     selection: widget.modelSelection,
                                     enabled: widget.modelSelectionEnabled,
                                     onOpen: widget.focusNode.unfocus,

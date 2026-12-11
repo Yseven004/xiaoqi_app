@@ -324,8 +324,8 @@ Future<void> main() async {
           },
           'reasoning_level': {
             'type': 'string',
-            'description': 'DeepSeek：low/high/max。MiMo：none/enabled。',
-            'enum': ['low', 'high', 'max', 'none', 'enabled'],
+            'description': '思考强度支持 low、high、max。',
+            'enum': ['low', 'high', 'max'],
           },
           'selected_capabilities': {
             'type': 'array',
@@ -434,11 +434,6 @@ Future<void> main() async {
                 'intent_mode': 'capability_only',
               'model_id': _nonEmpty(input['model_id'])
                   ? input['model_id']
-                  : Platform.environment['XIAOQI_DEFAULT_TEXT_MODEL']
-                            ?.trim()
-                            .isNotEmpty ==
-                        true
-                  ? Platform.environment['XIAOQI_DEFAULT_TEXT_MODEL']!.trim()
                   : 'deepseek-flash',
               if (_nonEmpty(input['reasoning_level']))
                 'reasoning_level': input['reasoning_level'],

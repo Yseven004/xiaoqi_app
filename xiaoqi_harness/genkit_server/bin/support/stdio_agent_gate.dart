@@ -558,7 +558,7 @@ print('ROOT_PROMPT_CONTEXT')
           tenantId: tenant,
           taskId: task,
           request: {
-            'model_id': 'mimo-v2.6-flash',
+            'model_id': 'deepseek-flash',
             'current_turn_text': text,
             'selected_capabilities': [
               {'id': 'filesystem', 'version_id': 'v1'},

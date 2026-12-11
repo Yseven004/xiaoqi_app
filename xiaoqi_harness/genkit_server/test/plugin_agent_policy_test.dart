@@ -119,13 +119,6 @@ void main() {
     'Claude model aliases use the configured V4.1 Flash without widening tools',
     () {
       for (final alias in ['sonnet', 'haiku', 'opus']) {
-        expect(
-          PluginAgentPolicy.executionModel(
-            definition('model: $alias\n'),
-            'mimo-v2.6-flash',
-          ),
-          'deepseek-flash',
-        );
         final policy = PluginAgentPolicy.resolve(
           definition('tools: [Read]\nmodel: $alias\n'),
           parentTools: tools,
@@ -137,18 +130,6 @@ void main() {
         expect(policy.notes.single, contains('deepseek-flash'));
         expect(resolve('model: $alias\n').issues, isNotEmpty);
       }
-      expect(
-        PluginAgentPolicy.executionModel(definition(''), 'deepseek-flash'),
-        'deepseek-flash',
-      );
-      expect(
-        PluginAgentPolicy.resolve(
-          definition('model: unknown-provider-model\n'),
-          parentTools: tools,
-          model: 'deepseek-flash',
-        ).issues,
-        isNotEmpty,
-      );
     },
   );
   test(

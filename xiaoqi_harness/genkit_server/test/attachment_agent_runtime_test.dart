@@ -273,8 +273,8 @@ void main() {
             stdoutEncoding: utf8,
             stderrEncoding: utf8,
             environment: {
-              'MIMO_API_KEY': 'test-local-key',
-              'MIMO_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+              'DEEPSEEK_API_KEY': 'test-local-key',
+              'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
               'XIAOQI_CAPTURE_TRACES': '0',
             },
           );

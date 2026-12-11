@@ -90,7 +90,7 @@ class AiService {
     return http.Request('POST', Uri.parse(ApiConfig.baseUrl))
       ..headers.addAll(await _authenticatedAiHeaders())
       ..body = jsonEncode({
-        'model_id': selection.model.id,
+        'model_id': selection.modelId,
         'reasoning_level': selection.reasoningLevel.name,
         'messages': messages,
         'stream': false,
@@ -102,13 +102,10 @@ class AiService {
   Future<String?> generateConversationTitle({
     required String userMessage,
     required String assistantMessage,
-    required String modelId,
   }) async {
     String limit(String value) => String.fromCharCodes(value.runes.take(1200));
-    final model = HomeChatModelOption.fromId(modelId);
-    final selection = HomeChatModelSelection(
-      model: model,
-      reasoningLevel: model.normalize(HomeChatReasoningLevel.low),
+    const selection = HomeChatModelSelection(
+      reasoningLevel: HomeChatReasoningLevel.low,
     );
     final request = await _buildConversationTitleRequest(selection, [
       {

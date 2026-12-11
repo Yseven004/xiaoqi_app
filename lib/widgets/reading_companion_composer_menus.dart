@@ -34,15 +34,9 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
       _CompanionMenu.imageSource => _imageSourceMenu(),
       _CompanionMenu.skills => _skillsMenu(),
       _CompanionMenu.mcp => _connectorsMenu(),
-      _CompanionMenu.reasoning => HomeChatModelMenuSurface(
-        child: SingleChildScrollView(
-          primary: false,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: HomeChatReasoningPicker(
-            selection: widget.reasoningSelection,
-            onChanged: widget.onReasoningChanged,
-          ),
-        ),
+      _CompanionMenu.reasoning => HomeChatReasoningMenu(
+        selection: widget.reasoningSelection,
+        onChanged: widget.onReasoningChanged,
       ),
     };
   }

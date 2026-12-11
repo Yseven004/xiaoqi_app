@@ -160,10 +160,9 @@ void main() {
               await request.response.close();
               return;
             }
-            final messages = (body['messages'] as List)
+            final content = (body['messages'] as List)
                 .whereType<Map>()
-                .toList();
-            final content = messages.last['content'];
+                .lastWhere((message) => message['role'] == 'user')['content'];
             final prompt =
                 jsonDecode(
                       content is String
@@ -716,12 +715,10 @@ void main() {
               scenario,
             ],
             environment: {
-              'MIMO_API_KEY': 'local-test',
-              'MIMO_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+              'DEEPSEEK_API_KEY': 'local-test',
+              'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
               'XIAOQI_CAPTURE_TRACES': '0',
               if (scenario == 'text-only-search') ...{
-                'DEEPSEEK_API_KEY': 'local-search-fixture',
-                'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
                 'DEEPSEEK_SEARCH_BASE_URL':
                     'http://127.0.0.1:${server.port}/v1',
               },

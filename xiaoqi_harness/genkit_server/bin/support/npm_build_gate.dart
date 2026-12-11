@@ -33,7 +33,7 @@ Future<void> verifyNpmBuild(
     'scripts/install.sh': '#!/bin/sh\nset -eu\nnode scripts/install.cjs\n',
     'scripts/install.cjs': r'''
 const fs = require('node:fs');
-for (const name of ['MIMO_API_KEY','DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN']) {
+for (const name of ['DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN']) {
   if (process.env[name]) throw new Error('host credential reached installer');
 }
 if (process.getuid() === 0 || fs.existsSync('/var/run/docker.sock')) throw new Error('installer escaped its isolation');

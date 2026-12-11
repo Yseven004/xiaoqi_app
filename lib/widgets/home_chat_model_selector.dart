@@ -9,7 +9,7 @@ const _ink = Color(0xFF202124);
 const _mutedInk = Color(0xFF686D73);
 const _modelMenuMaxWidth = 320.0;
 const _modelMenuGap = 11.0;
-const _modelMenuHeight = 240.0;
+const _menuBackgroundHeight = 240.0;
 const _modelMenuRadius = BorderRadius.all(Radius.circular(20));
 const _modelMenuHeading = TextStyle(
   color: Color(0xFF626D79),
@@ -19,8 +19,8 @@ const _modelMenuHeading = TextStyle(
 const homeChatThinkingIconAsset =
     'assets/images/reading_companion_model_brain.svg';
 
-class HomeChatModelSelector extends StatefulWidget {
-  const HomeChatModelSelector({
+class HomeChatReasoningSelector extends StatefulWidget {
+  const HomeChatReasoningSelector({
     super.key,
     required this.selection,
     required this.onChanged,
@@ -34,10 +34,11 @@ class HomeChatModelSelector extends StatefulWidget {
   final bool enabled;
 
   @override
-  State<HomeChatModelSelector> createState() => _HomeChatModelSelectorState();
+  State<HomeChatReasoningSelector> createState() =>
+      _HomeChatReasoningSelectorState();
 }
 
-class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
+class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
     with WidgetsBindingObserver {
   final _anchorKey = GlobalKey();
   OverlayEntry? _entry;
@@ -56,7 +57,7 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
   void didChangeMetrics() => _scheduleOverlayRefresh();
 
   @override
-  void didUpdateWidget(covariant HomeChatModelSelector oldWidget) {
+  void didUpdateWidget(covariant HomeChatReasoningSelector oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled && !widget.enabled && _isOpen) {
       _closeMenu();
@@ -131,11 +132,10 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
       0.0,
       anchorRect.top - safeTop - _modelMenuGap,
     );
-    final panelHeight = math.min(_modelMenuHeight, availableHeight);
     final left = (anchorRect.center.dx - width / 2)
         .clamp(12.0, viewport.width - width - 12)
         .toDouble();
-    final top = anchorRect.top - panelHeight - _modelMenuGap;
+    final bottom = viewport.height - anchorRect.top + _modelMenuGap;
 
     return Material(
       type: MaterialType.transparency,
@@ -150,9 +150,8 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
           ),
           Positioned(
             left: left,
-            top: top,
+            bottom: bottom,
             width: width,
-            height: panelHeight,
             child: TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: 1),
               duration: const Duration(milliseconds: 140),
@@ -164,12 +163,12 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
                   child: child,
                 ),
               ),
-              child: HomeChatModelMenuSurface(
-                child: SingleChildScrollView(
-                  child: HomeChatModelPickerPanel(
-                    selection: widget.selection,
-                    onChanged: widget.onChanged,
-                  ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: availableHeight),
+                child: HomeChatReasoningMenu(
+                  selection: widget.selection,
+                  onChanged: (level) =>
+                      widget.onChanged(widget.selection.withReasoning(level)),
                 ),
               ),
             ),
@@ -191,8 +190,7 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
           button: true,
           enabled: widget.enabled,
           expanded: _isOpen,
-          label:
-              '模型 ${widget.selection.model.name}，思考强度 ${widget.selection.reasoningLevel.label}',
+          label: '思考强度 ${widget.selection.reasoningLevel.label}',
           child: Material(
             type: MaterialType.transparency,
             child: InkWell(
@@ -241,8 +239,8 @@ class _HomeChatModelSelectorState extends State<HomeChatModelSelector>
   }
 }
 
-class HomeChatModelMenuSurface extends StatelessWidget {
-  const HomeChatModelMenuSurface({super.key, required this.child});
+class _HomeChatReasoningMenuSurface extends StatelessWidget {
+  const _HomeChatReasoningMenuSurface({required this.child});
 
   final Widget child;
 
@@ -272,7 +270,7 @@ class HomeChatModelMenuSurface extends StatelessWidget {
             top: 0,
             left: 0,
             right: 0,
-            height: _modelMenuHeight,
+            height: _menuBackgroundHeight,
             child: SvgPicture.asset(
               'assets/images/home_model_picker_panel.svg',
               fit: BoxFit.fill,
@@ -286,57 +284,8 @@ class HomeChatModelMenuSurface extends StatelessWidget {
   );
 }
 
-class HomeChatModelPickerPanel extends StatelessWidget {
-  const HomeChatModelPickerPanel({
-    super.key,
-    required this.selection,
-    required this.onChanged,
-  });
-
-  final HomeChatModelSelection selection;
-  final ValueChanged<HomeChatModelSelection> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('模型', style: _modelMenuHeading),
-          const SizedBox(height: 4),
-          for (
-            var index = 0;
-            index < HomeChatModelOption.options.length;
-            index++
-          ) ...[
-            _ModelOptionRow(
-              model: HomeChatModelOption.options[index],
-              selected:
-                  selection.model.id == HomeChatModelOption.options[index].id,
-              onTap: () => onChanged(
-                selection.withModel(HomeChatModelOption.options[index]),
-              ),
-            ),
-          ],
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Divider(height: 1, color: Color(0xFFD6DDE5)),
-          ),
-          const SizedBox(height: 8),
-          HomeChatReasoningPicker(
-            selection: selection,
-            onChanged: (level) => onChanged(selection.withReasoning(level)),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class HomeChatReasoningPicker extends StatelessWidget {
-  const HomeChatReasoningPicker({
+class HomeChatReasoningMenu extends StatelessWidget {
+  const HomeChatReasoningMenu({
     super.key,
     required this.selection,
     required this.onChanged,
@@ -346,14 +295,20 @@ class HomeChatReasoningPicker extends StatelessWidget {
   final ValueChanged<HomeChatReasoningLevel> onChanged;
 
   @override
-  Widget build(BuildContext context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const Text('思考强度', style: _modelMenuHeading),
-      const SizedBox(height: 4),
-      _ReasoningLevelControl(selection: selection, onChanged: onChanged),
-    ],
+  Widget build(BuildContext context) => _HomeChatReasoningMenuSurface(
+    child: SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('思考强度', style: _modelMenuHeading),
+          const SizedBox(height: 4),
+          _ReasoningLevelControl(selection: selection, onChanged: onChanged),
+        ],
+      ),
+    ),
   );
 }
 
@@ -368,14 +323,8 @@ class _ReasoningLevelControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final levels = selection.model.reasoningLevels;
-    final selectedIndex = levels.indexOf(
-      selection.model.normalize(selection.reasoningLevel),
-    );
-    final hasThreeLevels = levels.length == 3;
-    final trackAsset = hasThreeLevels
-        ? 'assets/images/home_model_reasoning_track.svg'
-        : 'assets/images/home_model_reasoning_track_mimo.svg';
+    const levels = HomeChatReasoningLevel.values;
+    final selectedIndex = selection.reasoningLevel.index;
 
     void selectAt(double x, double width) {
       final index = (x / (width / levels.length))
@@ -392,9 +341,7 @@ class _ReasoningLevelControl extends StatelessWidget {
       height: 48,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final width = hasThreeLevels
-              ? constraints.maxWidth
-              : constraints.maxWidth * (2 / 3);
+          final width = constraints.maxWidth;
           final segmentWidth = width / levels.length;
           return Align(
             alignment: Alignment.center,
@@ -436,7 +383,7 @@ class _ReasoningLevelControl extends StatelessWidget {
                             children: [
                               Positioned.fill(
                                 child: SvgPicture.asset(
-                                  trackAsset,
+                                  'assets/images/home_model_reasoning_track.svg',
                                   fit: BoxFit.fill,
                                   excludeFromSemantics: true,
                                 ),
@@ -506,103 +453,6 @@ class _ReasoningLevelControl extends StatelessWidget {
             ),
           );
         },
-      ),
-    );
-  }
-}
-
-class _ModelOptionRow extends StatelessWidget {
-  const _ModelOptionRow({
-    required this.model,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final HomeChatModelOption model;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 48,
-      child: Semantics(
-        button: true,
-        selected: selected,
-        label: model.name,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(13),
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          onTap: onTap,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned.fill(
-                child: AnimatedOpacity(
-                  opacity: selected ? 1 : 0,
-                  duration: const Duration(milliseconds: 150),
-                  curve: Curves.easeOut,
-                  child: Align(
-                    alignment: Alignment.center,
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 46,
-                      child: SvgPicture.asset(
-                        'assets/images/home_model_option_selected.svg',
-                        fit: BoxFit.fill,
-                        excludeFromSemantics: true,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    SvgPicture.asset(
-                      model.iconAsset,
-                      width: 27,
-                      height: 27,
-                      colorFilter: model.id == HomeChatModelOption.mimo.id
-                          ? const ColorFilter.mode(
-                              Color(0xFFFF6900),
-                              BlendMode.srcIn,
-                            )
-                          : null,
-                      excludeFromSemantics: true,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        model.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: _ink,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    if (selected)
-                      SvgPicture.asset(
-                        'assets/images/reading_task_check.svg',
-                        width: 20,
-                        height: 20,
-                        colorFilter: const ColorFilter.mode(
-                          _ink,
-                          BlendMode.srcIn,
-                        ),
-                        excludeFromSemantics: true,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

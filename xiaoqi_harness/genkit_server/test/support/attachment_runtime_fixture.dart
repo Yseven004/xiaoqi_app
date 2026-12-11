@@ -113,7 +113,7 @@ Future<void> main(List<String> args) async {
       tenantId: 'personal',
       taskId: 'attachment-$scenario',
       request: {
-        'model_id': 'mimo-v2.6-flash',
+        'model_id': 'deepseek-flash',
         if (!followup) 'intent_mode': 'attachment_only',
         'current_turn_text': switch (scenario) {
           'full' => '请逐页分析全文',

@@ -57,9 +57,14 @@ class ChatCompletionService {
       return _error(400, '请求格式无效');
     }
 
-    final selection = _modelSelection(body['model_id'] ?? body['model']);
-    if (selection == null) return _error(400, '暂不支持此模型');
-    if (selection.apiKey.isEmpty) return _error(503, '服务器尚未配置此模型');
+    final model =
+        (body['model_id'] ?? body['model'])?.toString().trim().toLowerCase() ??
+        '';
+    if (model.isNotEmpty && model != ModelLimits.deepSeekModelId) {
+      return _error(400, '暂不支持此模型');
+    }
+    final apiKey = (_environment['DEEPSEEK_API_KEY'] ?? '').trim();
+    if (apiKey.isEmpty) return _error(503, '服务器尚未配置此模型');
 
     final List<Message> messages;
     try {
@@ -69,21 +74,22 @@ class ChatCompletionService {
     }
 
     final temperature = _temperature();
-    final maxTokens = ModelLimits.forModel(selection.modelId).maxOutputTokens;
+    final maxTokens = ModelLimits.deepSeek.maxOutputTokens;
 
     try {
       final content = await _generate(
         ChatCompletionInput(
-          modelId: selection.modelId,
-          namespace: selection.namespace,
-          baseUrl: selection.baseUrl,
-          apiKey: selection.apiKey,
+          modelId: ModelLimits.deepSeekModelId,
+          namespace: 'deepseek',
+          baseUrl: _baseUrl(
+            _environment['DEEPSEEK_BASE_URL'],
+            'https://api.deepseek.com/v1',
+          ),
+          apiKey: apiKey,
           messages: messages,
           temperature: temperature,
           maxTokens: maxTokens,
-          disableThinking:
-              selection.namespace == 'deepseek' &&
-              body['reasoning_level'] == 'none',
+          disableThinking: body['reasoning_level'] == 'none',
         ),
       ).timeout(const Duration(seconds: 120));
       return Response.ok(
@@ -91,7 +97,7 @@ class ChatCompletionService {
           'id': 'chatcmpl-${DateTime.now().microsecondsSinceEpoch}',
           'object': 'chat.completion',
           'created': DateTime.now().millisecondsSinceEpoch ~/ 1000,
-          'model': selection.modelId,
+          'model': ModelLimits.deepSeekModelId,
           'choices': [
             {
               'index': 0,
@@ -126,45 +132,6 @@ class ChatCompletionService {
     final value = jsonDecode(utf8.decode(bytes));
     if (value is! Map) throw const FormatException('请求格式无效');
     return Map<String, dynamic>.from(value);
-  }
-
-  _ModelSelection? _modelSelection(Object? rawModel) {
-    final modelId =
-        (rawModel?.toString().trim().isNotEmpty == true
-            ? rawModel.toString().trim()
-            : _environment['XIAOQI_DEFAULT_TEXT_MODEL']?.trim()) ??
-        '';
-    final selectedModel = modelId.isEmpty ? 'mimo-v2.6-flash' : modelId;
-    if (!const {'deepseek-flash', 'mimo-v2.6-flash'}.contains(selectedModel)) {
-      return null;
-    }
-    if (!RegExp(r'^[A-Za-z0-9._:-]{1,128}$').hasMatch(selectedModel)) {
-      return null;
-    }
-
-    if (selectedModel.toLowerCase().startsWith('mimo')) {
-      return _ModelSelection(
-        modelId: selectedModel,
-        namespace: 'mimo',
-        apiKey: (_environment['MIMO_API_KEY'] ?? '').trim(),
-        baseUrl: _baseUrl(
-          _environment['MIMO_BASE_URL'],
-          'https://api.xiaomimimo.com/v1',
-        ),
-      );
-    }
-    if (selectedModel.toLowerCase().startsWith('deepseek')) {
-      return _ModelSelection(
-        modelId: selectedModel,
-        namespace: 'deepseek',
-        apiKey: (_environment['DEEPSEEK_API_KEY'] ?? '').trim(),
-        baseUrl: _baseUrl(
-          _environment['DEEPSEEK_BASE_URL'],
-          'https://api.deepseek.com/v1',
-        ),
-      );
-    }
-    return null;
   }
 
   List<Message> _messages(Object? rawMessages) {
@@ -247,7 +214,7 @@ class ChatCompletionService {
       promptDir: null,
       isDevEnv: false,
       plugins: [
-        openAI(
+        deepSeek(
           name: input.namespace,
           apiKey: input.apiKey,
           baseUrl: input.baseUrl,
@@ -291,20 +258,6 @@ class ChatCompletionService {
     }),
     headers: _headers,
   );
-}
-
-class _ModelSelection {
-  const _ModelSelection({
-    required this.modelId,
-    required this.namespace,
-    required this.apiKey,
-    required this.baseUrl,
-  });
-
-  final String modelId;
-  final String namespace;
-  final String apiKey;
-  final String baseUrl;
 }
 
 class _PayloadTooLarge implements Exception {

@@ -13,7 +13,7 @@ cp single-server.env.example single-server.env
 chmod 600 single-server.env
 ```
 
-至少填写单人邮箱登录、SMTP、`CAPABILITY_AUTH_CODE_PEPPER` 和至少一个文字模型密钥。默认模型由 `XIAOQI_DEFAULT_TEXT_MODEL` 选择，温度由 `XIAOQI_TEXT_TEMPERATURE` 控制；密钥只保存在服务器。
+至少填写单人邮箱登录、SMTP、`CAPABILITY_AUTH_CODE_PEPPER` 和 `DEEPSEEK_API_KEY`。对话统一使用 DeepSeek V4.1 Flash。补全接口的温度由 `XIAOQI_TEXT_TEMPERATURE` 控制，密钥只保存在服务器。
 
 联网搜索和用户粘贴网页后的正文抓取使用 DeepSeek 原生 Search/Fetch API，服务器配置 `DEEPSEEK_API_KEY`；默认地址为 `https://api.deepseek.com/v1`，可用 `DEEPSEEK_SEARCH_BASE_URL` 覆盖。Search 只发送最短查询词并只引用接口返回的真实 URL 来源；未配置、接口失败或没有可验证来源时，会明确报告失败，不会切换服务商或伪造来源。官方原始 API 当前按成功请求计费（Search 与 Fetch 均为 5 元/千次），不要把“DeepSeek Harness / Claude Code / Codex 的服务端工具暂免”当作本应用原始 API 调用的免费额度。
 
@@ -70,7 +70,7 @@ Agent 会话使用 `on`、`off` 两种联网模式；新会话和缺省值为 `o
 
 本机若使用 FlClash 等虚拟 DNS，解析出的虚拟地址必须经对应隧道路由。若出现虚拟网段经 WLAN 网关的更具体路由，TLS 会超时。本次观察到 `28.0.0.0/24 -> WLAN` 冲突路由会重复出现，单次删除不足以修复。阿里云 CLI 未显式配置 HTTP(S) 代理时，部署入口现在复用 Windows 已启用的无凭据本地 HTTP 代理（仅 localhost/127.0.0.1），绕过对该虚拟 IP 直连路由的依赖；显式环境变量优先，每次 CLI 调用后恢复环境。认证只读查询已验证此路径。脚本不会启动代理、修改全局代理或系统路由，也不会关闭证书校验。
 
-目标服务器应验证 `/health`、邮箱登录、连续聊天与流式事件、任务取消/恢复、技能云同步和草稿冲突、MCP 登录鉴权，以及容器重启后的数据读取。笔记分析、图片笔记分析、文字改写和会话标题通过带邮箱会话鉴权的 `/v1/chat/completions` 进入 Genkit；模型密钥与默认文字模型只从服务器环境读取。代码执行还应验证 Python、JavaScript、TypeScript、默认断网、未授权域名被拒、已授权域名可访问、取消后资源清理和产物下载；沙箱无需第三方账号或服务密钥。图片生成验收推迟到本次架构迁移完成后。
+目标服务器应验证 `/health`、邮箱登录、连续聊天与流式事件、任务取消/恢复、技能云同步和草稿冲突、MCP 登录鉴权，以及容器重启后的数据读取。笔记分析、图片笔记分析、文字改写和会话标题通过带邮箱会话鉴权的 `/v1/chat/completions` 进入 Genkit；模型密钥只从服务器环境读取。代码执行还应验证 Python、JavaScript、TypeScript、默认断网、未授权域名被拒、已授权域名可访问、取消后资源清理和产物下载；沙箱无需第三方账号或服务密钥。图片生成验收推迟到本次架构迁移完成后。
 
 每次成功部署后只保留一份 `latest-good`。手工执行 `release_manager.sh rollback` 会先备份并核对当前数据，再恢复上一版源码和四个业务镜像；聊天、笔记、附件及执行记录保持原样。激活失败时仍会在写入闸门内按备份恢复旧数据，并通过健康与数据核对后才恢复流量。这个机制处理“新代码或新镜像部署失败”；如果整台 ECS 或云盘损坏，仍需阿里云磁盘快照等异机备份，项目脚本无法从已经丢失的磁盘自行恢复。
 

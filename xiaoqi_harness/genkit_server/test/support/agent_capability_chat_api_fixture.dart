@@ -128,7 +128,7 @@ Message turn(
       'workflow_id': 'work-$id',
       'user_message_id': 'user-$id',
       'current_turn_text': text,
-      'model_id': 'mimo-v2.6-flash',
+      'model_id': 'deepseek-flash',
       'network_mode': 'off',
       if (creator) 'capability': {'type': 'action', 'id': 'create-skill'},
       if (deviceNoteTools) 'device_note_tools': true,

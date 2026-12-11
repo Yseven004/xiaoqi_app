@@ -436,7 +436,7 @@ else:
       mcpConnections: mcp ? FixtureMcpConnections(store, rpc.port) : null,
     );
     final request = <String, dynamic>{
-      'model_id': 'mimo-v2.6-flash',
+      'model_id': 'deepseek-flash',
       'current_turn_text': '请使用 writer Agent 完成任务笔记',
       'network_mode': 'off',
       'selected_capabilities': [
@@ -452,7 +452,7 @@ else:
       taskId: 'turn',
       request: {
         ...request,
-        'model_id': 'mimo-v2.6-flash',
+        'model_id': 'deepseek-flash',
         'current_turn_text': '请使用 writer Agent 完成任务笔记',
         'network_mode': 'off',
         'selected_capabilities': [

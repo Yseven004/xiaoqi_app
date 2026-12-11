@@ -310,7 +310,7 @@ Future<void> main(List<String> args) async {
     ),
   );
   final request = <String, dynamic>{
-    'model_id': 'mimo-v2.6-flash',
+    'model_id': 'deepseek-flash',
     'current_turn_text': userText,
     'selected_mcp_connections': [
       if (args.single.startsWith('mcp-partial-')) {'id': 'unavailable'},

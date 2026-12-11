@@ -120,7 +120,7 @@ class NoteEditingAgent {
                   'task_id': task,
                   'attempt_id': task,
                   'workflow_id': _workflow,
-                  'model_id': model.model.id,
+                  'model_id': model.modelId,
                   'reasoning_level': model.reasoningLevel.name,
                   'selected_capabilities': <Object>[],
                   'current_turn_text': question,
@@ -183,7 +183,7 @@ Future<NoteGeneratedImage> generateNoteImage({
     messages: [
       {'role': 'user', 'content': request},
     ],
-    modelId: model.model.id,
+    modelId: model.modelId,
     reasoningLevel: model.reasoningLevel.name,
     capability: const {'type': 'action', 'id': 'create-image'},
   );

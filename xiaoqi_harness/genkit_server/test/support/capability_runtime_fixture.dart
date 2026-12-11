@@ -313,7 +313,7 @@ print(json.dumps({'type':'result','ok':True,'stdout':'shell-routing-verified','s
       codeExecutor: codeExecutor,
     );
     final request = <String, dynamic>{
-      'model_id': 'mimo-v2.6-flash',
+      'model_id': 'deepseek-flash',
       'current_turn_text': taskText,
       'network_mode': scenario == 'text-only-network-on' ? 'on' : 'off',
       'selected_capabilities': userOnlyCommand

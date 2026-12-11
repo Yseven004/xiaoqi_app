@@ -9,8 +9,6 @@ void main() {
   test('current model limits match their first-party API specifications', () {
     expect(ModelLimits.forModel('deepseek-flash').contextTokens, 1048576);
     expect(ModelLimits.forModel('deepseek-flash').maxOutputTokens, 393216);
-    expect(ModelLimits.forModel('mimo-v2.6-flash').contextTokens, 1048576);
-    expect(ModelLimits.forModel('mimo-v2.6-flash').maxOutputTokens, 131072);
     expect(() => ModelLimits.forModel('unknown'), throwsArgumentError);
   });
 

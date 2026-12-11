@@ -62,8 +62,7 @@ void main() {
     inputSchema: .string(),
     outputSchema: .string(),
     fn: (input, _) async {
-      final model = const {'deepseek-flash', 'mimo-v2.6-flash'}.contains(input)
-          ? input : 'mimo-v2.6-flash';
+      final model = input.trim().isEmpty ? 'deepseek-flash' : input.trim();
       final directory = Directory.systemTemp.createTempSync('inspect-live-');
       final store = CloudStore(root: directory.path);
       try {

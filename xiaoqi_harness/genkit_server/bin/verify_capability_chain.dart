@@ -176,7 +176,7 @@ Future<void> main(List<String> arguments) async {
                 'model_id': 'deepseek-flash',
                 'current_turn_text': prompt,
                 'network_mode': 'off',
-                'reasoning_level': 'medium',
+                'reasoning_level': 'high',
                 'image_budget':
                     profile.requiresImageProvider && !noWorkflow && !textOnly
                     ? 1

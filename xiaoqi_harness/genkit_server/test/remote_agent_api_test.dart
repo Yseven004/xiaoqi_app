@@ -1566,8 +1566,8 @@ void main() {
                 'user_message_id': 'pause-question',
                 'current_turn_text': 'explain and draw',
                 'materials': bookMaterials,
-                'model_id': 'mimo-v2.6-flash',
-                'reasoning_level': 'none',
+                'model_id': 'deepseek-flash',
+                'reasoning_level': 'max',
               },
             },
           ),
@@ -1599,16 +1599,16 @@ void main() {
                 'task_id': 'regenerated-reasoning-task',
                 'workflow_id': 'pause-conversation',
                 'user_message_id': 'regenerated-question',
-                'model_id': 'mimo-v2.6-flash',
-                'reasoning_level': 'none',
+                'model_id': 'deepseek-flash',
+                'reasoning_level': 'max',
               },
             },
           ),
         );
     await regenerated.stream.drain<void>();
     expect((await regenerated.response).text, '你好');
-    expect(runtime.lastRequest!['model_id'], 'mimo-v2.6-flash');
-    expect(runtime.lastRequest!['reasoning_level'], 'none');
+    expect(runtime.lastRequest!['model_id'], 'deepseek-flash');
+    expect(runtime.lastRequest!['reasoning_level'], 'max');
   });
 
   test(

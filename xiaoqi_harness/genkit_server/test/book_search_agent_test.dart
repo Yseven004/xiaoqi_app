@@ -556,26 +556,22 @@ void main() {
         await request.response.close();
       });
       const deepseek = 'deepseek-flash';
-      const mimo = 'mimo-v2.6-flash';
       const cases = [
-        (mimo, 'enabled', false, mimo, 'enabled', null),
-        (mimo, 'none', false, mimo, 'disabled', null),
-        (mimo, 'low', false, mimo, 'enabled', null),
-        (deepseek, 'low', false, deepseek, 'enabled', 'low'),
-        (deepseek, 'high', false, deepseek, 'enabled', 'high'),
-        (deepseek, 'medium', false, deepseek, 'enabled', 'high'),
-        (deepseek, 'max', false, deepseek, 'enabled', 'max'),
-        (mimo, 'max', true, deepseek, 'enabled', 'max'),
+        ('low', false, 'low'),
+        ('high', false, 'high'),
+        ('max', false, 'max'),
+        (null, false, 'high'),
+        ('max', true, 'max'),
       ];
       final output = await runFixture(
         model.port,
         args: [
           'reasoning',
           jsonEncode([
-            for (final (model, level, reading, _, _, _) in cases)
+            for (final (level, reading, _) in cases)
               {
-                'model_id': model,
-                'reasoning_level': level,
+                'model_id': deepseek,
+                if (level != null) 'reasoning_level': level,
                 if (reading) '_reading_discussion': true,
               },
           ]),
@@ -583,18 +579,14 @@ void main() {
       );
       expect(output['answers'], List.filled(cases.length, '普通聊天回复。'));
       expect(requests, hasLength(cases.length));
-      for (final (index, (_, _, _, providerModel, thinking, wireEffort))
-          in cases.indexed) {
+      for (final (index, (_, _, wireEffort)) in cases.indexed) {
         final request = requests[index];
-        expect(request['model'], providerModel);
-        expect(request['thinking'], {'type': thinking});
+        expect(request['model'], deepseek);
+        expect(request['thinking'], {'type': 'enabled'});
         expect(request['reasoning_effort'], wireEffort);
         expect(request['enable_thinking'], isNull);
-        if (providerModel == mimo) {
-          expect(request['max_completion_tokens'], 131072);
-          expect(request.containsKey('max_tokens'), isFalse);
-          expect(request.containsKey('reasoning_effort'), isFalse);
-        }
+        expect(request['max_tokens'], 393216);
+        expect(request.containsKey('max_completion_tokens'), isFalse);
       }
     },
     timeout: const Timeout(Duration(minutes: 2)),
@@ -773,8 +765,8 @@ void main() {
         ],
         environment: {
           'SILICONFLOW_API_KEY': '',
-          'MIMO_API_KEY': 'fixture-only',
-          'MIMO_BASE_URL': 'http://127.0.0.1:1/v1',
+          'DEEPSEEK_API_KEY': 'fixture-only',
+          'DEEPSEEK_BASE_URL': 'http://127.0.0.1:1/v1',
           'XIAOQI_CAPTURE_TRACES': '0',
         },
         stdoutEncoding: utf8,
@@ -798,8 +790,6 @@ Future<Map> runFixture(int port, {List<String> args = const []}) async {
       ...args,
     ],
     environment: {
-      'MIMO_API_KEY': 'fixture-only',
-      'MIMO_BASE_URL': 'http://127.0.0.1:$port/v1',
       'DEEPSEEK_API_KEY': 'fixture-only',
       'DEEPSEEK_BASE_URL': 'http://127.0.0.1:$port/v1',
       'SILICONFLOW_API_KEY': 'fixture-only',

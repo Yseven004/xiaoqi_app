@@ -356,7 +356,7 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
                     ?(Isbn.normalize(linkedBook.isbn13) ??
                     Isbn.normalize(linkedBook.isbn10)),
               },
-            'model_id': selected.model.id,
+            'model_id': selected.modelId,
             'reasoning_level': selected.reasoningLevel.name,
           },
         },

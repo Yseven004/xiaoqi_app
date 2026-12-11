@@ -15,15 +15,11 @@ class ModelLimits {
   final String source;
   final bool applicationBudget;
 
+  static const deepSeekModelId = 'deepseek-flash';
   static const deepSeek = ModelLimits(
     1048576,
     393216,
     'https://api-docs.deepseek.com/api/create-chat-completion/',
-  );
-  static const mimo = ModelLimits(
-    1048576,
-    131072,
-    'https://mimo.mi.com/models/en-US/mimo-v2.6-flash',
   );
   static const siliconFlowBookSearchModel = 'deepseek-ai/DeepSeek-V4.1-Flash';
   // Conservative local budgets, NOT DeepSeek's first-party API ceilings.
@@ -36,8 +32,7 @@ class ModelLimits {
   );
 
   static ModelLimits forModel(String model) => switch (model) {
-    'deepseek-flash' => deepSeek,
-    'mimo-v2.6-flash' => mimo,
+    deepSeekModelId => deepSeek,
     siliconFlowBookSearchModel => siliconFlowBookSearch,
     _ => throw ArgumentError.value(model, 'model', '型号没有已核实的官方限制'),
   };

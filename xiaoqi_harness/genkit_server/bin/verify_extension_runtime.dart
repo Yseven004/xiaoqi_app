@@ -186,9 +186,7 @@ Future<void> main(List<String> args) async {
                 },
               ],
               'network_mode': 'off',
-              'model_id':
-                  Platform.environment['XIAOQI_DEFAULT_TEXT_MODEL'] ??
-                  'mimo-v2.6-flash',
+              'model_id': 'deepseek-flash',
               'materials': [],
             },
             messages: [

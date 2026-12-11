@@ -170,7 +170,7 @@ class NoteGenerationService {
       final task = await _cloud.createAgentTask(
         taskId: id,
         expectedAuthorization: auth,
-        modelId: model.model.id,
+        modelId: model.modelId,
         reasoningLevel: model.reasoningLevel.name,
         messages: [
           {
@@ -205,7 +205,7 @@ class NoteGenerationService {
                   'task_id': id,
                   'attempt_id': id,
                   'workflow_id': id,
-                  'model_id': model.model.id,
+                  'model_id': model.modelId,
                   'reasoning_level': model.reasoningLevel.name,
                   'capability_scope_operation': 'replace',
                   'capability': visualization!,

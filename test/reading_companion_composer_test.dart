@@ -195,14 +195,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(focusNode.hasFocus, isFalse);
     expect(controller.text, '继续读');
-    expect(find.byType(HomeChatModelMenuSurface), findsOneWidget);
-    expect(find.byType(HomeChatReasoningPicker), findsOneWidget);
-    expect(find.byType(HomeChatModelPickerPanel), findsNothing);
+    expect(find.byType(HomeChatReasoningMenu), findsOneWidget);
+    expect(find.text('模型'), findsNothing);
     expect(find.text('中'), findsNothing);
 
     await tester.tap(find.text('最高'));
     await tester.pumpAndSettle();
-    expect(selection.model, HomeChatModelOption.deepSeek);
+    expect(selection.modelId, 'deepseek-flash');
     expect(selection.reasoningLevel, HomeChatReasoningLevel.max);
     expect(find.byTooltip('思考强度 最高'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -359,63 +358,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('saved reasoning values resolve to real provider modes', () {
-    expect(
-      HomeChatReasoningLevelLabel.parse('medium'),
-      HomeChatReasoningLevel.high,
-    );
-    expect(
-      HomeChatModelSelection.initial
-          .withModel(HomeChatModelOption.mimo)
-          .reasoningLevel,
-      HomeChatReasoningLevel.enabled,
-    );
-    expect(
-      HomeChatModelOption.mimo.normalize(HomeChatReasoningLevel.low),
-      HomeChatReasoningLevel.enabled,
-    );
-    expect(HomeChatModelOption.mimo.reasoningLevels, [
-      HomeChatReasoningLevel.none,
-      HomeChatReasoningLevel.enabled,
-    ]);
-  });
-
-  testWidgets('home model menu exposes the selected provider controls', (
-    tester,
-  ) async {
-    var selection = HomeChatModelSelection.initial;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StatefulBuilder(
-            builder: (context, setState) => Align(
-              alignment: Alignment.bottomRight,
-              child: SizedBox.square(
-                dimension: 48,
-                child: HomeChatModelSelector(
-                  selection: selection,
-                  onChanged: (value) => setState(() => selection = value),
+  testWidgets(
+    'home uses the companion menu and exposes only three reasoning levels',
+    (tester) async {
+      var selection = HomeChatModelSelection.initial;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Align(
+                alignment: Alignment.bottomRight,
+                child: SizedBox.square(
+                  dimension: 48,
+                  child: HomeChatReasoningSelector(
+                    selection: selection,
+                    onChanged: (value) => setState(() => selection = value),
+                  ),
                 ),
               ),
             ),
           ),
         ),
-      ),
-    );
-    expect(find.text(HomeChatModelOption.deepSeek.name), findsNothing);
-    await tester.tap(find.byType(HomeChatModelSelector));
-    await tester.pumpAndSettle();
-    expect(find.byType(HomeChatModelMenuSurface), findsOneWidget);
-    expect(find.text('最高'), findsOneWidget);
+      );
+      await tester.tap(find.byType(HomeChatReasoningSelector));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeChatReasoningMenu), findsOneWidget);
+      expect(find.text('思考强度'), findsOneWidget);
+      expect(find.text('模型'), findsNothing);
+      expect(find.textContaining('DeepSeek'), findsNothing);
+      expect(find.textContaining('MiMo'), findsNothing);
 
-    await tester.tap(find.text(HomeChatModelOption.mimo.name));
-    await tester.pumpAndSettle();
-    expect(find.text('最高'), findsNothing);
-    expect(find.text('开启'), findsOneWidget);
-    await tester.tap(find.text('关闭'));
-    expect(selection.model, HomeChatModelOption.mimo);
-    expect(selection.reasoningLevel, HomeChatReasoningLevel.none);
-    await tester.pumpAndSettle();
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      for (final level in HomeChatReasoningLevel.values) {
+        final option = find.text(level.label);
+        expect(option, findsOneWidget);
+        await tester.tap(option);
+        await tester.pumpAndSettle();
+        expect(selection.reasoningLevel, level);
+        expect(selection.modelId, 'deepseek-flash');
+      }
+
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeChatReasoningMenu), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

@@ -12,8 +12,7 @@ void main() {
       ChatCompletionInput? captured;
       final service = ChatCompletionService(
         environment: const {
-          'MIMO_API_KEY': 'test-server-key',
-          'XIAOQI_DEFAULT_TEXT_MODEL': 'mimo-v2.6-flash',
+          'DEEPSEEK_API_KEY': 'test-server-key',
           'XIAOQI_TEXT_TEMPERATURE': '0.7',
         },
         generate: (input) async {
@@ -41,11 +40,12 @@ void main() {
       final choices = decoded['choices'] as List;
       final message = choices.single['message'] as Map;
       expect(message['content'], '处理完成');
-      expect(captured?.modelId, 'mimo-v2.6-flash');
-      expect(captured?.namespace, 'mimo');
+      expect(captured?.modelId, 'deepseek-flash');
+      expect(decoded['model'], 'deepseek-flash');
+      expect(captured?.namespace, 'deepseek');
       expect(captured?.apiKey, 'test-server-key');
       expect(captured?.temperature, 0.7);
-      expect(captured?.maxTokens, 131072);
+      expect(captured?.maxTokens, 393216);
       expect(captured?.messages[0].role, Role.system);
       expect(captured?.messages[1].role, Role.user);
     },
@@ -92,29 +92,22 @@ void main() {
     );
   });
 
-  test('only explicit DeepSeek requests disable thinking', () async {
+  test('translation can explicitly disable thinking', () async {
     final inputs = <ChatCompletionInput>[];
     final service = ChatCompletionService(
-      environment: const {
-        'DEEPSEEK_API_KEY': 'test-key',
-        'MIMO_API_KEY': 'test-key',
-      },
+      environment: const {'DEEPSEEK_API_KEY': 'test-key'},
       generate: (input) async {
         inputs.add(input);
         return '译文';
       },
     );
-    for (final (model, effort) in [
-      ('deepseek-flash', 'none'),
-      ('deepseek-flash', null),
-      ('mimo-v2.6-flash', 'none'),
-    ]) {
+    for (final effort in ['none', null]) {
       final response = await service.handle(
         Request(
           'POST',
           Uri.parse('http://localhost/v1/chat/completions'),
           body: jsonEncode({
-            'model_id': model,
+            'model_id': 'deepseek-flash',
             if (effort != null) 'reasoning_level': effort,
             'messages': [
               {'role': 'user', 'content': 'A test sentence.'},
@@ -124,12 +117,16 @@ void main() {
       );
       expect(response.statusCode, 200);
     }
-    expect(inputs.map((input) => input.disableThinking), [true, false, false]);
+    expect(
+      inputs.map((input) => input.modelId),
+      everyElement('deepseek-flash'),
+    );
+    expect(inputs.map((input) => input.disableThinking), [true, false]);
   });
 
   test('rejects unsupported models and malformed image URLs', () async {
     final service = ChatCompletionService(
-      environment: const {'MIMO_API_KEY': 'test-server-key'},
+      environment: const {'DEEPSEEK_API_KEY': 'test-server-key'},
       generate: (_) async => 'unused',
     );
 
@@ -152,7 +149,7 @@ void main() {
         'POST',
         Uri.parse('http://localhost/v1/chat/completions'),
         body: jsonEncode({
-          'model': 'mimo-v2.6-flash',
+          'model': 'deepseek-flash',
           'messages': [
             {
               'role': 'user',
@@ -181,7 +178,7 @@ void main() {
         'POST',
         Uri.parse('http://localhost/v1/chat/completions'),
         body: jsonEncode({
-          'model': 'mimo-v2.6-flash',
+          'model': 'deepseek-flash',
           'messages': [
             {'role': 'user', 'content': 'hello'},
           ],

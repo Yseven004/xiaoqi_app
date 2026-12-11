@@ -222,7 +222,7 @@ Future<void> main(List<String> args) async {
       request: {
         '_authenticated_device_key': owner,
         if (!ordinary) 'book_search_id': search,
-        'model_id': 'mimo-v2.6-flash',
+        'model_id': 'deepseek-flash',
         'current_turn_text': userText,
       },
       messages: [

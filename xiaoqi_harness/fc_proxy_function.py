@@ -11,50 +11,31 @@ TIMEOUT = 120
 
 def _provider_request(body):
     model_id = str(body.get('model_id') or body.get('model') or 'deepseek-flash').strip()
-    normalized_model_id = model_id.lower()
-    if normalized_model_id.startswith('mimo'):
-        provider_name = 'MiMo'
-        key_name = 'MIMO_API_KEY'
-        endpoint = 'https://api.xiaomimimo.com/v1/chat/completions'
-    elif normalized_model_id.startswith('deepseek'):
-        provider_name = 'DeepSeek'
-        key_name = 'DEEPSEEK_API_KEY'
-        endpoint = 'https://api.deepseek.com/chat/completions'
-    else:
+    model_id = model_id.lower()
+    if model_id != 'deepseek-flash':
         return None, None, None, (jsonify({'error': {'message': '暂不支持此模型'}}), 400)
 
-    api_key = os.environ.get(key_name, '').strip()
+    api_key = os.environ.get('DEEPSEEK_API_KEY', '').strip()
     if not api_key:
         return None, None, None, (
-            jsonify({'error': {'message': f'{provider_name} 后端 API 尚未配置（{key_name}）'}}),
+            jsonify({'error': {'message': 'DeepSeek 后端 API 尚未配置（DEEPSEEK_API_KEY）'}}),
             503,
         )
 
+    endpoint = 'https://api.deepseek.com/chat/completions'
     upstream_body = dict(body)
     upstream_body.pop('model_id', None)
     reasoning_level = str(upstream_body.pop('reasoning_level', '')).lower()
-    upstream_body['model'] = model_id
-    if reasoning_level:
-        if normalized_model_id.startswith('mimo'):
-            upstream_body.setdefault(
-                'thinking',
-                {'type': 'disabled' if reasoning_level == 'low' else 'enabled'},
-            )
-        else:
-            upstream_body.setdefault(
-                'reasoning_effort',
-                {'low': 'low', 'medium': 'high', 'high': 'max'}.get(
-                    reasoning_level, 'high'
-                ),
-            )
+    upstream_body['model'] = 'deepseek-flash'
+    if reasoning_level == 'none':
+        upstream_body.pop('reasoning_effort', None)
+        upstream_body['thinking'] = {'type': 'disabled'}
+    elif reasoning_level in ('low', 'high', 'max'):
+        upstream_body.setdefault('reasoning_effort', reasoning_level)
+        upstream_body.setdefault('thinking', {'type': 'enabled'})
     max_output_tokens = upstream_body.pop('max_output_tokens', None)
     if max_output_tokens is not None:
-        token_field = (
-            'max_completion_tokens'
-            if normalized_model_id.startswith('mimo')
-            else 'max_tokens'
-        )
-        upstream_body.setdefault(token_field, max_output_tokens)
+        upstream_body.setdefault('max_tokens', max_output_tokens)
 
     headers = {
         'Authorization': f'Bearer {api_key}',

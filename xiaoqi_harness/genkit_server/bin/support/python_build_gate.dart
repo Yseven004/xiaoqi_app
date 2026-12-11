@@ -38,7 +38,7 @@ py-modules=["combo_module"]
     'scripts/slow-build.cjs': r'''
 const fs=require('node:fs');
 if(process.getuid()===0 || fs.existsSync('/var/run/docker.sock')) throw new Error('build escaped isolation');
-for(const name of ['MIMO_API_KEY','DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN'])
+for(const name of ['DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN'])
  if(process.env[name]) throw new Error('host credential reached build');
 const started=performance.now();
 setTimeout(()=>{fs.mkdirSync('dist',{recursive:true});
@@ -161,7 +161,7 @@ where=["src"]
         'setup.py': r'''
 import os
 assert os.getuid()!=0 and not os.path.exists('/var/run/docker.sock')
-assert not any(os.environ.get(key) for key in ['MIMO_API_KEY','DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN'])
+assert not any(os.environ.get(key) for key in ['DEEPSEEK_API_KEY','SANDBOX_RUNNER_TOKEN'])
 from setuptools import setup
 setup(name='xiaoqi-setup-fixture',version='1.0.0',py_modules=['project_module'],install_requires=['pypdf==6.1.3'],entry_points={'console_scripts':['fixture-cli=project_module:main']})
 ''',

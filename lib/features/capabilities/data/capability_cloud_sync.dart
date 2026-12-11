@@ -76,11 +76,10 @@ class SkillDraftConflict implements Exception {
       details: details,
     );
   }
-  if (normalized.contains('mimo_api_key') ||
-      normalized.contains('deepseek_api_key')) {
+  if (normalized.contains('deepseek_api_key')) {
     return (
       code: 'text_model_not_configured',
-      message: '任务失败：服务端缺少所选文字模型的 API Key，请配置后重启服务。',
+      message: '任务失败：服务端缺少 DeepSeek 的 API Key，请配置后重启服务。',
       details: details,
     );
   }
