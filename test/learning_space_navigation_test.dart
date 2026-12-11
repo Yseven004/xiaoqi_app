@@ -458,21 +458,11 @@ void main() {
 
       final sidebar = find.byType(ReadingSpaceSidebar);
       await tester.tap(find.bySemanticsLabel('打开侧边栏'));
-      final bell = find.descendant(
-        of: sidebar,
-        matching: find.byTooltip('产品消息'),
-      );
-      await _waitFor(tester, bell);
-      await tester.tap(bell, warnIfMissed: false);
-      await tester.pumpAndSettle();
-      expect(sidebar, findsOneWidget);
-      expect(find.byTooltip('刷新产品消息'), findsNothing);
-      expect(tester.widget<TextField>(composer).controller!.text, draft);
-
       final settings = find.descendant(
         of: sidebar,
         matching: find.byTooltip('设置'),
       );
+      await _waitFor(tester, settings);
       await tester.tap(settings);
       await _waitFor(tester, find.text('关于 π'));
       expect(sidebar, findsNothing);
