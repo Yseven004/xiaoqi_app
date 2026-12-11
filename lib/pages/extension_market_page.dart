@@ -48,16 +48,10 @@ Future<ExtensionCreationResult?> showExtensionCreation(
     try {
       final owner =
           await (cloud ?? CapabilityCloudSync.instance).signedInAccountId;
-      final drafts =
-          (await CapabilityStore.instance.authoringDrafts(owner))
-              .where(
-                (d) =>
-                    d.kind == record.kind &&
-                    (d.targetCapabilityId == record.id || d.id == record.id),
-              )
-              .toList()
-            ..sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
-      final saved = drafts.firstOrNull;
+      final saved = _draftForRecord(
+        record,
+        await CapabilityStore.instance.authoringDrafts(owner),
+      );
       final contentUpdatedAt =
           record.currentVersion?.createdAt ?? record.updatedAt;
       draft = saved != null && saved.updatedAt.isAfter(contentUpdatedAt)
@@ -86,6 +80,25 @@ Future<ExtensionCreationResult?> showExtensionCreation(
       ),
     ),
   );
+}
+
+CapabilityDraft? _draftForRecord(
+  CapabilityRecord record,
+  Iterable<CapabilityDraft> drafts,
+) {
+  final owner = record.localOwnerEmail?.trim().toLowerCase();
+  CapabilityDraft? newest;
+  for (final draft in drafts) {
+    if (draft.kind != record.kind ||
+        (draft.targetCapabilityId ?? draft.id) != record.id ||
+        draft.cloudOwnerEmail?.trim().toLowerCase() != owner) {
+      continue;
+    }
+    if (newest == null || draft.updatedAt.isAfter(newest.updatedAt)) {
+      newest = draft;
+    }
+  }
+  return newest;
 }
 
 Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
@@ -131,6 +144,7 @@ class _MarketEntry {
     this.artworkCatalogId,
     this.introduction,
     this.record,
+    this.draft,
     this.catalog,
     this.connection,
     this.examples = const [],
@@ -149,6 +163,7 @@ class _MarketEntry {
       artworkCatalogId,
       introduction;
   final CapabilityRecord? record;
+  final CapabilityDraft? draft;
   final McpCatalogEntry? catalog;
   final McpConnectionRecord? connection;
   final List<String> examples;
@@ -157,6 +172,7 @@ class _MarketEntry {
   final bool builtIn;
   String get defaultIcon => switch (kind) {
     ExtensionKind.skill => 'file-text',
+    ExtensionKind.plugin when draft?.creationMode == 'mcp' => 'mcp',
     ExtensionKind.plugin => 'extension',
     ExtensionKind.mcp => 'mcp',
   };
@@ -165,6 +181,7 @@ class _MarketEntry {
     if (record case final item?) {
       return marketRecordPresentation(item, fallbackCatalogId: publishedId);
     }
+    if (draft case final item?) return item.presentation;
     if (connection case final item?) {
       return marketConnectionPresentation(
         item,
@@ -187,6 +204,10 @@ class _MarketEntry {
     description: {
       description,
       if (_marketField(record?.description) case final text?) text,
+      if (_marketField(draft?.description) case final text?) text,
+      if (_marketField(draft?.presentation['title'] ?? draft?.name)
+          case final text?)
+        text,
       if (_marketField(publication?['description']) case final text?) text,
       if (_marketField(catalog?.description) case final text?) text,
     }.join(' '),
@@ -196,6 +217,12 @@ class _MarketEntry {
     capabilities: capabilities,
   );
   bool get installed => record != null || connection != null;
+  bool get awaitingSync =>
+      record != null && record!.syncState != CapabilitySyncState.synced;
+  bool get hasNewerDraft =>
+      draft != null &&
+      record != null &&
+      draft!.updatedAt.isAfter(record!.updatedAt);
   bool get usesBearerToken =>
       (connection?.authMode ?? catalog?.authMode) == 'bearer';
   bool get connectionReady =>
@@ -263,7 +290,27 @@ class _MarketEntry {
       catalog?.version ??
       '未提供';
 
-  factory _MarketEntry.fromRecord(CapabilityRecord record) {
+  factory _MarketEntry.fromDraft(CapabilityDraft draft) {
+    final isSkill = draft.kind == CapabilityKind.skill;
+    return _MarketEntry(
+      id: draft.id,
+      name:
+          _marketField(draft.presentation['title']) ??
+          _marketField(draft.name) ??
+          (isSkill ? '未命名技能' : '未命名插件'),
+      description: _marketIntro(
+        draft.description,
+        shortDescription: draft.presentation['short_description'],
+      ),
+      kind: isSkill ? ExtensionKind.skill : ExtensionKind.plugin,
+      draft: draft,
+    );
+  }
+
+  factory _MarketEntry.fromRecord(
+    CapabilityRecord record, {
+    CapabilityDraft? draft,
+  }) {
     final provenance = record.source['provenance'];
     final sourceUrl =
         _marketField(record.source['source_url']) ??
@@ -318,6 +365,7 @@ class _MarketEntry {
       projectLabel: _marketField(display['project_label']),
       displayVersion: _marketField(display['display_version']),
       record: record,
+      draft: draft,
       aliases: marketSearchTerms([
         ...marketSearchTerms(record.source['aliases']),
         ...marketSearchTerms(metadata['aliases']),
@@ -554,6 +602,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   final Set<String> _busyIds = {};
   final Set<String> _confirmingInstallIds = {};
   final Map<String, String> _installErrors = {};
+  final Map<(String, String), CapabilitySyncFailure> _syncAttemptFailures = {};
   late ExtensionKind _kind;
   _MarketScope _scope = _MarketScope.market;
   late bool _officialSelected = widget.initialOfficial;
@@ -672,6 +721,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       _publishedIds.clear();
       _catalogIds = null;
       _installErrors.clear();
+      _syncAttemptFailures.clear();
       _refreshNotice = null;
       _refreshingKind = null;
       _refreshRequest++;
@@ -815,8 +865,29 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       _offlineSpeechEntry,
     ..._entries.where((entry) => !entry.personal),
   ];
-  List<_MarketEntry> get _personalEntries =>
-      _entries.where((entry) => entry.personal).toList();
+  List<_MarketEntry> get _personalEntries {
+    final drafts = _authoringDrafts.where(
+      (draft) =>
+          (draft.kind == CapabilityKind.skill) ==
+          (_kind == ExtensionKind.skill),
+    );
+    final linkedDrafts = <String>{};
+    final entries = <_MarketEntry>[];
+    for (final record in _recordsForKind.where(_MarketEntry.isPersonalRecord)) {
+      final draft = record.origin == 'local'
+          ? _draftForRecord(record, drafts)
+          : null;
+      if (draft != null) linkedDrafts.add(draft.id);
+      entries.add(_MarketEntry.fromRecord(record, draft: draft));
+    }
+    return [
+      ...entries,
+      ..._entries.where((entry) => entry.connection != null && entry.personal),
+      for (final draft in drafts)
+        if (!linkedDrafts.contains(draft.id)) _MarketEntry.fromDraft(draft),
+    ];
+  }
+
   List<_MarketEntry> get _publicEntries => _kind == ExtensionKind.skill
       ? _publishedSkills
             .where((p) => p['kind'] != 'plugin')
@@ -992,7 +1063,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         (_kind == ExtensionKind.skill
             ? CapabilityKind.skill
             : CapabilityKind.plugin);
-    final result = await showExtensionCreation(
+    await showExtensionCreation(
       context,
       cloud: _cloud,
       draft: draft,
@@ -1001,9 +1072,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     );
     if (mounted) await _reload(localOnly: true);
     if (mounted && kind == CapabilityKind.plugin) await _reloadMcp();
-    if (mounted && result == ExtensionCreationResult.published) {
-      await _reloadSkills();
-    }
   }
 
   void _chat(_MarketEntry entry, [String prompt = '']) {
@@ -1143,39 +1211,113 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   String _installKey(_MarketEntry entry) => entry.catalog?.id ?? entry.id;
 
+  CapabilitySyncFailure? _syncIssue(_MarketEntry entry) {
+    if (!entry.awaitingSync) return null;
+    final record = entry.record!;
+    return switch (record.syncState) {
+      CapabilitySyncState.conflict => const CapabilitySyncFailure(
+        '云端版本已变化',
+        canRetry: false,
+      ),
+      _ => _syncAttemptFailures[(record.id, record.currentVersionId)] ??
+          record.syncFailure ?? _draftIssue(entry.draft),
+    };
+  }
+
+  CapabilitySyncFailure? _draftIssue(CapabilityDraft? draft) =>
+      switch (draft?.syncIssue) {
+        DraftSyncIssue.conflict => const CapabilitySyncFailure(
+          '云端草稿已变化',
+          canRetry: false,
+        ),
+        DraftSyncIssue.deleted => const CapabilitySyncFailure(
+          '云端草稿已删除',
+          canRetry: false,
+        ),
+        DraftSyncIssue.network => const CapabilitySyncFailure(
+          '草稿尚未同步',
+          canRetry: true,
+        ),
+        _ => null,
+      };
+
+  Future<void> _viewSyncIssue(
+    _MarketEntry entry,
+    CapabilitySyncFailure issue,
+  ) async {
+    final revision = _cloud.emailSessionRevision.value;
+    final edit = await showDialog<bool>(
+      context: context,
+      requestFocus: false,
+      barrierColor: marketBarrier,
+      builder: (ctx) => MarketDialog(
+        title: '同步未完成',
+        children: [Text(issue.message)],
+        actions: [
+          marketDialogButton('关闭', () => Navigator.pop(ctx, false)),
+          if (entry.editable)
+            marketDialogButton(
+              '继续编辑',
+              () => Navigator.pop(ctx, true),
+              primary: true,
+            ),
+        ],
+      ),
+    );
+    if (edit == true &&
+        mounted &&
+        revision == _cloud.emailSessionRevision.value) {
+      await _edit(record: entry.record);
+    }
+  }
+
   Future<void> _retryCapabilitySync(CapabilityRecord record) async {
     if (_busyIds.contains(record.id)) return;
     final session = _cloud.emailSessionRevision.value;
-    setState(() => _busyIds.add(record.id));
+    final attemptKey = (record.id, record.currentVersionId);
+    bool active() => mounted && session == _cloud.emailSessionRevision.value;
+    setState(() {
+      _busyIds.add(record.id);
+      _syncAttemptFailures.remove(attemptKey);
+    });
     try {
       final owner = await _cloud.capabilityOwnerEmail;
-      if (!mounted || session != _cloud.emailSessionRevision.value) return;
+      if (!active()) return;
       if (owner == null || owner != record.localOwnerEmail) {
-        AppToast.show(context, '请登录此扩展所属的账号后重试');
+        setState(() {
+          _syncAttemptFailures[attemptKey] = const CapabilitySyncFailure(
+            '请登录此扩展所属的账号',
+            canRetry: false,
+          );
+        });
         return;
       }
-      try {
-        await _cloud.syncCapabilityRecord(record.id);
-      } catch (_) {
-        // A background upload may have already updated this record.
-      }
-      final current = await CapabilityStore.instance.findForOwner(record.id, owner);
-      if (!mounted || session != _cloud.emailSessionRevision.value) return;
+      await _cloud.syncCapabilityRecord(record.id);
+      if (!active()) return;
       await _reload(localOnly: true);
-      if (!mounted || session != _cloud.emailSessionRevision.value) return;
-      final status = switch (current?.syncState) {
-        CapabilitySyncState.synced
-            when current?.isDeleted == false && current?.enabled == true =>
-          '同步完成，可在对话中使用',
-        CapabilitySyncState.synced when current?.isDeleted == false => '同步完成',
-        CapabilitySyncState.conflict => '此扩展有同步冲突，本机版本已保留',
-        _ => '同步未完成，本机版本已保留，请联网后重试',
-      };
-      AppToast.show(context, status);
-    } catch (_) {
-      if (mounted && session == _cloud.emailSessionRevision.value) {
-        AppToast.show(context, '暂时无法同步，本机版本已保留，请重试');
+      if (!active()) return;
+      final current = _records
+          .where((item) => item.id == record.id)
+          .firstOrNull;
+      if (current?.syncState == CapabilitySyncState.synced &&
+          current?.isDeleted == false) {
+        AppToast.show(context, '同步完成');
       }
+    } catch (error) {
+      if (!active()) return;
+      await _reload(localOnly: true);
+      if (!active()) return;
+      setState(() {
+        _syncAttemptFailures[attemptKey] =
+            capabilitySyncFailureFor(error) ??
+            switch (error) {
+              StateError(:final message) => CapabilitySyncFailure(
+                message.toString(),
+                canRetry: false,
+              ),
+              _ => const CapabilitySyncFailure('同步未完成', canRetry: true),
+            };
+      });
     } finally {
       if (mounted) setState(() => _busyIds.remove(record.id));
     }
@@ -1531,9 +1673,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       return _MarketEntry.fromPublication(detail, _records);
     }
     final record = _records
-        .where((r) => r.id == entry.id && !r.isDeleted)
+        .where((r) =>
+            r.id == entry.id &&
+            r.localOwnerEmail == entry.record?.localOwnerEmail &&
+            !r.isDeleted)
         .firstOrNull;
-    return record == null ? null : _MarketEntry.fromRecord(record);
+    if (record == null) return null;
+    return _MarketEntry.fromRecord(
+      record,
+      draft: record.origin == 'local'
+          ? _draftForRecord(record, _authoringDrafts)
+          : null,
+    );
   }
 
   Future<void> _pushDetails({
@@ -1559,6 +1710,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             onEnable: (current) => _toggle(current, true),
             onLogin: _login,
             onReconnect: _reconnect,
+            syncIssue: _syncIssue,
+            onRetrySync: (current) => _retryCapabilitySync(current.record!),
+            onViewSyncIssue: _viewSyncIssue,
+            onCopyDraftLink: _copyDraftLink,
+            onDeleteDraft: _deleteDraft,
             onCopyLink: readOnly ? null : _copyShareLink,
             onCheckUpdate: (current) => current.record?.origin == 'market'
                 ? _checkMarketPackageUpdate(current)
@@ -1856,10 +2012,19 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   static const _entryTextInset = _entryIconSize + _entryIconGap;
   static const _entryActionGap = 8.0;
 
+  Widget _syncAction(String label, VoidCallback? action) => marketButton(
+    label,
+    action,
+    radius: 8,
+    fontSize: 13,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+  );
+
   Widget _row(
     _MarketEntry entry, {
     required bool inMarket,
     required double actionWidth,
+    required double cellWidth,
   }) {
     final offline = _isOffline(entry);
     final busy =
@@ -1874,19 +2039,68 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                       entry.connection?.status == McpInstallationState.failed
                   ? '连接失败，请检查网络后重试。'
                   : null);
-    final tail =
-        entry.builtIn ||
-            (offline && _offlineSpeech.installed) ||
-            (!inMarket && (entry.record != null ||
-                (_cloud.supportsMcpVisibility && entry.connection?.revision != null)))
-        ? _marketSwitch(entry)
-        : inMarket
-        ? _installAction(entry, busy: busy, error: error)
-        : IconButton(
-            tooltip: '查看 ${entry.name} 详情',
-            onPressed: () => _open(entry),
-            icon: const Icon(Icons.chevron_right, size: 20),
-          );
+    final record = entry.record;
+    final draft = entry.draft;
+    final draftOnly = draft != null && record == null;
+    final pending = !inMarket && entry.awaitingSync;
+    final issue = pending ? _syncIssue(entry) : null;
+    final editPending = pending && entry.hasNewerDraft;
+    final canRetry = issue?.canRetry != false;
+    final Widget action;
+    if (draftOnly || editPending) {
+      final edit = _syncAction(
+        '继续编辑',
+        busy ? null : () => _edit(draft: draft, record: record),
+      );
+      action = draftOnly
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _DetailMenu(busy: busy, actions: _draftActions(draft)),
+                Flexible(child: edit),
+              ],
+            )
+          : edit;
+    } else if (pending) {
+      action = _syncAction(
+        busy
+            ? '同步中'
+            : canRetry
+            ? '重试'
+            : '查看问题',
+        busy
+            ? null
+            : canRetry
+            ? () => _retryCapabilitySync(record!)
+            : () => _viewSyncIssue(entry, issue!),
+      );
+    } else if (entry.builtIn ||
+        (offline && _offlineSpeech.installed) ||
+        (!inMarket &&
+            (record != null ||
+                (_cloud.supportsMcpVisibility &&
+                    entry.connection?.revision != null &&
+                    entry.connection?.isReady == true)))) {
+      action = _marketSwitch(entry);
+    } else {
+      action = inMarket
+          ? _installAction(entry, busy: busy, error: error)
+          : IconButton(
+              tooltip: '查看 ${entry.name} 详情',
+              onPressed: () => _open(entry),
+              icon: const Icon(Icons.chevron_right, size: 20),
+            );
+    }
+    final problem = busy
+        ? null
+        : issue?.message ?? error ?? (draftOnly ? _draftIssue(draft)?.message : null);
+    final connectionStatus = !inMarket && entry.connection != null
+        ? (entry.connectionReady ? '已连接' : '待连接')
+        : null;
+    final wideAction = draftOnly || pending || !inMarket && problem != null;
+    final trailingWidth = wideAction
+        ? math.max(actionWidth, math.min(cellWidth * .45, 172.0))
+        : actionWidth;
     final title = Text(
       entry.name,
       maxLines: 1,
@@ -1897,12 +2111,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       entry.description,
       maxLines: 1,
       softWrap: false,
+      overflow: TextOverflow.ellipsis,
       style: _summaryStyle,
     );
-    final record = entry.record;
-    final syncFailed =
-        record?.syncState == CapabilitySyncState.pending ||
-        record?.syncState == CapabilitySyncState.failed;
+    final showProblemInline = !inMarket && problem != null;
     return Container(
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
@@ -1917,7 +2129,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
               children: [
                 Expanded(
                   child: InkWell(
-                    onTap: () => _open(entry),
+                    onTap: draftOnly
+                        ? () => _edit(draft: draft)
+                        : () => _open(entry),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       child: Row(
@@ -1934,11 +2148,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                               children: [
                                 title,
                                 const SizedBox(height: 3),
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: summary,
-                                ),
+                                if (inMarket)
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: summary,
+                                  )
+                                else
+                                  summary,
                               ],
                             ),
                           ),
@@ -1949,13 +2166,44 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 ),
                 const SizedBox(width: _entryActionGap),
                 SizedBox(
-                  width: actionWidth,
-                  child: Align(alignment: Alignment.centerRight, child: tail),
+                  width: trailingWidth,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      action,
+                      if (connectionStatus != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            connectionStatus,
+                            style: const TextStyle(fontSize: 12, color: marketMuted),
+                          ),
+                        ),
+                      if (showProblemInline)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              problem,
+                              textAlign: TextAlign.end,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFB3261E),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          if (entry.connection != null || error != null || syncFailed)
+          if (inMarket && (entry.connection != null || error != null))
             Padding(
               padding: const EdgeInsets.only(left: _entryTextInset, bottom: 10),
               child: Column(
@@ -1966,7 +2214,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                       entry.connectionReady ? '已连接' : '待连接',
                       style: const TextStyle(fontSize: 12, color: marketMuted),
                     ),
-                  if (error != null)
+                  if (inMarket && error != null)
                     Semantics(
                       liveRegion: true,
                       child: Text(
@@ -1976,13 +2224,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                           color: Color(0xFFB3261E),
                         ),
                       ),
-                    ),
-                  if (syncFailed && record != null)
-                    TextButton(
-                      onPressed: _busyIds.contains(record.id)
-                          ? null
-                          : () => _retryCapabilitySync(record),
-                      child: const Text('重试同步'),
                     ),
                 ],
               ),
@@ -2021,13 +2262,25 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       final twoColumns = MarketGrid.usesTwoColumns(
         context,
         constraints.maxWidth,
-        math.max(541.0, 2 * minimumCellWidth + gap),
+        inMarket
+            ? math.max(MarketGrid.defaultMinTwoColumnWidth, 2 * minimumCellWidth + gap)
+            : MarketGrid.defaultMinTwoColumnWidth,
       );
+      final cellWidth = twoColumns
+          ? (constraints.maxWidth - gap) / 2
+          : constraints.maxWidth;
       final rows = [
         for (final entry in entries)
           KeyedSubtree(
-            key: ValueKey(entry.id),
-            child: _row(entry, inMarket: inMarket, actionWidth: actionWidth),
+            key: entry.draft != null && entry.record == null
+                ? ValueKey(('draft', entry.id))
+                : ValueKey(entry.id),
+            child: _row(
+              entry,
+              inMarket: inMarket,
+              actionWidth: actionWidth,
+              cellWidth: cellWidth,
+            ),
           ),
       ];
       if (!twoColumns) return Column(children: rows);
@@ -2104,17 +2357,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Widget _ownedContent() {
     final installed = !_personalSelected;
     final entries = _matching(installed ? _installed : _personalEntries);
-    final drafts = installed ? const <CapabilityDraft>[] : _matchingDrafts;
     final loading = _loading || _kind == ExtensionKind.plugin && _loadingMcp;
-    if (entries.isNotEmpty || drafts.isNotEmpty) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (entries.isNotEmpty) _list(entries, inMarket: false),
-          if (drafts.isNotEmpty) _draftList(),
-        ],
-      );
-    }
+    if (entries.isNotEmpty) return _list(entries, inMarket: false);
     if (loading) return _skeleton();
     final failure =
         _recordsError ?? (_kind == ExtensionKind.plugin ? _mcpError : null);
@@ -2169,23 +2413,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     return marketEmptyState(title: '市场里还没有$_label', message: '有新的公开作品时会出现在这里。');
   }
 
-  List<CapabilityDraft> get _matchingDrafts => _authoringDrafts
-      .where(
-        (d) =>
-            d.kind ==
-            (_kind == ExtensionKind.skill
-                ? CapabilityKind.skill
-                : CapabilityKind.plugin),
-      )
-      .where(
-        (d) =>
-            _searchQuery.isEmpty ||
-            '${d.presentation['title'] ?? d.name} ${d.description}'
-                .toLowerCase()
-                .contains(_searchQuery.toLowerCase()),
-      )
-      .toList();
-
   Future<void> _deleteDraft(CapabilityDraft draft) async {
     final session = _cloud.emailSessionRevision.value;
     bool active() => mounted && session == _cloud.emailSessionRevision.value;
@@ -2214,55 +2441,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
-  Widget _draftList() => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      if (_matchingDrafts.isNotEmpty) marketSection('${_label}草稿'),
-      for (final draft in _matchingDrafts)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: SkillPresentationIcon(
-            draft.presentation,
-            size: 44,
-            defaultAsset: draft.creationMode == 'mcp'
-                ? 'mcp'
-                : draft.kind == CapabilityKind.plugin
-                ? 'extension'
-                : 'file-text',
-          ),
-          title: Text(
-            (draft.presentation['title']?.toString().trim().isNotEmpty == true
-                    ? draft.presentation['title']
-                    : draft.name.isNotEmpty
-                    ? draft.name
-                    : '未命名$_label')
-                .toString(),
-          ),
-          subtitle: Text(switch (draft.syncIssue) {
-            DraftSyncIssue.conflict => '本机已保存 · 同步待处理',
-            DraftSyncIssue.deleted => '本机已保存 · 云端已删除',
-            DraftSyncIssue.network => '本机已保存 · 等待同步',
-            DraftSyncIssue.none =>
-              draft.lastSyncedHash == skillDraftFingerprint(draft)
-                  ? '草稿 · 已同步 · 点击继续编辑'
-                  : '草稿 · 本机已保存 · 点击继续编辑',
-          }),
-          trailing: _DetailMenu(
-            busy: _busyIds.contains(draft.id),
-            actions: [
-              _DetailMenuAction.copyLink(() => _copyDraftLink(draft)),
-              _DetailMenuAction(
-                '删除草稿',
-                'trash-danger',
-                () => _deleteDraft(draft),
-                destructive: true,
-              ),
-            ],
-          ),
-          onTap: () => _edit(draft: draft),
-        ),
-    ],
-  );
+  List<_DetailMenuAction> _draftActions(CapabilityDraft draft) => [
+    _DetailMenuAction.copyLink(() => _copyDraftLink(draft)),
+    _DetailMenuAction(
+      '删除草稿',
+      'trash-danger',
+      () => _deleteDraft(draft),
+      destructive: true,
+    ),
+  ];
 
   Future<void> _copyDraftLink(CapabilityDraft draft) async {
     final url = await _cloud.shareCapabilityDraft(draft);

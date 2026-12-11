@@ -467,6 +467,7 @@ class CapabilityStore {
   Future<void> applyCapabilitySyncResult(
     CapabilityRecord submitted, {
     CapabilityRecord? synced,
+    CapabilitySyncFailure? failure,
   }) {
     if (synced != null &&
         (synced.id != submitted.id ||
@@ -484,9 +485,15 @@ class CapabilityStore {
           current.currentVersionId != submitted.currentVersionId ||
           current.deletedAt != submitted.deletedAt;
       if (synced == null) {
-        return edited
-            ? current
-            : current.copyWith(syncState: CapabilitySyncState.conflict);
+        if (edited || current.syncState == CapabilitySyncState.synced) {
+          return current;
+        }
+        return current.copyWith(
+          syncState: failure == null
+              ? CapabilitySyncState.conflict
+              : CapabilitySyncState.failed,
+          syncFailure: failure,
+        );
       }
       if (edited) return current.copyWith(cloudRevision: synced.cloudRevision);
       return synced.copyWith(
@@ -566,6 +573,7 @@ class CapabilityStore {
     CapabilityDraft draft, {
     String? existingId,
     bool? showInMenu,
+    bool preserveSyncedVersion = false,
   }) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
     final now = DateTime.now();
@@ -629,6 +637,7 @@ class CapabilityStore {
       syncState: CapabilitySyncState.pending,
       deletedAt: null,
       cloudRevision: previous?.cloudRevision ?? 0,
+      enabled: previous?.enabled ?? true,
       presentation: draft.presentation,
       keywords: previous?.keywords,
       keywordsEdited: previous?.keywordsEdited ?? false,
@@ -636,6 +645,11 @@ class CapabilityStore {
       publishedRevision: previous?.publishedRevision ?? 0,
       localOwnerEmail: owner,
     );
+    if (preserveSyncedVersion &&
+        previous?.syncState == CapabilitySyncState.synced &&
+        previous?.isDeleted == false) {
+      return next;
+    }
     final nextRecords = [...records];
     if (existingIndex < 0) {
       nextRecords.add(next);

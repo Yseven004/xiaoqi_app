@@ -16,7 +16,7 @@ import 'market_authoring_ui.dart';
 import 'market_ui.dart';
 import 'skill_presentation.dart';
 
-enum ExtensionCreationResult { draftSaved, published }
+enum ExtensionCreationResult { draftSaved, savedToLibrary }
 
 enum _DraftFeedback {
   none,
@@ -601,7 +601,8 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
               DraftSyncIssue.deleted => _DraftFeedback.deleted,
               _ => _DraftFeedback.pending,
             };
-            _syncHint = error.toString().contains('登录') ? '请登录个人账号后再同步。' : null;
+            _syncHint = capabilitySyncFailureFor(error)?.message ??
+                (error.toString().contains('登录') ? '请登录个人账号后再同步。' : null);
           });
         return false;
       }
@@ -1393,7 +1394,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
     }
   }
 
-  Future<void> _publishInPlace() async {
+  Future<void> _saveToLibrary() async {
     if (_busy || _testingMcp) return;
     final validation = _validation;
     if (validation != null) {
@@ -1411,17 +1412,18 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
       final local = await _store.commitDraft(
         snapshot,
         existingId: snapshot.targetCapabilityId,
+        preserveSyncedVersion: true,
       );
-      final remote = await _cloud.syncAuthoredSkill(local);
-      _record = await _cloud.publishSkill(remote);
-      _base = snapshot.copyWith(targetCapabilityId: _record!.id);
-      await _store.saveAuthoringDraft(_base);
+      _record = await _cloud.syncAuthoredSkill(local);
       if (!mounted) return;
-      AppToast.show(context, '${_kindLabel}已发布');
+      AppToast.show(context, '已保存到我的$_kindLabel');
       setState(() => _allowPop = true);
-      Navigator.pop(context, ExtensionCreationResult.published);
+      Navigator.pop(context, ExtensionCreationResult.savedToLibrary);
     } catch (error) {
-      if (mounted) setState(() => _error = '发布未完成，草稿已保留，可重试：$error');
+      final failure = capabilitySyncFailureFor(error);
+      if (mounted) {
+        setState(() => _error = '未能保存到我的$_kindLabel，草稿已保留。${failure?.message ?? error}');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1616,27 +1618,9 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
       setState(() => _error = '无法预览当前内容，请检查文件。');
       return;
     }
-    if (await widget.openPreview!(context, snapshot) != true || !mounted)
-      return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => MarketDialog(
-        title: '发布$_kindLabel',
-        children: const [Text('发布后，其他人可以在市场中查看并安装当前版本。')],
-        actions: [
-          marketAuthoringButton(
-            '取消',
-            () => Navigator.pop(dialogContext, false),
-          ),
-          marketAuthoringButton(
-            '确认发布',
-            () => Navigator.pop(dialogContext, true),
-            primary: true,
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) await _publishInPlace();
+    if (await widget.openPreview!(context, snapshot) == true && mounted) {
+      await _saveToLibrary();
+    }
   }
 
   @override

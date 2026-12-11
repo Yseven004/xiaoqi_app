@@ -92,7 +92,7 @@ class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
           topAction: TextButton(
             style: TextButton.styleFrom(foregroundColor: Colors.black),
             onPressed: () => Navigator.pop(routeContext, true),
-            child: const Text('发布'),
+            child: Text('保存到我的${isPlugin ? '插件' : '技能'}'),
           ),
         ),
       ),
@@ -321,9 +321,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         setState(
           () => _error = error is FormatException
               ? error.message
-              : widget.onDraft == null
-              ? error.toString()
-              : '读取失败，请检查来源和网络后重试。',
+              : capabilitySyncFailureFor(error)?.message ??
+                  (widget.onDraft == null
+                      ? error.toString()
+                      : '读取失败，请检查来源和网络后重试。'),
         );
       }
     } finally {
@@ -417,9 +418,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     } catch (error) {
       if (mounted) {
         setState(
-          () => _error = widget.onDraft == null
-              ? error.toString()
-              : '暂时无法导入所选内容，请重试。',
+          () => _error = capabilitySyncFailureFor(error)?.message ??
+              (widget.onDraft == null
+                  ? error.toString()
+                  : '暂时无法导入所选内容，请重试。'),
         );
       }
     } finally {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1118,6 +1119,113 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'personal tablet grid replaces unavailable switches with recovery actions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(760, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const owner = 'reader@example.com';
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': owner,
+      });
+      Map<String, Object> record(
+        String id,
+        String name, {
+        String? failure,
+        bool retry = false,
+      }) => {
+        'id': id,
+        'name': name,
+        'kind': 'skill',
+        'description': '用于查阅资料整理阅读记录并为同伴提供内容摘要和问题',
+        'local_owner_email': owner,
+        'updated_at': '2026-12-10T10:15:00Z',
+        'sync_state': failure == null ? 'synced' : 'failed',
+        if (failure != null)
+          'local_sync_failure': {'message': failure, 'can_retry': retry},
+      };
+      Map<String, Object> draft(String id, String name, {String? target}) => {
+        'id': id,
+        'name': name,
+        'kind': 'skill',
+        'description': '将资料写成简明提纲',
+        'content': '技能说明',
+        'cloud_owner_email': owner,
+        'updated_at': '2026-12-10T10:00:00Z',
+        if (target != null) 'target_capability_id': target,
+      };
+      SharedPreferences.setMockInitialValues({
+        'xiaoqi_capabilities_v1': jsonEncode([
+          record('available', '读书摘要'),
+          record('invalid', '科普网页', failure: '资源路径不受支持'),
+          record('offline', '会议纪要', failure: '连接超时', retry: true),
+        ]),
+        'xiaoqi_skill_authoring_${sha256.convert(utf8.encode(owner))}':
+            jsonEncode({
+              'linked-draft': draft('linked-draft', '科普网页', target: 'invalid'),
+              'standalone-draft': draft('standalone-draft', '写作提纲'),
+            }),
+      });
+      final client = MockClient(
+        (request) async => http.Response(
+          jsonEncode(
+            request.url.path == '/health'
+                ? {
+                    'api_contract_version': apiContractVersion,
+                    'capability_market_v2': true,
+                  }
+                : {'items': []},
+          ),
+          200,
+        ),
+      );
+      addTearDown(client.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExtensionMarketPage(
+            initialKind: ExtensionKind.skill,
+            initialInstalled: true,
+            cloud: CapabilityCloudSync.forTesting(client),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的技能'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('科普网页'), findsOneWidget);
+      expect(find.byType(Switch), findsOneWidget);
+      expect(find.text('继续编辑'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('读书摘要')).dx,
+        tester.getTopLeft(find.text('会议纪要')).dx,
+      );
+      expect(
+        tester.getTopLeft(find.text('科普网页')).dx,
+        tester.getTopLeft(find.text('写作提纲')).dx,
+      );
+      expect(
+        tester.getTopLeft(find.text('读书摘要')).dx,
+        lessThan(tester.getTopLeft(find.text('科普网页')).dx),
+      );
+
+      for (final (label, failure) in [('查看问题', '资源路径不受支持'), ('重试', '连接超时')]) {
+        final action = find.widgetWithText(TextButton, label);
+        expect(
+          tester.getTopLeft(find.text(failure)).dy,
+          greaterThanOrEqualTo(tester.getBottomLeft(action).dy),
+        );
+      }
+      await tester.tap(find.text('科普网页'));
+      await tester.pumpAndSettle();
+      expect(find.text('在聊天中使用'), findsNothing);
+      expect(find.text('查看问题'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('the built-in editor opens notes without listing market skills', (
     tester,

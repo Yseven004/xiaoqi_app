@@ -585,10 +585,11 @@ Widget marketSection(String title, {VoidCallback? onTap, String? count}) =>
 class MarketGrid extends StatelessWidget {
   const MarketGrid({
     required this.children,
-    this.minTwoColumnWidth = 541,
+    this.minTwoColumnWidth = defaultMinTwoColumnWidth,
     this.gap = 36,
     super.key,
   });
+  static const defaultMinTwoColumnWidth = 541.0;
   final List<Widget> children;
   final double minTwoColumnWidth, gap;
 

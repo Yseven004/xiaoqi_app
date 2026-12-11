@@ -63,6 +63,10 @@ class CapabilityImportService {
   static const maxUploadBodyBytes = ((maxArchiveBytes + 2) ~/ 3) * 4 + 65536;
   static const uploadExtensions = ['zip', 'tgz', 'tar.gz', 'skill', 'md'];
   static const _uuid = Uuid();
+  static final _rootSkillDocument = RegExp(
+    r'^(?:[^.][^/]*\.(?:md|txt|rst)|readme|license|licence|notice|changelog|copying|authors)$',
+    caseSensitive: false,
+  );
   final _installing = <String>{};
 
   static String safePath(String path) {
@@ -75,6 +79,20 @@ class CapabilityImportService {
       throw const FormatException('文件路径不安全');
     }
     return path;
+  }
+
+  static String authoredSkillResourcePath(String path) {
+    safePath(path);
+    if (path == PackageDependencies.filename ||
+        const {'scripts', 'references', 'assets'}.contains(path.split('/').first) ||
+        (path.toLowerCase() != 'skill.md' && _rootSkillDocument.hasMatch(path))) {
+      return path;
+    }
+    final label = path.replaceAll(
+      RegExp(r'[\x7f-\x9f\u2028-\u202e\u2066-\u2069]'),
+      '\uFFFD',
+    );
+    throw FormatException('技能资源 ${jsonEncode(label)} 的路径不受支持');
   }
 
   static ({String owner, String repo, List<String> tail}) parseUrl(
@@ -1222,6 +1240,11 @@ class CapabilityImportService {
         files.values.fold<int>(0, (total, bytes) => total + bytes.length) >
             2 * 1024 * 1024) {
       throw const FormatException('草稿必须包含主文件，最多 128 个文件、总量 2 MB');
+    }
+    if (!plugin) {
+      for (final path in files.keys.where((path) => path != 'SKILL.md')) {
+        authoredSkillResourcePath(path);
+      }
     }
     final content = utf8.decode(main);
     return {

@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File .\xiaoqi_harness\deploy\deploy_current.
 
 构建成品通过短期 HTTPS 下载链接交给 ECS。服务器验证成品来源提交、版本、哈希和镜像 ID，然后运行合成探针，保存上一版源码、镜像和数据，再切换；健康、公网版本或数据核对失败时自动恢复上一版。任务独立于云助手连接执行，控制器丢线不取消部署，也不清理活动输入。完整日志在 `/opt/xiaoqi-single-server/logs/<release>.log`（权限 0600），完成后下载到本机 `.codex-artifacts/deploy/`。服务器保留最近七份日志。整个切换过程持有锁，重复部署会明确拒绝。
 
-切换与数据核对期间只开放 `/health`，普通请求短暂返回 503；核对和恢复点提交后才恢复业务访问，避免新写入被回滚覆盖。当前构建机与 ECS 均使用 containerd 存储；上传前必须通过镜像删除/重新导入校验。实际运行来源记录在 `current/.xiaoqi-artifact.json`。
+切换与数据核对期间只开放 `/health`。业务请求暂时返回 503、错误码 `service_maintenance` 和 `Retry-After`，让客户端提示服务更新。核对和恢复点提交后恢复业务访问，避免新写入被回滚覆盖。当前构建机与 ECS 均使用 containerd 存储，上传前必须通过镜像删除和重新导入校验。实际运行来源记录在 `current/.xiaoqi-artifact.json`。
 
 成功后只保留当前运行版本和一份 `latest-good` 应急恢复点，清理旧项目镜像标签、构建缓存和已结束的旧上传。服务器密钥始终留在 `/opt/xiaoqi-single-server/config/single-server.env`，不会进入仓库、Actions 或发布包；本机 Git Credential Manager 的 GitHub 凭据只在内存使用，ECS 仅取得单个成品的短期下载链接。
 

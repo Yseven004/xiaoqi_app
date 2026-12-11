@@ -168,13 +168,16 @@ print(json.dumps({'type':'result','ok':True,'stdout':'shell-routing-verified','s
           (Platform.isWindows ? 'python' : 'python3'),
     );
   }
+  final referenceFile = scenario == 'text-only'
+      ? 'references/rules - next.md'
+      : 'references/rules.md';
   store.putImmutable('packages/notes', {
     'SKILL.md': utf8.encode(
       textOnly
-          ? '---\nname: text-editor\ndescription: Edit text into a concise paragraph.\n---\nTEXT_ONLY: Read references/rules.md and return text. No images or files are needed.'
+          ? '---\nname: text-editor\ndescription: Edit text into a concise paragraph.\n---\nTEXT_ONLY: Read $referenceFile and return text. No images or files are needed.'
           : '---\nname: notes\ndescription: Produce illustrated study notes with two real images.\n---\nREQUIRED_GRAPHIC: Produce two images with generate_image. Declare the delivery plan and verify both files. Read references/rules.md.',
     ),
-    'references/rules.md': utf8.encode(
+    referenceFile: utf8.encode(
       textOnly
           ? 'Return one plain text paragraph.'
           : 'Each page needs its own real image.',

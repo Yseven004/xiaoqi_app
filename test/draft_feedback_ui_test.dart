@@ -241,7 +241,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('我的技能'));
       await tester.pumpAndSettle();
-      expect(find.text('本机已保存 · 同步待处理'), findsOneWidget);
+      expect(find.text('阅读助手'), findsOneWidget);
+      expect(find.text('查看问题'), findsOneWidget);
+      expect(find.text('云端草稿已变化'), findsOneWidget);
       expect(find.bySemanticsLabel('正在加载扩展'), findsNothing);
       expect(draftRequests, 0);
       expect(mcpRequests, 0);

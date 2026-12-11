@@ -13,6 +13,11 @@ class _MarketDetailPage extends StatefulWidget {
     required this.refresh,
     required this.retainedVersions,
     required this.onChat,
+    required this.syncIssue,
+    required this.onRetrySync,
+    required this.onViewSyncIssue,
+    required this.onCopyDraftLink,
+    required this.onDeleteDraft,
     this.prepareInstall,
     this.onEdit,
     this.onCopyLink,
@@ -46,6 +51,12 @@ class _MarketDetailPage extends StatefulWidget {
   final Future<_MarketEntry?> Function() refresh;
   final bool Function() retainedVersions;
   final void Function(_MarketEntry entry, String prompt) onChat;
+  final CapabilitySyncFailure? Function(_MarketEntry) syncIssue;
+  final Future<void> Function(_MarketEntry) onRetrySync;
+  final Future<void> Function(_MarketEntry, CapabilitySyncFailure)
+  onViewSyncIssue;
+  final Future<void> Function(CapabilityDraft) onCopyDraftLink;
+  final Future<void> Function(CapabilityDraft) onDeleteDraft;
   final Future<bool> Function(_MarketEntry)? prepareInstall;
   final bool readOnly;
 
@@ -97,8 +108,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       } else {
         setState(() {
           final old = _entry.record?.currentVersion?.id;
+          final wasAwaitingSync = _entry.awaitingSync;
           _entry = next;
-          if (old != next.record?.currentVersion?.id) {
+          if (old != next.record?.currentVersion?.id ||
+              wasAwaitingSync != next.awaitingSync) {
             _documents = _readDocuments();
           }
           _discoveredTools = _readMcpTools();
@@ -117,7 +130,19 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
 
   Future<void> _use([String prompt = '']) async {
     if (_busy) return;
-    if (_entry.connection?.enabled == false || _entry.record?.enabled == false) {
+    if (_entry.awaitingSync) {
+      if (widget.onEdit case final edit? when _entry.hasNewerDraft) {
+        await _perform(edit);
+      } else if (widget.syncIssue(_entry) case final issue?
+          when !issue.canRetry) {
+        await _perform((entry) => widget.onViewSyncIssue(entry, issue));
+      } else {
+        await _perform(widget.onRetrySync);
+      }
+      return;
+    }
+    if (_entry.connection?.enabled == false ||
+        _entry.record?.enabled == false) {
       await _perform(widget.onEnable);
       return;
     }
@@ -138,7 +163,13 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     widget.onChat(_entry, prompt);
   }
 
-  String get _actionLabel => !_entry.installed && !_entry.builtIn
+  String get _actionLabel => _entry.awaitingSync
+      ? _entry.hasNewerDraft && widget.onEdit != null
+            ? '继续编辑'
+            : widget.syncIssue(_entry)?.canRetry == false
+            ? '查看问题'
+            : '重试'
+      : !_entry.installed && !_entry.builtIn
       ? '安装'
       : _entry.connection?.enabled == false || _entry.record?.enabled == false
       ? '启用'
@@ -170,7 +201,11 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     final hasConnection = _entry.connection != null;
     return [
       if (_entry.editable && edit != null)
-        _DetailMenuAction('编辑', 'edit', () => _perform(edit)),
+        _DetailMenuAction(
+          _entry.draft == null ? '编辑' : '继续编辑草稿',
+          'edit',
+          () => _perform(edit),
+        ),
       if (hasConnection)
         _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
       if (_entry.record?.isServerInstallation == true && check != null)
@@ -188,8 +223,24 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
               'gear',
               () => _perform((_) => pluginConnection(component)),
             ),
-      if (copy != null) _DetailMenuAction.copyLink(() => copy(_entry)),
-      if (_entry.installed && !_entry.builtIn)
+      if (copy != null && !_entry.awaitingSync)
+        _DetailMenuAction.copyLink(() => copy(_entry)),
+      if (_entry.draft case final draft?) ...[
+        _DetailMenuAction(
+          '复制草稿链接',
+          'link',
+          () => widget.onCopyDraftLink(draft),
+        ),
+        _DetailMenuAction(
+          '删除草稿',
+          'trash-danger',
+          () => _perform((_) => widget.onDeleteDraft(draft)),
+          destructive: true,
+        ),
+      ],
+      if (_entry.installed &&
+          !_entry.builtIn &&
+          !(_entry.draft != null && _entry.awaitingSync))
         _DetailMenuAction(
           _entry.removalLabel,
           'trash-danger',
@@ -203,7 +254,12 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     final record = _entry.record;
     final version = record?.currentVersion;
     final read = widget.readDocuments;
-    if (record == null || read == null || widget.readOnly) return null;
+    if (record == null ||
+        read == null ||
+        widget.readOnly ||
+        _entry.awaitingSync) {
+      return null;
+    }
     if (record.kind == CapabilityKind.skill &&
         _detailText(version?.content).isNotEmpty) {
       return null;
@@ -332,7 +388,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
               cloud: widget.cloud,
             )
           : null,
-      uiPermissions: !readOnly && isPlugin &&
+      uiPermissions:
+          !readOnly &&
+              isPlugin &&
               _entry.record?.enabled == true &&
               _entry.record?.syncState == CapabilitySyncState.synced
           ? _MarketUiPermissions(
@@ -343,10 +401,22 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
           : null,
       actionLabel: readOnly ? null : _actionLabel,
       onAction: readOnly ? null : _use,
-      onExample: readOnly || _busy || _entry.connection?.enabled == false ||
-          _entry.record?.enabled == false ? null : _use,
+      onExample:
+          readOnly ||
+              _busy ||
+              _entry.awaitingSync ||
+              _entry.connection?.enabled == false ||
+              _entry.record?.enabled == false
+          ? null
+          : _use,
       menuActions: readOnly ? const [] : _menuActions(),
-      status: isMcp && !readOnly ? _status : null,
+      status: readOnly
+          ? null
+          : _entry.awaitingSync
+          ? widget.syncIssue(_entry)?.message ?? '尚未同步'
+          : isMcp
+          ? _status
+          : null,
       connected: _entry.connectionReady,
       working: _busy,
       skills: isPlugin

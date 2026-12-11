@@ -17,6 +17,25 @@ import '../../../services/agent_memory_http.dart';
 import 'capability_models.dart';
 import 'capability_store.dart';
 
+class _CloudResponseError extends StateError {
+  _CloudResponseError(this.status, String message) : super(message);
+
+  final int status;
+}
+
+CapabilitySyncFailure? capabilitySyncFailureFor(Object error) =>
+    switch (error) {
+      TimeoutException() => const CapabilitySyncFailure('连接超时', canRetry: true),
+      SocketException() || http.ClientException() =>
+        const CapabilitySyncFailure('连接中断', canRetry: true),
+      _CloudResponseError(:final status, :final message) =>
+        CapabilitySyncFailure(
+          status == 401 ? '登录已失效，请重新登录' : message.toString(),
+          canRetry: status == 401 || status == 408 || status == 429 || status >= 500,
+        ),
+      _ => null,
+    };
+
 class SkillDraftConflict implements Exception {
   const SkillDraftConflict(this.remote, {this.deleted = false});
   final CapabilityDraft? remote;
@@ -1363,7 +1382,8 @@ class CapabilityCloudSync {
         }
         if (record.isServerInstallation) continue;
         if (record.syncState == CapabilitySyncState.synced ||
-            record.syncState == CapabilitySyncState.conflict) {
+            record.syncState == CapabilitySyncState.conflict ||
+            record.syncFailure?.canRetry == false) {
           continue;
         }
         await _syncPendingCapability(record.id, token, revision, owner);
@@ -1401,6 +1421,7 @@ class CapabilityCloudSync {
     _checkCapabilitySession(revision);
     final key = (revision, id);
     return _capabilityRecordSyncs.putIfAbsent(key, () async {
+      CapabilityRecord? submitted;
       try {
         final store = CapabilityStore.instance;
         final record = await store.findForOwner(id, owner);
@@ -1414,6 +1435,7 @@ class CapabilityCloudSync {
             record.syncState == CapabilitySyncState.conflict) {
           return;
         }
+        submitted = record;
         final response = await _client
             .post(
               Uri.parse('$_baseUrl/capabilities/sync'),
@@ -1426,6 +1448,21 @@ class CapabilityCloudSync {
             .timeout(const Duration(seconds: 25));
         _checkCapabilitySession(revision);
         if (response.statusCode == 409) {
+          final error = _decode(response)['error'];
+          final current = error is Map ? error['current'] : null;
+          if (current is Map) {
+            final remote = CapabilityRecord.fromJson(current);
+            if (remote.cloudRevision > record.cloudRevision &&
+                remote.currentVersionId == record.currentVersionId &&
+                remote.updatedAt == record.updatedAt) {
+              await store.applyCapabilitySyncResult(
+                record,
+                synced: _preserveLocalVersionFiles(remote, record),
+              );
+              invalidateMarketCache('capabilities');
+              return;
+            }
+          }
           await store.applyCapabilitySyncResult(record);
           return;
         }
@@ -1443,6 +1480,16 @@ class CapabilityCloudSync {
               );
         await store.applyCapabilitySyncResult(record, synced: synced);
         invalidateMarketCache('capabilities');
+      } catch (error) {
+        final failure = capabilitySyncFailureFor(error);
+        if (submitted != null && failure != null) {
+          _checkCapabilitySession(revision);
+          await CapabilityStore.instance.applyCapabilitySyncResult(
+            submitted,
+            failure: failure,
+          );
+        }
+        rethrow;
       } finally {
         _capabilityRecordSyncs.remove(key);
       }
@@ -2889,41 +2936,6 @@ class CapabilityCloudSync {
     return Map<String, dynamic>.from(value['publication'] as Map);
   }
 
-  Future<CapabilityRecord> publishSkill(CapabilityRecord record) async {
-    invalidateMarketCache('publications');
-    invalidateMarketCache('capabilities');
-    final session = _emailSessionRevision.value;
-    final owner = await capabilityOwnerEmail;
-    final token = await _requireToken();
-    _checkCapabilitySession(session);
-    if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
-      throw StateError('请切换到扩展所属账号后发布');
-    }
-    final value = _checked(
-      await _client
-          .post(
-            Uri.parse(
-              '$_baseUrl/skill-market/${Uri.encodeComponent(record.id)}/publish',
-            ),
-            headers: _headers(token),
-            body: jsonEncode({
-              'expected_revision': record.cloudRevision,
-              'published_revision': record.publishedRevision,
-            }),
-          )
-          .timeout(const Duration(seconds: 45)),
-    );
-    _checkCapabilitySession(session);
-    final saved = _preserveLocalVersionFiles(
-      CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner),
-      record,
-    );
-    await CapabilityStore.instance.applyRemote(saved);
-    invalidateMarketCache('publications');
-    _installedCapabilitiesChanged();
-    return saved;
-  }
-
   CapabilityRecord _preserveLocalVersionFiles(
     CapabilityRecord remote,
     CapabilityRecord local,
@@ -2968,21 +2980,37 @@ class CapabilityCloudSync {
     final token = await _requireToken();
     if (_hasNewMarketFields(record.presentation)) await _requireMarketDetails();
     _checkCapabilitySession(revision);
-    final value = _checked(
-      await _client
-          .post(
-            Uri.parse('$_baseUrl/capabilities/sync'),
-            headers: _headers(token),
-            body: jsonEncode({
-              'record': record.toJson(),
-              'expected_revision': record.cloudRevision,
-            }),
-          )
-          .timeout(const Duration(seconds: 45)),
-    );
+    final Map<String, dynamic> value;
+    try {
+      value = _checked(
+        await _client
+            .post(
+              Uri.parse('$_baseUrl/capabilities/sync'),
+              headers: _headers(token),
+              body: jsonEncode({
+                'record': record.toJson(),
+                'expected_revision': record.cloudRevision,
+              }),
+            )
+            .timeout(const Duration(seconds: 45)),
+      );
+    } catch (error) {
+      final failure = capabilitySyncFailureFor(error);
+      if (failure != null) {
+        _checkCapabilitySession(revision);
+        await CapabilityStore.instance.applyCapabilitySyncResult(
+          record,
+          failure: failure,
+        );
+      }
+      rethrow;
+    }
     _checkCapabilitySession(revision);
     final saved = _preserveLocalVersionFiles(
-      CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner),
+      CapabilityRecord.fromJson(value['record']).copyWith(
+        localOwnerEmail: owner,
+        syncState: CapabilitySyncState.synced,
+      ),
       record,
     );
     await CapabilityStore.instance.applyRemote(saved);
@@ -3291,13 +3319,26 @@ class CapabilityCloudSync {
   }
 
   Map<String, dynamic> _checked(http.Response response) {
-    final decoded = _decode(response);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError(
-        _errorMessage(decoded, '云端请求失败', statusCode: response.statusCode),
+      Map<String, dynamic> decoded;
+      try {
+        decoded = _decode(response);
+      } on StateError {
+        decoded = const {};
+      }
+      final serverError = decoded['error'];
+      final maintenance =
+          response.statusCode == 503 &&
+          (serverError is Map && serverError['code'] == 'service_maintenance' ||
+              response.body == 'Service updating. Please retry shortly.');
+      throw _CloudResponseError(
+        response.statusCode,
+        maintenance
+            ? '服务更新中，请稍后重试'
+            : _errorMessage(decoded, '云端请求失败', statusCode: response.statusCode),
       );
     }
-    return decoded;
+    return _decode(response);
   }
 
   Map<String, dynamic> _decode(http.Response response) {

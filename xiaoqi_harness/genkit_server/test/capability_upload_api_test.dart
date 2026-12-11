@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:genkit/genkit.dart' show CancellationToken;
 import 'package:shelf/shelf.dart';
@@ -256,6 +257,136 @@ void main() {
     }
     expect(store.list('import-job/alice/'), isEmpty);
   });
+
+  test(
+    'imported skill drafts save with original file names and content',
+    () async {
+      const addedFiles = {
+        'README.md': 'Original documentation',
+        'CHANGELOG.md': 'Original version history',
+        'LICENSE': 'Original license',
+        'assets/PPT Template/示例 01.html': '<section>Template</section>',
+      };
+      final source = {'SKILL.md': content, ...addedFiles};
+      final archive = Archive();
+      for (final entry in source.entries) {
+        archive.addFile(ArchiveFile.string(entry.key, entry.value));
+      }
+      final accepted = await call(
+        'POST',
+        '/v1/capabilities/imports',
+        body: {
+          'file_name': 'upload-test.zip',
+          'archive_base64': base64Encode(ZipEncoder().encode(archive)),
+        },
+      );
+      expect(accepted.statusCode, 202);
+      final job = await finish(jsonDecode(await accepted.readAsString())['id']);
+      expect(job['status'], 'completed');
+      final inspection = job['inspection'];
+      final candidate = (inspection['candidates'] as List).single;
+      expect(candidate['status'], 'supported');
+      final candidateId = candidate['id'];
+      final opened = await call(
+        'GET',
+        '/v1/capabilities/imports/${inspection['id']}/draft?candidate=$candidateId',
+      );
+      final imported = jsonDecode(await opened.readAsString()) as Map;
+      expect(opened.statusCode, 200, reason: '$imported');
+      final draft = imported['draft'] as Map;
+      final persisted = await call(
+        'PUT',
+        '/v1/drafts',
+        body: {'expected_revision': 0, 'draft': draft},
+      );
+      expect(persisted.statusCode, 200);
+      final savedDraft = jsonDecode(await persisted.readAsString())['draft'];
+      final digest = sha256
+          .convert(
+            utf8.encode(
+              jsonEncode({
+                for (final path in source.keys.toList()..sort())
+                  path: base64Encode(utf8.encode(source[path]!)),
+              }),
+            ),
+          )
+          .toString();
+      final id = draft['id'];
+      final submitted = await call(
+        'POST',
+        '/v1/capabilities/sync',
+        body: {
+          'expected_revision': 0,
+          'record': {
+            'id': id,
+            'kind': 'skill',
+            'name': savedDraft['name'],
+            'description': savedDraft['description'],
+            'current_version_id': 'v1',
+            'versions': [
+              {
+                'id': 'v1',
+                'content': savedDraft['content'],
+                'content_hash': digest,
+                'files': savedDraft['files'],
+              },
+            ],
+          },
+        },
+      );
+      final result = jsonDecode(await submitted.readAsString()) as Map;
+      expect(submitted.statusCode, 200, reason: '$result');
+      expect(result['record']['current_version_id'], 'v1');
+      expect(
+        store.getImmutable(
+          'tenants/alice/capabilities/$id/versions/v1-$digest.zip',
+        ),
+        {
+          for (final entry in source.entries)
+            entry.key: utf8.encode(entry.value),
+        },
+      );
+    },
+  );
+
+  test(
+    'authored skills still reject unsafe and runtime package paths',
+    () async {
+      for (final path in [
+        '../outside.txt',
+        '.xiaoqi/config.json',
+        CapabilityImportService.sourceExecutablesPath,
+        'package.json',
+      ]) {
+        final response = await call(
+          'POST',
+          '/v1/capabilities/sync',
+          body: {
+            'expected_revision': 0,
+            'record': {
+              'id': 'upload-test',
+              'kind': 'skill',
+              'name': 'Upload test',
+              'current_version_id': 'v1',
+              'versions': [
+                {
+                  'id': 'v1',
+                  'content': content,
+                  'files': {path: base64Encode(utf8.encode('{}'))},
+                },
+              ],
+            },
+          },
+        );
+        expect(response.statusCode, 400, reason: path);
+        if (!path.startsWith('../')) {
+          final error = jsonDecode(await response.readAsString())['error'];
+          expect(error['message'], contains(path));
+        }
+      }
+      expect(store.list('cap/alice/'), isEmpty);
+    },
+  );
 
   test(
     'cancelled accepted upload retires its inspection without an installation',

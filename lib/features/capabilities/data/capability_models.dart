@@ -56,6 +56,22 @@ enum CapabilityKind { skill, plugin }
 
 enum CapabilitySyncState { pending, synced, conflict, failed }
 
+class CapabilitySyncFailure {
+  const CapabilitySyncFailure(this.message, {required this.canRetry});
+
+  final String message;
+  final bool canRetry;
+
+  static CapabilitySyncFailure? fromJson(Object? value) => switch (value) {
+    {'message': final String message, 'can_retry': final bool canRetry}
+        when message.isNotEmpty =>
+      CapabilitySyncFailure(message, canRetry: canRetry),
+    _ => null,
+  };
+
+  Map<String, Object> toJson() => {'message': message, 'can_retry': canRetry};
+}
+
 class CapabilityShareLink {
   const CapabilityShareLink._(this.scope, this.kind, this.id);
 
@@ -304,6 +320,7 @@ class CapabilityRecord {
     required this.updatedAt,
     this.showInMenu = true,
     this.syncState = CapabilitySyncState.pending,
+    this.syncFailure,
     this.deletedAt,
     this.cloudRevision = 0,
     this.origin = 'local',
@@ -329,6 +346,7 @@ class CapabilityRecord {
   final DateTime updatedAt;
   final bool showInMenu;
   final CapabilitySyncState syncState;
+  final CapabilitySyncFailure? syncFailure;
   final DateTime? deletedAt;
   final int cloudRevision;
   final String origin;
@@ -378,6 +396,7 @@ class CapabilityRecord {
     DateTime? updatedAt,
     bool? showInMenu,
     CapabilitySyncState? syncState,
+    CapabilitySyncFailure? syncFailure,
     DateTime? deletedAt,
     bool clearDeletedAt = false,
     int? cloudRevision,
@@ -397,6 +416,9 @@ class CapabilityRecord {
     updatedAt: updatedAt ?? this.updatedAt,
     showInMenu: showInMenu ?? this.showInMenu,
     syncState: syncState ?? this.syncState,
+    syncFailure: (syncState ?? this.syncState) == CapabilitySyncState.failed
+        ? syncFailure ?? this.syncFailure
+        : null,
     deletedAt: clearDeletedAt ? null : deletedAt ?? this.deletedAt,
     cloudRevision: cloudRevision ?? this.cloudRevision,
     origin: origin,
@@ -424,6 +446,8 @@ class CapabilityRecord {
     'updated_at': updatedAt.toIso8601String(),
     'show_in_menu': showInMenu,
     'sync_state': syncState.name,
+    if (includeLocalMetadata && syncFailure != null)
+      'local_sync_failure': syncFailure!.toJson(),
     'deleted_at': deletedAt?.toIso8601String(),
     'cloud_revision': cloudRevision,
     'origin': origin,
@@ -469,6 +493,9 @@ class CapabilityRecord {
         (value) => value.name == raw['sync_state'],
         orElse: () => CapabilitySyncState.pending,
       ),
+      syncFailure: raw['sync_state'] == 'failed'
+          ? CapabilitySyncFailure.fromJson(raw['local_sync_failure'])
+          : null,
       deletedAt: DateTime.tryParse(raw['deleted_at']?.toString() ?? ''),
       cloudRevision: (raw['cloud_revision'] as num?)?.toInt() ?? 0,
       origin: raw['origin']?.toString() ?? 'local',

@@ -1342,6 +1342,11 @@ void main() {
     expect(store.get('skill-market/$publicationId')!.revision, revision);
   });
 
+  test('documentation access keeps exact resource names with spaces', () {
+    const path = 'assets/templates/Cross-modal disentanglement - 2.html';
+    expect(GenkitXiaoqiAgentRuntime.safeSkillResourcePath(path), path);
+  });
+
   test('documentation access still refuses traversal and root scripts', () {
     for (final path in [
       '../SKILL.md',

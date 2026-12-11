@@ -550,7 +550,12 @@ void main() {
               input = {'skillName': alias};
             } else if (!called('read_skill_resource')) {
               tool = 'read_skill_resource';
-              input = {'skill_id': alias, 'path': 'references/rules.md'};
+              input = {
+                'skill_id': alias,
+                'path': scenario == 'text-only'
+                    ? 'references/rules - next.md'
+                    : 'references/rules.md',
+              };
             } else if ((!called('set_task_deliverables') &&
                     !ran('set_task_deliverables')) ||
                 (scenario == 'image-format-repair' &&
@@ -1178,6 +1183,17 @@ void main() {
               expect(
                 jsonEncode(requests.first['messages']),
                 contains('TEXT_ONLY'),
+              );
+            }
+            if (scenario == 'text-only') {
+              final toolMessages = requests
+                  .expand(
+                    (request) => (request['messages'] as List).whereType<Map>(),
+                  )
+                  .where((message) => message['role'] == 'tool');
+              expect(
+                jsonEncode(toolMessages.toList()),
+                contains('Return one plain text paragraph.'),
               );
             }
             // The provider is configured, but this turn does not permit images.

@@ -8834,13 +8834,10 @@ class GenkitXiaoqiAgentRuntime
   }
 
   static String safeSkillResourcePath(String rawPath) {
-    final path = rawPath.replaceAll('\\', '/');
+    final path = CapabilityImportService.safePath(rawPath.replaceAll('\\', '/'));
     final segments = path.split('/');
-    if (path.startsWith('/') ||
-        segments.any((part) => part.isEmpty || part == '.' || part == '..') ||
-        !RegExp(r'^[A-Za-z0-9._/-]{1,240}$').hasMatch(path) ||
-        !(const {'references', 'assets', 'handbook'}.contains(segments.first) ||
-            segments.length == 1 && path.endsWith('.md'))) {
+    if (!(const {'references', 'assets', 'handbook'}.contains(segments.first) ||
+        segments.length == 1 && path.endsWith('.md'))) {
       throw const FormatException('技能资源路径无效');
     }
     return path;

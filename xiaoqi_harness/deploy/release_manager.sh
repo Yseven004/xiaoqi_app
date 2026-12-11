@@ -256,7 +256,9 @@ $host {
     reverse_proxy app:8080
   }
   handle {
-    respond "Service updating. Please retry shortly." 503
+    header Content-Type application/json
+    header Retry-After 30
+    respond "{\"error\":{\"code\":\"service_maintenance\",\"message\":\"服务更新中，请稍后重试\"}}" 503
   }
 }
 EOF

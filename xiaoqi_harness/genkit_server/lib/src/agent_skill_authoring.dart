@@ -357,7 +357,12 @@ Map<String, dynamic> normalizeAuthoredSkill(
     final extra = rawVersion['files'];
     if (extra is Map) {
       for (final entry in extra.entries) {
-        final path = _skillFilePath(entry.key.toString());
+        final path = CapabilityImportService.authoredSkillResourcePath(
+          entry.key.toString().replaceAll('\\', '/'),
+        );
+        if (files.containsKey(path)) {
+          throw const FormatException('技能包包含重复文件路径');
+        }
         try {
           files[path] = base64Decode(entry.value.toString());
         } on Object {

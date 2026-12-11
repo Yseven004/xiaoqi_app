@@ -106,6 +106,89 @@ void main() {
     },
   );
 
+  test('a rejected upload retains the draft and shows the server reason', () async {
+    final original = draft('rejected');
+    await store.saveAuthoringDraft(original);
+    final record = await store.commitDraft(original);
+    final cloud = CapabilityCloudSync.forTesting(MockClient((request) async {
+      if (request.url.path == '/health') return health();
+      return response({
+        'error': {'message': '技能资源路径无效： assets/example.html'},
+      }, 400);
+    }));
+
+    await expectLater(cloud.syncCapabilityRecord(record.id), throwsStateError);
+    final saved = (await store.findForOwner(record.id, owner))!;
+    expect(saved.syncState, CapabilitySyncState.failed);
+    expect(saved.syncFailure?.message, '技能资源路径无效： assets/example.html');
+    expect(saved.syncFailure?.canRetry, false);
+    expect(saved.toJson().containsKey('local_sync_failure'), false);
+    expect((await store.authoringDrafts(owner)).single.id, original.id);
+  });
+
+  test('maintenance is retryable and a successful retry clears the failure', () async {
+    final record = await store.commitDraft(draft('maintenance'));
+    var responseIndex = 0;
+    final cloud = CapabilityCloudSync.forTesting(MockClient((request) async {
+      if (request.url.path == '/health') return health();
+      switch (responseIndex++) {
+        case 0:
+          return http.Response('Service updating. Please retry shortly.', 503);
+        case 1:
+          return response({
+            'error': {'code': 'service_maintenance', 'message': '服务更新中'},
+          }, 503);
+        default:
+          return response({'record': {...record.toJson(), 'cloud_revision': 1}});
+      }
+    }));
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await expectLater(cloud.syncCapabilityRecord(record.id), throwsStateError);
+      final saved = (await store.findForOwner(record.id, owner))!;
+      expect(saved.syncState, CapabilitySyncState.failed);
+      expect(saved.syncFailure?.message, '服务更新中，请稍后重试');
+      expect(saved.syncFailure?.canRetry, true);
+    }
+    await cloud.syncCapabilityRecord(record.id);
+    final saved = (await store.findForOwner(record.id, owner))!;
+    expect(saved.syncState, CapabilitySyncState.synced);
+    expect(saved.syncFailure, isNull);
+  });
+
+  test('an edited draft preserves the last synced installation', () async {
+    final original = await store.commitDraft(draft('available'));
+    await store.applyRemote(original.copyWith(cloudRevision: 1, enabled: false));
+    final edited = await store.commitDraft(
+      draft(original.id, content: 'New content'),
+      preserveSyncedVersion: true,
+    );
+
+    expect(edited.currentVersionId, isNot(original.currentVersionId));
+    expect(edited.enabled, false);
+    final available = (await store.findForOwner(original.id, owner))!;
+    expect(available.syncState, CapabilitySyncState.synced);
+    expect(available.currentVersionId, original.currentVersionId);
+  });
+
+  test('retry recognizes a previously accepted version without rewriting it', () async {
+    final record = await store.commitDraft(draft('response-lost'));
+    final cloud = CapabilityCloudSync.forTesting(MockClient((request) async {
+      if (request.url.path == '/health') return health();
+      return response({
+        'error': {
+          'message': '云端版本已变化',
+          'current': {...record.toJson(), 'cloud_revision': 1},
+        },
+      }, 409);
+    }));
+    await cloud.syncCapabilityRecord(record.id);
+    final saved = (await store.findForOwner(record.id, owner))!;
+    expect(saved.syncState, CapabilitySyncState.synced);
+    expect(saved.cloudRevision, 1);
+    expect(saved.currentVersionId, record.currentVersionId);
+  });
+
   test(
     'queued uploads use the latest saved content and never downgrade revisions',
     () async {
