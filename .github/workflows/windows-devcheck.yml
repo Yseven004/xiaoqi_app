@@ -1,0 +1,22 @@
+name: Windows development check
+on:
+  push:
+    branches: [main]
+    paths: ['devcheck.ps1', 'tool/test_devcheck.ps1', '.github/workflows/windows-devcheck.yml']
+  pull_request:
+    paths: ['devcheck.ps1', 'tool/test_devcheck.ps1', '.github/workflows/windows-devcheck.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  devcheck:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test PowerShell 5.1 entry point
+        shell: powershell
+        run: .\tool\test_devcheck.ps1

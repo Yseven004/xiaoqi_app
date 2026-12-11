@@ -27,8 +27,9 @@
 
 ### Windows 命令执行
 
+- Windows 开发诊断从仓库根目录运行 `./devcheck.ps1`，使用它的分项结果，不再临时拼接仓库检查与可选工具探测。该命令只读，不安装工具、不拉取、不运行 Flutter，也不部署。
 - 仓库状态、源码检索、可选工具检查分开执行，不要把 `git`、`rg` 和 `Get-Command git,gh,dart` 串在同一次 PowerShell 调用里。可选的 `gh` 不在当前 shell 时，单独报告「未找到」并继续本地 Git 工作；只在当前任务确实需要 GitHub CLI 时处理依赖。若需检查多项，用单条查询加针对 `CommandNotFoundException` 的处理，不用 `SilentlyContinue` 隐藏后再按整条命令失败归类。
-- `rg` 返回 1 表示没有匹配，返回 2 才是搜索错误。实际错误保留命令、工作目录、退出码和 stderr；不要用统一的 `exit 0` 掩盖错误，也不要将开发工具探测与 Flutter 启动锁混为一谈。Flutter 客户端继续使用根目录的 `.\\flutterw.cmd`，不拿当前 PATH 中的全局 Dart 代替项目指定版本。
+- `rg` 返回 1 表示没有匹配，返回 2 才是搜索错误。实际错误保留命令、工作目录、退出码和 stderr；不要用统一的 `exit 0` 掩盖错误，也不要将开发工具探测与 Flutter 启动锁混为一谈。Flutter 客户端继续使用根目录的 `./flutterw.cmd`，不拿当前 PATH 中的全局 Dart 代替项目指定版本。
 
 ### 固定调试顺序
 
