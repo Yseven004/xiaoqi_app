@@ -1,8 +1,10 @@
+import gzip
 import io
 import json
 import tempfile
 import tarfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import release_artifact as artifact
@@ -48,6 +50,34 @@ class ArtifactTests(unittest.TestCase):
         result = artifact.unpack(self.archive, self.root / 'out', COMMIT, 'test', '18')
         self.assertEqual(result['source_commit'], COMMIT)
         self.assertTrue((self.root / 'out/source/genkit_server/pubspec.yaml').is_file())
+
+    def test_inspect_and_hash_payloads_in_one_pass(self):
+        with patch.object(artifact, 'extract_bundle', wraps=artifact.extract_bundle) as extract, \
+                patch.object(artifact, 'sha', side_effect=AssertionError('payload read twice')):
+            manifest = artifact.inspect_bundle(self.archive, self.root / 'inspect')
+        self.assertEqual(manifest['source_commit'], COMMIT)
+        self.assertEqual(extract.call_count, 1)
+
+    def test_unsupported_bundle_members_do_not_publish_staged_files(self):
+        for extra in ('images.tar.gz', '../escape', 'unexpected'):
+            with self.subTest(extra=extra):
+                archive = self.root / 'extra.tgz'
+                with tarfile.open(archive, 'w:gz', compresslevel=0) as tar:
+                    for name in ('manifest.json', 'source.tgz', 'images.tar.gz'):
+                        tar.add(self.root / name, arcname=name)
+                    tar.add(self.root / 'manifest.json', arcname=extra)
+                out = self.root / 'extra-out'
+                with self.assertRaisesRegex(ValueError, 'bundle member'):
+                    artifact.extract_bundle(archive, out)
+                self.assertFalse(out.exists())
+
+    def test_truncated_gzip_rejected(self):
+        raw = gzip.decompress(self.archive.read_bytes())
+        self.archive.write_bytes(gzip.compress(raw, compresslevel=0)[:-4])
+        out = self.root / 'truncated-out'
+        with self.assertRaises(EOFError):
+            artifact.extract_bundle(self.archive, out)
+        self.assertFalse(out.exists())
 
     def test_corrupt_image_rejected(self):
         (self.root / 'images.tar.gz').write_bytes(b'corrupt')

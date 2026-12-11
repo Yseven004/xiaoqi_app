@@ -5,6 +5,8 @@ import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_query.dart';
 import 'package:xiaoqi_genkit_server/src/model_limits.dart';
 
+import 'support/compiled_runtime_fixture.dart';
+
 void main() {
   test(
     'preserves explicit format and scopes linked print identifiers to the same book',
@@ -1037,21 +1039,15 @@ void main() {
   test(
     'missing SiliconFlow key never falls back to the main chat provider',
     () async {
-      final result = await Process.run(
-        Platform.resolvedExecutable,
-        [
-          '--disable-dart-dev',
-          '--packages=.dart_tool/package_config.json',
-          'test/support/book_search_agent_fixture.dart',
-        ],
+      final result = await CompiledRuntimeFixture().runWithArguments(
+        'test/support/book_search_agent_fixture.dart',
+        const [],
         environment: {
           'SILICONFLOW_API_KEY': '',
           'DEEPSEEK_API_KEY': 'fixture-only',
           'DEEPSEEK_BASE_URL': 'http://127.0.0.1:1/v1',
           'XIAOQI_CAPTURE_TRACES': '0',
         },
-        stdoutEncoding: utf8,
-        stderrEncoding: utf8,
       );
       expect(result.exitCode, isNot(0));
       expect(result.stderr.toString(), contains('服务器未配置 SILICONFLOW_API_KEY'));
@@ -1062,14 +1058,9 @@ void main() {
 }
 
 Future<Map> runFixture(int port, {List<String> args = const []}) async {
-  final result = await Process.run(
-    Platform.resolvedExecutable,
-    [
-      '--disable-dart-dev',
-      '--packages=.dart_tool/package_config.json',
-      'test/support/book_search_agent_fixture.dart',
-      ...args,
-    ],
+  final result = await CompiledRuntimeFixture().runWithArguments(
+    'test/support/book_search_agent_fixture.dart',
+    args,
     environment: {
       'DEEPSEEK_API_KEY': 'fixture-only',
       'DEEPSEEK_BASE_URL': 'http://127.0.0.1:$port/v1',
@@ -1077,8 +1068,6 @@ Future<Map> runFixture(int port, {List<String> args = const []}) async {
       'SILICONFLOW_BASE_URL': 'http://127.0.0.1:$port/v1',
       'XIAOQI_CAPTURE_TRACES': '0',
     },
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
   );
   expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
   final line = result.stdout

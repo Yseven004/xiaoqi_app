@@ -6,6 +6,7 @@ import 'package:genkit_mcp/genkit_mcp.dart';
 import 'package:xiaoqi_genkit_server/src/code_execution_service.dart';
 import 'package:xiaoqi_genkit_server/src/isolated_mcp_spec.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+
 import 'support/stdio_agent_gate.dart';
 import 'support/execution_recovery_gate.dart';
 import 'support/binary_artifact_gate.dart';
@@ -30,6 +31,11 @@ Future<void> main(List<String> args) async {
     await verifyMcpRestartProbe();
     return;
   }
+  final combinedOnly = args.length == 1 && args.single == '--combined-build';
+  final coreOnly = args.length == 1 && args.single == '--core';
+  if (args.isNotEmpty && !combinedOnly && !coreOnly) {
+    throw ArgumentError('Unknown stdio verification mode');
+  }
   final directory = await Directory.systemTemp.createTemp('xiaoqi-stdio-gate-');
   final store = CloudStore(root: directory.path);
   final executor = DockerCodeExecutionService(store);
@@ -37,6 +43,17 @@ Future<void> main(List<String> args) async {
   const task = 'filesystem-roundtrip';
   final cancellation = CancellationController();
   try {
+    if (combinedOnly) {
+      await verifyCombinedBuild(store, executor, '$tenant-combined');
+      stdout.writeln(
+        jsonEncode({
+          'gate': 'stdio-combined-build',
+          'passed': true,
+          'combined_python_npm_build_over_script_deadline': true,
+        }),
+      );
+      return;
+    }
     store.put('task/$tenant/$task', {
       'status': 'running',
       'artifacts': [],
@@ -288,7 +305,7 @@ PY
     await verifyNpmBuild(store, executor, tenant);
     await verifyLegacySourceMode(store, executor, tenant);
     await verifyPythonBuild(store, executor, tenant);
-    await verifyCombinedBuild(store, executor, tenant);
+    if (!coreOnly) await verifyCombinedBuild(store, executor, tenant);
     await verifyNetworkLifecycle(store, executor, tenant);
     await verifyPluginHookCommands(store, executor, tenant);
     await verifyPythonMcp(store, executor, tenant);
@@ -331,7 +348,7 @@ PY
         'npm_built_skill_offline_delivery': true,
         'npm_failed_build_preserves_installed_version': true,
         'pyproject_and_setup_build': true,
-        'combined_python_npm_build_over_script_deadline': true,
+        if (!coreOnly) 'combined_python_npm_build_over_script_deadline': true,
         'python_built_skill_offline_delivery': true,
         'source_executable_permissions_roundtrip': true,
         'legacy_source_script_direct_execution': true,

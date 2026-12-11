@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
 import subprocess
+import tempfile
 import tarfile
 from pathlib import Path, PurePosixPath
 
@@ -34,7 +36,49 @@ def sha(path: Path) -> str:
     return digest.hexdigest()
 
 
+BUNDLE_FILES = {"manifest.json", "source.tgz", "images.tar.gz"}
+
+
+def extract_bundle(archive: Path, output: Path) -> dict[str, str]:
+    """Validate and hash the fixed outer archive in one streaming pass."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    hashes = {}
+    total = 0
+    with tempfile.TemporaryDirectory(prefix=".release-bundle-", dir=output.parent) as temporary:
+        scratch = Path(temporary)
+        with gzip.open(archive, "rb") as compressed:
+            with tarfile.open(fileobj=compressed, mode="r|", bufsize=1024 * 1024) as tar:
+                for member in tar:
+                    name = member.name
+                    if name not in BUNDLE_FILES or name in hashes or not member.isfile() or member.issparse():
+                        raise ValueError("Unexpected, duplicate or non-regular release bundle member")
+                    total += member.size
+                    if member.size < 0 or total > MAX_BUNDLE_BYTES:
+                        raise ValueError("Archive exceeds size limit")
+                    # A manifest is small. Do not pass arbitrarily large metadata to json.loads.
+                    if name == "manifest.json" and member.size > 1024 * 1024:
+                        raise ValueError("Release manifest exceeds size limit")
+                    digest = hashlib.sha256()
+                    with tar.extractfile(member) as source, (scratch / name).open("xb") as target:
+                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                            digest.update(block)
+                            target.write(block)
+                    hashes[name] = digest.hexdigest()
+            # Verify the end-of-stream gzip checksum even when tar stopped at its end marker.
+            if len(compressed.read(1024 * 1024 + 1)) > 1024 * 1024:
+                raise ValueError("Excess data beyond release bundle")
+        if hashes.keys() != BUNDLE_FILES:
+            raise ValueError("Incomplete release bundle")
+        output.mkdir(parents=True, exist_ok=True)
+        for name in sorted(BUNDLE_FILES):
+            (scratch / name).replace(output / name)
+    return hashes
+
+
 def safe_extract(archive: Path, output: Path, *, bundle: bool = False) -> None:
+    if bundle:
+        extract_bundle(archive, output)
+        return
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
         total = 0
@@ -47,19 +91,14 @@ def safe_extract(archive: Path, output: Path, *, bundle: bool = False) -> None:
             if name in names or not (member.isfile() or member.isdir()):
                 raise ValueError("Duplicate path, link or special file in archive")
             names.add(name)
-            if bundle:
-                if name not in {"manifest.json", "source.tgz", "images.tar.gz"} or not member.isfile():
-                    raise ValueError("Unexpected release bundle member")
-            elif parts[0] not in {"genkit_server", "deploy"} or any(
+            if parts[0] not in {"genkit_server", "deploy"} or any(
                 p.endswith((".env", ".pem", ".key", ".sqlite3")) or p in {".dart_tool", ".genkit", "node_modules", "__pycache__"}
                 for p in parts
             ):
                 raise ValueError("Private or unexpected source path")
             total += member.size
-        if total > (MAX_BUNDLE_BYTES if bundle else MAX_SOURCE_BYTES):
+        if total > MAX_SOURCE_BYTES:
             raise ValueError("Archive exceeds size limit")
-        if bundle and names != {"manifest.json", "source.tgz", "images.tar.gz"}:
-            raise ValueError("Incomplete release bundle")
         output.mkdir(parents=True, exist_ok=True)
         # All paths, file types and size bounds were checked before any write.
         tar.extractall(output, members=members, filter="data")
@@ -71,14 +110,19 @@ def release_ids(source: Path) -> tuple[str, str]:
 
 
 def unpack(archive: Path, output: Path, commit: str, product: str, contract: str) -> dict:
-    safe_extract(archive, output, bundle=True)
-    manifest = json.loads((output / "manifest.json").read_text())
+    hashes = extract_bundle(archive, output)
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    return validate_unpacked(output, manifest, hashes, commit, product, contract)
+
+
+def validate_unpacked(output: Path, manifest: dict, hashes: dict[str, str],
+                      commit: str, product: str, contract: str) -> dict:
     if manifest.get("schema") not in (1, 2) or not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("Unsupported manifest or invalid source commit")
     if (manifest.get("source_commit"), manifest.get("release_id"), manifest.get("api_contract_version")) != (commit, product, contract):
         raise ValueError("Release/contract/source mismatch")
     for name in ("source.tgz", "images.tar.gz"):
-        if sha(output / name) != manifest.get("sha256", {}).get(name):
+        if hashes[name] != manifest.get("sha256", {}).get(name):
             raise ValueError("Artifact checksum mismatch: " + name)
     images = manifest.get("images", [])
     if len(images) != len(IMAGES) or {i.get("name") for i in images} != set(IMAGES):
@@ -113,16 +157,16 @@ def unpack(archive: Path, output: Path, commit: str, product: str, contract: str
 
 
 def inspect_bundle(archive: Path, output: Path) -> dict:
-    safe_extract(archive, output, bundle=True)
+    hashes = extract_bundle(archive, output)
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    unpack(
-        archive,
+    return validate_unpacked(
         output,
+        manifest,
+        hashes,
         str(manifest.get("source_commit", "")),
         str(manifest.get("release_id", "")),
         str(manifest.get("api_contract_version", "")),
     )
-    return manifest
 
 
 def pack(
@@ -194,7 +238,9 @@ def pack(
         manifest["components"] = components
         manifest["verification_profile"] = verification_profile
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    with tarfile.open(output / "release.tgz", "w:gz", compresslevel=1) as tar:
+    # Both payloads are already gzip streams; preserve the old envelope format
+    # without spending CPU trying to compress them a second time.
+    with tarfile.open(output / "release.tgz", "w:gz", compresslevel=0) as tar:
         for name in ("manifest.json", "source.tgz", "images.tar.gz"):
             tar.add(output / name, arcname=name)
     (output / "release.sha256").write_text(sha(output / "release.tgz") + "\n")

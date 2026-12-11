@@ -8,6 +8,7 @@ import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 import 'support/attachment_runtime_fixture.dart' show RecordingAttachments;
+import 'support/compiled_runtime_fixture.dart';
 
 void main() {
   test(
@@ -184,41 +185,6 @@ void main() {
     },
   );
 
-  group(
-    'attached material turns',
-    _attachedMaterialTurns,
-    timeout: const Timeout(Duration(minutes: 3)),
-  );
-}
-
-void _attachedMaterialTurns() {
-  late File fixture;
-  setUpAll(() async {
-    // Compile once, outside the measured provider/Agent scenarios. Each run
-    // still starts an isolated VM with its own store and local model server.
-    final temporary = await Directory.systemTemp.createTemp(
-      'pi-attachment-fixture-',
-    );
-    addTearDown(() => temporary.delete(recursive: true));
-    fixture = File.fromUri(
-      temporary.uri.resolve(
-        'bundle/bin/attachment_runtime_fixture${Platform.isWindows ? '.exe' : ''}',
-      ),
-    );
-    final compilation = await Process.run(Platform.resolvedExecutable, [
-      'build',
-      'cli',
-      '-o',
-      temporary.path,
-      '-t',
-      'test/support/attachment_runtime_fixture.dart',
-    ]);
-    expect(
-      compilation.exitCode,
-      0,
-      reason: '${compilation.stdout}\n${compilation.stderr}',
-    );
-  });
   for (final scenario in ['overview', 'image', 'full', 'mixed', 'followup']) {
     test(
       switch (scenario) {
@@ -297,11 +263,9 @@ void _attachedMaterialTurns() {
           await request.response.close();
         });
         try {
-          final result = await Process.run(
-            fixture.path,
-            [scenario],
-            stdoutEncoding: utf8,
-            stderrEncoding: utf8,
+          final result = await CompiledRuntimeFixture().run(
+            'test/support/attachment_runtime_fixture.dart',
+            scenario,
             environment: {
               'DEEPSEEK_API_KEY': 'test-local-key',
               'DEEPSEEK_BASE_URL': 'http://127.0.0.1:${server.port}/v1',

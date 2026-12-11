@@ -562,6 +562,7 @@ PY
   done
   phase RESUME_TRAFFIC
   leave_maintenance
+  phase TRAFFIC_RESUMED
   remove_image_tags rollback-next
   trap - EXIT
   cleanup_success
