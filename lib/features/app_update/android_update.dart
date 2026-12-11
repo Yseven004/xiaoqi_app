@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +12,20 @@ const _android = MethodChannel('pi/android_update');
 const _idleTimeout = Duration(seconds: 20);
 const _manifestUrl = String.fromEnvironment('ANDROID_UPDATE_MANIFEST_URL');
 const _maxApkBytes = 1024 * 1024 * 1024;
+
+Uri? get configuredAndroidUpdateManifest {
+  final uri = Uri.tryParse(_manifestUrl);
+  return uri != null && _isHttps(uri) ? uri : null;
+}
+
+enum AndroidUpdateStatus { available, latest, incompatible, unavailable }
+
+class AndroidUpdateCheck {
+  const AndroidUpdateCheck(this.status, {this.release});
+
+  final AndroidUpdateStatus status;
+  final AndroidRelease? release;
+}
 
 class AndroidRelease {
   const AndroidRelease({
@@ -29,28 +44,18 @@ class AndroidRelease {
   final int size;
   final String digest;
 
-  static AndroidRelease? forDevice(
+  static AndroidRelease? _fromManifest(
     Map<String, dynamic> json,
-    Map<Object?, Object?> device,
     Uri manifest,
   ) {
     final code = json['versionCode'];
     final size = json['size'];
-    final minSdk = json['minSdk'];
-    final abis = json['abis'];
     final version = json['versionName'];
     final notes = json['notes'];
     final digest = json['sha256'];
     final url = json['url'];
     if (code is! int ||
-        code <= (device['versionCode'] as int) ||
-        json['packageName'] != device['packageName'] ||
-        minSdk is! int ||
-        minSdk < 1 ||
-        minSdk > (device['sdk'] as int) ||
-        abis is! List ||
-        !(abis.contains('universal') ||
-            (device['abis'] as List).any(abis.contains)) ||
+        code <= 0 ||
         version is! String ||
         version.trim().isEmpty ||
         notes is! String ||
@@ -96,33 +101,87 @@ Future<http.StreamedResponse> _request(
   return client.send(request).timeout(_idleTimeout);
 }
 
-Future<AndroidRelease?> checkAndroidRelease(
+Future<String?> installedAndroidVersion() async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+  try {
+    final device = await _android.invokeMapMethod<Object?, Object?>('device');
+    final version = device?['versionName'];
+    return version is String && version.trim().isNotEmpty ? version : null;
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+Future<AndroidUpdateCheck> checkAndroidUpdate(
   http.Client client, {
   Uri? source,
   Map<Object?, Object?>? installedDevice,
 }) async {
-  final manifest = source ?? Uri.tryParse(_manifestUrl);
-  if (manifest == null || !_isHttps(manifest)) return null;
-  final device =
-      installedDevice ??
-      await _android.invokeMapMethod<Object?, Object?>('device');
-  if (device == null) return null;
-  final response = await _request(client, 'GET', manifest);
-  if (response.statusCode != HttpStatus.ok) return null;
-  final bytes = <int>[];
-  await for (final chunk in response.stream.timeout(_idleTimeout)) {
-    if (bytes.length + chunk.length > 64 * 1024) return null;
-    bytes.addAll(chunk);
+  const unavailable = AndroidUpdateCheck(AndroidUpdateStatus.unavailable);
+  final manifest = source ?? configuredAndroidUpdateManifest;
+  if (manifest == null || !_isHttps(manifest)) return unavailable;
+  if (installedDevice == null &&
+      (kIsWeb || defaultTargetPlatform != TargetPlatform.android)) {
+    return unavailable;
   }
-  final json = jsonDecode(utf8.decode(bytes));
-  if (json is! Map<String, dynamic>) return null;
-  final release = AndroidRelease.forDevice(json, device, manifest);
-  if (release == null) return null;
-  final head = await _request(client, 'HEAD', release.uri);
-  return head.statusCode == HttpStatus.ok &&
-          (head.contentLength == null || head.contentLength == release.size)
-      ? release
-      : null;
+  try {
+    final device =
+        installedDevice ??
+        await _android.invokeMapMethod<Object?, Object?>('device');
+    if (device case {
+      'versionCode': final int installedCode,
+      'packageName': final String packageName,
+      'sdk': final int sdk,
+      'abis': final List<Object?> deviceAbis,
+    }) {
+      final response = await _request(client, 'GET', manifest);
+      if (response.statusCode != HttpStatus.ok) return unavailable;
+      final bytes = <int>[];
+      await for (final chunk in response.stream.timeout(_idleTimeout)) {
+        if (bytes.length + chunk.length > 64 * 1024) return unavailable;
+        bytes.addAll(chunk);
+      }
+      final json = jsonDecode(utf8.decode(bytes));
+      if (json is! Map<String, dynamic>) return unavailable;
+      final release = AndroidRelease._fromManifest(json, manifest);
+      final minSdk = json['minSdk'];
+      final abis = json['abis'];
+      final releasePackage = json['packageName'];
+      if (release == null ||
+          minSdk is! int ||
+          minSdk < 1 ||
+          abis is! List ||
+          abis.isEmpty ||
+          abis.any((abi) => abi is! String || abi.isEmpty) ||
+          releasePackage is! String ||
+          releasePackage.isEmpty) {
+        return unavailable;
+      }
+      if (releasePackage != packageName) {
+        return const AndroidUpdateCheck(AndroidUpdateStatus.incompatible);
+      }
+      if (release.code <= installedCode) {
+        return const AndroidUpdateCheck(AndroidUpdateStatus.latest);
+      }
+      if (minSdk > sdk ||
+          !(abis.contains('universal') || deviceAbis.any(abis.contains))) {
+        return const AndroidUpdateCheck(AndroidUpdateStatus.incompatible);
+      }
+      final head = await _request(client, 'HEAD', release.uri);
+      if (head.statusCode == HttpStatus.ok &&
+          (head.contentLength == null || head.contentLength == release.size)) {
+        return AndroidUpdateCheck(
+          AndroidUpdateStatus.available,
+          release: release,
+        );
+      }
+    }
+  } on Exception {
+    return unavailable;
+  }
+  return unavailable;
 }
 
 Future<File> downloadAndroidRelease(

@@ -1,19 +1,24 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
+import '../config/colors.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/conversation_sidebar_status.dart';
+import '../services/pi_profile_store.dart';
 import 'app_toast.dart';
 import 'book_source_import.dart';
 import 'learning_task_actions.dart';
+import 'login_input_focus.dart';
+import 'pi_profile_avatar.dart';
 
 export '../services/conversation_sidebar_status.dart'
     show SidebarConversationStatus;
@@ -46,6 +51,10 @@ class ReadingSpaceSidebar extends StatefulWidget {
     required this.onOpenLibrary,
     required this.onOpenExtensionMarket,
     this.onOpenAccount,
+    this.onOpenProductMessages,
+    this.onOpenSettings,
+    this.accountProfile,
+    this.hasUnreadProductMessages,
     this.onConversationChanged,
     this.onBeforeConversationDeleted,
     this.onConversationDeleted,
@@ -72,6 +81,10 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final VoidCallback onOpenLibrary;
   final VoidCallback onOpenExtensionMarket;
   final VoidCallback? onOpenAccount;
+  final VoidCallback? onOpenProductMessages;
+  final VoidCallback? onOpenSettings;
+  final ValueListenable<PiProfile>? accountProfile;
+  final ValueListenable<bool>? hasUnreadProductMessages;
   final ValueChanged<AiConversationRecord>? onConversationChanged;
   final Future<void> Function(AiConversationRecord)?
   onBeforeConversationDeleted;
@@ -97,11 +110,21 @@ class ReadingSpaceSidebar extends StatefulWidget {
 
 class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   static const _ink = Color(0xFF252932);
-  static const _mutedInk = Color(0xFF737A84);
+  static const _mutedInk = Color(0xFF646A73);
   static const _line = Color(0xFFE9EBEE);
   static const _selected = Color(0xFFF1F3F5);
   static const _taskControlSize = 48.0;
   static const _taskFooterHeight = 38.0;
+  static final _accountPressOverlay = WidgetStateProperty.resolveWith<Color?>(
+    (states) =>
+        states.contains(WidgetState.pressed) ? Colors.transparent : null,
+  );
+  static final _accountActionStyle = ButtonStyle(
+    fixedSize: const WidgetStatePropertyAll(Size.square(48)),
+    visualDensity: VisualDensity.standard,
+    splashFactory: NoSplash.splashFactory,
+    overlayColor: _accountPressOverlay,
+  );
   static final _dialogShape = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(18),
     side: const BorderSide(color: Color(0xFFE6E8EB)),
@@ -606,32 +629,39 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final infoTitle = _infoTitle;
     final child = infoTitle != null
         ? _buildInfoView(infoTitle)
-        : Stack(
+        : Column(
             children: [
-              Column(
-                children: [
-                  _buildHeader(),
-                  Expanded(child: _buildBody()),
-                ],
-              ),
-              Positioned(
-                left: 12,
-                right: 12,
-                bottom: 10,
-                child: _buildAccountCapsule(),
+              _buildHeader(),
+              Expanded(child: _buildBody()),
+              LayoutBuilder(
+                builder: (_, constraints) {
+                  final inset = (constraints.maxWidth * .05).clamp(12.0, 20.0);
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(inset, 0, inset, 18),
+                    child: _buildAccountBar(),
+                  );
+                },
               ),
             ],
           );
     return PopScope<void>(
-      canPop: !_selectionMode && !_selectingTasks,
+      canPop: infoTitle == null && !_selectionMode && !_selectingTasks,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectingTasks) _exitTaskSelection();
-        if (!didPop && _selectionMode) _exitSelection();
+        if (didPop) return;
+        if (_infoTitle != null) {
+          setState(() => _infoTitle = null);
+        } else {
+          if (_selectingTasks) _exitTaskSelection();
+          if (_selectionMode) _exitSelection();
+        }
       },
-      child: Material(
-        key: _sidebarKey,
-        color: Colors.white,
-        child: SafeArea(right: false, child: child),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        child: Material(
+          key: _sidebarKey,
+          color: Colors.white,
+          child: SafeArea(right: false, child: child),
+        ),
       ),
     );
   }
@@ -695,6 +725,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             Expanded(
               child: Text(
                 _learningMode ? '学习空间' : '伴读',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: _ink,
                   fontFamily: 'NotoSansCJKSC',
@@ -704,12 +736,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                 ),
               ),
             ),
-            if (widget.onOpenAccount case final openAccount?)
-              IconButton(
-                tooltip: 'π 账号',
-                onPressed: openAccount,
-                icon: const Icon(Icons.account_circle_outlined),
-              ),
             Semantics(
               button: true,
               label: _learningMode ? '搜索学习空间' : '搜索伴读历史',
@@ -738,7 +764,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Widget _buildBody() {
     return LayoutBuilder(
       builder: (context, constraints) => ListView(
-        padding: const EdgeInsets.fromLTRB(11, 0, 11, 120),
+        padding: const EdgeInsets.fromLTRB(11, 0, 11, 16),
         children: [
           _buildQuickActions(),
           const Divider(height: 1, color: _line),
@@ -763,22 +789,32 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       children: [
         _QuickAction(
           label: '新建会话',
-          asset: 'assets/images/home_new_conversation_icon.svg',
+          icon: SvgPicture.asset(
+            'assets/images/home_new_conversation_icon.svg',
+          ),
           onTap: widget.onNewConversation,
         ),
         _QuickAction(
-          label: '技能·插件',
-          asset: 'assets/images/reading_sidebar_wrench.svg',
+          label: '市场',
+          icon: const Icon(
+            PhosphorIconsRegular.puzzlePiece,
+            size: 27,
+            color: _ink,
+          ),
           onTap: widget.onOpenExtensionMarket,
         ),
         _QuickAction(
-          label: '资料库',
-          asset: 'assets/images/reading_sidebar_library.svg',
+          label: '知识库',
+          icon: const Icon(
+            PhosphorIconsRegular.folderOpen,
+            size: 27,
+            color: _ink,
+          ),
           onTap: widget.onOpenLibrary,
         ),
         _QuickAction(
           label: '社区',
-          asset: 'assets/images/reading_sidebar_community.svg',
+          icon: const Icon(PhosphorIconsRegular.users, size: 27, color: _ink),
           onTap: () => _showInfo('社区'),
         ),
         const SizedBox(height: 5),
@@ -1475,7 +1511,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                 color: selecting && selected
                     ? _selected
                     : active
-                    ? const Color(0xFFF7F8F9)
+                    ? _selected
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
                 boxShadow: active
@@ -1503,7 +1539,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                           child: _SidebarCheck(selected: selected),
                         ),
                       )
-                    else if (bookId == null) ...[
+                    else if (!compact || bookId == null) ...[
                       Icon(
                         PhosphorIconsRegular.chatCircle,
                         size: 19,
@@ -1532,6 +1568,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                                         ? 13
                                         : 15,
                                     height: 1.35,
+                                    fontWeight: active
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
                                   ),
                                 ),
                               ),
@@ -1685,14 +1724,10 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Widget _buildInfoView(String title) {
     final description = switch (title) {
       '社区' => '社区入口已保留。社区动态、发帖、评论和互动功能将在后续版本开放。',
-      '技能·插件' => '技能与插件入口已保留。安装、配置和权限管理将在后续版本开放。',
-      '通知' => '通知功能正在筹备中，当前没有未读消息。',
-      '设置' => '设置功能正在筹备中。',
-      '搜索' => '搜索功能正在筹备中。',
       _ => '$title 功能正在筹备中。',
     };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ListView(
+      padding: EdgeInsets.zero,
       children: [
         SizedBox(
           height: 62,
@@ -1732,85 +1767,113 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildAccountCapsule() {
+  Widget _buildAccountBar() {
+    final profile = widget.accountProfile;
+    final unread = widget.hasUnreadProductMessages;
     return SizedBox(
-      height: 70,
+      key: const ValueKey('reading-space-account-bar'),
+      height: 66,
       child: DecoratedBox(
         decoration: const BoxDecoration(
-          borderRadius: BorderRadius.all(Radius.circular(26)),
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFFFFFFFF), Color(0xFFFCFDFE), Color(0xFFF4F7FA)],
-            stops: [0, 0.48, 1],
-          ),
-          border: Border.fromBorderSide(
-            BorderSide(color: Color(0xFFE8EDF3), width: 0.7),
-          ),
+          color: Colors.transparent,
+          borderRadius: BorderRadius.all(Radius.circular(11)),
+          border: Border.fromBorderSide(BorderSide(color: Color(0xFFAEB7C5))),
+          boxShadow: [
+            BoxShadow(
+              color: Color(0x2218202B),
+              blurRadius: 7,
+              blurStyle: BlurStyle.outer,
+            ),
+          ],
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Semantics(
-                  button: true,
-                  label: '用户账号',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => _showInfo('账号'),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 48,
-                          height: 48,
-                          alignment: Alignment.center,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFFDCE4EA),
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Text(
-                            '用',
-                            style: TextStyle(
-                              color: Color(0xFF3E5363),
-                              fontSize: 18,
-                            ),
-                          ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 12, right: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: profile == null
+                      ? _buildProfileButton()
+                      : ValueListenableBuilder<PiProfile>(
+                          valueListenable: profile,
+                          builder: (_, value, _) => _buildProfileButton(value),
                         ),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            '用户名',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _ink,
-                              fontSize: 20,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
-              ),
-              _SmallAction(
-                label: '通知',
-                icon: PhosphorIconsRegular.bell,
-                onTap: () => _showInfo('通知'),
-              ),
-              _SmallAction(
-                label: '设置',
-                icon: PhosphorIconsRegular.gear,
-                onTap: () => _showInfo('设置'),
-              ),
-            ],
+                if (unread == null)
+                  _buildProductMessagesButton(false)
+                else
+                  ValueListenableBuilder<bool>(
+                    valueListenable: unread,
+                    builder: (_, value, _) =>
+                        _buildProductMessagesButton(value),
+                  ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: '设置',
+                  style: _accountActionStyle,
+                  icon: const Icon(PhosphorIconsRegular.gear, color: _ink),
+                  onPressed: widget.onOpenSettings,
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  Widget _buildProfileButton([PiProfile profile = const PiProfile()]) {
+    return Semantics(
+      button: true,
+      label: '用户账号',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        overlayColor: _accountPressOverlay,
+        onTap: widget.onOpenAccount,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: LayoutBuilder(
+            builder: (_, constraints) => Row(
+              children: [
+                if (constraints.maxWidth >= 64) ...[
+                  PiProfileAvatar(profile: profile, size: 47),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Text(
+                    profile.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _ink,
+                      fontFamily: 'NotoSansCJKSC',
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProductMessagesButton(bool unread) => IconButton(
+    tooltip: unread ? '产品消息，有未读消息' : '产品消息',
+    style: _accountActionStyle,
+    onPressed: widget.onOpenProductMessages,
+    icon: Badge(
+      isLabelVisible: unread,
+      smallSize: 8,
+      backgroundColor: AppColors.productMessageUnread,
+      child: const Icon(PhosphorIconsRegular.bell, color: _ink),
+    ),
+  );
 }
 
 class _ReadingSpaceSearchHit {
@@ -1858,7 +1921,8 @@ class _ReadingSpaceSearchPage extends StatefulWidget {
       _ReadingSpaceSearchPageState();
 }
 
-class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage> {
+class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage>
+    with WidgetsBindingObserver, LoginInputFocus<_ReadingSpaceSearchPage> {
   static const _ink = Color(0xFF252932);
   static const _mutedInk = Color(0xFF737A84);
   static const _line = Color(0xFFE9EBEE);
@@ -1868,6 +1932,11 @@ class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage> {
   late final FocusNode _queryFocusNode;
   String _query = '';
   String? _selectedGroupKey;
+
+  @override
+  Iterable<(FocusNode, TextEditingController)> get loginFields => [
+    (_queryFocusNode, _queryController),
+  ];
 
   @override
   void initState() {
@@ -2001,6 +2070,7 @@ class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage> {
                               focusNode: _queryFocusNode,
                               autofocus: false,
                               onChanged: _setQuery,
+                              onTapOutside: (_) => _queryFocusNode.unfocus(),
                               textInputAction: TextInputAction.search,
                               style: const TextStyle(
                                 color: _ink,
@@ -2010,7 +2080,7 @@ class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage> {
                               decoration: const InputDecoration(
                                 hintText: '搜索会话',
                                 hintStyle: TextStyle(
-                                  color: Color(0xFF9EA4AB),
+                                  color: Color(0xFF646A73),
                                   fontSize: 18,
                                 ),
                                 border: InputBorder.none,
@@ -2024,7 +2094,7 @@ class _ReadingSpaceSearchPageState extends State<_ReadingSpaceSearchPage> {
                               onPressed: () {
                                 _queryController.clear();
                                 _setQuery('');
-                                _queryFocusNode.requestFocus();
+                                _queryFocusNode.unfocus();
                               },
                               icon: const DecoratedBox(
                                 decoration: BoxDecoration(
@@ -2303,12 +2373,12 @@ class _MenuLabel extends StatelessWidget {
 class _QuickAction extends StatelessWidget {
   const _QuickAction({
     required this.label,
-    required this.asset,
+    required this.icon,
     required this.onTap,
   });
 
   final String label;
-  final String asset;
+  final Widget icon;
   final VoidCallback onTap;
 
   @override
@@ -2325,15 +2395,13 @@ class _QuickAction extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 9),
             child: Row(
               children: [
-                SizedBox(
-                  width: 27,
-                  height: 27,
-                  child: SvgPicture.asset(asset, fit: BoxFit.contain),
-                ),
+                SizedBox(width: 27, height: 27, child: icon),
                 const SizedBox(width: 17),
                 Expanded(
                   child: Text(
                     label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Color(0xFF303238),
                       fontFamily: 'NotoSansCJKSC',
@@ -2344,39 +2412,6 @@ class _QuickAction extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SmallAction extends StatelessWidget {
-  const _SmallAction({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: InkResponse(
-        onTap: onTap,
-        radius: 20,
-        child: SizedBox(
-          width: 48,
-          height: 48,
-          child: Icon(
-            icon,
-            size: 24,
-            color: _ReadingSpaceSidebarState._mutedInk,
           ),
         ),
       ),

@@ -27,6 +27,7 @@ internal class AndroidAppUpdate(private val activity: Activity) {
                     val installed = packages.getPackageInfo(activity.packageName, 0)
                     result.success(mapOf(
                         "versionCode" to versionCode(installed),
+                        "versionName" to installed.versionName,
                         "packageName" to installed.packageName,
                         "sdk" to Build.VERSION.SDK_INT,
                         "abis" to Build.SUPPORTED_ABIS.toList(),

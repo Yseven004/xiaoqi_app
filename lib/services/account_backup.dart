@@ -395,7 +395,7 @@ class AccountBackup {
           if ((await db.rawQuery(
             'SELECT 1 FROM "$table" $where LIMIT 1',
           )).isNotEmpty) {
-            throw StateError('此账号已有学习资料，只能在空资料库中恢复备份');
+            throw StateError('此账号已有学习资料。备份只能恢复到尚未保存学习资料的账号。');
           }
         }
       } finally {
@@ -426,7 +426,7 @@ class AccountBackup {
           continue;
         }
       }
-      throw StateError('此账号已有学习资料，只能在空资料库中恢复备份');
+      throw StateError('此账号已有学习资料。备份只能恢复到尚未保存学习资料的账号。');
     }
   }
 

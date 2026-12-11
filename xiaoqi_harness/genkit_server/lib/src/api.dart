@@ -57,6 +57,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
+import 'account_profile.dart';
 import 'agent_runtime.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
@@ -847,6 +848,20 @@ class XiaoqiApi {
         '/v1/auth/me',
         (request) =>
             _authenticated(request, (device) => _authMe(request, device)),
+      )
+      ..get(
+        '/v1/account/profile',
+        (request) => _authenticated(
+          request,
+          (device) => _accountProfile(request, device),
+        ),
+      )
+      ..put(
+        '/v1/account/profile',
+        (request) => _authenticated(
+          request,
+          (device) => _accountProfile(request, device),
+        ),
       )
       ..delete(
         '/v1/auth/session',
@@ -3741,6 +3756,44 @@ class XiaoqiApi {
       'email': device.value['account_email'] ?? '',
       'tenant_id': device.tenant,
     });
+  }
+
+  Future<Response> _accountProfile(Request request, _Device device) async {
+    final account = device.betaAccount?['account_id'];
+    if (account is! String) return _error('请先登录 π 账号', 403);
+    final key = 'account-profile/$account';
+    if (request.method == 'GET') {
+      final profile = store.get(key);
+      return _json({
+        'nickname': profile?.value['nickname'] ?? '',
+        'avatar_base64': profile?.value['avatar_base64'],
+        'revision': profile?.revision ?? 0,
+      });
+    }
+
+    try {
+      final body = await _body(request, accountProfileRequestByteLimit);
+      final profile = parseAccountProfile(body);
+      return store.writeTransaction<Response>(() {
+        // The session can be signed out while the request body is arriving.
+        final current = _betaAuth.accountForDevice(
+          store.get(device.key)?.value,
+        );
+        if (current?['account_id'] != account) {
+          return _error('登录状态已失效，请重新登录', 401);
+        }
+        final saved = store.put(
+          key,
+          profile.value,
+          profile.revision == 0 ? null : profile.revision,
+        );
+        return _json({...saved.value, 'revision': saved.revision});
+      });
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on RevisionConflict {
+      return _error('个人资料已在其他设备变更，请刷新后重试', 409);
+    }
   }
 
   Future<Response> _revokeDevice(Request request, _Device device) async {

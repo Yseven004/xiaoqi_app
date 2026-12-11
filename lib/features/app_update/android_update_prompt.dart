@@ -22,11 +22,19 @@ final androidUpdateNavigator = AndroidUpdateNavigator();
 class AndroidUpdatePrompt extends StatefulWidget {
   const AndroidUpdatePrompt({
     required this.child,
-    this.checkForRelease = checkAndroidRelease,
+    this.checkForRelease = checkAndroidUpdate,
     super.key,
   });
   final Widget child;
-  final Future<AndroidRelease?> Function(http.Client) checkForRelease;
+  final Future<AndroidUpdateCheck> Function(http.Client) checkForRelease;
+
+  static Future<AndroidUpdateStatus> checkManually(BuildContext context) async {
+    final updater = context
+        .findAncestorStateOfType<_AndroidUpdatePromptState>();
+    return updater == null
+        ? AndroidUpdateStatus.unavailable
+        : updater._checkManually(context);
+  }
 
   @override
   State<AndroidUpdatePrompt> createState() => _AndroidUpdatePromptState();
@@ -38,7 +46,10 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
   AndroidRelease? _pending;
   bool _checkRequested = true;
   bool _showing = false;
-  http.Client? _checking;
+  int _manualGeneration = 0;
+  int _manualChecks = 0;
+  Future<AndroidUpdateCheck>? _checking;
+  http.Client? _checkingClient;
   Timer? _whenIdle;
 
   @override
@@ -68,11 +79,16 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
   bool get _available {
     final focus = FocusManager.instance.primaryFocus?.context;
     final route = androidUpdateNavigator.top.value;
+    final name = route?.settings.name;
     return mounted &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
         route is PageRoute &&
-        route.settings.name?.startsWith('/pi/auth/') != true &&
-        route.settings.name != '/pi/account' &&
+        name?.startsWith('/pi/auth/') != true &&
+        name?.startsWith('/pi/product-messages') != true &&
+        name != '/pi/account' &&
+        name?.startsWith('/pi/account/') != true &&
+        name != '/pi/settings' &&
+        _manualChecks == 0 &&
         !_showing &&
         (focus == null ||
             focus.findAncestorWidgetOfExactType<EditableText>() == null);
@@ -89,24 +105,68 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
         return;
       }
       _checked = now;
-      final client = _checking = http.Client();
-      try {
-        _pending = await widget.checkForRelease(client);
-      } catch (_) {
-        // A missing/offline release feed must never block local work.
-        return;
-      } finally {
-        client.close();
-        _checking = null;
-      }
+      final generation = _manualGeneration;
+      final result = await _fetch();
+      if (!mounted || generation != _manualGeneration) return;
+      _pending = result.release;
     }
     final release = _pending;
     final context = androidUpdateNavigator.navigator?.overlay?.context;
     if (!_available || context == null || !context.mounted || release == null) {
       return;
     }
-    _showing = true;
     _pending = null;
+    await _showRelease(context, release);
+  }
+
+  Future<AndroidUpdateCheck> _fetch() => _checking ??= _runCheck();
+
+  Future<AndroidUpdateCheck> _runCheck() async {
+    final client = _checkingClient = http.Client();
+    try {
+      return await Future<AndroidUpdateCheck>.sync(
+        () => widget.checkForRelease(client),
+      ).timeout(const Duration(seconds: 20));
+    } on Exception {
+      return const AndroidUpdateCheck(AndroidUpdateStatus.unavailable);
+    } finally {
+      client.close();
+      _checkingClient = null;
+      _checking = null;
+    }
+  }
+
+  Future<AndroidUpdateStatus> _checkManually(BuildContext context) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return AndroidUpdateStatus.unavailable;
+    }
+    _manualGeneration++;
+    _manualChecks++;
+    _checked = DateTime.now();
+    _checkRequested = false;
+    _pending = null;
+    try {
+      final result = await _fetch();
+      final release = result.release;
+      if (mounted &&
+          context.mounted &&
+          ModalRoute.isCurrentOf(context) == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          release != null) {
+        await _showRelease(context, release);
+      }
+      return result.status;
+    } finally {
+      _manualChecks--;
+    }
+  }
+
+  Future<void> _showRelease(
+    BuildContext context,
+    AndroidRelease release,
+  ) async {
+    if (_showing) return;
+    _showing = true;
     try {
       await showDialog<void>(
         context: context,
@@ -125,7 +185,7 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
     androidUpdateNavigator.top.removeListener(_schedule);
     FocusManager.instance.removeListener(_schedule);
     _whenIdle?.cancel();
-    _checking?.close();
+    _checkingClient?.close();
     super.dispose();
   }
 

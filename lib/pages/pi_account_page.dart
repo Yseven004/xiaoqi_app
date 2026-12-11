@@ -3,9 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../config/colors.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../services/account_backup.dart';
+import '../services/pi_profile_store.dart';
+import '../widgets/pi_profile_avatar.dart';
 import 'email_login_page.dart';
+import 'pi_profile_editor_page.dart';
 
 class PiAccountPage extends StatefulWidget {
   const PiAccountPage({
@@ -23,10 +27,24 @@ class PiAccountPage extends StatefulWidget {
 
 class _PiAccountPageState extends State<PiAccountPage> {
   final _cloud = CapabilityCloudSync.instance;
+  final _profiles = PiProfileStore.instance;
   bool _busy = false;
   String? _feedback;
   late Future<String?> _email = _cloud.signedInEmail;
   late final Future<bool> _owner = _cloud.isBetaOwner;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_profiles.refresh());
+  }
+
+  Future<void> _editProfile() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      settings: const RouteSettings(name: '/pi/account/edit'),
+      builder: (_) => PiProfileEditorPage(profiles: _profiles),
+    ),
+  );
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
@@ -100,82 +118,161 @@ class _PiAccountPageState extends State<PiAccountPage> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    const sectionDivider = Divider(
+      height: 16,
+      thickness: 1,
+      color: AppColors.placeholder,
+    );
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
-        appBar: AppBar(title: const Text('π 账号')),
+        backgroundColor: AppColors.card,
+        appBar: AppBar(
+          backgroundColor: AppColors.card,
+          scrolledUnderElevation: 0,
+          centerTitle: false,
+          titleSpacing: 0,
+          title: Text(
+            '用户',
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  FutureBuilder<String?>(
-                    future: _email,
-                    builder: (context, snapshot) => ListTile(
-                      leading: const Icon(Icons.mail_outline),
-                      title: const Text('找回邮箱'),
-                      subtitle: Text(snapshot.data ?? '绑定后可在换机时找回账号'),
-                      trailing: snapshot.data != null ? null : const Text('绑定'),
-                      onTap:
-                          !_busy &&
-                              snapshot.connectionState ==
-                                  ConnectionState.done &&
-                              snapshot.data == null
-                          ? _bindEmail
-                          : null,
-                    ),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.file_upload_outlined),
-                    title: const Text('导出备份'),
-                    onTap: _busy
-                        ? null
-                        : () => _run(() async {
-                            if (await AccountBackup.exportWithPicker() &&
-                                mounted) {
-                              setState(() => _feedback = '备份已导出');
-                            }
-                          }),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.file_download_outlined),
-                    title: const Text('从备份恢复'),
-                    subtitle: const Text('可恢复到这个账号的空资料库'),
-                    onTap: _busy
-                        ? null
-                        : () => _run(() async {
-                            if (await AccountBackup.restoreWithPicker() &&
-                                mounted) {
-                              widget.onRestoreQueued();
-                            }
-                          }),
-                  ),
-                  FutureBuilder<bool>(
-                    future: _owner,
-                    builder: (context, snapshot) => snapshot.data == true
-                        ? ListTile(
-                            leading: const Icon(Icons.person_add_alt),
-                            title: const Text('内测邀请管理'),
-                            onTap: _busy ? null : _openInvites,
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.logout),
-                    title: const Text('退出登录'),
-                    onTap: _busy ? null : () => _run(_signOut),
-                  ),
-                  if (_busy || _feedback != null)
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(_busy ? '正在处理…' : _feedback!),
+              constraints: const BoxConstraints(maxWidth: 720),
+              child: ListTileTheme.merge(
+                contentPadding: const EdgeInsetsDirectional.only(start: 6),
+                horizontalTitleGap: 18,
+                minLeadingWidth: 20,
+                minVerticalPadding: 8,
+                iconColor: colors.onSurface,
+                child: IconTheme.merge(
+                  data: const IconThemeData(size: 20),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+                    children: [
+                      ValueListenableBuilder<PiProfile>(
+                        valueListenable: _profiles,
+                        builder: (context, profile, _) => Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: Row(
+                            children: [
+                              PiProfileAvatar(
+                                profile: profile,
+                                size: 60,
+                                outlined: true,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Text(
+                                  profile.displayName,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleLarge?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colors.onSurface,
+                                  minimumSize: const Size(0, 28),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 5,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  textStyle: theme.textTheme.labelMedium,
+                                ),
+                                onPressed: _busy ? null : _editProfile,
+                                child: const Text('编辑资料'),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                ],
+                      sectionDivider,
+                      FutureBuilder<String?>(
+                        future: _email,
+                        builder: (context, snapshot) => ListTile(
+                          leading: const Icon(Icons.mail_outline),
+                          title: const Text('找回邮箱'),
+                          subtitle: Text(snapshot.data ?? '绑定后可在换机时找回账号'),
+                          trailing: snapshot.data != null
+                              ? null
+                              : const Text('绑定'),
+                          onTap:
+                              !_busy &&
+                                  snapshot.connectionState ==
+                                      ConnectionState.done &&
+                                  snapshot.data == null
+                              ? _bindEmail
+                              : null,
+                        ),
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.file_upload_outlined),
+                        title: const Text('导出备份'),
+                        onTap: _busy
+                            ? null
+                            : () => _run(() async {
+                                if (await AccountBackup.exportWithPicker() &&
+                                    mounted) {
+                                  setState(() => _feedback = '备份已导出');
+                                }
+                              }),
+                      ),
+                      ListTile(
+                        leading: const Icon(Icons.file_download_outlined),
+                        title: const Text('从备份恢复'),
+                        subtitle: const Text('仅可恢复到没有学习资料的账号'),
+                        onTap: _busy
+                            ? null
+                            : () => _run(() async {
+                                if (await AccountBackup.restoreWithPicker() &&
+                                    mounted) {
+                                  widget.onRestoreQueued();
+                                }
+                              }),
+                      ),
+                      FutureBuilder<bool>(
+                        future: _owner,
+                        builder: (context, snapshot) => snapshot.data == true
+                            ? ListTile(
+                                leading: const Icon(Icons.person_add_alt),
+                                title: const Text('内测邀请管理'),
+                                onTap: _busy ? null : _openInvites,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      sectionDivider,
+                      ListTile(
+                        iconColor: colors.error,
+                        textColor: colors.error,
+                        leading: const Icon(Icons.logout),
+                        title: const Text('退出登录'),
+                        onTap: _busy ? null : () => _run(_signOut),
+                      ),
+                      if (_busy || _feedback != null)
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(_busy ? '正在处理…' : _feedback!),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),

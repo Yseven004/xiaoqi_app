@@ -30,6 +30,8 @@ class AppColors {
   // 警示红——删除按钮
   static const Color error = Color(0xFFE53935);
 
+  static const Color productMessageUnread = Color(0xFF2F75D5);
+
   // 占位图背景
   static const Color placeholder = Color(0xFFEEEEEE);
 

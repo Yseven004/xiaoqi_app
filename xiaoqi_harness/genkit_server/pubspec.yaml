@@ -17,6 +17,7 @@ dependencies:
   genkit_shelf: 1.0.2
   html: ^0.15.6
   http: ^1.6.0
+  image: 4.9.1
   mailer: ^7.2.0
   mime: ^2.0.0
   path: ^1.9.1

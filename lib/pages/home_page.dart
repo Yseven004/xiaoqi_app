@@ -85,6 +85,8 @@ import '../widgets/learning_notes_status_bar.dart';
 import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
     show ConversationSidebarStatusStore;
+import '../services/pi_profile_store.dart';
+import '../services/product_messages.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_drawing_draft_store.dart';
 import '../models/chat_annotation.dart';
@@ -119,6 +121,8 @@ import 'note_management_page.dart';
 import 'learning_material_library_page.dart';
 import 'drawing_board_page.dart';
 import 'extension_market_page.dart';
+import 'pi_product_messages_page.dart';
+import 'pi_settings_page.dart';
 
 class _AgentTaskFailure extends AiException {
   const _AgentTaskFailure(
@@ -398,9 +402,10 @@ String? _safeAgentTaskDetails(Object error) {
 
 /// 极简聊天首页：空间切换、会话消息和键盘跟随输入区。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onOpenAccount});
+  const HomePage({super.key, this.onOpenAccount, this.accountProfile});
 
   final VoidCallback? onOpenAccount;
+  final ValueListenable<PiProfile>? accountProfile;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -10929,7 +10934,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final book = await _bookLibrary.getBookLibraryItem(bookId);
       if (!sameTask() || generation != _readingTaskGeneration) return;
       if (book == null) {
-        _showReplyError('这本书已不在当前资料库');
+        _showReplyError('这本书已不在当前知识库');
         return;
       }
       await _openLearningBook(
@@ -11551,6 +11556,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       barrierColor: const Color(0x3832363C),
       transitionDuration: const Duration(milliseconds: 220),
       pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        void openAfterClose(Future<void> Function() action) {
+          if (ModalRoute.isCurrentOf(dialogContext) != true) return;
+          actionAfterClose = action;
+          Navigator.of(dialogContext).pop();
+        }
+
+        Future<void> openPage(String route, Widget page) =>
+            Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                settings: RouteSettings(name: route),
+                builder: (_) => page,
+              ),
+            );
+
         final screenWidth = MediaQuery.sizeOf(dialogContext).width;
         final drawerWidth = screenWidth <= 340
             ? screenWidth * .9
@@ -11631,10 +11650,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               },
               onOpenAccount: widget.onOpenAccount == null
                   ? null
-                  : () {
-                      actionAfterClose = () async => widget.onOpenAccount!();
-                      Navigator.of(dialogContext).pop();
-                    },
+                  : () => openAfterClose(() async => widget.onOpenAccount!()),
+              accountProfile: widget.accountProfile,
+              hasUnreadProductMessages: ProductMessages.instance.unread,
+              onOpenProductMessages: () => openAfterClose(
+                () => openPage(
+                  PiProductMessagesPage.routeName,
+                  const PiProductMessagesPage(),
+                ),
+              ),
+              onOpenSettings: () => openAfterClose(
+                () =>
+                    openPage(PiSettingsPage.routeName, const PiSettingsPage()),
+              ),
               onOpenExtensionMarket: () {
                 if (ModalRoute.isCurrentOf(dialogContext) != true) return;
                 // Keep a single transition from the sidebar into the market.

@@ -63,9 +63,9 @@ class _BuiltinCapability {
 
   String get button => switch (action) {
     _BuiltinAction.chat => '在聊天中使用',
-    _BuiltinAction.read => '打开资料库',
-    _BuiltinAction.find => '去资料库找书',
-    _BuiltinAction.scan => '去资料库扫描',
+    _BuiltinAction.read => '打开知识库',
+    _BuiltinAction.find => '去知识库找书',
+    _BuiltinAction.scan => '去知识库扫描',
     _BuiltinAction.draw => '打开画板',
     _BuiltinAction.convert => '选择文件',
     _BuiltinAction.notes => '打开笔记',
@@ -81,7 +81,7 @@ const _builtinPlugins = <_BuiltinCapability>[
     examples: ['解释这一段的核心观点', '根据当前书页举一个例子', '在书里找前文对这个概念的说明'],
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.read,
-    introduction: '从资料库打开书籍后，可以在伴读中查看原文、做注释，或围绕当前书页及选中的文字提问。',
+    introduction: '从知识库打开书籍后，可以在伴读中查看原文、做注释，或围绕当前书页及选中的文字提问。',
     tools: [_readMaterial],
   ),
   _BuiltinCapability(
@@ -93,7 +93,7 @@ const _builtinPlugins = <_BuiltinCapability>[
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.find,
     version: '1.0.3',
-    introduction: '在资料库中输入书名、作者或 ISBN 查找电子书。先核对候选结果的来源和版次，再选择获取或导入。',
+    introduction: '在知识库中输入书名、作者或 ISBN 查找电子书。先核对候选结果的来源和版次，再选择获取或导入。',
     skills: ['online-book-search-workflow'],
     tools: [_findBook, _inspectBook],
   ),
@@ -104,7 +104,7 @@ const _builtinPlugins = <_BuiltinCapability>[
     '资料导入',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.scan,
-    introduction: '在资料库扫描书背条码，也可以手动输入 ISBN。找到书目后，先检查书名、作者和版次，再导入。',
+    introduction: '在知识库扫描书背条码，也可以手动输入 ISBN。找到书目后，先检查书名、作者和版次，再导入。',
   ),
   _BuiltinCapability(
     'drawing-board',
@@ -161,7 +161,7 @@ const _builtinSkills = <_BuiltinCapability>[
     '查找适合任务的技能、插件和 MCP。',
     '扩展发现',
     examples: [
-      '找一个能读取 Zotero 资料库的能力',
+      '找一个能读取 Zotero 文献库的能力',
       '帮我找能把 PDF 转成 Markdown 的工具',
       '找一个能整理阅读划线的技能',
     ],

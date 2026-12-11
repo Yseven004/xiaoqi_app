@@ -297,9 +297,12 @@ void main() {
       );
       addTearDown(() => ReceiveSharingIntent.instance = originalSharing);
       const recorder = MethodChannel('com.llfbandit.record/messages');
+      const appLinks = MethodChannel('com.llfbandit.app_links/events');
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(recorder, (_) async => null);
       addTearDown(() => messenger.setMockMethodCallHandler(recorder, null));
+      messenger.setMockMethodCallHandler(appLinks, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(appLinks, null));
       await tester.binding.setSurfaceSize(viewport);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       addTearDown(tester.view.resetViewInsets);
@@ -454,6 +457,20 @@ void main() {
       expect(tester.widget<TextField>(composer).controller!.text, draft);
 
       final sidebar = find.byType(ReadingSpaceSidebar);
+      for (final (tooltip, pageText) in [('设置', '关于 π'), ('产品消息', '产品消息')]) {
+        await tester.tap(find.bySemanticsLabel('打开侧边栏'));
+        final action = find.descendant(
+          of: sidebar,
+          matching: find.byTooltip(tooltip),
+        );
+        await _waitFor(tester, action);
+        await tester.tap(action);
+        await _waitFor(tester, find.text(pageText));
+        expect(sidebar, findsNothing);
+        await tester.binding.handlePopRoute();
+        await _waitFor(tester, taskChip(taskTitle));
+        expect(tester.widget<TextField>(composer).controller!.text, draft);
+      }
       await tester.tap(find.bySemanticsLabel('打开侧边栏'));
       final addFromSidebar = find.descendant(
         of: sidebar,

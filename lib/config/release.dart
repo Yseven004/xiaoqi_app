@@ -1,2 +1,2 @@
-const releaseId = '2026-12-11-capability-market';
+const releaseId = '2026-12-11-account-profile';
 const apiContractVersion = '54';

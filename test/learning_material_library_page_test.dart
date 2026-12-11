@@ -64,6 +64,7 @@ void main() {
       );
       await tester.pumpWidget(libraryApp());
       await _waitFor(tester, find.text('课堂资料'));
+      expect(find.text('知识库'), findsNWidgets(2));
       expect(find.text('动画原理'), findsNothing);
       expect(find.text('全部书籍'), findsNothing);
       expect(find.text('添加书籍'), findsNothing);
@@ -287,7 +288,7 @@ void main() {
       final preview = find.byType(LearningTextPreview);
       final filePreview = find.byType(EpubSourceReaderPage);
       await _waitFor(tester, aliceBase);
-      expect(find.text('重新打开资料库'), findsNothing);
+      expect(find.text('重新打开知识库'), findsNothing);
       final row = find.ancestor(of: aliceBase, matching: find.byType(InkWell));
       final openBase = tester.widget<InkWell>(row.first).onTap!;
       openBase();
@@ -326,7 +327,7 @@ void main() {
       await _waitFor(tester, foreignPage);
       account(bob);
       revision.value++;
-      final reopen = find.text('重新打开资料库', skipOffstage: false);
+      final reopen = find.text('重新打开知识库', skipOffstage: false);
       await _waitFor(tester, reopen);
       expect(external.isCurrent, isTrue);
       expect(foreignPage.hitTestable(), findsOneWidget);

@@ -777,9 +777,9 @@ class _LearningMaterialLibraryPageState
           child: _isGenericLibrary
               ? TextButton(
                   onPressed: _reopenForCurrentAccount,
-                  child: const Text('重新打开资料库'),
+                  child: const Text('重新打开知识库'),
                 )
-              : const Text('账号已切换，请返回后重新打开资料库'),
+              : const Text('账号已切换，请返回后重新打开知识库'),
         ),
       );
     }
@@ -813,7 +813,7 @@ class _LearningMaterialLibraryPageState
   Widget? _bottomBar() => widget.task == null
       ? BookLearningBottomBar(
           selected: _destination,
-          libraryLabel: '资料库',
+          libraryLabel: '知识库',
           onDestinationSelected: (item) {
             _focus.unfocus();
             setState(() => _destination = item);
@@ -839,7 +839,7 @@ class _LearningMaterialLibraryPageState
         widget.task?.knowledgeBaseId != null
             ? '切换知识库'
             : widget.task == null
-            ? '资料库'
+            ? '知识库'
             : '关联知识库',
         style: BookFlowTheme.pageTitle.copyWith(
           fontSize: _wideLibrary(context) ? 26 : 21,

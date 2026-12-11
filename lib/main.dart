@@ -13,6 +13,8 @@ import 'pages/pi_account_page.dart';
 import 'pages/pi_login_page.dart';
 import 'services/account_backup.dart';
 import 'services/account_storage.dart';
+import 'services/pi_profile_store.dart';
+import 'services/product_messages.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -116,6 +118,8 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
         _opening = false;
         _restoreError = false;
       });
+      unawaited(PiProfileStore.instance.refresh());
+      unawaited(_openProductMessages(account));
       unawaited(_validate());
     } catch (_) {
       if (mounted) {
@@ -127,6 +131,12 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
     } finally {
       _starting = false;
     }
+  }
+
+  Future<void> _openProductMessages(String account) async {
+    final messages = ProductMessages.instance;
+    await messages.selectAccount(account);
+    if (mounted && _account == account && !_reopen) await messages.refresh();
   }
 
   Future<void> _validate() async {
@@ -154,11 +164,19 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_validate());
+    if (state != AppLifecycleState.resumed || _account == null || _reopen) {
+      return;
+    }
+    unawaited(_validate());
+    unawaited(PiProfileStore.instance.refresh());
+    unawaited(ProductMessages.instance.refresh());
   }
 
   void _closeWorkspace({bool restoreQueued = false}) {
+    if (_reopen) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
+    unawaited(PiProfileStore.instance.clear());
+    unawaited(ProductMessages.instance.selectAccount(null));
     AccountStorage.select(null);
     setState(() {
       _account = null;
@@ -241,6 +259,7 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
       child: HomePage(
         key: ValueKey(_account),
         onOpenAccount: () => unawaited(_openAccount()),
+        accountProfile: PiProfileStore.instance,
       ),
     );
   }
