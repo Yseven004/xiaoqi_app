@@ -1,12 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:genkit/experimental.dart' show SessionSnapshot;
+import 'package:genkit/experimental_client.dart' show remoteAgent;
 import 'package:genkit/genkit.dart';
+import 'package:shelf/shelf.dart' show Request;
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
+import 'package:xiaoqi_genkit_server/src/api.dart';
+import 'package:xiaoqi_genkit_server/src/attachment_service.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_plugin.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_service.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
+import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 Future<void> main(List<String> args) async {
@@ -82,13 +90,27 @@ Future<void> main(List<String> args) async {
         ..writeAsBytesSync(List<int>.filled(256, 1));
     },
   );
+  final attachments = args.firstOrNull == 'full-file-recall'
+      ? AttachmentService(store)
+      : null;
   final runtime = GenkitXiaoqiAgentRuntime(
     store,
     ImageService(store),
+    attachments: attachments,
     bookSearch: plugin,
   );
   final events = <Map<String, Object?>>[];
   try {
+    if (args.firstOrNull == 'evidence-recall' ||
+        args.firstOrNull == 'full-file-recall') {
+      final records = await _followEvidenceBranch(
+        store,
+        runtime,
+        attachments: attachments,
+      );
+      stdout.writeln('RESULT:${jsonEncode(records)}');
+      return;
+    }
     if (args.firstOrNull == 'tag-submissions') {
       final records = <Map>[];
       for (final (id, label) in [
@@ -167,6 +189,9 @@ Future<void> main(List<String> args) async {
                 'reading_book_id': usesReference ? referenceId : bookId,
                 'kind': 'document',
                 'name': usesReference ? '参考用书' : '测试用书',
+                if (usesReference) 'local_knowledge': {
+                  'version': 'd' * 64, 'candidates': [{'page':21}],
+                },
                 if (usesReference) 'knowledge_reference': true,
               },
             ],
@@ -244,6 +269,223 @@ Future<void> main(List<String> args) async {
   } finally {
     store.close();
     await temp.delete(recursive: true);
+  }
+}
+
+Future<Map<String, Object?>> _followEvidenceBranch(
+  CloudStore store,
+  GenkitXiaoqiAgentRuntime runtime, {
+  AttachmentService? attachments,
+}) async {
+  final fullFile = attachments != null;
+  const token = 'evidence-fixture-token';
+  const accountEmail = 'evidence-reader@example.invalid';
+  const tenant = 'personal';
+  final account = sha256.convert(utf8.encode(accountEmail)).toString();
+  final owner = readingBookOwner(tenant, account);
+  final bookKey = 'a' * 64;
+  const original = 'evidence-original-book';
+  const replacement = 'evidence-replacement-book';
+  if (!fullFile) {
+    _seedReadyBook(store, owner, original, bookKey: bookKey);
+    _seedReadyBook(
+      store,
+      owner,
+      replacement,
+      bookKey: bookKey,
+      version: 'd' * 64,
+    );
+  }
+  store.put('device/${sha256.convert(utf8.encode(token))}', {
+    'tenant_id': tenant,
+    'device_id': 'evidence-reader',
+    'auth_method': 'email',
+    'account_email': accountEmail,
+  }, null);
+  final api = XiaoqiApi(store, runtime, attachments: attachments);
+  final server = await shelf_io.serve(
+    api.handler,
+    InternetAddress.loopbackIPv4,
+    0,
+  );
+  final route = fullFile ? 'chat' : 'reading-discussion';
+  final reader = remoteAgent<Map<String, dynamic>>(
+    url: 'http://127.0.0.1:${server.port}/v1/agent/$route',
+    headers: () async => {
+      'authorization': 'Bearer $token',
+      'x-xiaoqi-contract': apiContractVersion,
+    },
+  );
+  try {
+    String? attachmentId;
+    Future<String> turn(
+      String label,
+      String text, {
+      String? parent,
+      String book = original,
+      List<String>? workContext,
+    }) async {
+      final result = await reader
+          .chat(snapshotId: parent)
+          .send(
+            message: Message(
+              role: Role.user,
+              content: [TextPart(text: text)],
+              metadata: {
+                'xiaoqi_agent_turn': {
+                  'task_id': 'evidence-$label',
+                  'workflow_id': 'evidence-discussion',
+                  'user_message_id': 'message-$label',
+                  if (workContext != null)
+                    'work_context_message_ids': [
+                      ...workContext,
+                      'message-$label',
+                    ],
+                  if (!fullFile) 'reading_companion_book': bookKey,
+                  'materials': [
+                    {
+                      'id': 'task-document',
+                      'kind': 'document',
+                      'name': '读本',
+                      if (!fullFile) 'reading_book_id': book,
+                      if (fullFile) 'attachment_id': attachmentId,
+                    },
+                  ],
+                },
+              },
+            ),
+          );
+      return result.snapshotId!;
+    }
+
+    if (fullFile) {
+      // Use the client-prepared document path, which carries the actual file
+      // digest while requiring no external parser in this fixture.
+      const passage = '潮汐记录显示清晨五点涨潮。';
+      final url = Uri.parse('http://localhost/v1/attachments');
+      final uploaded = await api.attachments.upload(
+        Request(
+          'POST',
+          url,
+          headers: {
+            'content-type': 'text/plain',
+            'x-xiaoqi-filename': 'tide.txt',
+          },
+          body: utf8.encode(passage),
+        ),
+        tenant,
+      );
+      attachmentId = jsonDecode(await uploaded.readAsString())['id'] as String;
+      final prepared = await api.attachments.submitSegments(
+        Request(
+          'PUT',
+          url,
+          body: jsonEncode({
+            'full': true,
+            'segments': [
+              {'index': 0, 'locator': '记录一', 'text': passage},
+            ],
+          }),
+        ),
+        tenant,
+        attachmentId,
+      );
+      if (prepared.statusCode != 200)
+        throw StateError(await prepared.readAsString());
+      final root = await turn('first', '开始这次讨论。');
+      final full = await turn('full', '请逐页分析全文。', parent: root);
+      final sessions = CloudSessionStore(store);
+      final context = {'tenant_id': tenant};
+      final snapshot = (await sessions.getSnapshot(
+        snapshotId: full,
+        context: context,
+      ))!;
+      // A persisted snapshot from before the change has the receipt in custom
+      // but never had a source-snapshot pointer on its assistant messages.
+      final legacy = snapshot.toJson();
+      final state = legacy['state'] as Map;
+      for (final message in state['messages'] as List) {
+        (message['metadata'] as Map?)?.remove(
+          'xiaoqi_material_source_snapshot',
+        );
+      }
+      await sessions.saveSnapshot(
+        full,
+        (_) => SessionSnapshot.fromJson(legacy),
+        context: context,
+      );
+      final middle = await turn('middle', '今天先谈谈别的话题。', parent: full);
+      await turn(
+        'follow',
+        '回读刚才记录的原文。',
+        parent: middle,
+        workContext: ['message-full', 'message-middle'],
+      );
+      await turn(
+        'excluded',
+        '当前工作范围还有已读出处吗？',
+        parent: middle,
+        workContext: ['message-middle'],
+      );
+      await turn('sibling', '另一个分支有哪些已读出处？', parent: root);
+      final (key, doc) = store.list('attachment/').single;
+      store.put(key, {...doc.value, 'expires_at': 1}, doc.revision);
+      await turn('expired', '附件过期后有哪些已读出处？', parent: middle);
+      return {
+        'snapshot_messages': state['messages'],
+        'snapshot_receipt': state['custom']['material_evidence'],
+        'version': sha256.convert(utf8.encode(passage)).toString(),
+        for (final id in ['full', 'middle', 'follow', 'sibling', 'expired'])
+          id:
+              store
+                  .get('task/$tenant/evidence-$id')
+                  ?.value['material_evidence'] ??
+              [],
+      };
+    }
+
+    final root = await turn('first', '开始这次讨论。');
+    var tip = await turn('lookup', '查一下花园小径的段落。', parent: root);
+    final firstSource =
+        (store.get('task/$tenant/evidence-lookup')!.value['material_evidence']
+                    as List)
+                .single
+            as Map;
+    // Ensure the source read is old enough to leave the middleware's recent window.
+    for (var i = 0; i < 5; i++) {
+      tip = await turn('filler-$i', '讨论其他问题 $i。', parent: tip);
+    }
+    await turn(
+      'follow',
+      '请重读上一段的原页。',
+      parent: tip,
+      workContext: [
+        'message-lookup',
+        for (var i = 0; i < 5; i++) 'message-filler-$i',
+      ],
+    );
+    await turn('sibling', '同一书在另一分支读过哪页？', parent: root);
+    await turn('edition', '换版后旧出处还可用吗？', parent: tip, book: replacement);
+    await turn(
+      'replay',
+      '请按旧版引用 ID ${firstSource['id']} 重读。',
+      parent: tip,
+      book: replacement,
+    );
+    await store.progressiveBooks.revoke(owner, original);
+    await turn('revoked', '撤销资料后旧出处还可用吗？', parent: tip);
+    return {
+      for (final id in ['lookup', 'follow', 'sibling', 'edition', 'revoked'])
+        id:
+            store
+                .get('task/$tenant/evidence-$id')
+                ?.value['material_evidence'] ??
+            [],
+    };
+  } finally {
+    await reader.close();
+    await server.close(force: true);
+    await api.close();
   }
 }
 

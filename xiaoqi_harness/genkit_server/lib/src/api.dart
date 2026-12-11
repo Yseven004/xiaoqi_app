@@ -13,6 +13,8 @@ import 'artifact_context.dart';
 import 'release.dart';
 import 'execution_limits.dart';
 import 'skill_market.dart';
+import 'ui_extension_service.dart';
+import 'package_dependencies.dart';
 import 'companion_annotation_sync.dart';
 
 import 'package:crypto/crypto.dart';
@@ -59,6 +61,7 @@ import 'package:uuid/uuid.dart';
 
 import 'account_profile.dart';
 import 'agent_runtime.dart';
+import 'device_memory_context.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
 import 'book_metadata_service.dart';
@@ -72,6 +75,10 @@ import 'public_agent_transport.dart';
 import 'attachment_service.dart';
 import 'chat_annotation_images.dart';
 import 'chat_completion_service.dart';
+import 'agent_context_budget.dart';
+import 'agent_turn_observation.dart';
+import 'agent_background.dart';
+import 'model_limits.dart';
 import 'code_execution_service.dart';
 import 'web_service.dart';
 import 'image_service.dart';
@@ -84,6 +91,7 @@ import 'official_catalog.dart';
 import 'capability_share.dart';
 
 const _remoteAgentTurnMetadataKey = 'xiaoqi_agent_turn';
+const _materialSourceSnapshot = 'xiaoqi_material_source_snapshot';
 const _readingDiscussionVersionsKey = '_reading_discussion_source_versions';
 const _readingDiscussionTaskContextKey = '_reading_discussion_task_context';
 const _readingAuthorizationHeader = 'x-xiaoqi-reading-authorization';
@@ -99,6 +107,13 @@ final _deepSeekBaseUrl =
   Object error, {
   required bool imageGeneration,
 }) {
+  if (ModelContextLimitExceeded.matches(error)) {
+    return (
+      code: ModelContextLimitExceeded.code,
+      message: ModelContextLimitExceeded.guidance,
+      details: ModelContextLimitExceeded.guidance,
+    );
+  }
   final details = error is ImageProviderException
       ? _redactTaskError(
           [
@@ -388,18 +403,31 @@ class XiaoqiApi {
           metadata: originalAction.metadata,
           fn: (input, ctx) async {
             await _requireResumeIntent(input, ctx.init, ctx.context);
+            final replay = await _explicitInterruptedInput(
+              input,
+              ctx.init,
+              ctx.context,
+            );
+            var firstInput = true;
             final controller = CancellationController();
             final invocationId = const Uuid().v4();
             _agentInvocations[invocationId] = controller;
             final unlink = ctx.cancel?.link(controller);
             try {
               return (await originalAction.run(
-                input,
-                inputStream: ctx.inputStream,
-                init: ctx.init,
+                replay?.$1 ?? input,
+                inputStream: replay == null
+                    ? ctx.inputStream
+                    : ctx.inputStream?.map((next) {
+                        if (!firstInput) return next;
+                        firstInput = false;
+                        return replay.$1;
+                      }),
+                init: replay?.$2 ?? ctx.init,
                 context: {
                   ...?ctx.context,
                   '_agent_invocation_id': invocationId,
+                  if (replay != null) '_explicit_replay_task': replay.$3,
                 },
                 onChunk: ctx.streamingRequested ? ctx.sendChunk : null,
                 cancel: controller.token,
@@ -443,10 +471,11 @@ class XiaoqiApi {
       path: '/v1/agent/reading-explanation',
       contextProvider: _agentRequestContext,
     );
-    _taskLeaseTimer = Timer.periodic(
-      const Duration(seconds: 10),
-      (_) => _pauseExpiredTaskLeases(),
-    );
+    _taskLeaseTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _pauseExpiredTaskLeases();
+      _recoverDueTasks();
+    });
+    _discoverInterruptedTasks();
     _taskDeliveryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       try {
         _taskDelivery.sweep();
@@ -458,6 +487,7 @@ class XiaoqiApi {
   }
 
   final CloudStore store;
+  late final _uiExtensions = UiExtensionService(store);
   late final _betaAuth = BetaAuth(store);
   late final _taskDelivery = TaskDeliveryRetention(store);
   final XiaoqiAgentRuntime runtime;
@@ -479,6 +509,9 @@ class XiaoqiApi {
   late final GenkitRouter _agentRouter;
   late final Agent<Map<String, dynamic>> _remoteAgent;
   final _controllers = <String, CancellationController>{};
+  final _restartCandidates = <String>{};
+  final _restarting = <String>{};
+  final _workerId = const Uuid().v4();
   final _agentInvocations = <String, CancellationController>{};
   final _leasedTaskKeys = <String>{};
   Timer? _taskLeaseTimer;
@@ -539,7 +572,29 @@ class XiaoqiApi {
           'supported_api_contract_versions': [apiContractVersion],
           'beta_invite_login': true,
           'capability_market_v2': true,
+          'ui_extensions_v1': true,
+          'agent_observability_v1': true,
+          'agent_device_memory_v1': true,
+          'agent_background_read_v1': true,
+          'capability_mcp_visibility': true,
+          'capability_retained_versions': true,
         }),
+      )
+      ..get(
+        '/v1/ui-extensions',
+        (Request r) => _authenticated(
+          r,
+          (d) async => _json({'items': _uiExtensions.list(d.tenant)}),
+        ),
+      )
+      ..put(
+        '/v1/capabilities/<id>/ui-grant',
+        (Request r, String id) =>
+            _authenticated(r, (d) => _uiExtensionOperation(r, d, id: id)),
+      )
+      ..post(
+        '/v1/ui-extensions/authorize-action',
+        (Request r) => _authenticated(r, (d) => _uiExtensionOperation(r, d)),
       )
       ..get('/s/<id>', _publicChatShare)
       ..get('/c/<scope>/<kind>/<id>', _capabilityShareLanding)
@@ -988,6 +1043,33 @@ class XiaoqiApi {
           }
         }),
       )
+      ..patch(
+        '/v1/mcp/connections/<id>/visibility',
+        (request, id) => _authenticated(request, (device) async {
+          try {
+            final body = await _body(request, 8 * 1024);
+            final enabled = body['enabled'];
+            final revision = body['expected_revision'];
+            if (enabled is! bool || revision is! int || revision < 1) {
+              return _error('请提供启用状态和连接的当前修订号', 400);
+            }
+            return _json({
+              'connection': McpConnectionService(store).setEnabled(
+                device.tenant,
+                id,
+                enabled: enabled,
+                expectedRevision: revision,
+              ),
+            });
+          } on FormatException catch (error) {
+            return _error(error.message, 400);
+          } on RevisionConflict {
+            return _error('连接器信息已在其他设备更新，请刷新后重试', 409);
+          } on StateError catch (error) {
+            return _error(error.message, 404);
+          }
+        }),
+      )
       ..post(
         '/v1/mcp/connections/<id>/test',
         (request, id) => _authenticated(request, (device) async {
@@ -1062,6 +1144,32 @@ class XiaoqiApi {
           request,
           (device) => _deleteCapability(request, device, id),
         ),
+      )
+      ..get(
+        '/v1/capabilities/<id>',
+        (Request request, String id) => _authenticated(request, (device) async {
+          try {
+            final safeId = _safeId(id, '能力 ID');
+            final saved = store.get('cap/${device.tenant}/$safeId');
+            if (saved == null ||
+                saved.value['deleted_at'] != null ||
+                OfficialPackageRetirements(
+                  store,
+                ).isRetiredInstallation(saved.value)) {
+              return _error('能力已不可用', 404);
+            }
+            return _json({
+              'record': _publicCapability(
+                saved.value,
+                saved.revision,
+                false,
+                dependencyTenant: device.tenant,
+              ),
+            });
+          } on FormatException catch (error) {
+            return _error(error.message, 400);
+          }
+        }),
       )
       ..get(
         '/v1/drafts',
@@ -1302,6 +1410,11 @@ class XiaoqiApi {
         }),
       )
       ..get(
+        '/v1/agent/observability',
+        (request) =>
+            _authenticated(request, (device) async => _usageSummary(device)),
+      )
+      ..get(
         '/v1/agent/tasks/<id>',
         (request, id) =>
             _authenticated(request, (device) => _getTask(device, id)),
@@ -1346,8 +1459,14 @@ class XiaoqiApi {
       )
       ..post(
         '/v1/agent/tasks/<id>/heartbeat',
-        (request, id) =>
-            _authenticated(request, (device) => _heartbeatTask(device, id)),
+        (request, id) => _authenticated(
+          request,
+          (device) => _heartbeatTask(
+            device,
+            id,
+            background: request.headers['x-pi-client-state'] == 'background',
+          ),
+        ),
       )
       ..get(
         '/v1/agent/tasks/<task>/artifacts/<artifact>',
@@ -1610,11 +1729,31 @@ class XiaoqiApi {
       if (input.message?.role != Role.user || metadata is! Map) {
         throw const FormatException('缺少阅读选段');
       }
-      final output = await native.explainReadingPassage(
-        owner: readingBookOwner(tenant, account),
-        input: Map<String, dynamic>.from(metadata),
-        cancel: options.cancel,
-        onChunk: options.sendChunk,
+      void checkReadingDevice() {
+        final key = options.context?['_authenticated_device_key'];
+        final device = key is String ? _deviceForKey(key) : null;
+        if (device?.tenant != tenant || device?.annotationAccount != account) {
+          throw GenkitException('阅读授权已撤销', status: StatusCode.permissionDenied);
+        }
+      }
+
+      final observation = AgentTurnObservation(
+        taskId: null,
+        sessionId: session.session.sessionId,
+        requestId: _uuid.v4(),
+        onModel: (_) {},
+        checkRoute: (_) {},
+        checkTool: (_) => checkReadingDevice(),
+        checkAuthority: checkReadingDevice,
+      );
+      final output = await observation.run(
+        () => native.explainReadingPassage(
+          tenantId: tenant,
+          owner: readingBookOwner(tenant, account),
+          input: Map<String, dynamic>.from(metadata),
+          cancel: options.cancel,
+          onChunk: options.sendChunk,
+        ),
       );
       if (output.message case final response?) session.addMessages([response]);
       return TurnResult(finishReason: output.finishReason);
@@ -1623,6 +1762,305 @@ class XiaoqiApi {
     return AgentResult(
       message: last?.role == Role.model ? last : null,
       finishReason: session.lastTurnFinishReason,
+    );
+  }
+
+  bool _ownsObservation(_Device device, Map task) =>
+      device.tenant == task['tenant_id'] &&
+      (task['_request_account'] != null
+          ? device.annotationAccount == task['_request_account']
+          : task['device_id'] is String &&
+                device.value['device_id'] == task['device_id']) &&
+      (task['annotation_account'] == null ||
+          device.annotationAccount == task['annotation_account']);
+
+  Iterable<(String, StoredDocument)> _taskRecords(String prefix) sync* {
+    String? after;
+    while (true) {
+      final page = store.list(prefix, afterKey: after, limit: 100);
+      yield* page;
+      if (page.length < 100) break;
+      after = page.last.$1;
+    }
+  }
+
+  Response _usageSummary(_Device device) {
+    final states = <String, int>{};
+    final samples = <Map>[];
+    for (final sample in store.agentUsageRecords(
+      device.tenant,
+      device.annotationAccount,
+      device.value['device_id'] as String?,
+    )) {
+      final status = _publicTaskStatus(sample['status']).toString();
+      samples.add({...sample, 'status': status});
+      states.update(status, (count) => count + 1, ifAbsent: () => 1);
+    }
+    samples.sort(
+      (a, b) => ((b['started_at_ms'] as num?) ?? 0).compareTo(
+        (a['started_at_ms'] as num?) ?? 0,
+      ),
+    );
+    final recent = [
+      for (final sample in samples.take(12))
+        {
+          for (final field in const [
+            'task_id',
+            'request_id',
+            'session_id',
+            'duration_ms',
+            'model_calls',
+            'last_model_id',
+            'error_type',
+            'status',
+          ])
+            if (sample[field] != null) field: sample[field],
+        },
+    ];
+    const model = ModelLimits.deepSeekModelId;
+    final limits = ModelLimits.forModel(model);
+    return _json({
+      ...aggregateAgentUsage(samples),
+      'task_statuses': states,
+      'recent_tasks': recent,
+      'context': {
+        'model': model,
+        'context_tokens': limits.contextTokens,
+        'max_output_tokens': limits.maxOutputTokens,
+        'application_budget': limits.applicationBudget,
+      },
+    });
+  }
+
+  _Device? _recoveryDevice(Map task) {
+    final key = task['_recovery_device'];
+    if (key is! String) return null;
+    final device = _deviceForKey(key);
+    if (device == null ||
+        !_ownsObservation(device, task) ||
+        device.value['device_id'] !=
+            (task['_recovery_device_id'] ?? task['device_id']))
+      return null;
+    if (task['_recovery_books'] case final Map books when books.isNotEmpty) {
+      final account = device.annotationAccount;
+      if (account == null) return null;
+      final owner = readingBookOwner(device.tenant, account);
+      for (final e in books.entries) {
+        if (store.progressiveBooks.status(
+              owner,
+              e.key as String,
+            )?['source_version'] !=
+            e.value)
+          return null;
+      }
+    }
+    return device;
+  }
+
+  void _discoverInterruptedTasks() {
+    _restartCandidates.addAll(store.interruptedAgentTasks);
+    _recoverDueTasks();
+  }
+
+  void _recoverDueTasks() {
+    for (final key in _restartCandidates.toList()) {
+      if (_restarting.length >= 2) return;
+      final value = store.get(key)?.value;
+      if (value != null &&
+          value['_worker'] != _workerId &&
+          (value['_worker_until'] as int? ?? 0) > _now())
+        continue;
+      _restartCandidates.remove(key);
+      if (value == null) {
+        store.delete('agent-replay/$key');
+        continue;
+      }
+      if (!const {'running', 'pausing'}.contains(value['status'])) {
+        // The task row and the official SDK snapshot have separate commits.
+        // Settle a crash in either order from the reserved snapshot identity.
+        final snapshot = value['agent_snapshot_id'];
+        final session = value['agent_session_id'];
+        final tenant = value['tenant_id'];
+        if (snapshot is String &&
+            session is String &&
+            tenant is String &&
+            CloudSessionStore(
+              store,
+            ).hasFinalTaskSnapshot(tenant, session, snapshot)) {
+          store.delete('agent-replay/$key');
+          continue;
+        }
+        if (value['status'] == 'completed' &&
+            canContinueAgentRead({...value, 'status': 'running'})) {
+          _mutateTask(key, (v) => {...v, 'status': 'running'});
+        } else {
+          if (!const {'paused', 'cancelled'}.contains(value['status']))
+            _pauseForForeground(key, 'checkpoint_missing');
+          continue;
+        }
+      }
+      _recoverInterruptedRemoteAgentTask(key);
+    }
+  }
+
+  void _pauseForForeground(String key, String reason) {
+    _mutateTask(
+      key,
+      (v) => {
+        ...v,
+        'status': _controllers.containsKey(key) ? 'pausing' : 'paused',
+        'cancel_requested': true,
+        'background_pause_reason': reason,
+        'updated_at': _now(),
+      },
+    );
+    _controllers[key]?.cancel('任务需要用户继续');
+  }
+
+  Future<void> _retryInterruptedRead(String key) async {
+    try {
+      final task = store.get(key)?.value;
+      if (task == null) return;
+      final device = _recoveryDevice(task);
+      if (device == null || !canContinueAgentRead(task)) {
+        _pauseForForeground(key, 'authority_or_effect');
+        return;
+      }
+      final original = _replayInput(key, task);
+      if (original is! Map || task['agent_session_id'] is! String) {
+        _pauseForForeground(key, 'missing_input');
+        return;
+      }
+      final context = {
+        'tenant_id': device.tenant,
+        'device_id': device.value['device_id'],
+        '_authenticated_device_key': device.key,
+        if (device.annotationAccount case final account?)
+          '_annotation_account': account,
+        '_reading_discussion': task['_recovery_reading'] == true,
+        '_background_restart': true,
+        '_agent_invocation_id': _uuid.v4(),
+      };
+      final parent = task['_recovery_parent'] as String?;
+      final sessionId = task['agent_session_id'] as String;
+      if (parent == null &&
+          await CloudSessionStore(
+                store,
+              ).getSnapshot(sessionId: sessionId, context: context) !=
+              null) {
+        _pauseForForeground(key, 'session_advanced');
+        return;
+      }
+      // Claim against the observed revision. Competing hosts see the lease.
+      final current = store.get(key);
+      if (current == null ||
+          !canContinueAgentRead(current.value) ||
+          (current.value['_worker_until'] as int? ?? 0) > _now() &&
+              current.value['_worker'] != _workerId)
+        return;
+      store.put(key, {
+        ...current.value,
+        '_worker': _workerId,
+        '_worker_until': _now() + 35,
+        'background_running': true,
+      }, current.revision);
+      await _remoteAgent.action.run(
+        AgentInput.fromJson(Map<String, dynamic>.from(original)),
+        init: AgentInit(sessionId: sessionId, snapshotId: parent),
+        context: context,
+      );
+      if (store.get(key)?.value['status'] == 'running')
+        _pauseForForeground(key, 'recovery_incomplete');
+    } on RevisionConflict {
+      // Another worker now owns this task.
+    } on Object {
+      if (store.get(key)?.value['status'] == 'running')
+        _pauseForForeground(key, 'recovery_failed');
+    } finally {
+      _restarting.remove(key);
+      _recoverDueTasks();
+    }
+  }
+
+  Map? _replayInput(String key, Map task) {
+    final record = store.get('agent-replay/$key')?.value;
+    return record != null && record['snapshot'] == task['agent_snapshot_id']
+        ? record['input'] as Map?
+        : null;
+  }
+
+  AgentTurnObservation _observeTurn(
+    String key,
+    String taskId,
+    String sessionId,
+    String requestId,
+  ) {
+    void check() {
+      final value = store.get(key)?.value;
+      if (value == null ||
+          _recoveryDevice(value) == null ||
+          value['cancel_requested'] == true) {
+        _pauseForForeground(key, 'authority_or_stop');
+        throw StateError('任务已暂停');
+      }
+      if (value['background_running'] == true && !canContinueAgentRead(value)) {
+        _pauseForForeground(key, 'foreground_required');
+        throw StateError('任务需要用户继续');
+      }
+    }
+
+    return AgentTurnObservation(
+      taskId: taskId,
+      sessionId: sessionId,
+      requestId: requestId,
+      checkAuthority: check,
+      checkRoute: (readOnly) {
+        _mutateTask(
+          key,
+          (v) => {
+            ...v,
+            'background_read_only':
+                readOnly && v['background_effectful'] != true,
+          },
+        );
+        check();
+      },
+      checkTool: (name) {
+        if (!backgroundReadTools.contains(name)) {
+          _mutateTask(
+            key,
+            (v) => {
+              ...v,
+              'background_read_only': false,
+              'background_effectful': true,
+            },
+          );
+        }
+        check();
+        if (!name.startsWith('effect/')) {
+          try {
+            stderr.writeln(
+              jsonEncode(
+                AgentTurnObservation.record('tool_dispatch', taskId, {
+                  'tool_name': name,
+                }),
+              ),
+            );
+          } on Object {
+            /* A closed log sink does not cancel a permitted read. */
+          }
+        }
+      },
+      onModel: (sample) => _mutateTask(
+        key,
+        (v) => {
+          ...v,
+          'observability': addModelSample(
+            v['observability'] as Map? ?? const {},
+            sample,
+          ),
+        },
+      ),
     );
   }
 
@@ -1635,6 +2073,13 @@ class XiaoqiApi {
         continue;
       }
       final value = document.value;
+      if (_controllers.containsKey(key) && value['_worker'] == _workerId) {
+        if (_recoveryDevice(value) == null) {
+          _pauseForForeground(key, 'authority_revoked');
+          continue;
+        }
+        _mutateTask(key, (v) => {...v, '_worker_until': now + 35});
+      }
       if (value['remote_agent_turn'] != true ||
           value['lease_required'] != true ||
           !const {'queued', 'running'}.contains(value['status'])) {
@@ -1653,6 +2098,11 @@ class XiaoqiApi {
               ? null
               : legacyDate.millisecondsSinceEpoch ~/ 1000);
       if (heartbeat == null || now - heartbeat < 60) continue;
+      if (canContinueAgentRead(value) && _recoveryDevice(value) != null) {
+        if (value['background_running'] != true)
+          _mutateTask(key, (v) => {...v, 'background_running': true});
+        continue;
+      }
       final updated = _mutateTask(
         key,
         (current) => {
@@ -1692,6 +2142,9 @@ class XiaoqiApi {
       'tenant_id': device.tenant,
       'device_id': device.value['device_id'],
       '_authenticated_device_key': device.key,
+      if (device.annotationAccount != null &&
+          request.headers.containsKey('x-pi-memory'))
+        '_device_memory': readDeviceMemory(request.headers['x-pi-memory']),
       if (device.annotationAccount case final account?)
         '_annotation_account': account,
     };
@@ -1828,6 +2281,53 @@ class XiaoqiApi {
       (snapshot.finishReason == null ||
           snapshot.finishReason == AgentFinishReason.stop);
 
+  Future<(AgentInput, AgentInit, String)?> _explicitInterruptedInput(
+    AgentInput? input,
+    AgentInit? init,
+    Map<String, dynamic>? context,
+  ) async {
+    final expected = init?.snapshotId;
+    if (input?.message?.metadata?['xiaoqi_agent_resume'] is! Map ||
+        expected == null ||
+        context == null)
+      return null;
+    final snapshots = CloudSessionStore(store);
+    if (await snapshots.getSnapshot(snapshotId: expected, context: context) !=
+        null)
+      return null;
+    final deviceKey = context['_authenticated_device_key'];
+    final device = deviceKey is String ? _deviceForKey(deviceKey) : null;
+    if (device == null) return null;
+    for (final (key, doc) in _taskRecords('task/${device.tenant}/')) {
+      final value = doc.value;
+      if (value['agent_snapshot_id'] != expected ||
+          value['status'] != 'paused' ||
+          !_ownsObservation(device, value) ||
+          value['_recovery_reading'] !=
+              (context['_reading_discussion'] == true) ||
+          _controllers.containsKey(key) ||
+          _restarting.contains(key))
+        continue;
+      final original = _replayInput(key, value);
+      final sessionId = value['agent_session_id'];
+      if (original is! Map ||
+          sessionId is! String ||
+          init?.sessionId != null && init?.sessionId != sessionId)
+        return null;
+      final parent = value['_recovery_parent'] as String?;
+      if (parent == null &&
+          await snapshots.getSnapshot(sessionId: sessionId, context: context) !=
+              null)
+        return null;
+      return (
+        AgentInput.fromJson(Map<String, dynamic>.from(original)),
+        AgentInit(sessionId: sessionId, snapshotId: parent),
+        value['task_id'] as String,
+      );
+    }
+    return null;
+  }
+
   Future<void> _requireResumeIntent(
     AgentInput? input,
     AgentInit? init,
@@ -1883,7 +2383,13 @@ class XiaoqiApi {
         );
       }
       executedTenantId = tenantId;
-      var messages = _coalesceRepeatedToolInterrupts(session.getMessages());
+      if (input.message case final message? when message.role != Role.user) {
+        throw const FormatException('新消息必须来自用户，工具答复请使用原中断继续');
+      }
+      final parentSnapshot = session.lastSnapshot;
+      var messages = _coalesceRepeatedToolInterrupts(
+        _bindMaterialSourceSnapshot(session.getMessages(), parentSnapshot),
+      );
       final rawResume = input.message?.metadata?['xiaoqi_agent_resume'];
       final resumeControl = rawResume is Map
           ? Map<String, dynamic>.from(rawResume)
@@ -2084,6 +2590,7 @@ class XiaoqiApi {
             cleanConfig['capability_scope_operation'] == 'inherit',
       );
       var hasAuthorizedReadingBook = false;
+      final authorizedBooks = <String, String>{};
       if (materials is List &&
           materials.whereType<Map>().any(
             (material) => material.containsKey('reading_book_id'),
@@ -2130,6 +2637,7 @@ class XiaoqiApi {
             }
           }
           hasAuthorizedReadingBook = true;
+          authorizedBooks[id] = version;
           scoped.add(material);
         }
         cleanConfig['materials'] = scoped;
@@ -2177,6 +2685,8 @@ class XiaoqiApi {
         metadata: {
           ...?latestUser.metadata,
           _remoteAgentTurnMetadataKey: cleanConfig,
+          if (cleanConfig['user_message_id'] case final String id)
+            'xiaoqi_work_message_id': id,
         },
       );
       final workContextIds = (cleanConfig['work_context_message_ids'] as List?)
@@ -2190,6 +2700,7 @@ class XiaoqiApi {
         String? currentContextMessageId;
         for (final message in messages) {
           if (message.role == Role.user) {
+            currentContextMessageId = null;
             final turnMetadata = message.metadata?[_remoteAgentTurnMetadataKey];
             if (turnMetadata is Map &&
                 turnMetadata['user_message_id'] != null) {
@@ -2410,6 +2921,7 @@ class XiaoqiApi {
         executedSnapshotId = checkpointId;
         final acceptedTask = store.get(executionKey);
         if (resumeControl == null &&
+            context['_explicit_replay_task'] != taskId &&
             input.message != null &&
             acceptedTask?.value['cancel_requested'] == true) {
           _mutateTask(
@@ -2425,16 +2937,52 @@ class XiaoqiApi {
           _appendEvent(executionKey, {'type': 'status', 'status': 'paused'});
           return TurnResult(finishReason: AgentFinishReason.aborted);
         }
-        _mutateTask(
-          executionKey,
-          (value) => {
-            ...value,
-            'agent_snapshot_id': checkpointId,
-            'status': 'running',
-            'cancel_requested': false,
-            'attempt': (value['attempt'] as num? ?? 0).toInt() + 1,
-          },
-        );
+        store.writeTransaction(() {
+          final replayKey = 'agent-replay/$executionKey';
+          store.put(replayKey, {
+            'snapshot': checkpointId,
+            'input': input.toJson(),
+          }, store.get(replayKey)?.revision);
+          _mutateTask(executionKey, (value) {
+            final requestId =
+                context['_agent_invocation_id'] as String? ?? _uuid.v4();
+            final next = {
+              ...value,
+              'agent_snapshot_id': checkpointId,
+              'agent_session_id': sessionId,
+              '_worker': _workerId,
+              '_worker_until': _now() + 35,
+              '_recovery_device': context['_authenticated_device_key'],
+              '_recovery_device_id': context['device_id'],
+              '_recovery_parent': turnContext.parentSnapshotId,
+              '_recovery_books': authorizedBooks,
+              '_recovery_reading': readingDiscussion,
+              '_requires_live_input':
+                  (context['_device_memory'] as List? ?? const []).isNotEmpty,
+              'background_running': context['_background_restart'] == true,
+              'background_read_only': context['_background_restart'] == true,
+              'background_effectful': value['background_effectful'] == true,
+              'observability': {
+                ...?value['observability'] as Map?,
+                'status': 'running',
+                'duration_ms': null,
+                'error_type': null,
+                'request_id': requestId,
+                'session_id': sessionId,
+                'task_id': taskId,
+                'started_at_ms': DateTime.now().millisecondsSinceEpoch,
+              },
+              'status': 'running',
+              'cancel_requested': false,
+              'attempt': (value['attempt'] as num? ?? 0).toInt() + 1,
+            };
+            if (value['error_code'] == ModelContextLimitExceeded.code) {
+              next.remove('error_code');
+              next.remove('error');
+            }
+            return next;
+          });
+        });
         final binding = _canonical(
           request['selected_capabilities'] ?? const [],
         );
@@ -2675,32 +3223,59 @@ class XiaoqiApi {
           final modelMessages = messages.map(_withoutTurnMetadata).toList();
           final activeRuntime = runtime;
           if (activeRuntime is XiaoqiStreamingAgentRuntime) {
-            result = await (activeRuntime as XiaoqiStreamingAgentRuntime)
-                .runAgentTurn(
-                  tenantId: tenantId,
-                  taskId: taskId,
-                  request: {
-                    ...request,
-                    '_authenticated_device_key':
-                        context['_authenticated_device_key'],
-                    'messages': [
-                      for (final message in modelMessages)
-                        _legacyMessageFor(message),
-                    ],
-                  },
-                  messages: modelMessages,
-                  respond: input.resume?.respond,
-                  restart: input.resume?.restart,
-                  onChunk: options.sendChunk,
-                  onProcessEvent: addProcessEvent,
-                  cancellation: executionCancellation.token,
-                  continueAbortedTurn:
-                      request['_continue_aborted_turn'] == true,
-                  onImageGenerationStarted: () => addProcessEvent({
-                    'type': 'image_generation_started',
-                    'tool': 'generate_image',
-                  }),
-                );
+            final observation = _observeTurn(
+              executionKey,
+              taskId,
+              sessionId,
+              store.get(executionKey)!.value['observability']['request_id']
+                  as String,
+            );
+            result = await observation.run(
+              () async =>
+                  (activeRuntime as XiaoqiStreamingAgentRuntime).runAgentTurn(
+                    tenantId: tenantId,
+                    taskId: taskId,
+                    request: {
+                      ...request,
+                      '_authenticated_device_key':
+                          context['_authenticated_device_key'],
+                      'messages': [
+                        for (final message in modelMessages)
+                          _legacyMessageFor(message),
+                      ],
+                    },
+                    messages: modelMessages,
+                    deviceMemory:
+                        input.message?.role == Role.user &&
+                            input.resume == null &&
+                            resumeControl == null &&
+                            rawConfig is Map
+                        ? context['_device_memory'] as List<String>? ?? const []
+                        : const [],
+                    priorMaterialEvidence:
+                        materials is List && materials.isNotEmpty
+                        ? await _priorMaterialEvidence(
+                            executionMessages,
+                            parentSnapshot,
+                            context,
+                            sessionStore,
+                          )
+                        : const [],
+                    respond: input.resume?.respond,
+                    restart: input.resume?.restart,
+                    onChunk: options.sendChunk,
+                    onProcessEvent: addProcessEvent,
+                    cancellation: executionCancellation.token,
+                    continueAbortedTurn:
+                        request['_continue_aborted_turn'] == true,
+                    onImageGenerationStarted: () => addProcessEvent({
+                      'type': 'image_generation_started',
+                      'tool': 'generate_image',
+                    }),
+                  ),
+            );
+            if (!executionCancellation.isCancelled)
+              observation.checkAuthority();
           } else {
             final output = StringBuffer();
             var answerStarted = false;
@@ -2748,7 +3323,7 @@ class XiaoqiApi {
               ],
             );
           }
-        } on Object {
+        } on Object catch (error) {
           finishProcess(
             executionCancellation.isCancelled ? 'stopped' : 'failed',
           );
@@ -2756,11 +3331,16 @@ class XiaoqiApi {
           final paused =
               currentTask?['status'] == 'pausing' ||
               currentTask?['cancel_requested'] == true;
+          final contextLimit =
+              !paused && ModelContextLimitExceeded.matches(error);
           _setRemoteAgentTaskStatus(
             tenantId,
             taskId,
             paused ? 'paused' : 'failed',
+            contextLimit: contextLimit,
+            errorType: paused ? null : error.runtimeType.toString(),
           );
+          if (contextLimit) throw ModelContextLimitExceeded();
           rethrow;
         }
 
@@ -2800,6 +3380,7 @@ class XiaoqiApi {
             for (final key in const [
               'xiaoqi_work_message_id',
               'xiaoqi_work_parent_message_id',
+              _materialSourceSnapshot,
             ])
               if (messages[index].metadata?[key] != null)
                 key: messages[index].metadata![key],
@@ -3042,16 +3623,21 @@ class XiaoqiApi {
                   ? 'failed'
                   : pending
             : pending;
-        _mutateTask(
-          taskKey,
-          (value) => {
-            ...value,
-            if (session.lastSnapshot?.snapshotId != null)
-              'agent_snapshot_id': session.lastSnapshot!.snapshotId,
-            if (settledStatus != null) 'status': settledStatus,
-            'updated_at': _now(),
-          },
-        );
+        store.writeTransaction(() {
+          _mutateTask(
+            taskKey,
+            (value) => {
+              ...value,
+              if (session.lastSnapshot?.snapshotId != null)
+                'agent_snapshot_id': session.lastSnapshot!.snapshotId,
+              if (settledStatus != null) 'status': settledStatus,
+              'updated_at': _now(),
+            },
+          );
+          if (session.lastSnapshot?.snapshotId == executedSnapshotId) {
+            store.delete('agent-replay/$taskKey');
+          }
+        });
         if (BetaAuth.isAccountTenant(store, lastTenantId)) {
           _recordTaskDelivery(taskKey);
         }
@@ -3158,6 +3744,9 @@ class XiaoqiApi {
     if (current != null) {
       final owner = current.value['annotation_account'];
       final requestAccount = current.value['_request_account'];
+      if (requestAccount != null && requestAccount != annotationAccount) {
+        throw GenkitException('任务不存在', status: StatusCode.notFound);
+      }
       final canClaim =
           allowPrivateClaim &&
           owner == null &&
@@ -3205,6 +3794,8 @@ class XiaoqiApi {
     String? pendingQuestion,
     String? interruptType,
     String? partialReason,
+    bool contextLimit = false,
+    String? errorType,
   }) {
     final key = 'task/$tenantId/$taskId';
     final previous = store.get(key)?.value['status'];
@@ -3212,10 +3803,21 @@ class XiaoqiApi {
       final updated = <String, dynamic>{
         ...value,
         'status': status,
+        if (contextLimit) 'error_code': ModelContextLimitExceeded.code,
+        if (contextLimit) 'error': ModelContextLimitExceeded.guidance,
         if (result != null) 'result': result,
         if (partialReason != null) 'partial_reason': partialReason,
         'updated_at': _now(),
       };
+      if (value['observability'] case final Map metrics) {
+        updated['observability'] = {
+          ...metrics,
+          'status': status,
+          if (errorType != null) 'error_type': errorType,
+          if (metrics['started_at_ms'] case final int start)
+            'duration_ms': DateTime.now().millisecondsSinceEpoch - start,
+        };
+      }
       if (status == 'waiting_for_user') {
         if (pendingQuestion != null) {
           updated['pending_question'] = pendingQuestion;
@@ -3434,9 +4036,88 @@ class XiaoqiApi {
     return values.isEmpty ? null : values.join('\n');
   }
 
+  // Full-document answers have real source receipts in snapshot custom state
+  // but no model tool response. Bind the selected parent to its answer, also
+  // when opening a snapshot written before this marker existed.
+  static List<Message> _bindMaterialSourceSnapshot(
+    List<Message> messages,
+    SessionSnapshot? parent,
+  ) {
+    final custom = parent?.state?.custom;
+    if (parent == null ||
+        custom is! Map ||
+        custom['material_evidence'] is! List) {
+      return messages;
+    }
+    final previous = parent.state?.messages ?? const <Message>[];
+    if (previous.isEmpty ||
+        previous.length > messages.length ||
+        previous.last.role != Role.model) {
+      return messages;
+    }
+    final user = previous.lastIndexWhere(
+      (message) => message.role == Role.user,
+    );
+    if (user < 0 ||
+        previous
+            .skip(user + 1)
+            .any(
+              (message) =>
+                  message.role == Role.tool &&
+                  message.content.any(
+                    (part) => part.toolResponse?.name == 'read_task_material',
+                  ),
+            )) {
+      return messages;
+    }
+    final answer = messages[previous.length - 1];
+    final turn = previous[user].metadata?[_remoteAgentTurnMetadataKey];
+    if (answer.role != Role.model || turn is! Map) return messages;
+    return [...messages]
+      ..[previous.length - 1] = Message(
+        role: answer.role,
+        content: answer.content,
+        metadata: {
+          ...?answer.metadata,
+          _materialSourceSnapshot: parent.snapshotId,
+          if (turn['user_message_id'] case final String id)
+            'xiaoqi_work_parent_message_id': id,
+        },
+      );
+  }
+
+  static Future<List<Map<String, Object?>>> _priorMaterialEvidence(
+    List<Message> scoped,
+    SessionSnapshot? parent,
+    Map<String, dynamic> context,
+    CloudSessionStore store,
+  ) async {
+    if (parent == null) return const [];
+    final ids = scoped.reversed
+        .where((m) => m.role == Role.model)
+        .map((m) => m.metadata?[_materialSourceSnapshot])
+        .whereType<String>();
+    final seen = <String>{};
+    final receipts = <Map<String, Object?>>[];
+    for (final id in ids) {
+      if (!seen.add(id)) continue;
+      final source = id == parent.snapshotId
+          ? parent
+          : await store.getSnapshot(snapshotId: id, context: context);
+      final custom = source?.state?.custom;
+      final refs = custom is Map ? custom['material_evidence'] : null;
+      if (source?.sessionId == parent.sessionId && refs is List) {
+        receipts.addAll(refs.whereType<Map<String, Object?>>());
+      }
+      if (seen.length >= 24) break;
+    }
+    return receipts;
+  }
+
   static Message _withoutTurnMetadata(Message message) {
     final metadata = Map<String, dynamic>.from(message.metadata ?? const {})
-      ..remove(_remoteAgentTurnMetadataKey);
+      ..remove(_remoteAgentTurnMetadataKey)
+      ..remove(_materialSourceSnapshot);
     metadata
       ..remove('xiaoqi_work_message_id')
       ..remove('xiaoqi_work_parent_message_id');
@@ -3810,13 +4491,56 @@ class XiaoqiApi {
   Future<Response> _listCapabilities(Request request, _Device device) async {
     try {
       final records = <Map<String, dynamic>>[];
+      final retired = OfficialPackageRetirements(store);
       for (final (_, doc) in store.list('cap/${device.tenant}/', limit: 200)) {
-        if (SkillMarket.isRetiredInstallation(doc.value)) continue;
-        records.add(_publicCapability(doc.value, doc.revision, true));
+        if (retired.isRetiredInstallation(doc.value)) continue;
+        records.add(
+          _publicCapability(
+            doc.value,
+            doc.revision,
+            true,
+            dependencyTenant: device.tenant,
+          ),
+        );
       }
       return _json({'items': records});
     } on Object {
       return _error('读取云端能力失败', 503);
+    }
+  }
+
+  Future<Response> _uiExtensionOperation(
+    Request request,
+    _Device device, {
+    String? id,
+  }) async {
+    try {
+      final body = await _body(request, 4096);
+      if (id == null) {
+        _uiExtensions.authorizeAction(device.tenant, body);
+        return _json({'ok': true});
+      }
+      final version = body['version_id'], authorized = body['authorized'];
+      final revision = body['expected_revision'];
+      if (version is! String || authorized is! bool || revision is! int) {
+        return _error('需要当前安装版本、修订号和明确授权状态', 400);
+      }
+      final saved = _uiExtensions.setGrant(
+        device.tenant,
+        id,
+        version,
+        authorized,
+        revision,
+      );
+      return _json({'ok': true, 'cloud_revision': saved.revision});
+    } on RevisionConflict {
+      return _error('安装版本已变化，请刷新授权信息', 409);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    } on StateError {
+      return _error('界面扩展不可用或尚未授权', 403);
+    } on Object {
+      return _error('暂时无法读取界面扩展', 503);
     }
   }
 
@@ -3885,20 +4609,17 @@ class XiaoqiApi {
     try {
       final body = await _body(request, _maxJsonBytes);
       final raw = body['record'];
-      if (raw is Map &&
-          (const {'github', 'upload', 'market'}.contains(raw['origin']) ||
-              const {'github', 'upload', 'market'}.contains(
-                store
-                    .get('cap/${device.tenant}/${_safeId(raw['id'], '能力 ID')}')
-                    ?.value['origin'],
-              ))) {
+      if (raw is! Map) throw const FormatException('技能记录格式无效');
+      final key = 'cap/${device.tenant}/${_safeId(raw['id'], '能力 ID')}';
+      final current = store.get(key);
+      const imports = {'github', 'upload', 'market'};
+      if (imports.contains(raw['origin']) ||
+          imports.contains(current?.value['origin'])) {
         return _error('导入扩展只能通过安装、更新、启停或卸载接口管理', 400);
       }
-      final record = await _normalizeCapability(device.tenant, body['record']);
-      final key = 'cap/${device.tenant}/${record['id']}';
-      final current = store.get(key);
       final expected = _asInt(body['expected_revision']);
-      if (current != null && current.value['kind'] != record['kind']) {
+      if (current != null &&
+          current.value['kind'] != (raw['kind'] ?? 'skill')) {
         return _error('不能将已有作品改为另一种扩展类型，请创建独立草稿', 400);
       }
       if (current == null && expected != null && expected != 0)
@@ -3912,7 +4633,51 @@ class XiaoqiApi {
           },
         }, 409);
       }
+      // Work bindings address an immutable (installation, version) pair.
+      // Older clients can sync a subset of their locally cached history.
+      final artifacts = <String, Map<String, List<int>>>{};
+      final record = switch (raw['kind'] ?? 'skill') {
+        'skill' => normalizeAuthoredSkill(
+          store,
+          device.tenant,
+          raw,
+          stagedArtifacts: artifacts,
+        ),
+        'plugin' => _normalizeAuthoredPlugin(device.tenant, raw, artifacts),
+        _ => throw const FormatException('能力类型无效'),
+      };
+      final history = {
+        for (final version
+            in (current?.value['versions'] as List? ?? []).whereType<Map>())
+          version['id']: version,
+      };
+      final supplied = <String>{};
+      for (final version in (record['versions'] as List).cast<Map>()) {
+        final versionId = version['id'] as String;
+        if (!supplied.add(versionId)) return _error('版本 ID 重复', 400);
+        final previous = history[versionId];
+        if (previous != null &&
+            previous['artifact_key'] != version['artifact_key']) {
+          return _error('此版本已有不同内容，请保存为新版本', 409);
+        }
+        history[versionId] = version;
+      }
+      if (history.length > 100) return _error('能力版本数量已达上限', 400);
+      if (history.isNotEmpty &&
+          !history.containsKey(record['current_version_id'])) {
+        return _error('当前版本不在已保存的历史中', 400);
+      }
+      record['versions'] = history.values.toList();
+      for (final entry in artifacts.entries) {
+        store.putImmutable(entry.key, entry.value);
+      }
       _retainOmittedMarketFields(record, current?.value);
+      if (record['deleted_at'] == null &&
+          current?.value['deleted_at'] == null &&
+          current?.value[uiInstallationGrantsKey] is Map) {
+        record[uiInstallationGrantsKey] =
+            current!.value[uiInstallationGrantsKey];
+      }
       record['cloud_revision'] = (current?.revision ?? 0) + 1;
       if (current?.value['enabled'] is bool) {
         record['enabled'] = current!.value['enabled'];
@@ -3948,21 +4713,32 @@ class XiaoqiApi {
       if (current == null || current.value['deleted_at'] != null) {
         return _error('能力不存在', 404);
       }
-      if (SkillMarket.isRetiredInstallation(current.value)) {
+      if (OfficialPackageRetirements(
+        store,
+      ).isRetiredInstallation(current.value)) {
         return _error('此官方扩展已下架', 410);
       }
       final curatedId = current.value['curated_capability_id']?.toString();
       final source = current.value['source'] as Map?;
       final publicationId = source?['publication_id']?.toString();
+      final origin = current.value['origin'];
       final publication = publicationId == null
           ? null
-          : store.get('skill-market/$publicationId');
-      if (current.value['origin'] != 'market' ||
-          curatedId == null ||
-          source?['curated_capability_id'] != curatedId ||
-          publication?.value['owner_tenant'] != '_official-curated' ||
-          publication?.value['capability_id'] != curatedId) {
-        return _error('当前仅支持切换官方能力包版本', 403);
+          : SkillMarket(store).publicationFor(device.tenant, publicationId);
+      final validInstall = switch (origin) {
+        'local' => current.value['owner_tenant'] == device.tenant,
+        'github' || 'upload' => source != null,
+        'market' => publication != null && safeId == 'market-$publicationId',
+        _ => false,
+      };
+      final official = origin == 'market' && curatedId != null;
+      if (!validInstall ||
+          (curatedId != null &&
+              (!official ||
+                  source?['curated_capability_id'] != curatedId ||
+                  publication?.value['owner_tenant'] != '_official-curated' ||
+                  publication?.value['capability_id'] != curatedId))) {
+        return _error('当前安装来源不支持切换版本', 403);
       }
       if (_asInt(body['expected_revision']) != current.revision) {
         return _json({
@@ -3981,9 +4757,11 @@ class XiaoqiApi {
         return _error('所选版本不在已安装历史中', 404);
       }
       final artifact = versions.single['artifact_key']?.toString() ?? '';
-      if (artifact.isEmpty || store.getObject(artifact).isEmpty) {
+      if (artifact.isEmpty || !store.taskBlobFile(artifact).existsSync()) {
         return _error('所选版本文件不完整，当前版本保持不变', 409);
       }
+      final files = store.getImmutable(artifact);
+      if (files.isEmpty) return _error('所选版本归档为空', 409);
       if (current.value['current_version_id'] == versionId) {
         return _json({
           'record': _publicCapability(current.value, current.revision, false),
@@ -3993,23 +4771,39 @@ class XiaoqiApi {
       final updatedSource = Map<String, dynamic>.from(
         current.value['source'] as Map? ?? const {},
       )..remove('capability_release');
-      final release = versions.single['capability_release'];
+      final release = official ? versions.single['capability_release'] : null;
       if (release is Map) {
         updatedSource['capability_release'] = Map<String, dynamic>.from(
           release,
         );
       }
-      final display = versions.single['market_display'] as Map? ?? const {};
+      final display = origin == 'market'
+          ? versions.single['market_display'] as Map? ?? const {}
+          : const {};
       final saved = store.put(key, {
         ...current.value,
+        if (origin != 'market')
+          ...CapabilityImportService.retainedVersionFields(
+            current.value,
+            versions.single,
+            files,
+          ),
         if (display['name'] is String) 'name': display['name'],
         if (display['description'] is String)
           'description': display['description'],
         if (display['presentation'] is Map)
           'presentation': display['presentation'],
+        if (origin == 'market' && current.value['kind'] == 'plugin')
+          'compatibility':
+              display['compatibility'] ??
+              {'components': versions.single['components'] ?? []},
+        if (origin == 'market' &&
+            current.value['kind'] == 'plugin' &&
+            current.value['keywords_edited'] != true)
+          'keywords': display['keywords'] ?? [],
         'current_version_id': versionId,
-        'source': updatedSource,
-        'capability_release': release is Map ? release : null,
+        if (origin == 'market') 'source': updatedSource,
+        if (official) 'capability_release': release is Map ? release : null,
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       }, current.revision);
       return _json({
@@ -4163,7 +4957,7 @@ class XiaoqiApi {
       if (action == 'publish') {
         return _error('个人作品可保存到自己的列表，当前不开放公开发布', 403);
       }
-      if (SkillMarket.retiredPublications.contains(safeId)) {
+      if (OfficialPackageRetirements(store).publicationIds.contains(safeId)) {
         return _error('此官方扩展已下架', 410);
       }
       final publication = market.publicationFor(device.tenant, safeId);
@@ -4187,10 +4981,16 @@ class XiaoqiApi {
       }
       if (action == 'install') {
         final body = await _body(request, 4096);
+        final expected = body['expected_revision'];
+        if (body.containsKey('expected_revision') &&
+            (expected is! int || expected < 1)) {
+          return _error('已安装版本修订号无效', 400);
+        }
         final saved = market.install(
           device.tenant,
           safeId,
           _asInt(body['publication_revision']) ?? -1,
+          expectedInstallationRevision: expected as int?,
         );
         return _json({
           'record': _publicCapability(saved.value, saved.revision, true),
@@ -4282,8 +5082,13 @@ class XiaoqiApi {
     final edited = next['presentation'];
     if (previous is! Map || edited is! Map) return;
     for (final key in const [
-      'short_description', 'display_developer', 'display_version', 'display_source',
-      'project_url', 'project_label', 'examples',
+      'short_description',
+      'display_developer',
+      'display_version',
+      'display_source',
+      'project_url',
+      'project_label',
+      'examples',
     ]) {
       if (previous.containsKey(key) && !edited.containsKey(key)) {
         edited[key] = previous[key];
@@ -4587,11 +5392,8 @@ class XiaoqiApi {
     try {
       stderr.writeln(
         jsonEncode({
+          ...AgentTurnObservation.record(event, taskId, details),
           'component': 'agent_task',
-          'event': event,
-          'task_id': taskId,
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-          ...details,
         }),
       );
     } on Object {
@@ -4871,6 +5673,8 @@ class XiaoqiApi {
       };
       return _json({
         'task_id': taskId,
+        if (_ownsObservation(device, value) && value['observability'] is Map)
+          'observability': value['observability'],
         'status': _publicTaskStatus(value['status']),
         'remote_agent_turn': value['remote_agent_turn'] == true,
         'attempt': value['attempt'] ?? 1,
@@ -5235,17 +6039,37 @@ class XiaoqiApi {
     }
   }
 
-  Future<Response> _heartbeatTask(_Device device, String id) async {
+  Future<Response> _heartbeatTask(
+    _Device device,
+    String id, {
+    bool background = false,
+  }) async {
     try {
       final key = 'task/${device.tenant}/${_safeId(id, '任务 ID')}';
       final task = store.get(key);
       if (task == null) return _error('任务不存在', 404);
+      if (task.value['_recovery_device'] != null &&
+          (!_ownsObservation(device, task.value) ||
+              (task.value['_recovery_device_id'] ?? task.value['device_id']) !=
+                  device.value['device_id']))
+        return _error('任务不存在', 404);
       final status = task.value['status']?.toString();
       if (!const {'queued', 'running', 'pausing'}.contains(status)) {
         _leasedTaskKeys.remove(key);
         return _json({'ok': true, 'status': _publicTaskStatus(status)});
       }
       _leasedTaskKeys.add(key);
+      if (background && task.value['remote_agent_turn'] == true) {
+        if (!canContinueAgentRead(task.value) ||
+            _recoveryDevice(task.value) == null) {
+          _pauseForForeground(key, 'foreground_required');
+          return _json({
+            'ok': true,
+            'status': _publicTaskStatus(store.get(key)?.value['status']),
+          });
+        }
+        _mutateTask(key, (v) => {...v, 'background_running': true});
+      }
       final updated = _mutateTask(
         key,
         (value) => {
@@ -5790,7 +6614,11 @@ class XiaoqiApi {
     }
   }
 
-  Map<String, dynamic> _normalizeAuthoredPlugin(String tenant, Map raw) {
+  Map<String, dynamic> _normalizeAuthoredPlugin(
+    String tenant,
+    Map raw,
+    Map<String, Map<String, List<int>>> artifacts,
+  ) {
     final id = _safeId(raw['id'], '能力 ID');
     final name = raw['name']?.toString().trim() ?? '';
     final description = raw['description']?.toString().trim() ?? '';
@@ -5805,7 +6633,6 @@ class XiaoqiApi {
     }
     final currentId = _safeId(raw['current_version_id'], '当前版本 ID');
     final normalized = <Map<String, dynamic>>[];
-    final artifacts = <String, Map<String, List<int>>>{};
     Map<String, dynamic>? currentCandidate;
     for (final version in versions) {
       if (version is! Map || version['files'] is! Map) {
@@ -5868,6 +6695,8 @@ class XiaoqiApi {
         'created_at': version['created_at']?.toString() ?? '',
         'parent_version_id': version['parent_version_id'],
         'artifact_key': artifact,
+        'ui_manifest_checked': true,
+        ...PackageDependencies.snapshot(files[PackageDependencies.filename]),
         'components': (candidate['components'] as List)
             .whereType<Map>()
             .where((c) => c['status'] != 'unsupported')
@@ -5877,9 +6706,6 @@ class XiaoqiApi {
     }
     if (currentCandidate == null) throw const FormatException('当前插件版本不存在');
     final presentation = normalizeSkillPresentation(raw['presentation']);
-    for (final entry in artifacts.entries) {
-      store.putImmutable(entry.key, entry.value);
-    }
     return {
       'schema_version': 2,
       'id': id,
@@ -5900,24 +6726,15 @@ class XiaoqiApi {
     };
   }
 
-  Future<Map<String, dynamic>> _normalizeCapability(
-    String tenant,
-    Object? raw,
-  ) async {
-    if (raw is! Map) throw const FormatException('技能记录格式无效');
-    final kind = raw['kind'] ?? 'skill';
-    if (kind != 'skill' && kind != 'plugin')
-      throw const FormatException('能力类型无效');
-    if (kind == 'plugin') return _normalizeAuthoredPlugin(tenant, raw);
-    return normalizeAuthoredSkill(store, tenant, raw);
-  }
-
   Map<String, dynamic> _publicCapability(
     Map<String, dynamic> document,
     int revision,
-    bool includeContent,
-  ) {
+    bool includeContent, {
+    String? dependencyTenant,
+  }) {
     final result = {...document, 'cloud_revision': revision};
+    result.remove('package_requirements');
+    result.remove(uiInstallationGrantsKey);
     result.remove('_agent_creation');
     final owner = result.remove('owner_tenant')?.toString();
     if (owner != null) {
@@ -5932,7 +6749,20 @@ class XiaoqiApi {
     result['versions'] = (document['versions'] as List? ?? const [])
         .whereType<Map>()
         .map((raw) {
-          final version = Map<String, dynamic>.from(raw)..remove('market_display');
+          final version = Map<String, dynamic>.from(raw)
+            ..remove('market_display')
+            ..remove('import_snapshot');
+          if (dependencyTenant != null &&
+              version['id'] == document['current_version_id'] &&
+              document['deleted_at'] == null &&
+              version['package_dependencies'] is List) {
+            final rows = PackageDependencies.statuses(
+              store,
+              dependencyTenant,
+              version,
+            );
+            if (rows.isNotEmpty) result['package_requirements'] = rows;
+          }
           final artifactKey = version.remove('artifact_key')?.toString() ?? '';
           if (document['kind'] == 'plugin' &&
               result['keywords'] == null &&
@@ -6025,6 +6855,21 @@ class XiaoqiApi {
         current.value['remote_agent_turn'] != true ||
         !const {'running', 'pausing'}.contains(current.value['status'])) {
       return current;
+    }
+    if (current.value['_recovery_device'] != null) {
+      if (_restarting.contains(key) ||
+          ((current.value['_worker_until'] as int? ?? 0) > _now() &&
+              current.value['_worker'] != _workerId))
+        return current;
+      if (canContinueAgentRead(current.value) &&
+          current.value['_requires_live_input'] != true &&
+          _recoveryDevice(current.value) != null) {
+        _restarting.add(key);
+        unawaited(_retryInterruptedRead(key));
+      } else {
+        _pauseForForeground(key, 'foreground_required');
+      }
+      return store.get(key);
     }
     final paused =
         current.value['status'] == 'pausing' ||

@@ -38,7 +38,7 @@ class AgentCapabilityOperations {
   StoredDocument owned(Object? rawId, {bool allowDeleted = false}) {
     final capability = store.get('cap/$tenant/${id(rawId)}');
     if (capability == null ||
-        SkillMarket.isRetiredInstallation(capability.value) ||
+        OfficialPackageRetirements(store).isRetiredInstallation(capability.value) ||
         (!allowDeleted && capability.value['deleted_at'] != null)) {
       throw const FormatException('个人扩展不存在，请先查询个人列表');
     }
@@ -47,10 +47,11 @@ class AgentCapabilityOperations {
 
   List<Map<String, dynamic>> listPersonal(String query) {
     final word = query.trim().toLowerCase();
+    final retired = OfficialPackageRetirements(store);
     return [
           for (final (_, doc) in store.list('cap/$tenant/', limit: 200))
             if (doc.value['deleted_at'] == null &&
-                !SkillMarket.isRetiredInstallation(doc.value))
+                !retired.isRetiredInstallation(doc.value))
               personalCapabilitySummary(doc),
         ]
         .where((item) {

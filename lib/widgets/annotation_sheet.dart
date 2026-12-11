@@ -235,7 +235,7 @@ class AnnotationQuoteLine extends StatelessWidget {
     this.quote, {
     this.guardContent,
     this.showLabel = false,
-    this.verticalPadding = 11,
+    this.verticalPadding = 10,
     super.key,
   });
 

@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 
 import '../../../config/api_config.dart';
 import '../../../services/task_artifact_image_cache.dart';
+import '../../../services/agent_memory_http.dart';
 import 'capability_models.dart';
 import 'capability_store.dart';
 
@@ -263,6 +264,8 @@ class _BetaSession {
 
 class CapabilityCloudSync {
   final _emailSessionRevision = ValueNotifier(0);
+  final _uiExtensionsRevision = ValueNotifier(0);
+  ValueListenable<int> get uiExtensionsRevision => _uiExtensionsRevision;
   bool _changingEmailSession = false;
   ValueListenable<int> get emailSessionRevision => _emailSessionRevision;
   CapabilityCloudSync._()
@@ -1145,6 +1148,7 @@ class CapabilityCloudSync {
       _changingEmailSession = false;
     }
     _emailSessionRevision.value++;
+    _uiExtensionsRevision.value++;
   }
 
   Future<bool> validateEmailSession() async {
@@ -1205,6 +1209,7 @@ class CapabilityCloudSync {
       _changingEmailSession = false;
       _builtinSkillSettings.value = null;
       _emailSessionRevision.value++;
+      _uiExtensionsRevision.value++;
     }
   }
 
@@ -1353,7 +1358,7 @@ class CapabilityCloudSync {
 
       for (final record in await store.list(includeDeleted: true)) {
         _checkCapabilitySession(revision);
-        if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
+        if (record.localOwnerEmail != owner) {
           continue;
         }
         if (record.isServerInstallation) continue;
@@ -1373,7 +1378,7 @@ class CapabilityCloudSync {
   Future<void> syncCapabilityRecord(String id) async {
     final revision = _emailSessionRevision.value;
     final owner = await capabilityOwnerEmail;
-    final record = await CapabilityStore.instance.find(id);
+    final record = await CapabilityStore.instance.findForOwner(id, owner);
     _checkCapabilitySession(revision);
     if (owner == null ||
         record == null ||
@@ -1398,7 +1403,7 @@ class CapabilityCloudSync {
     return _capabilityRecordSyncs.putIfAbsent(key, () async {
       try {
         final store = CapabilityStore.instance;
-        final record = await store.find(id);
+        final record = await store.findForOwner(id, owner);
         _checkCapabilitySession(revision);
         if (record == null ||
             (record.localOwnerEmail != null &&
@@ -1516,7 +1521,9 @@ class CapabilityCloudSync {
   genkit_client.AgentApi<Map<String, dynamic>> createRemoteAgent({
     String? expectedAuthorization,
     bool readingDiscussion = false,
+    ({String messageId, Future<List<String>> Function() recall})? deviceMemory,
   }) {
+    final revision = _emailSessionRevision.value;
     genkit_client.AgentApi<Map<String, dynamic>> create() =>
         genkit_client.remoteAgent<Map<String, dynamic>>(
           // _baseUrl already includes /v1, like the other capability endpoints.
@@ -1526,8 +1533,19 @@ class CapabilityCloudSync {
           headers: () => expectedAuthorization == null
               ? _requireToken().then(_headers)
               : _attachmentHeaders(expectedAuthorization),
+          httpClient: deviceMemory == null
+              ? null
+              : AgentMemoryHttpClient(
+                  _client,
+                  Uri.parse('$_baseUrl/agent/chat'),
+                  deviceMemory.messageId,
+                  () async => _supportsDeviceMemory ? await deviceMemory.recall() : const <String>[],
+                  () => _checkCapabilitySession(revision),
+                ),
         );
-    return expectedAuthorization == null && !readingDiscussion
+    return expectedAuthorization == null &&
+            !readingDiscussion &&
+            deviceMemory == null
         ? _remoteAgent ??= create()
         : create();
   }
@@ -2027,14 +2045,16 @@ class CapabilityCloudSync {
     _checked(response);
   }
 
-  Future<String?> heartbeatTask(String taskId) async {
+  Future<String?> heartbeatTask(String taskId, {bool background = false}) async {
     final token = await _requireToken();
+    // A rollback host treats every heartbeat as foreground permission.
+    if (background && !_supportsBackgroundRead) return null;
     final response = await _client
         .post(
           Uri.parse(
             '$_baseUrl/agent/tasks/${Uri.encodeComponent(taskId)}/heartbeat',
           ),
-          headers: _headers(token),
+          headers: {..._headers(token), 'x-pi-client-state': background ? 'background' : 'foreground'},
         )
         .timeout(const Duration(seconds: 15));
     return _checked(response)['status']?.toString();
@@ -2261,6 +2281,15 @@ class CapabilityCloudSync {
 
   DateTime? _contractCheckedAt;
   bool _serverSupportsMarketDetails = false;
+  bool _supportsRetainedVersions = false;
+  bool get supportsRetainedVersions => _supportsRetainedVersions;
+  bool _supportsMcpVisibility = false;
+  bool get supportsMcpVisibility => _supportsMcpVisibility;
+  bool _supportsUiExtensions = false;
+  bool get supportsUiExtensions => _supportsUiExtensions;
+  bool _supportsBackgroundRead = false;
+  bool _supportsAgentObservability = false;
+  bool _supportsDeviceMemory = false;
   Future<void>? _contractVerification;
 
   Future<void> _requireMarketDetails() async {
@@ -2298,6 +2327,12 @@ class CapabilityCloudSync {
     }
     _serverSupportsMarketDetails = health['capability_market_v2'] == true ||
         (health['deployed_release_id'] ?? health['release_id']) == releaseId;
+    _supportsRetainedVersions = health['capability_retained_versions'] == true;
+    _supportsMcpVisibility = health['capability_mcp_visibility'] == true;
+    _supportsUiExtensions = health['ui_extensions_v1'] == true;
+    _supportsBackgroundRead = health['agent_background_read_v1'] == true;
+    _supportsAgentObservability = health['agent_observability_v1'] == true;
+    _supportsDeviceMemory = health['agent_device_memory_v1'] == true;
     _contractCheckedAt = DateTime.now();
   }
 
@@ -2331,7 +2366,10 @@ class CapabilityCloudSync {
     bool install = false,
     void Function(String id)? onJob,
   }) async {
+    final session = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
     final token = await _requireToken();
+    _checkCapabilitySession(session);
     final started = _checked(
       await _client
           .post(
@@ -2362,10 +2400,12 @@ class CapabilityCloudSync {
         throw StateError(result['message']?.toString() ?? '操作失败');
       }
       if (result['status'] == 'completed') {
+        _checkCapabilitySession(session);
         if (result['record'] is Map) {
           await CapabilityStore.instance.applyRemote(
-            CapabilityRecord.fromJson(result['record']),
+            CapabilityRecord.fromJson(result['record']).copyWith(localOwnerEmail: owner),
           );
+          _installedCapabilitiesChanged();
         }
         return result;
       }
@@ -2414,7 +2454,10 @@ class CapabilityCloudSync {
   }
 
   Future<List<CapabilityRecord>> installedCapabilities() async {
+    final session = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
     final token = await _requireToken();
+    _checkCapabilitySession(session);
     final value = _checked(
       await _client
           .get(Uri.parse('$_baseUrl/capabilities'), headers: _headers(token))
@@ -2423,10 +2466,134 @@ class CapabilityCloudSync {
     final records = (value['items'] as List? ?? const [])
         .map(CapabilityRecord.fromJson)
         .toList();
-    for (final record in records) {
-      await CapabilityStore.instance.applyRemote(record);
-    }
+    _checkCapabilitySession(session);
+    await CapabilityStore.instance.mergeRefreshedRecords(records, ownerEmail: owner);
     return records.where((r) => !r.isDeleted).toList();
+  }
+
+  Future<Map<String, dynamic>> agentObservability() async {
+    final session = _emailSessionRevision.value;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (!_supportsAgentObservability) return {'supported': false};
+    final data = _checked(await _client.get(
+      Uri.parse('$_baseUrl/agent/observability'),
+      headers: _headers(token),
+    ).timeout(const Duration(seconds: 20)));
+    _checkCapabilitySession(session);
+    return data;
+  }
+
+  Future<List<Map<String, dynamic>>> listUiExtensions() async {
+    final session = _emailSessionRevision.value;
+    if (!await hasLocalEmailSession) return const [];
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (!_supportsUiExtensions) return const [];
+    final value = _checked(
+      await _client
+          .get(Uri.parse('$_baseUrl/ui-extensions'), headers: _headers(token))
+          .timeout(const Duration(seconds: 20)),
+    );
+    _checkCapabilitySession(session);
+    return (value['items'] as List)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList(growable: false);
+  }
+
+  Future<List<Map<String, dynamic>>> readPackageRequirements(
+    CapabilityRecord record,
+  ) async {
+    final session = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (owner == null || owner != record.localOwnerEmail) {
+      throw StateError('请切换到扩展所属账号');
+    }
+    final data = _checked(
+      await _client
+          .get(
+            Uri.parse(
+              '$_baseUrl/capabilities/${Uri.encodeComponent(record.id)}',
+            ),
+            headers: _headers(token),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
+    _checkCapabilitySession(session);
+    final fresh = CapabilityRecord.fromJson(data['record']);
+    if (fresh.id != record.id ||
+        fresh.currentVersionId != record.currentVersionId) {
+      throw StateError('安装版本已变化，请重新打开详情');
+    }
+    return fresh.packageRequirements;
+  }
+
+  Future<void> authorizeUiExtensionAction({
+    required String capabilityId,
+    required String versionId,
+    required String extensionId,
+    required String action,
+  }) async {
+    final session = _emailSessionRevision.value;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (!_supportsUiExtensions) throw StateError('当前服务端不支持界面扩展');
+    final value = _checked(
+      await _client
+          .post(
+            Uri.parse('$_baseUrl/ui-extensions/authorize-action'),
+            headers: _headers(token),
+            body: jsonEncode({
+              'capability_id': capabilityId,
+              'version_id': versionId,
+              'extension_id': extensionId,
+              'action': action,
+            }),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
+    _checkCapabilitySession(session);
+    if (value['ok'] != true) throw StateError('界面扩展操作未获授权');
+  }
+
+  Future<void> setUiExtensionGrant(
+    CapabilityRecord record, {
+    required int expectedRevision,
+    required bool authorized,
+  }) async {
+    final session = _emailSessionRevision.value;
+    final owner = await capabilityOwnerEmail;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (owner == null || record.localOwnerEmail != owner) {
+      throw StateError('请切换到插件所属账号后授权');
+    }
+    if (!_supportsUiExtensions) throw StateError('当前服务端不支持界面扩展');
+    final value = _checked(
+      await _client
+          .put(
+            Uri.parse(
+              '$_baseUrl/capabilities/${Uri.encodeComponent(record.id)}/ui-grant',
+            ),
+            headers: _headers(token),
+            body: jsonEncode({
+              'version_id': record.currentVersionId,
+              'authorized': authorized,
+              'expected_revision': expectedRevision,
+            }),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
+    _checkCapabilitySession(session);
+    if (value['ok'] != true) throw StateError('界面扩展权限未保存');
+    _installedCapabilitiesChanged();
+  }
+
+  void _installedCapabilitiesChanged() {
+    invalidateMarketCache('capabilities');
+    _uiExtensionsRevision.value++;
   }
 
   Future<List<McpConnectionRecord>> listMcpConnections() =>
@@ -2593,6 +2760,37 @@ class CapabilityCloudSync {
     );
   }
 
+  Future<void> setMcpEnabled(
+    McpConnectionRecord connection,
+    bool enabled,
+  ) async {
+    final session = _emailSessionRevision.value;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (!_supportsMcpVisibility || connection.revision == null) {
+      throw StateError('当前服务端暂不支持切换连接状态');
+    }
+    try {
+      _checked(
+        await _client
+            .patch(
+              Uri.parse(
+                '$_baseUrl/mcp/connections/${Uri.encodeComponent(connection.id)}/visibility',
+              ),
+              headers: _headers(token),
+              body: jsonEncode({
+                'enabled': enabled,
+                'expected_revision': connection.revision,
+              }),
+            )
+            .timeout(const Duration(seconds: 20)),
+      );
+      _checkCapabilitySession(session);
+    } finally {
+      invalidateMarketCache('connections');
+    }
+  }
+
   Future<void> deleteMcpConnection(String id) async {
     invalidateMarketCache('connections');
     final token = await _requireToken();
@@ -2641,7 +2839,7 @@ class CapabilityCloudSync {
               .timeout(const Duration(seconds: 20));
     final result = _checked(response);
     _checkCapabilitySession(session);
-    invalidateMarketCache('capabilities');
+    _installedCapabilitiesChanged();
     if (uninstall) {
       await CapabilityStore.instance.applyRemote(
         record.copyWith(
@@ -2722,7 +2920,7 @@ class CapabilityCloudSync {
     );
     await CapabilityStore.instance.applyRemote(saved);
     invalidateMarketCache('publications');
-    invalidateMarketCache('capabilities');
+    _installedCapabilitiesChanged();
     return saved;
   }
 
@@ -2788,16 +2986,24 @@ class CapabilityCloudSync {
       record,
     );
     await CapabilityStore.instance.applyRemote(saved);
-    invalidateMarketCache('capabilities');
+    _installedCapabilitiesChanged();
     return saved;
   }
 
-  Future<CapabilityRecord> installMarketSkill(String id, int revision) async {
+  Future<CapabilityRecord> installMarketSkill(
+    String id,
+    int revision, {
+    CapabilityRecord? expectedInstallation,
+  }) async {
     invalidateMarketCache('capabilities');
     final session = _emailSessionRevision.value;
     final owner = await capabilityOwnerEmail;
     final token = await _requireToken();
     _checkCapabilitySession(session);
+    if (expectedInstallation?.localOwnerEmail != null &&
+        expectedInstallation!.localOwnerEmail != owner) {
+      throw StateError('请切换到扩展所属账号后更新');
+    }
     final value = _checked(
       await _client
           .post(
@@ -2805,7 +3011,11 @@ class CapabilityCloudSync {
               '$_baseUrl/skill-market/${Uri.encodeComponent(id)}/install',
             ),
             headers: _headers(token),
-            body: jsonEncode({'publication_revision': revision}),
+            body: jsonEncode({
+              'publication_revision': revision,
+              if (expectedInstallation != null)
+                'expected_revision': expectedInstallation.cloudRevision,
+            }),
           )
           .timeout(const Duration(seconds: 45)),
     );
@@ -2813,7 +3023,7 @@ class CapabilityCloudSync {
     final saved =
         CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner);
     await CapabilityStore.instance.applyRemote(saved);
-    invalidateMarketCache('capabilities');
+    _installedCapabilitiesChanged();
     return saved;
   }
 
@@ -2846,6 +3056,17 @@ class CapabilityCloudSync {
     if (record.localOwnerEmail != null && record.localOwnerEmail != owner) {
       throw StateError('请切换到扩展所属账号后更改版本');
     }
+    final store = CapabilityStore.instance;
+    if (record.origin == 'local') {
+      final latest = await store.findForOwner(record.id, owner);
+      _checkCapabilitySession(session);
+      if (latest == null ||
+          latest.syncState != CapabilitySyncState.synced ||
+          latest.cloudRevision != record.cloudRevision ||
+          latest.currentVersionId != record.currentVersionId) {
+        throw StateError('本机作品有变化，请同步后再切换版本');
+      }
+    }
     final value = _checked(
       await _client
           .post(
@@ -2865,8 +3086,8 @@ class CapabilityCloudSync {
       CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner),
       record,
     );
-    await CapabilityStore.instance.applyRemote(saved);
-    invalidateMarketCache('capabilities');
+    await store.mergeRefreshedRecords([saved], ownerEmail: owner);
+    _installedCapabilitiesChanged();
     return saved;
   }
 

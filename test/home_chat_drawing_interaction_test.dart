@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_box_transform/flutter_box_transform.dart';
@@ -557,7 +558,7 @@ void main() {
       expect(rotatedFrame.rotation.abs(), greaterThan(.1));
 
       await tester.tapAt(tappedImageRect.center);
-      await tester.pumpAndSettle();
+      await tester.pumpAndSettle(kDoubleTapTimeout);
       expect(deleteButtonFinder, findsOneWidget);
       expect(tester.takeException(), isNull);
     },

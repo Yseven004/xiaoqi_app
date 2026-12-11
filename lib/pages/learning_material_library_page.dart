@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../config/book_flow_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../models/book_library_query.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
@@ -889,6 +890,10 @@ class _LearningMaterialLibraryPageState
               ),
               sliver: SliverToBoxAdapter(child: _libraryTools()),
             ),
+            if (widget.task == null)
+              const SliverToBoxAdapter(
+                child: UiExtensionSlot(slot: 'workspace.panel'),
+              ),
             if (snapshot.hasData && bases.isEmpty)
               SliverToBoxAdapter(
                 child: Padding(

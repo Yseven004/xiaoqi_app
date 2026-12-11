@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:genkit/genkit.dart' show CancellationToken;
 import 'package:shelf/shelf.dart';
@@ -10,6 +11,7 @@ import 'package:xiaoqi_genkit_server/src/agent_skill_authoring.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
+import 'package:xiaoqi_genkit_server/src/official_catalog.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/skill_market.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
@@ -479,6 +481,473 @@ void main() {
     };
   }
 
+  test(
+    'one host switches the UI and selected Skill together through the registry',
+    () async {
+      final source = Platform.environment['XIAOQI_UI_PACKAGE_FIXTURE'];
+      const slug = 'reader-annotations';
+      const skillPath = 'skills/reader-annotations/SKILL.md';
+      final files = <String, List<int>>{};
+      if (source == null) {
+        files['plugin.json'] = utf8.encode(
+          jsonEncode({
+            r'$schema':
+                'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+            'name': slug,
+            'version': '1.0.0',
+          }),
+        );
+        files[skillPath] = utf8.encode(content);
+        files['LICENSE'] = utf8.encode('MIT');
+        files['PROVENANCE.json'] = utf8.encode(
+          jsonEncode({
+            'author': 'Fixture',
+            'original': true,
+            'adaptation': 'test',
+            'limitations': 'test',
+          }),
+        );
+        files['xiaoqi-capability.json'] = utf8.encode(
+          jsonEncode({
+            'id': slug,
+            'version': '1.0.0',
+            'type': 'plugin',
+            'developer': 'Fixture',
+            'display_name': '阅读批注',
+            'description': '批注',
+            'host_api': 1,
+            'required_tools': [],
+            'runtime': {},
+            'capabilities': [],
+            'mcp': null,
+            'ui': {
+              'schema_version': 1,
+              'permissions': ['reader.selection', 'reader.annotations'],
+              'extensions': [
+                for (final slot in ['toolbar', 'overlay', 'sidebar'])
+                  {
+                    'id': slot,
+                    'component': 'reader.annotation.$slot',
+                    'slot': 'reader.$slot',
+                    'renderer': 'native',
+                    'component_version': 1,
+                    'title': slot,
+                    if (slot != 'overlay') 'action': 'reader.annotate',
+                  },
+              ],
+            },
+          }),
+        );
+      } else {
+        final root = Directory(source).absolute;
+        for (final file
+            in root
+                .listSync(recursive: true, followLinks: false)
+                .whereType<File>()) {
+          final name = file.path
+              .substring(root.path.length + 1)
+              .split(Platform.pathSeparator)
+              .join('/');
+          files[name] = file.readAsBytesSync();
+        }
+      }
+      final descriptor =
+          jsonDecode(utf8.decode(files['xiaoqi-capability.json']!)) as Map;
+      final originalBody = utf8.decode(files[skillPath]!);
+      final toolbar = (descriptor['ui']['extensions'] as List).singleWhere(
+        (row) => row['slot'] == 'reader.toolbar',
+      );
+      final oldTitle = toolbar['title'] as String;
+      final assets = <String, List<int>>{};
+      late Map<String, dynamic> row;
+      void stage() {
+        final version = descriptor['version'];
+        final url =
+            'https://github.com/Yseven004/xiaoqi-capabilities/releases/download/$slug-v$version/$slug.zip';
+        final archive = Archive();
+        files['xiaoqi-capability.json'] = utf8.encode(jsonEncode(descriptor));
+        for (final entry in files.entries) {
+          archive.add(ArchiveFile.bytes('$slug/${entry.key}', entry.value));
+        }
+        final zip = ZipEncoder().encode(archive);
+        assets[url] = zip;
+        row = {
+          for (final key in [
+            'id',
+            'version',
+            'type',
+            'host_api',
+            'required_tools',
+            'runtime',
+            'capabilities',
+            'mcp',
+          ])
+            key: descriptor[key],
+          // Synthetic release metadata, scoped to this test's in-memory publisher.
+          'source_commit': sha1.convert(zip).toString(),
+          'asset_sha256': sha256.convert(zip).toString(),
+          'asset_url': url,
+        };
+      }
+
+      stage();
+      api = XiaoqiApi(
+        store,
+        _NoModel(),
+        officialCatalogRefresher: (store) => refreshOfficialCatalog(
+          store,
+          download:
+              (
+                uri, {
+                required int maxBytes,
+                required Set<String> allowedHosts,
+              }) async {
+                expect(allowedHosts, contains(uri.host));
+                final bytes = uri.path.endsWith('/catalog.json')
+                    ? utf8.encode(
+                        jsonEncode({
+                          'schema_version': 1,
+                          'repository': 'Yseven004/xiaoqi-capabilities',
+                          'packages': [row],
+                        }),
+                      )
+                    : assets[uri.toString()]!;
+                expect(bytes.length, lessThanOrEqualTo(maxBytes));
+                return bytes;
+              },
+        ),
+      );
+      Future<Map> install({int? revision}) async {
+        final listing = (await call(
+          'GET',
+          '/v1/skill-market',
+        )).$2['items'].single;
+        final response = await call(
+          'POST',
+          '/v1/skill-market/${listing['id']}/install',
+          body: {
+            'publication_revision': listing['publication_revision'],
+            if (revision != null) 'expected_revision': revision,
+          },
+        );
+        expect(response.$1, 200);
+        return response.$2['record'] as Map;
+      }
+
+      Future<List> entries() async =>
+          (await call('GET', '/v1/ui-extensions')).$2['items'] as List;
+      final first = await install();
+      final id = first['id'];
+      Future<void> grant(Map record) async {
+        expect(
+          (await call(
+            'PUT',
+            '/v1/capabilities/$id/ui-grant',
+            body: {
+              'version_id': record['current_version_id'],
+              'authorized': true,
+              'expected_revision': record['cloud_revision'],
+            },
+          )).$1,
+          200,
+        );
+      }
+
+      Future<void> verify(
+        String title,
+        String body,
+        String installedVersion,
+      ) async {
+        final ui = await entries();
+        expect(
+          ui.map((row) => row['slot']),
+          unorderedEquals([
+            'reader.toolbar',
+            'reader.overlay',
+            'reader.sidebar',
+          ]),
+        );
+        expect(
+          ui.every(
+            (r) =>
+                r['authorized'] == true && r['version_id'] == installedVersion,
+          ),
+          true,
+        );
+        expect(
+          ui.singleWhere((e) => e['slot'] == 'reader.toolbar')['title'],
+          title,
+        );
+        final skills = SelectedSkills(store, 'alice', [], discover: true);
+        final skill = skills.entries.values.single;
+        expect(skill['version_id'], installedVersion);
+        expect(utf8.decode(skills.files(skill)['SKILL.md']!), body);
+      }
+
+      await grant(first);
+      await verify(oldTitle, originalBody, first['current_version_id']);
+      descriptor['version'] = '2.0.0';
+      toolbar['title'] = '更新后的批注入口';
+      final secondBody = '$originalBody\nUpdated fixture instruction.\n';
+      files[skillPath] = utf8.encode(secondBody);
+      final plugin = jsonDecode(utf8.decode(files['plugin.json']!)) as Map;
+      plugin['version'] = '2.0.0';
+      files['plugin.json'] = utf8.encode(jsonEncode(plugin));
+      stage();
+      // Index refresh publishes v2, while Alice's installation remains v1.
+      await call('GET', '/v1/skill-market');
+      await verify(oldTitle, originalBody, first['current_version_id']);
+      final second = await install(revision: 2);
+      expect((await entries()).every((r) => r['authorized'] == false), true);
+      await grant(second);
+      await verify(toolbar['title'], secondBody, second['current_version_id']);
+      final reverted = await call(
+        'POST',
+        '/v1/capabilities/$id/version',
+        body: {
+          'version_id': first['current_version_id'],
+          'expected_revision': 4,
+        },
+      );
+      expect(reverted.$1, 200);
+      await verify(oldTitle, originalBody, first['current_version_id']);
+      expect(
+        (await call('DELETE', '/v1/capabilities/$id?expected_revision=5')).$1,
+        200,
+      );
+      expect(await entries(), isEmpty);
+      expect(
+        SelectedSkills(store, 'alice', [], discover: true).entries,
+        isEmpty,
+      );
+    },
+  );
+
+  test('a chat contribution selects only the same installed Agent plugin', () async {
+    final record = pluginRecord();
+    final version = (record['versions'] as List).single as Map;
+    final files = version['files'] as Map;
+    version.remove('content_hash');
+    final extension = {
+      'id': 'choose', 'slot': 'chat.action', 'renderer': 'native',
+      'component': 'host.action', 'component_version': 1,
+      'title': '在聊天中使用', 'action': 'chat.select',
+    };
+    void manifest(List<String> permissions) {
+      files['xiaoqi-capability.json'] = base64Encode(utf8.encode(jsonEncode({
+        'id': 'paper-bundle', 'version': '1.0.0', 'developer': 'Example Studio',
+        'host_api': 1,
+        'ui': {'schema_version': 1, 'permissions': permissions, 'extensions': [extension]},
+      })));
+    }
+    Future<int> install() async => (await call('POST', '/v1/capabilities/sync',
+        body: {'record': record, 'expected_revision': 0})).$1;
+    manifest([]);
+    expect(await install(), 400);
+    manifest(['chat.compose']);
+    final skill = files.remove('skills/paper-reader/SKILL.md');
+    expect(await install(), 400);
+    files['skills/paper-reader/SKILL.md'] = skill;
+    expect(await install(), 200);
+    final row = (await call('GET', '/v1/ui-extensions')).$2['items'].single as Map;
+    final binding = {
+      for (final key in ['capability_id', 'version_id', 'extension_id', 'action']) key: row[key],
+    };
+    const dispatch = '/v1/ui-extensions/authorize-action';
+    expect((await call('POST', dispatch, body: binding)).$1, 403);
+    expect((await call('PUT', '/v1/capabilities/plugin-a/ui-grant', body: {
+      'version_id': row['version_id'], 'expected_revision': 1, 'authorized': true,
+    })).$1, 200);
+    expect((await call('POST', dispatch, body: binding)).$1, 200);
+    expect((await call('POST', dispatch, body: {...binding, 'capability_id': 'other'})).$1, 403);
+    final selected = SelectedSkills(store, 'alice', [
+      {'id': row['capability_id'], 'version_id': row['version_id']},
+    ]);
+    expect(utf8.decode(selected.files(selected.entries.values.single)['SKILL.md']!), content);
+  });
+
+  test(
+    'private UI-only plugin grants follow tenant, immutable version and uninstall',
+    () async {
+      const collection = '/v1/ui-extensions';
+      const grantRoute = '/v1/capabilities/plugin-a/ui-grant';
+      const dispatch = '$collection/authorize-action';
+      Map<String, dynamic> plugin(
+        String version, {
+        String slot = 'workspace.panel',
+      }) {
+        final record = pluginRecord();
+        record['current_version_id'] = version;
+        final v = record['versions'][0] as Map;
+        v['id'] = version;
+        v.remove('content_hash');
+        final files = v['files'] as Map;
+        files.remove('skills/paper-reader/SKILL.md');
+        files['panel.html'] = base64Encode(
+          utf8.encode(
+            '<p class="heading">Hello<strong>π</strong></p><script>bad()</script>'
+            '<img src="https://example.org/x"><a href="file:///x">x</a>'
+            '<details><summary>Options</summary><label><input type="checkbox">Pin</label></details>'
+            '<button onclick="bad()" data-pi-action="workspace.open">Open</button>'
+            '<button data-pi-action="unknown">Other</button><input type="file">',
+          ),
+        );
+        files['xiaoqi-capability.json'] = base64Encode(
+          utf8.encode(
+            jsonEncode({
+              'id': 'paper-bundle',
+              'developer': 'Alice',
+              'version': '1.0.0',
+              'host_api': 1,
+              'ui': {
+                'schema_version': 1,
+                'permissions': ['workspace.panel'],
+                'extensions': [
+                  {
+                    'id': 'panel',
+                    'slot': slot,
+                    'renderer': 'web',
+                    'component': 'web.view',
+                    'component_version': 1,
+                    'title': 'Document',
+                    'resource': 'panel.html',
+                    'action': 'workspace.open',
+                  },
+                ],
+              },
+            }),
+          ),
+        );
+        return record;
+      }
+
+      final action = {
+        'capability_id': 'plugin-a',
+        'version_id': 'first',
+        'extension_id': 'panel',
+        'action': 'workspace.open',
+      };
+      expect(
+        (await call(
+          'POST',
+          '/v1/capabilities/sync',
+          body: {
+            'record': plugin('bad', slot: 'reader.toolbar'),
+            'expected_revision': 0,
+          },
+        )).$1,
+        400,
+      );
+      expect(
+        (await call(
+          'POST',
+          '/v1/capabilities/sync',
+          body: {'record': plugin('first'), 'expected_revision': 0},
+        )).$1,
+        200,
+      );
+      // A malformed legacy sibling must not remove healthy slots from the host.
+      store.put('cap/alice/damaged-legacy', {
+        'id': 'damaged-legacy',
+        'kind': 'plugin',
+        'versions': 'invalid',
+        'current_version_id': 'broken',
+      }, null);
+      final initial = (await call('GET', collection)).$2['items'].single as Map;
+      expect(initial['plugin_id'], 'paper-bundle');
+      expect(initial['permissions'], ['workspace.panel']);
+      expect(initial['authorized'], false);
+      expect(initial.containsKey('web_html'), false);
+      expect(
+        (await call('GET', collection, tenant: 'bob')).$2['items'],
+        isEmpty,
+      );
+      Future<int> grant(
+        bool allow,
+        int revision, [
+        String tenant = 'alice',
+      ]) async => (await call(
+        'PUT',
+        grantRoute,
+        tenant: tenant,
+        body: {
+          'version_id': 'first',
+          'expected_revision': revision,
+          'authorized': allow,
+        },
+      )).$1;
+      expect(await grant(true, 1, 'bob'), 403);
+      expect((await call('POST', dispatch, body: action)).$1, 403);
+      expect(await grant(true, 0), 409);
+      expect(await grant(true, 1), 200);
+      final allowed = (await call('GET', collection)).$2['items'].single;
+      expect(
+        allowed['web_html'],
+        '<p>Hello<strong>π</strong></p>'
+        '<details><summary>Options</summary><label><input type="checkbox">Pin</label></details>'
+        '<button type="button" data-pi-action="workspace.open">Open</button>'
+        '<button type="button" disabled>Other</button>',
+      );
+      expect((await call('POST', dispatch, body: action)).$1, 200);
+      expect(
+        (await call(
+          'POST',
+          dispatch,
+          body: {...action, 'action': 'reader.annotate'},
+        )).$1,
+        403,
+      );
+      expect(
+        (await call('POST', dispatch, body: action, tenant: 'bob')).$1,
+        403,
+      );
+      expect(
+        (await call(
+          'POST',
+          '/v1/capabilities/sync',
+          body: {'record': plugin('second'), 'expected_revision': 2},
+        )).$1,
+        200,
+      );
+      expect((await call('POST', dispatch, body: action)).$1, 403);
+      expect(
+        (await call('GET', collection)).$2['items'].single['authorized'],
+        false,
+      );
+      final rollback = await call(
+        'POST',
+        '/v1/capabilities/plugin-a/version',
+        body: {'version_id': 'first', 'expected_revision': 3},
+      );
+      expect(rollback.$1, 200);
+      expect((await call('POST', dispatch, body: action)).$1, 200);
+      expect(await grant(false, 4), 200);
+      expect((await call('POST', dispatch, body: action)).$1, 403);
+      expect(await grant(true, 5), 200);
+      expect(
+        (await call(
+          'DELETE',
+          '/v1/capabilities/plugin-a?expected_revision=6',
+        )).$1,
+        200,
+      );
+      expect((await call('GET', collection)).$2['items'], isEmpty);
+      expect((await call('POST', dispatch, body: action)).$1, 403);
+      expect(
+        (await call(
+          'POST',
+          '/v1/capabilities/sync',
+          body: {'record': plugin('first'), 'expected_revision': 7},
+        )).$1,
+        200,
+      );
+      expect(
+        (await call('GET', collection)).$2['items'].single['authorized'],
+        false,
+      );
+    },
+  );
+
   Map<String, dynamic> saveTaskSkill({
     String operation = 'create-operation',
     String displayName = '论文精读',
@@ -830,6 +1299,39 @@ void main() {
     },
   );
 
+  test(
+    'MCP visibility uses the owning tenant and the observed revision',
+    () async {
+      final created = await call(
+        'POST',
+        '/v1/mcp/connections',
+        body: {'name': 'Notes', 'url': 'https://example.com/mcp'},
+      );
+      final connection = created.$2['connection'] as Map;
+      final path = '/v1/mcp/connections/${connection['id']}/visibility';
+      final input = {
+        'enabled': false,
+        'expected_revision': connection['revision'],
+      };
+      expect(connection['enabled'], isTrue);
+      expect((await call('PATCH', path, body: input, tenant: 'bob')).$1, 404);
+      expect(
+        (await call('PATCH', path, body: input, tenant: 'absent')).$1,
+        401,
+      );
+      expect((await call('PATCH', path, body: {'enabled': false})).$1, 400);
+      final changed = await call('PATCH', path, body: input);
+      expect(changed.$1, 200);
+      expect(changed.$2['connection']['enabled'], isFalse);
+      expect((await call('PATCH', path, body: input)).$1, 409);
+      final listed = await call('GET', '/v1/mcp/connections');
+      expect(
+        (listed.$2['items'] as List).single['revision'],
+        changed.$2['connection']['revision'],
+      );
+    },
+  );
+
   test('malformed plugin files cannot create an authored record', () async {
     final plugin = pluginRecord();
     (plugin['versions'][0]['files'] as Map)['../escape.txt'] = base64Encode([
@@ -843,6 +1345,135 @@ void main() {
     expect(saved.$1, 400);
     expect(store.get('cap/alice/plugin-a'), isNull);
   });
+
+  test(
+    'author updates retain immutable work versions and allow an account-local rollback',
+    () async {
+      final first = record();
+      Future<(int, Map<String, dynamic>)> sync(Map value, int revision) => call(
+        'POST',
+        '/v1/capabilities/sync',
+        body: {'record': value, 'expected_revision': revision},
+      );
+      expect((await sync(first, 0)).$1, 200);
+      final next = record()..['current_version_id'] = 'version-b';
+      final newer = Map<String, dynamic>.from(next['versions'][0] as Map)
+        ..addAll({
+          'id': 'version-b',
+          'number': 2,
+          'content': '$content\nAdd a follow-up.',
+        })
+        ..remove('content_hash');
+      next['versions'] = [newer];
+      expect((await sync(next, 1)).$1, 200);
+      // A client holding partial history cannot rewrite an earlier bound ID.
+      final replaced = {
+        ...next,
+        'versions': [
+          {...newer, 'id': 'version-a'},
+        ],
+        'current_version_id': 'version-a',
+      };
+      expect((await sync(replaced, 2)).$1, 409);
+      Future<(int, Map<String, dynamic>)> change(
+        String who,
+        int revision,
+        String version,
+      ) => call(
+        'POST',
+        '/v1/capabilities/skill-a/version',
+        tenant: who,
+        body: {'version_id': version, 'expected_revision': revision},
+      );
+      expect((await change('bob', 2, 'version-a')).$1, 404);
+      expect((await change('alice', 1, 'version-a')).$1, 409);
+      expect((await change('alice', 2, 'unknown')).$1, 404);
+      final old = await change('alice', 2, 'version-a');
+      expect(old.$1, 200, reason: '${old.$2}');
+      expect(old.$2['record']['current_version_id'], 'version-a');
+      expect(old.$2['record']['versions'], hasLength(2));
+      expect((await change('alice', 3, 'version-b')).$1, 200);
+    },
+  );
+
+  test(
+    'uploaded versions restore their own provenance and keep old work readable',
+    () async {
+      final imports = CapabilityImportService(store);
+      Future<StoredDocument> install(
+        String name,
+        String instructions, [
+        StoredDocument? old,
+      ]) async {
+        final checked = await imports.inspectUpload(
+          'alice',
+          name,
+          utf8.encode(instructions),
+        );
+        return imports.install(
+          'alice',
+          checked['id'],
+          checked['candidates'][0]['id'],
+          updateId: old?.value['id'],
+          expectedRevision: old?.revision,
+        );
+      }
+
+      final first = await install('first.md', content);
+      final second = await install(
+        'second.md',
+        content.replaceAll('Read supplied papers', 'New method'),
+        first,
+      );
+      final id = first.value['id'];
+      final pinned = SelectedSkills(store, 'alice', [
+        {'id': id, 'version_id': second.value['current_version_id']},
+      ]);
+      final changed = await call(
+        'POST',
+        '/v1/capabilities/$id/version',
+        body: {
+          'version_id': first.value['current_version_id'],
+          'expected_revision': second.revision,
+        },
+      );
+      expect(changed.$1, 200, reason: '${changed.$2}');
+      expect(changed.$2['record']['source']['file_name'], 'first.md');
+      expect(changed.$2['record']['description'], 'Read supplied papers');
+      expect(
+        changed.$2['record']['versions'][0],
+        isNot(contains('import_snapshot')),
+      );
+      expect(
+        utf8.decode(pinned.files(pinned.entries.values.single)['SKILL.md']!),
+        contains('New method'),
+      );
+      // Legacy archive rows precede per-version snapshots. The selected digest
+      // is still recoverable; an unknown original filename must stay absent.
+      final current = store.get('cap/alice/$id')!;
+      final legacy = store.put('cap/alice/$id', {
+        ...current.value,
+        'versions': [
+          for (final raw in current.value['versions'])
+            Map.of(raw as Map)..remove('import_snapshot'),
+        ],
+      }, current.revision);
+      final restored = await call(
+        'POST',
+        '/v1/capabilities/$id/version',
+        body: {
+          'version_id': second.value['current_version_id'],
+          'expected_revision': legacy.revision,
+        },
+      );
+      expect(restored.$1, 200, reason: '${restored.$2}');
+      expect(
+        restored.$2['record']['source']['content_sha256'],
+        second.value['source']['content_sha256'],
+      );
+      expect(restored.$2['record']['source'], isNot(contains('file_name')));
+    },
+  );
 
   test(
     'official package version switch changes only the installed default',
@@ -957,6 +1588,114 @@ void main() {
       );
     },
   );
+
+  test(
+    'installed package requirements follow the caller and pinned version',
+    () async {
+      final hash = sha256.convert(utf8.encode('foundation')).toString();
+      final pin = {
+        'id': 'foundation',
+        'version': '1.0.0',
+        'source': 'installation',
+        'installation_id': 'base',
+        'sha256': hash,
+      };
+      store.put('cap/alice/consumer', {
+        'id': 'consumer',
+        'kind': 'skill',
+        'current_version_id': 'active',
+        'versions': [
+          {'id': 'past'},
+          {
+            'id': 'active',
+            'package_dependencies': [pin],
+          },
+        ],
+        'package_requirements': [
+          {'status': 'forged'},
+        ],
+      }, null);
+      Map<String, dynamic> base(String version, bool enabled) => {
+        'id': 'base',
+        'kind': 'skill',
+        'origin': 'upload',
+        'enabled': enabled,
+        'current_version_id': 'active',
+        'versions': [
+          {
+            'id': 'active',
+            'package_id': 'foundation',
+            'package_version': version,
+            'content_hash': hash,
+          },
+        ],
+      };
+      store.put('cap/bob/base', base('1.0.0', true), null);
+      Future<void> check(String status) async {
+        final reading = await call('GET', '/v1/capabilities/consumer');
+        expect(reading.$1, 200);
+        expect(reading.$2['record']['package_requirements'], [
+          {...pin, 'status': status},
+        ]);
+        final listing = await call('GET', '/v1/capabilities');
+        final items = (listing.$2['items'] as List).whereType<Map>();
+        expect(
+          items.firstWhere(
+            (r) => r['id'] == 'consumer',
+          )['package_requirements'],
+          reading.$2['record']['package_requirements'],
+        );
+      }
+
+      expect(
+        (await call('GET', '/v1/capabilities/consumer', tenant: 'bob')).$1,
+        404,
+      );
+      await check('install');
+      final installed = store.put('cap/alice/base', base('1.1.0', false), null);
+      await check('enable');
+      final enabled = store.put(
+        'cap/alice/base',
+        base('1.1.0', true),
+        installed.revision,
+      );
+      await check('switch_version');
+      store.put('cap/alice/base', base('1.0.0', true), enabled.revision);
+      await check('ready');
+      final plain = await call('GET', '/v1/capabilities/base');
+      expect(plain.$2['record'], isNot(contains('package_requirements')));
+    },
+  );
+
+  test('stale manual market update preserves a concurrent uninstall', () async {
+    await call(
+      'POST',
+      '/v1/capabilities/sync',
+      body: {'record': record(), 'expected_revision': 0},
+    );
+    final publication = SkillMarket(store).publish('alice', 'skill-a', 1, 0);
+    final id = publication.value['id'];
+    final path = '/v1/skill-market/$id/install';
+    Future<(int, Map<String, dynamic>)> install(Map extras) => call(
+      'POST',
+      path,
+      tenant: 'bob',
+      body: {'publication_revision': publication.revision, ...extras},
+    );
+    final first = await install({});
+    expect(first.$1, 200);
+    final initial = first.$2['record']['cloud_revision'];
+    expect((await install({'expected_revision': initial})).$1, 200);
+    final removed = await call(
+      'DELETE',
+      '/v1/capabilities/market-$id?expected_revision=$initial',
+      tenant: 'bob',
+    );
+    expect(removed.$1, 200);
+    expect((await install({'expected_revision': initial})).$1, 409);
+    expect((await install({'expected_revision': null})).$1, 400);
+    expect(store.get('cap/bob/market-$id')!.value['deleted_at'], isNotNull);
+  });
 
   test(
     'author release endpoint stays private and existing market snapshots stay installable',

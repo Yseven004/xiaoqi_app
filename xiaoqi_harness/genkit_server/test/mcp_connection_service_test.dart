@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -54,6 +55,142 @@ void main() {
     store.close();
     await root.delete(recursive: true);
   });
+
+  test(
+    'disabling a connection revokes bindings across reactivation and preserves its configuration',
+    () async {
+      const tenant = 'tenant-a';
+      final service = McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        discoverTools: (_) async => [
+          {'name': 'read_item'},
+        ],
+      );
+      final saved = await service.save(tenant, {
+        'url': 'https://service.example/mcp',
+        'name': 'Notes',
+        'bearer_token': 'test-token',
+      });
+      final id = saved['id'] as String;
+      await service.test(tenant, id);
+      final current = service.list(tenant).single;
+      final original = (await service.selected(tenant, [id])).single;
+      expect(service.isCurrent(tenant, original), isTrue);
+      final paused = service.setEnabled(
+        tenant,
+        id,
+        enabled: false,
+        expectedRevision: current['revision'] as int,
+      );
+      expect(paused['enabled'], isFalse);
+      expect(paused['has_bearer_token'], isTrue);
+      expect(service.isCurrent(tenant, original), isFalse);
+      expect(service.currentAuthorizationRevision(tenant, id), isNull);
+      expect(
+        (await service.selectedForTask(tenant, [id])).connections,
+        isEmpty,
+      );
+      expect(await service.discoverable(tenant), isEmpty);
+      expect(
+        () => service.setEnabled(
+          tenant,
+          id,
+          enabled: true,
+          expectedRevision: current['revision'] as int,
+        ),
+        throwsA(isA<RevisionConflict>()),
+      );
+      final resumed = service.setEnabled(
+        tenant,
+        id,
+        enabled: true,
+        expectedRevision: paused['revision'] as int,
+      );
+      expect(resumed['enabled'], isTrue);
+      expect(service.isCurrent(tenant, original), isFalse);
+      final fresh = (await service.selected(tenant, [id])).single;
+      expect(service.isCurrent(tenant, fresh), isTrue);
+      expect(fresh.bearerToken, original.bearerToken);
+      expect(fresh.url, original.url);
+      expect(service.storedTools(tenant, id).single['name'], 'read_item');
+      expect(
+        service.setEnabled(
+          tenant,
+          id,
+          enabled: true,
+          expectedRevision: resumed['revision'] as int,
+        )['revision'],
+        resumed['revision'],
+      );
+    },
+  );
+
+  test(
+    'recreating a public connection at the same id cannot reuse a previous grant',
+    () async {
+      const tenant = 'tenant-a';
+      final service = McpConnectionService(
+        store,
+        discoverTools: (_) async => [
+          {'name': 'read_item'},
+        ],
+      );
+      final input = {
+        'id': 'public-tools',
+        'url': 'https://service.example/mcp',
+        'name': 'Read',
+      };
+      await service.save(tenant, input);
+      await service.test(tenant, 'public-tools');
+      final original = (await service.selected(tenant, [
+        'public-tools',
+      ])).single;
+      service.delete(tenant, 'public-tools');
+      await service.save(tenant, input);
+      await service.test(tenant, 'public-tools');
+      expect(service.isCurrent(tenant, original), isFalse);
+    },
+  );
+
+  test(
+    'a test finishing after a disable/enable cycle cannot republish stale tools',
+    () async {
+      final started = Completer<void>();
+      final result = Completer<List<Map<String, dynamic>>>();
+      final service = McpConnectionService(
+        store,
+        discoverTools: (_) {
+          started.complete();
+          return result.future;
+        },
+      );
+      final saved = await service.save('alice', {
+        'name': 'Notes',
+        'url': 'https://service.example/mcp',
+      });
+      final id = saved['id'] as String;
+      final pending = service.test('alice', id);
+      await started.future;
+      final paused = service.setEnabled(
+        'alice',
+        id,
+        enabled: false,
+        expectedRevision: saved['revision'] as int,
+      );
+      service.setEnabled(
+        'alice',
+        id,
+        enabled: true,
+        expectedRevision: paused['revision'] as int,
+      );
+      result.complete([
+        {'name': 'stale_tool'},
+      ]);
+      await expectLater(pending, throwsStateError);
+      expect(service.storedTools('alice', id), isEmpty);
+    },
+  );
 
   test(
     'OAuth exchanges the original callback URI and expires old attempts',

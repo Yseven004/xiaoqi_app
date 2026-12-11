@@ -208,7 +208,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
 
   Widget _connectorsMenu() {
     final ready = _connections
-        .where((connection) => connection.isReady)
+        .where((connection) => connection.enabled && connection.isReady)
         .toList();
     return _subMenu(
       'MCP 连接器',

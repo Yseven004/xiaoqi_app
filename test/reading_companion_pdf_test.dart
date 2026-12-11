@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/models/book_library_item.dart';
 import 'package:xiaoqi_app/models/book_source.dart';
 import 'package:xiaoqi_app/models/reader_pagination.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/ui_extension_slot.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/widgets/message_selection_action_card.dart';
@@ -29,6 +30,108 @@ void main() {
         readerAnchorFromJson('{"kind":"pdf","source_id":"2","page":42}'),
         const PdfReaderAnchor(sourceId: '2', pageNumber: 42),
       );
+    },
+  );
+
+  testWidgets(
+    'reader mounts authorized toolbar, overlay and sidebar entries on a PDF',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('reader-slots-'),
+      ))!;
+      final cache = Pdfrx.cacheDirectoryPath;
+      Pdfrx.cacheDirectoryPath = directory.path;
+      final file = File('${directory.path}/source.pdf');
+      await tester.runAsync(() => file.writeAsString(_samplePdf()));
+      final reply = ValueNotifier('');
+      final rows = ValueNotifier<List<UiExtensionEntry>>([
+        for (final slot in [
+          'reader.toolbar',
+          'reader.overlay',
+          'reader.sidebar',
+        ])
+          UiExtensionEntry.parse({
+            'capability_id': 'test-plugin',
+            'version_id': 'v1',
+            'extension_id': slot,
+            'slot': slot,
+            'renderer': 'schema',
+            'component': 'host.card',
+            'component_version': 1,
+            'authorized': true,
+            'title': 'Test $slot',
+          })!,
+      ]);
+      addTearDown(() async {
+        rows.dispose();
+        reply.dispose();
+        Pdfrx.cacheDirectoryPath = cache;
+        for (var attempt = 0; ; attempt++) {
+          try {
+            await directory.delete(recursive: true);
+            break;
+          } on FileSystemException {
+            if (attempt == 20) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      });
+      await tester.pumpWidget(
+        ValueListenableBuilder<List<UiExtensionEntry>>(
+          valueListenable: rows,
+          builder: (_, entries, child) => UiExtensionDirectory(
+            entries: entries,
+            authorize: (_) async => true,
+            child: child!,
+          ),
+          child: MaterialApp(
+            home: ReadingCompanion(
+              bookId: 1,
+              library: _PdfLibrary(file.path),
+              messages: const [],
+              streamingReply: reply,
+              composerBuilder: (history) => history,
+              onPassageOpened: (_) {},
+              loadPreferredSourceId: (_) async => 2,
+            ),
+          ),
+        ),
+      );
+      final overlay = find.text('Test reader.overlay');
+      final viewer = find.byType(PdfViewer);
+      bool ready() =>
+          overlay.evaluate().isNotEmpty &&
+          viewer.evaluate().isNotEmpty &&
+          tester.widget<PdfViewer>(viewer).controller?.isReady == true;
+      for (var i = 0; i < 300 && !ready(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(overlay, findsOneWidget);
+      expect(
+        find.ancestor(of: overlay, matching: find.byType(IgnorePointer)),
+        findsWidgets,
+      );
+      await tester.tap(find.byTooltip('阅读器扩展'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Test reader.toolbar'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.text('注释').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Test reader.sidebar'), findsOneWidget);
+      rows.value = const [];
+      await tester.pump();
+      expect(find.text('Test reader.sidebar'), findsNothing);
+      expect(overlay, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
     },
   );
 

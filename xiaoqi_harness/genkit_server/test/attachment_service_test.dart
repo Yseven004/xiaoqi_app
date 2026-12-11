@@ -9,6 +9,8 @@ import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/attachment_service.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
+import 'package:xiaoqi_genkit_server/src/local_knowledge_candidates.dart';
+import 'package:xiaoqi_genkit_server/src/reading_book_evidence.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
@@ -359,6 +361,34 @@ void main() {
       expect(cited['read_source_locations'], [
         {'page': 8, 'locator': '第 8 页'},
       ]);
+      final handle = <String,dynamic>{
+        'id':'original-book','attachment_id':id,
+        'local_knowledge':{'version':cited['source_version'],'candidates':[{'page':8},{'page':-1},{'chapter_id':'forged'}]},
+      };
+      final candidates = localKnowledgeCandidates(handle, (_) => service.currentSourceVersion('owner',id));
+      expect(candidates,[(page:8,chapter:null)]);
+      expect(localKnowledgeCandidates(handle, (_) => service.currentSourceVersion('other-owner',id)),isEmpty);
+      expect(localKnowledgeCandidates(handle, (_) => 'stale'),isEmpty);
+      final reopened = await runtime.readTaskMaterial(
+        tenantId: 'owner',
+        materials: [
+          {'id': 'original-book', 'attachment_id': id},
+        ],
+        materialId: 'original-book',
+        mode: 'pages',
+        originalPage: candidates.single.page,
+      );
+      expect(reopened['read_source_locations'], cited['read_source_locations']);
+      expect(reopened['text'], cited['text']);
+      final sourceIds = taskMaterialEvidence('original-book',reopened).map((r)=>r['id']).toList();
+      final expectedId = sha256.convert(utf8.encode(jsonEncode(['original-book',cited['source_version'],8,null]))).toString();
+      expect(sourceIds,[expectedId]);
+      final report = Platform.environment['PI_AGENT_EVAL_JSONL'];
+      if (report != null && report.isNotEmpty) {
+        await File(report).writeAsString('${jsonEncode({
+          'reference':{'cited_ids':[expectedId]},'output':{'cited_ids':sourceIds},
+        })}\n',mode:FileMode.append);
+      }
       final atEnd = await runtime.readTaskMaterial(
         tenantId: 'owner',
         materials: [

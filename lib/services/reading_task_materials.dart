@@ -173,6 +173,8 @@ class ReadingTaskMaterials {
           'id': attachment.id,
           'name': source.displayName,
           'attachment_id': remoteId,
+          if (source.contentHash.isNotEmpty)
+            'source_version': source.contentHash.toLowerCase(),
           'kind': 'document',
         });
         if (prepared.preparationSkippedPages > 0) {

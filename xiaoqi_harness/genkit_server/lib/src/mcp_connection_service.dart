@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import 'store.dart';
+import 'package_dependencies.dart';
 import 'capability_keywords.dart';
 import 'tool_access_policy.dart';
 import 'isolated_mcp_spec.dart';
@@ -368,7 +369,7 @@ class McpConnectionService {
           record['enabled'] != false &&
           record['deleted_at'] == null &&
           (record['versions'] as List? ?? const []).whereType<Map>().any(
-            (version) => version['id'] == isolated.versionId,
+            (version) => version['id'] == isolated.versionId && PackageDependencies.available(store, tenantId, version),
           );
     }
     final document = store.get(_key(tenantId, connection.id));
@@ -394,6 +395,16 @@ class McpConnectionService {
   }
 
   String _authorizationRevision(Map<String, dynamic> value) {
+    final endpoint = _endpointRevision(value);
+    final activation = value['activation_id'];
+    return activation == null
+        ? endpoint
+        : crypto.sha256
+              .convert(utf8.encode('$endpoint/$activation'))
+              .toString();
+  }
+
+  String _endpointRevision(Map<String, dynamic> value) {
     final encrypted = value['encrypted_bearer_token'] as Map?;
     // Health checks and presentation changes are not authorization changes.
     // Only values that select the endpoint/account enter this fingerprint.
@@ -441,8 +452,35 @@ class McpConnectionService {
 
   List<Map<String, Object?>> list(String tenantId) => store
       .list('mcp/$tenantId/', limit: 100)
-      .map((entry) => _public(entry.$2.value))
+      .map((entry) => _public(entry.$2))
       .toList(growable: false);
+
+  Map<String, Object?> setEnabled(
+    String tenantId,
+    String id, {
+    required bool enabled,
+    required int expectedRevision,
+  }) {
+    final key = _key(tenantId, _safeId(id));
+    return store.writeTransaction(() {
+      final previous = store.get(key);
+      if (previous == null || previous.value['deleted_at'] != null) {
+        throw StateError('MCP 连接器不存在');
+      }
+      if (previous.revision != expectedRevision) throw RevisionConflict(key);
+      if ((previous.value['enabled'] != false) == enabled) {
+        return _public(previous);
+      }
+      return _public(
+        store.put(key, {
+          ...previous.value,
+          'enabled': enabled,
+          'activation_id': _uuid.v4(),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        }, expectedRevision),
+      );
+    });
+  }
 
   Future<Map<String, Object?>> install(
     String tenantId,
@@ -462,8 +500,8 @@ class McpConnectionService {
     }
     final existing = store
         .list('mcp/$tenantId/', limit: 100)
-        .map((item) => item.$2.value)
-        .where((item) => item['catalog_id'] == entry.id)
+        .map((item) => item.$2)
+        .where((item) => item.value['catalog_id'] == entry.id)
         .firstOrNull;
     if (existing != null) return _public(existing);
     final id = _uuid.v4();
@@ -471,6 +509,7 @@ class McpConnectionService {
     final value = <String, dynamic>{
       'id': id,
       'catalog_id': entry.id,
+      'activation_id': _uuid.v4(),
       'name': entry.name,
       'keywords': entry.keywords,
       'url': remoteUrl.toString(),
@@ -483,7 +522,7 @@ class McpConnectionService {
       'created_at': now,
       'updated_at': now,
     };
-    store.put(_key(tenantId, id), value, null);
+    final installed = store.put(_key(tenantId, id), value, null);
     if (!entry.requiresLogin && !entry.requiresBearer) {
       final authorizationRevision = _authorizationRevision(value);
       late final List<Map<String, dynamic>> result;
@@ -515,7 +554,7 @@ class McpConnectionService {
         authorizationRevision: authorizationRevision,
       );
     }
-    return _public(value);
+    return _public(installed);
   }
 
   Future<Map<String, Object?>> startLogin(String tenantId, String id) async {
@@ -657,6 +696,7 @@ class McpConnectionService {
     final now = DateTime.now().toUtc().toIso8601String();
     final value = <String, dynamic>{
       ...?previous?.value,
+      if (previous == null) 'activation_id': _uuid.v4(),
       'id': id,
       'name': name,
       'keywords': keywords,
@@ -678,13 +718,14 @@ class McpConnectionService {
         value['status'] = 'connecting';
       }
     }
-    store.writeTransaction(() {
-      store.put(key, value, previous?.revision);
+    final saved = store.writeTransaction(() {
+      final saved = store.put(key, value, previous?.revision);
       if (priorEndpoint != url || suppliedToken != null) {
         store.delete(_toolsKey(tenantId, id));
       }
+      return saved;
     });
-    return _public(value);
+    return _public(saved);
   }
 
   bool delete(String tenantId, String id) {
@@ -820,6 +861,17 @@ class McpConnectionService {
     if (entry?.tokenUrl == null || entry?.clientId == null) {
       return _oauthPage('登录暂不可用', '该工具的登录配置不完整，请稍后重试。');
     }
+    final key = _key(tenantId, connectionId);
+    bool matchesLogin(StoredDocument? document) =>
+        document != null &&
+        document.value['catalog_id'] == entry!.id &&
+        document.value['enabled'] != false &&
+        document.value['url'] == entry.url.toString() &&
+        _authorizationRevision(document.value) ==
+            pendingValue['authorization_revision'];
+    if (!matchesLogin(store.get(key))) {
+      return _oauthPage('连接已变化', '请重新授权当前连接。');
+    }
     late final http.Response tokenResponse;
     try {
       tokenResponse = await http
@@ -855,14 +907,9 @@ class McpConnectionService {
     if (accessToken == null || accessToken.isEmpty) {
       return _oauthPage('登录失败', '服务商没有返回有效授权，请重新登录。');
     }
-    final key = _key(tenantId, connectionId);
     final document = store.get(key);
     if (document == null) return _oauthPage('连接器不存在', '请回到小栖重新安装。');
-    if (document.value['catalog_id'] != entry.id ||
-        document.value['enabled'] == false ||
-        document.value['url'] != entry.url.toString() ||
-        _authorizationRevision(document.value) !=
-            pendingValue['authorization_revision']) {
+    if (!matchesLogin(document)) {
       return _oauthPage('连接已变化', '请回到小栖重新授权当前连接。');
     }
     final value = Map<String, dynamic>.from(document.value)
@@ -948,7 +995,7 @@ class McpConnectionService {
     if (record == null) throw StateError('MCP 连接器不存在');
     if (record['status'] != 'ready') return const [];
     final catalog = store.get(_toolsKey(tenantId, id))?.value;
-    if (catalog?['authorization_revision'] != _authorizationRevision(record)) {
+    if (catalog?['authorization_revision'] != _endpointRevision(record)) {
       return const [];
     }
     final items = (catalog?['items'] as List? ?? const []).whereType<Map>();
@@ -1002,24 +1049,25 @@ class McpConnectionService {
     } else {
       value.remove('error');
     }
-    store.writeTransaction(() {
-      store.put(key, value, previous.revision);
+    final saved = store.writeTransaction(() {
+      final saved = store.put(key, value, previous.revision);
       if (status == 'ready' && presentation != null) {
         store.put(toolKey, {
-          'authorization_revision': _authorizationRevision(value),
+          'authorization_revision': _endpointRevision(value),
           'items': presentation,
         }, store.get(toolKey)?.revision);
       } else if (status != 'ready') {
         store.delete(toolKey);
       }
+      return saved;
     });
-    return _public(value);
+    return _public(saved);
   }
 
   static String _safeError(Object error) =>
       error is StateError && error.message == '连接后没有发现可用的 MCP 工具'
-          ? error.message
-          : 'MCP 连接失败，请检查服务器地址、访问令牌和服务状态';
+      ? error.message
+      : 'MCP 连接失败，请检查服务器地址、访问令牌和服务状态';
 
   Uri _oauthRedirectUri(String path) {
     final host = _publicHost?.trim() ?? '';
@@ -1308,7 +1356,8 @@ class McpConnectionService {
 
   static String _key(String tenantId, String id) => 'mcp/$tenantId/$id';
 
-  static Map<String, Object?> _public(Map<String, dynamic> value) {
+  static Map<String, Object?> _public(StoredDocument document) {
+    final value = document.value;
     var status = value['status'] ?? 'ready';
     var error = value['error'];
     try {
@@ -1319,6 +1368,8 @@ class McpConnectionService {
     }
     return {
       'id': value['id'],
+      'enabled': value['enabled'] != false,
+      'revision': document.revision,
       'name': value['name'],
       'url': value['url'],
       'has_bearer_token': value['encrypted_bearer_token'] != null,

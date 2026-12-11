@@ -3,7 +3,7 @@ import 'dart:convert';
 /// A trusted native bridge, cross-origin proxy and opaque source frame. Source
 /// HTML never receives the native bridge nonce, API URL or authorization headers.
 class McpAppShell {
-  McpAppShell({required String html, required String nonce}) {
+  McpAppShell({required String html, required String nonce, bool windowsWorkspace = false}) {
     if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(nonce)) {
       throw ArgumentError('Invalid view nonce');
     }
@@ -15,6 +15,7 @@ class McpAppShell {
       'html': html,
       'nonce': nonce,
       'proxy': proxyUrl,
+      if (windowsWorkspace) 'windowsWorkspace': true,
     }).replaceAll('<', r'\u003c');
     document =
         '''<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src data: about:; object-src 'none'; base-uri 'none'; form-action 'none'"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;background:transparent}iframe{display:block}</style></head><body><iframe id="proxy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe><script>const spec=$spec;$_host</script></body></html>''';
@@ -33,7 +34,9 @@ window.addEventListener('message',event=>{
  }
  if((event.data.method||'').startsWith('ui/notifications/sandbox-'))return;
  const message=JSON.stringify({nonce:spec.nonce,rpc:event.data});
- if(message.length<=131072)XiaoqiMcpApp.postMessage(message);
+ if(message.length>131072)return;
+ if(spec.windowsWorkspace){window.flutter_inappwebview.callHandler('piWorkspace',message);}
+ else{XiaoqiMcpApp.postMessage(message);}
 });
 proxy.src=spec.proxy;
 ''';

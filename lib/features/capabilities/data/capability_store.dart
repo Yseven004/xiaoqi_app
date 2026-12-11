@@ -74,7 +74,7 @@ class CapabilityStore {
         : active.then((_) => action());
     final tail = result.then<void>(
       (_) {},
-      onError: (Object _, StackTrace __) {},
+      onError: (Object _, StackTrace _) {},
     );
     _storeWrites = tail;
     unawaited(
@@ -246,10 +246,15 @@ class CapabilityStore {
   String newDraftId() => _newId('draft');
 
   Future<CapabilityRecord?> find(String id) async {
-    for (final record in await list(includeDeleted: true)) {
-      if (record.id == id) return record;
-    }
-    return null;
+    return (await list(includeDeleted: true))
+        .where((r) => r.id == id)
+        .singleOrNull;
+  }
+
+  Future<CapabilityRecord?> findForOwner(String id, String? ownerEmail) async {
+    return (await list(includeDeleted: true))
+        .where((r) => r.id == id && r.localOwnerEmail == ownerEmail)
+        .firstOrNull;
   }
 
   Future<CapabilityDraft?> skillPreview(
@@ -468,7 +473,7 @@ class CapabilityStore {
             synced.cloudRevision <= submitted.cloudRevision)) {
       throw StateError('扩展同步结果与本机记录不一致');
     }
-    return _update(submitted.id, (current) {
+    return _update(submitted.id, submitted.localOwnerEmail, (current) {
       if (current.cloudRevision != submitted.cloudRevision ||
           (submitted.localOwnerEmail != null &&
               current.localOwnerEmail != submitted.localOwnerEmail)) {
@@ -493,13 +498,18 @@ class CapabilityStore {
 
   Future<void> applyRemote(CapabilityRecord record) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
-    final index = records.indexWhere((item) => item.id == record.id);
-    final previousOwner = index < 0 ? null : records[index].localOwnerEmail;
-    if (previousOwner != null &&
-        record.localOwnerEmail != null &&
-        record.localOwnerEmail != previousOwner) {
-      throw StateError('扩展所属账号不一致');
+    var index = records.indexWhere(
+      (item) =>
+          item.id == record.id &&
+          item.localOwnerEmail == record.localOwnerEmail,
+    );
+    if (index < 0 && record.localOwnerEmail == null) {
+      // Legacy callers submitted a single cached record without owner metadata.
+      final matches = records.indexed.where((p) => p.$2.id == record.id);
+      if (matches.length > 1) throw StateError('请先确认扩展所属账号');
+      index = matches.firstOrNull?.$1 ?? -1;
     }
+    final previousOwner = index < 0 ? null : records[index].localOwnerEmail;
     if (index >= 0 && records[index].cloudRevision > record.cloudRevision) {
       return;
     }
@@ -520,26 +530,32 @@ class CapabilityStore {
     required String? ownerEmail,
   }) => _writeStore(() async {
     final records = {
-      for (final record in await list(includeDeleted: true)) record.id: record,
+      for (final record in await list(includeDeleted: true))
+        (record.localOwnerEmail, record.id): record,
     };
     var changed = false;
     for (final remote in refreshed) {
-      final local = records[remote.id];
-      if (local?.localOwnerEmail != null &&
-          local?.localOwnerEmail != ownerEmail) {
-        continue;
-      }
+      final key = (ownerEmail, remote.id);
+      final local = records[key];
       if (local == null ||
           (local.syncState == CapabilitySyncState.synced &&
               remote.cloudRevision > local.cloudRevision)) {
-        records[remote.id] = remote.copyWith(
+        records[key] = remote.copyWith(
           syncState: CapabilitySyncState.synced,
           localOwnerEmail: ownerEmail,
         );
         changed = true;
-      } else if (ownerEmail != null && local.localOwnerEmail == null) {
-        // An authenticated match can identify an older cached record.
-        records[local.id] = local.copyWith(localOwnerEmail: ownerEmail);
+      } else if (local.syncState == CapabilitySyncState.synced &&
+          local.cloudRevision == remote.cloudRevision &&
+          local.currentVersionId == remote.currentVersionId &&
+          (local.packageRequirements.isNotEmpty ||
+              remote.packageRequirements.isNotEmpty) &&
+          jsonEncode(local.packageRequirements) !=
+              jsonEncode(remote.packageRequirements)) {
+        // A prerequisite may change without advancing the dependent installation.
+        records[key] = local.copyWith(
+          packageRequirements: remote.packageRequirements,
+        );
         changed = true;
       }
     }
@@ -553,13 +569,17 @@ class CapabilityStore {
   }) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
     final now = DateTime.now();
+    final email = draft.cloudOwnerEmail?.trim().toLowerCase();
+    final owner = (email?.isNotEmpty ?? false) ? email : null;
     final existingIndex = records.indexWhere(
-      (record) => record.id == (existingId ?? draft.id),
+      (record) =>
+          record.id == (existingId ?? draft.id) &&
+          record.localOwnerEmail == owner,
     );
     final previous = existingIndex < 0 ? null : records[existingIndex];
-    final owner = draft.cloudOwnerEmail?.trim().toLowerCase();
-    if (previous?.localOwnerEmail != null &&
-        previous?.localOwnerEmail != owner) {
+    if (existingId != null &&
+        previous == null &&
+        records.any((record) => record.id == existingId)) {
       throw StateError('请切换到扩展所属账号后保存');
     }
     if (previous?.isServerInstallation == true) {
@@ -614,7 +634,7 @@ class CapabilityStore {
       keywordsEdited: previous?.keywordsEdited ?? false,
       publicationId: previous?.publicationId,
       publishedRevision: previous?.publishedRevision ?? 0,
-      localOwnerEmail: (owner?.isNotEmpty ?? false) ? owner : null,
+      localOwnerEmail: owner,
     );
     final nextRecords = [...records];
     if (existingIndex < 0) {
@@ -626,9 +646,14 @@ class CapabilityStore {
     return next;
   });
 
-  Future<void> setMenuVisibility(String id, bool visible) async {
+  Future<void> setMenuVisibility(
+    String id,
+    bool visible, {
+    String? ownerEmail,
+  }) async {
     await _update(
       id,
+      ownerEmail,
       (record) => record.copyWith(
         showInMenu: visible,
         updatedAt: DateTime.now(),
@@ -637,10 +662,11 @@ class CapabilityStore {
     );
   }
 
-  Future<void> markDeleted(String id) async {
+  Future<void> markDeleted(String id, {String? ownerEmail}) async {
     final now = DateTime.now();
     await _update(
       id,
+      ownerEmail,
       (record) => record.copyWith(
         deletedAt: now,
         updatedAt: now,
@@ -651,10 +677,13 @@ class CapabilityStore {
 
   Future<void> _update(
     String id,
+    String? ownerEmail,
     CapabilityRecord Function(CapabilityRecord) transform,
   ) => _writeStore(() async {
     final records = (await list(includeDeleted: true)).toList();
-    final index = records.indexWhere((record) => record.id == id);
+    final index = records.indexWhere(
+      (record) => record.id == id && record.localOwnerEmail == ownerEmail,
+    );
     if (index < 0) return;
     final previous = records[index];
     final changed = transform(previous);

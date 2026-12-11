@@ -312,8 +312,9 @@ class _SkillsPluginsComposerControlsState
       ];
     }
 
-    final ready = _mcpConnections.where((item) => item.isReady);
-    final needsAttention = _mcpConnections.where((item) => !item.isReady);
+    final enabled = _mcpConnections.where((item) => item.enabled);
+    final ready = enabled.where((item) => item.isReady);
+    final needsAttention = enabled.where((item) => !item.isReady);
     return [
       if (_mcpLoadError != null)
         ListTile(
@@ -332,7 +333,9 @@ class _SkillsPluginsComposerControlsState
       else if (_loadingMcp && _mcpConnections.isEmpty)
         const _MenuStatus('正在读取连接器…')
       else if (_mcpConnections.isEmpty)
-        const _MenuStatus('还没有安装 MCP 连接器'),
+        const _MenuStatus('还没有安装 MCP 连接器')
+      else if (enabled.isEmpty)
+        const _MenuStatus('暂无已启用的 MCP 连接器'),
       if (ready.isNotEmpty) ...[
         const _GroupLabel('已连接'),
         ...ready.map(_connectionRow),

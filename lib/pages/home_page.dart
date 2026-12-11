@@ -47,6 +47,7 @@ import '../features/ai_study_annotation/domain/chat_message_presentation.dart';
 import '../features/capabilities/data/capability_store.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../features/capabilities/presentation/agent_capability_actions.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
 import '../features/capabilities/presentation/created_skill_reply.dart';
@@ -59,6 +60,7 @@ import '../models/book_source.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
+import '../services/local_knowledge_service.dart';
 import '../services/learning_material_preparation.dart';
 import '../services/reader_pagination_preferences.dart';
 import '../services/reading_companion_preferences.dart';
@@ -70,6 +72,7 @@ import '../models/reading_companion_evidence.dart';
 import '../models/agent_material_evidence.dart';
 import '../models/agent_result_card.dart';
 import '../services/agent_task_failure_notice.dart';
+import '../services/agent_memory_store.dart';
 import '../services/task_artifact_downloads.dart';
 import '../widgets/agent_reply_markdown.dart';
 import '../widgets/agent_reply_notice.dart';
@@ -964,11 +967,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  bool _backgroundTaskLease = const {
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+    AppLifecycleState.detached,
+  }.contains(WidgetsBinding.instance.lifecycleState);
+
   Future<void> _heartbeatCapabilityTasks() async {
     for (final taskId in _leasedCapabilityTaskIds.toList(growable: false)) {
       try {
-        final status = await CapabilityCloudSync.instance.heartbeatTask(taskId);
-        if (!_leasedCapabilityTaskIds.contains(taskId)) continue;
+        final status = await CapabilityCloudSync.instance.heartbeatTask(
+          taskId, background: _backgroundTaskLease,
+        );
+        if (status == null || !_leasedCapabilityTaskIds.contains(taskId)) continue;
         if (status == 'paused' &&
             _isGenerating &&
             _activeRemoteAgentTaskId == taskId) {
@@ -977,20 +988,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           // paused state; keep polling so the next beat reaches the running task.
           continue;
         }
-        if (status != null) {
-          unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
-        }
+        unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
         if (!const {'queued', 'running', 'pausing'}.contains(status)) {
           _releaseCapabilityTaskLease(taskId);
         }
       } catch (_) {
-        // The server lease pauses the task after 60 seconds without a heartbeat.
+        // The server checks the task's read permissions when its foreground lease expires.
       }
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.inactive) {
+      final background = state != AppLifecycleState.resumed;
+      if (_backgroundTaskLease != background) {
+        _backgroundTaskLease = background;
+        unawaited(_heartbeatCapabilityTasks());
+      }
+    }
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       _flushAgentQuestionDraft();
@@ -3915,6 +3931,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (!_isCurrentRequest(requestGeneration, conversationId)) return;
 
+    if (!isAnnotationBatch &&
+        !current.usesDedicatedCompanion &&
+        !hasExplicitCapability &&
+        selectedAttachments.isEmpty &&
+        userMessage.readingPassage == null &&
+        rawText.trim().isNotEmpty) {
+      final wantsSave = AgentMemoryStore.isSaveRequest(rawText);
+      try {
+        final memory = await AgentMemoryStore.current();
+        final owner = memory == null
+            ? null
+            : await CapabilityCloudSync.instance.signedInAccountId;
+        if (!sameAccount()) return;
+        final scope = AgentMemoryScope(
+          conversationId,
+          project: current.learningTaskId?.toString(),
+          work: workId,
+        );
+        final saved = memory != null && memory.owner == owner &&
+            await memory.capture(scope, userMessage.id, rawText);
+        if (wantsSave && mounted && sameAccount()) {
+          AppToast.show(
+            context,
+            saved ? '已存入本机记忆' : '未保存，请在本机记忆中添加一条简短、无敏感信息的记忆',
+          );
+        }
+      } on Object {
+        if (wantsSave && mounted && sameAccount()) {
+          AppToast.show(context, '本机记忆保存失败，可在设置中重试');
+        }
+      }
+      if (!sameAccount() || !_isCurrentRequest(requestGeneration, conversationId)) {
+        return;
+      }
+    }
     late final List<Map<String, Object?>> aiMessages;
     try {
       if (selectedAttachments.isNotEmpty) {
@@ -4421,6 +4472,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<List<Map<String, Object?>>> _learningKnowledgeMaterials(
     LearningSpaceStore store,
     int taskId, {
+    required String query,
     required bool Function() isCurrent,
     required List<Map<String, String>> issues,
   }) async {
@@ -4481,13 +4533,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         });
       }
     }
-    final linked = (await store.materials(
-      taskId: taskId,
-    )).map((item) => item.id).toSet();
-    return [
-      for (final (id, material) in ready)
-        if (linked.contains(id)) material,
-    ];
+    return LocalKnowledgeService(store).rankAgentMaterials(
+      query, ready, taskId: taskId, isCurrent: isCurrent,
+    );
   }
 
   Future<Map<String, Object?>?> _agentTaskCapability(
@@ -4532,7 +4580,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ?.capabilityMetadata?['draft_id']
             ?.toString();
     if (targetId == null) return null;
-    final target = await CapabilityStore.instance.find(targetId);
+    final target = await CapabilityStore.instance.findForOwner(
+      targetId, await CapabilityCloudSync.instance.signedInAccountId);
     final version = target?.currentVersion;
     if (target == null || version == null) return null;
     return {'id': target.id, 'version_id': version.id};
@@ -4729,6 +4778,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               await _learningKnowledgeMaterials(
                 store,
                 taskId,
+                query: question.text,
                 isCurrent: isCurrent,
                 issues: readingMaterialIssues,
               ),
@@ -4762,7 +4812,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         throw AiException(error.message);
       }
       if (!isCurrent()) return null;
-      materials.addAll(prepared.materials);
+      if (prepared.materials.isNotEmpty) {
+        final store = await LearningSpaceStore.open();
+        final localBook = (await store.materials()).where((s) => s.bookId == bookId).firstOrNull;
+        if (localBook != null) {
+          materials.addAll(await LocalKnowledgeService(store).rankAgentMaterials(
+            question.text, [for (final m in prepared.materials) (localBook.id, m)],
+            isCurrent: isCurrent,
+          ));
+        }
+      }
       if (prepared.issues.isNotEmpty) {
         readingMaterialIssues.addAll(
           prepared.issues
@@ -4963,9 +5022,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       latestLegacyMessage,
       metadata: {'xiaoqi_agent_turn': turnMetadata},
     );
+    Future<List<String>> Function()? deviceMemory;
+    if (resumeTaskId == null &&
+        !readingDiscussion &&
+        !hasAnnotationBatch &&
+        !isImageGeneration &&
+        question.isUser &&
+        submitted.capability == null &&
+        submitted.annotations.isEmpty &&
+        question.annotations.isEmpty &&
+        question.attachments.isEmpty &&
+        question.readingPassage == null &&
+        question.displayText == question.text &&
+        currentTurnText.trim().isNotEmpty) {
+      final memory = await AgentMemoryStore.forChat();
+      final owner = memory == null ? null : await cloud.signedInAccountId;
+      if (!isCurrent() || accountRevision != cloud.emailSessionRevision.value) {
+        return null;
+      }
+      if (memory != null && memory.owner == owner) {
+        final scope = AgentMemoryScope(
+          conversationId,
+          project: learningTaskId?.toString(),
+          work: workId,
+        );
+        deviceMemory = () async {
+          if (accountRevision != cloud.emailSessionRevision.value ||
+              await cloud.signedInAccountId != memory.owner) {
+            throw StateError('账号已变化，请重新发送');
+          }
+          return memory.recall(scope, currentTurnText);
+        };
+      }
+    }
     final agent = cloud.createRemoteAgent(
       expectedAuthorization: authorization,
       readingDiscussion: readingDiscussion,
+      deviceMemory: deviceMemory == null
+          ? null
+          : (messageId: question.id, recall: deviceMemory),
     );
     if (readingDiscussion) {
       await ReadingBookPreparation.instance
@@ -6277,12 +6372,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final targetId = metadata?['target_id']?.toString();
     if (targetId == null) return null;
     final store = CapabilityStore.instance;
+    final owner = await CapabilityCloudSync.instance.signedInAccountId;
     final draft = await store.skillPreview(
       targetId,
-      accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
+      accountEmail: owner,
     );
     if (draft != null) return draft.content;
-    return (await store.find(targetId))?.currentVersion?.content;
+    return (await store.findForOwner(targetId, owner))?.currentVersion?.content;
   }
 
   Future<void> _discardSkillPreview(CapabilityDraft draft) async {
@@ -6639,15 +6735,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return null;
     }
     final targetId = metadata?['target_id']?.toString();
+    final owner = await CapabilityCloudSync.instance.signedInAccountId;
     final previousDraft = targetId == null
         ? null
         : await CapabilityStore.instance.skillPreview(
             targetId,
-            accountEmail: await CapabilityCloudSync.instance.signedInAccountId,
+            accountEmail: owner,
           );
     final existingRecord = targetId == null
         ? null
-        : await CapabilityStore.instance.find(targetId);
+        : await CapabilityStore.instance.findForOwner(targetId, owner);
     final previousContent =
         previousDraft?.content ?? existingRecord?.currentVersion?.content;
     final rawName = _frontmatterValue(content, 'name');
@@ -6671,7 +6768,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       userSuggestion: parent.text,
       updatedAt: DateTime.now(),
       files: skillFiles ?? _extractSkillFiles(response),
-      cloudOwnerEmail: await CapabilityCloudSync.instance.signedInAccountId,
+      cloudOwnerEmail: owner,
       cloudRevision: previousDraft?.cloudRevision ?? 0,
       lastSyncedHash: previousDraft?.lastSyncedHash,
       presentation:
@@ -6682,8 +6779,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _saveSkillDraft(CapabilityDraft draft) async {
-    final existing = await CapabilityStore.instance.find(
+    final existing = await CapabilityStore.instance.findForOwner(
       draft.targetCapabilityId ?? draft.id,
+      draft.cloudOwnerEmail,
     );
     final record = await CapabilityStore.instance.commitDraft(
       draft,
@@ -12302,6 +12400,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 LearningNotesStatusBar(
                                   conversationId: _conversation?.id,
                                 ),
+                                if (_isPreparingToSend || _isGenerating)
+                                  ValueListenableBuilder<_AgentStreamPresentation>(
+                                    valueListenable: _agentStreamPresentation,
+                                    builder: (_, progress, _) => UiExtensionSlot(
+                                      slot: 'task.status',
+                                      status: _isPreparingToSend
+                                          ? '准备中'
+                                          : progress.currentStep.isEmpty
+                                          ? '执行中'
+                                          : progress.currentStep,
+                                    ),
+                                  ),
+                                if (!expanded)
+                                  UiExtensionSlot(
+                                    slot: 'chat.action',
+                                    onSelectCapability: (selection) =>
+                                        _applyMarketRequest(ExtensionChatRequest(selection)),
+                                  ),
                                 ValueListenableBuilder<bool>(
                                   valueListenable: _keyboardInsetsChanging,
                                   builder: (context, keyboardInsetsChanging, _) {
@@ -17129,6 +17245,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                             ? _measureLatestReplyBody(replyBody)
                                             : replyBody,
                                       ),
+                                      const UiExtensionSlot(slot: 'chat.message'),
                                       if (isContinuing)
                                         ValueListenableBuilder<
                                           _AgentStreamPresentation

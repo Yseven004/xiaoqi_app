@@ -173,24 +173,25 @@ Future<void> openAgentMaterialEvidence(
       final file = File(source.filePath);
       final stat = await file.stat();
       if (stat.type != FileSystemEntityType.file) continue;
-      final sameMaterial =
-          ReadingTaskMaterials.localMaterialId(source, stat) ==
-          evidence.materialId;
-      if (!sameMaterial &&
-          (evidence.version == null ||
-              source.contentHash.toLowerCase() !=
-                  evidence.version!.toLowerCase())) {
+      final citedVersion = evidence.version?.toLowerCase();
+      final libraryVersion = source.contentHash.toLowerCase();
+      if (citedVersion != null && libraryVersion.isNotEmpty) {
+        if (citedVersion != libraryVersion) continue;
+      } else if (ReadingTaskMaterials.localMaterialId(source, stat) !=
+          evidence.materialId) {
         continue;
       }
-      if (source.contentHash.isNotEmpty &&
+      final expectedVersion =
+          citedVersion ?? (libraryVersion.isEmpty ? null : libraryVersion);
+      if (expectedVersion != null &&
           (await sha256.bind(file.openRead()).first).toString() !=
-              source.contentHash.toLowerCase()) {
+              expectedVersion) {
         continue;
       }
       if (!context.mounted || !sameAccount()) return;
       final anchor = ReadingCompanionEvidence.fromJson({
         ...evidence.toJson(),
-        'source_version': source.contentHash,
+        'source_version': expectedVersion,
       });
       if (revealInBook != null && anchor != null) {
         await revealInBook(anchor);

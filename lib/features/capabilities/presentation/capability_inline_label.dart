@@ -213,11 +213,8 @@ class _InstalledCapabilityInlineLabelState
             data = presentation['icon_data'] as String?;
           }
         } else {
-          final record = await CapabilityStore.instance.find(id);
-          if (record != null &&
-              record.localOwnerEmail != await _cloud.capabilityOwnerEmail) {
-            return scopedFallback;
-          }
+          final record = await CapabilityStore.instance.findForOwner(
+            id, await _cloud.capabilityOwnerEmail);
           if (!sameAccount()) return scopedFallback;
           if (record != null && selection['component_id'] != null) {
             final version = record.versions

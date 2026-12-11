@@ -2,13 +2,16 @@ part of 'extension_market_page.dart';
 
 class _MarketDetailPage extends StatefulWidget {
   const _MarketDetailPage({
+    required this.cloud,
     required this.entry,
     required this.onInstall,
     required this.onRemove,
     required this.onManage,
+    required this.onEnable,
     required this.onLogin,
     required this.onReconnect,
     required this.refresh,
+    required this.retainedVersions,
     required this.onChat,
     this.prepareInstall,
     this.onEdit,
@@ -23,9 +26,11 @@ class _MarketDetailPage extends StatefulWidget {
   });
 
   final _MarketEntry entry;
+  final CapabilityCloudSync cloud;
   final Future<void> Function(_MarketEntry) onInstall,
       onRemove,
       onManage,
+      onEnable,
       onLogin,
       onReconnect;
   final Future<void> Function(_MarketEntry)? onEdit,
@@ -39,6 +44,7 @@ class _MarketDetailPage extends StatefulWidget {
   final Future<List<Map<String, dynamic>>> Function(String, {String? toolName})?
   readMcpTools;
   final Future<_MarketEntry?> Function() refresh;
+  final bool Function() retainedVersions;
   final void Function(_MarketEntry entry, String prompt) onChat;
   final Future<bool> Function(_MarketEntry)? prepareInstall;
   final bool readOnly;
@@ -111,6 +117,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
 
   Future<void> _use([String prompt = '']) async {
     if (_busy) return;
+    if (_entry.connection?.enabled == false || _entry.record?.enabled == false) {
+      await _perform(widget.onEnable);
+      return;
+    }
     if (!_entry.installed && !_entry.builtIn) {
       final prepare = widget.prepareInstall;
       if (prepare != null && !await prepare(_entry)) return;
@@ -130,6 +140,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
 
   String get _actionLabel => !_entry.installed && !_entry.builtIn
       ? '安装'
+      : _entry.connection?.enabled == false || _entry.record?.enabled == false
+      ? '启用'
       : _requiresLogin
       ? (_entry.usesBearerToken ? '设置访问令牌' : '登录授权')
       : _entry.connection != null && !_entry.connectionReady
@@ -137,6 +149,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       : '在聊天中使用';
 
   String get _status => switch (_entry.connection?.status) {
+    _ when _entry.connection?.enabled == false => '已停用',
     McpInstallationState.ready when _entry.connectionReady => '已连接',
     McpInstallationState.ready => '待连接',
     McpInstallationState.needsLogin when _entry.usesBearerToken => '待配置',
@@ -162,7 +175,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
         _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
       if (_entry.record?.isServerInstallation == true && check != null)
         _DetailMenuAction('检查更新', 'refresh', () => _perform(check)),
-      if (_entry.supportsVersionManagement && versions != null)
+      if (_entry.supportsVersionManagement(widget.retainedVersions()) &&
+          versions != null)
         _DetailMenuAction('版本管理', 'history', () => _perform(versions)),
       if (_entry.installed && pluginConnection != null)
         for (final component in _detailMaps(
@@ -199,13 +213,18 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             false)) {
       return null;
     }
-    return read(record.id, versionId: version?.id);
+    final documents = read(record.id, versionId: version?.id);
+    // A refresh can finish before the next frame attaches the FutureBuilder.
+    documents.ignore();
+    return documents;
   }
 
   Future<List<Map<String, dynamic>>>? _readMcpTools() {
     final read = widget.readMcpTools;
     if (read == null || widget.readOnly || !_entry.connectionReady) return null;
-    return read(_entry.connection!.id);
+    final tools = read(_entry.connection!.id);
+    tools.ignore();
+    return tools;
   }
 
   Iterable<Map<String, dynamic>> _tools(
@@ -249,7 +268,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     for (final connection
         in widget.availableConnections?.call() ??
             const <McpConnectionRecord>[]) {
-      if (!connection.isReady || !urls.contains(connection.url)) continue;
+      if (!connection.enabled || !connection.isReady || !urls.contains(connection.url)) continue;
       for (final tool in connection.tools) {
         yield {
           ...tool,
@@ -301,9 +320,31 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             'github-repositories-readonly';
     return _UnifiedDetailPage(
       entry: _entry,
+      packageRequirements:
+          !readOnly && _entry.record?.packageRequirements.isNotEmpty == true
+          ? _PackageRequirements(
+              key: ValueKey((
+                _entry.record!.id,
+                _entry.record!.currentVersionId,
+                _entry.record!.localOwnerEmail,
+              )),
+              record: _entry.record!,
+              cloud: widget.cloud,
+            )
+          : null,
+      uiPermissions: !readOnly && isPlugin &&
+              _entry.record?.enabled == true &&
+              _entry.record?.syncState == CapabilitySyncState.synced
+          ? _MarketUiPermissions(
+              cloud: widget.cloud,
+              record: _entry.record!,
+              onChanged: () => _perform((_) async {}),
+            )
+          : null,
       actionLabel: readOnly ? null : _actionLabel,
       onAction: readOnly ? null : _use,
-      onExample: readOnly || _busy ? null : _use,
+      onExample: readOnly || _busy || _entry.connection?.enabled == false ||
+          _entry.record?.enabled == false ? null : _use,
       menuActions: readOnly ? const [] : _menuActions(),
       status: isMcp && !readOnly ? _status : null,
       connected: _entry.connectionReady,
@@ -968,9 +1009,110 @@ PreferredSizeWidget _detailAppBar(String label, {Widget? topAction}) => AppBar(
   actions: [if (topAction != null) topAction],
 );
 
+class _PackageRequirements extends StatefulWidget {
+  const _PackageRequirements({
+    super.key,
+    required this.record,
+    required this.cloud,
+  });
+  final CapabilityRecord record;
+  final CapabilityCloudSync cloud;
+
+  @override
+  State<_PackageRequirements> createState() => _PackageRequirementsState();
+}
+
+class _PackageRequirementsState extends State<_PackageRequirements> {
+  late final _session = widget.cloud.emailSessionRevision.value;
+  late Future<List<Map<String, dynamic>>> _rows = _read();
+
+  Future<List<Map<String, dynamic>>> _read() =>
+      widget.cloud.readPackageRequirements(widget.record);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.cloud.uiExtensionsRevision.addListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    widget.cloud.uiExtensionsRevision.removeListener(_refresh);
+    super.dispose();
+  }
+
+  void _refresh() {
+    final rows = _session == widget.cloud.emailSessionRevision.value
+        ? _read()
+        : Future.value(<Map<String, dynamic>>[]);
+    rows.ignore();
+    setState(() {
+      _rows = rows;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<List<Map<String, dynamic>>>(
+        future: _rows,
+        builder: (context, snapshot) {
+          if (_session != widget.cloud.emailSessionRevision.value) {
+            return const SizedBox.shrink();
+          }
+          final fresh = snapshot.connectionState == ConnectionState.done
+              ? snapshot.data
+              : null;
+          final rows = fresh ?? widget.record.packageRequirements;
+          if (rows.isEmpty) return const SizedBox.shrink();
+          return _DetailSection(
+            '所需能力包',
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final row in rows)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SelectableText('${row['id']} · ${row['version']}'),
+                        if (row['source'] == 'installation' &&
+                            row['installation_id'] is String)
+                          SelectableText('安装 ID · ${row['installation_id']}')
+                        else if (row['source'] != 'official' &&
+                            row['source'] is String)
+                          SelectableText('发布 ID · ${row['source']}'),
+                        if (row['sha256'] is String)
+                          SelectableText('SHA-256 · ${row['sha256']}'),
+                        Text(
+                          fresh == null
+                              ? (snapshot.hasError ? '暂未核实' : '正在核对')
+                              : switch (row['status']) {
+                                  'ready' => '已满足',
+                                  'install' => '请先安装指定来源和版本的能力包',
+                                  'enable' => '请在「我的」中启用此包',
+                                  'switch_version' => '请在此包的「版本管理」中切换至指定版本',
+                                  'prerequisites' => '请打开此包详情，处理它所需的能力包',
+                                  _ => '当前来源不可用，请联系发布者',
+                                },
+                        ),
+                      ],
+                    ),
+                  ),
+                if (snapshot.hasError)
+                  TextButton(onPressed: _refresh, child: const Text('重新核对')),
+              ],
+            ),
+          );
+        },
+      );
+}
+
 class _UnifiedDetailPage extends StatefulWidget {
   const _UnifiedDetailPage({
     required this.entry,
+    this.uiPermissions,
+    this.packageRequirements,
     this.actionLabel,
     this.onAction,
     this.onExample,
@@ -994,6 +1136,7 @@ class _UnifiedDetailPage extends StatefulWidget {
   });
 
   final _MarketEntry entry;
+  final Widget? packageRequirements;
   final String? actionLabel,
       status,
       source,
@@ -1008,6 +1151,7 @@ class _UnifiedDetailPage extends StatefulWidget {
   final List<_DetailRow> skills, tools;
   final List<_DetailMenuAction> menuActions;
   final Widget? topAction;
+  final Widget? uiPermissions;
   final bool working, connected, readingDocuments, toolPreview;
 
   @override
@@ -1277,6 +1421,10 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
                         children: [
                           _identity(),
                           const SizedBox(height: 22),
+                          if (widget.uiPermissions case final permissions?)
+                            permissions,
+                          if (widget.packageRequirements case final requirements?)
+                            requirements,
                           if (prompts.isNotEmpty)
                             _DetailSection(
                               '使用示例',

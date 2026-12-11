@@ -363,6 +363,9 @@ class ProgressiveBookService {
     return source == null ? null : _describe(source);
   }
 
+  String? currentSourceVersion(String tenant, String id) =>
+      _source(tenant, id)?['version'] as String?;
+
   bool prioritize(
     String tenant,
     String id, {
@@ -526,6 +529,7 @@ class ProgressiveBookService {
     String tenant,
     String id, {
     List<int> units = const [],
+    String? chapterId,
     bool overview = false,
     int offset = 0,
     int maxChars = 160000,
@@ -537,6 +541,16 @@ class ProgressiveBookService {
     if (source == null) return null;
     final description = _describe(source);
     final catalog = _catalog(source);
+    if (chapterId != null) {
+      final match = _targetUnits(
+        catalog,
+        const [],
+        chapterId,
+        null,
+      ).firstOrNull;
+      if (match == null) return null;
+      units = [match];
+    }
     final byId = {for (final unit in catalog) unit['id'] as int: unit};
     final ready = (description['completed_units'] as List).cast<int>();
     final requested = units.toSet().toList()..sort();

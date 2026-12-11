@@ -6,6 +6,7 @@ import 'package:characters/characters.dart';
 
 import 'beta_auth.dart';
 import 'store.dart';
+import 'capability_installation_state.dart';
 import 'plugin_dependencies.dart';
 import 'mcp_connection_service.dart';
 
@@ -140,7 +141,9 @@ Map<String, dynamic> normalizeSkillPresentation(
   return {
     'image_layout': layout,
     'title': text('title', 128),
-    'introduction': normalizeSkillIntroduction(raw['introduction']?.toString() ?? ''),
+    'introduction': normalizeSkillIntroduction(
+      raw['introduction']?.toString() ?? '',
+    ),
     'icon_asset': asset,
     'icon_data': image(raw['icon_data'], icon: true),
     if (raw.containsKey('short_description'))
@@ -235,40 +238,65 @@ Map<String, dynamic> capabilitySkillDocuments(
   };
 }
 
+class OfficialPackageRetirements {
+  OfficialPackageRetirements(CloudStore store)
+    : packageIds = {
+        ...legacyIds,
+        ...(store.get(_key)?.value['ids'] as List? ?? const []).cast<String>(),
+      };
+
+  static const _key = 'official-registry/retired';
+  static const legacyIds = {
+    'learning-notes-manager',
+    'original-reading-annotations',
+    'study-notes-studio',
+    'book-to-skill',
+  };
+  final Set<String> packageIds;
+  late final publicationIds = {
+    for (final id in packageIds)
+      SkillMarket.publicationId('_official-curated', id),
+  };
+
+  static void remember(CloudStore store, Set<String> retiredIds) {
+    if (retiredIds.difference(legacyIds).isEmpty) return;
+    store.writeTransaction(() {
+      final current = store.get(_key);
+      final saved = (current?.value['ids'] as List? ?? [])
+          .cast<String>()
+          .toSet();
+      final additions = retiredIds.difference(legacyIds).difference(saved);
+      if (additions.isEmpty) return;
+      store.put(_key, {
+        'ids': [...saved, ...additions]..sort(),
+      }, current?.revision);
+    });
+  }
+
+  bool isRetiredGithubPackage(Object? sourceUrl, Object? root) =>
+      sourceUrl is String &&
+      sourceUrl.toLowerCase() ==
+          'https://github.com/yseven004/xiaoqi-capabilities' &&
+      root is String &&
+      packageIds.contains(root.split('/').first);
+
+  bool isRetiredInstallation(Map record) {
+    final source = record['source'];
+    if (source is! Map) return false;
+    return switch (record['origin']) {
+      'market' => publicationIds.contains(source['publication_id']),
+      'github' => isRetiredGithubPackage(source['source_url'], source['root']),
+      _ => false,
+    };
+  }
+}
+
 class SkillMarket {
   SkillMarket(this.store);
   final CloudStore store;
 
   static String publicationId(String tenant, String capabilityId) =>
       sha256.convert(utf8.encode('$tenant/$capabilityId')).toString();
-
-  static const retiredOfficialPackages = {
-    'learning-notes-manager',
-    'original-reading-annotations',
-    'study-notes-studio',
-    'book-to-skill',
-  };
-  static final retiredPublications = {
-    for (final id in retiredOfficialPackages)
-      publicationId('_official-curated', id),
-  };
-
-  static bool isRetiredGithubPackage(Object? sourceUrl, Object? root) =>
-      sourceUrl is String &&
-      sourceUrl.toLowerCase() ==
-          'https://github.com/yseven004/xiaoqi-capabilities' &&
-      root is String &&
-      retiredOfficialPackages.contains(root.split('/').first);
-
-  static bool isRetiredInstallation(Map record) {
-    final source = record['source'];
-    if (source is! Map) return false;
-    return switch (record['origin']) {
-      'market' => retiredPublications.contains(source['publication_id']),
-      'github' => isRetiredGithubPackage(source['source_url'], source['root']),
-      _ => false,
-    };
-  }
 
   /// Preserve a version already bound to this task. A new task can inherit
   /// conversation context, but the context cannot restore a retired choice.
@@ -278,14 +306,15 @@ class SkillMarket {
     Map? task,
     bool dropInheritedSelections = false,
   }) {
+    final retiredPackages = OfficialPackageRetirements(store);
     bool blocked(Object? selection) {
       if (selection is! Map || selection['id'] is! String) return false;
       final id = selection['id'] as String;
       final record = store.get('cap/$tenant/$id');
       final retired = record != null
-          ? isRetiredInstallation(record.value)
+          ? retiredPackages.isRetiredInstallation(record.value)
           : id.startsWith('market-') &&
-                retiredPublications.contains(id.substring(7));
+                retiredPackages.publicationIds.contains(id.substring(7));
       if (!retired) return false;
       final binding = task?['selection_binding'];
       final stored = binding is String
@@ -322,11 +351,16 @@ class SkillMarket {
     }
   }
 
-  Iterable<StoredDocument> get publications => store
-      .list('skill-market/', limit: 200 + retiredPublications.length)
-      .map((row) => row.$2)
-      .where((doc) => !retiredPublications.contains(doc.value['id']))
-      .take(200);
+  Iterable<StoredDocument> get publications {
+    final retiredPublications = OfficialPackageRetirements(
+      store,
+    ).publicationIds;
+    return store
+        .list('skill-market/', limit: 200 + retiredPublications.length)
+        .map((row) => row.$2)
+        .where((doc) => !retiredPublications.contains(doc.value['id']))
+        .take(200);
+  }
 
   Iterable<StoredDocument> publicationsFor(String tenant) {
     if (!BetaAuth.isAccountTenant(store, tenant)) return publications;
@@ -335,7 +369,9 @@ class SkillMarket {
 
   StoredDocument? publicationFor(String tenant, String id) {
     final doc = store.get('skill-market/$id');
-    if (doc == null || retiredPublications.contains(id)) return null;
+    if (doc == null ||
+        OfficialPackageRetirements(store).publicationIds.contains(id))
+      return null;
     return !BetaAuth.isAccountTenant(store, tenant) ||
             _isBetaVisible(doc, tenant)
         ? doc
@@ -343,7 +379,8 @@ class SkillMarket {
   }
 
   StoredDocument? curatedPublication(String id) {
-    if (retiredPublications.contains(id)) return null;
+    if (OfficialPackageRetirements(store).publicationIds.contains(id))
+      return null;
     final doc = store.get('skill-market/$id');
     return doc?.value['owner_tenant'] == '_official-curated' ? doc : null;
   }
@@ -431,6 +468,7 @@ class SkillMarket {
       throw RevisionConflict(key);
     }
     final publicRecord = Map<String, dynamic>.from(value)
+      ..remove(uiInstallationGrantsKey)
       ..remove('official')
       ..remove('curated_by')
       ..remove('provenance');
@@ -454,7 +492,9 @@ class SkillMarket {
     bool detail = false,
   }) {
     final value = doc.value;
-    if (retiredPublications.contains(value['id'])) {
+    if (OfficialPackageRetirements(
+      store,
+    ).publicationIds.contains(value['id'])) {
       throw const FormatException('此官方扩展已下架');
     }
     final record = Map<String, dynamic>.from(value['record'] as Map);
@@ -496,6 +536,13 @@ class SkillMarket {
               {
                 'id': raw['id'],
                 'number': raw['number'],
+                if (raw['package_id'] != null) ...{
+                  'package_id': raw['package_id'],
+                  'package_version': raw['package_version'],
+                  'content_hash': raw['content_hash'],
+                  if (raw.containsKey('package_dependencies'))
+                    'package_dependencies': raw['package_dependencies'],
+                },
                 if (raw['version_label'] != null)
                   'version_label': raw['version_label'],
                 'created_at': raw['created_at'],
@@ -555,6 +602,7 @@ class SkillMarket {
       throw const FormatException('此安装标识已被其他作品使用，原内容保留');
     }
     final record = Map<String, dynamic>.from(value['record'] as Map)
+      ..remove(uiInstallationGrantsKey)
       ..remove('owner_tenant');
     if (old != null &&
         old.value['deleted_at'] == null &&
@@ -565,7 +613,13 @@ class SkillMarket {
     // Updates retain versions referenced by unfinished work and user settings.
     final versions = <String, Map>{};
     Map<String, Object?> displaySnapshot(Map data) => {
-      for (final key in const ['name', 'description', 'presentation'])
+      for (final key in const [
+        'name',
+        'description',
+        'presentation',
+        'compatibility',
+        'keywords',
+      ])
         if (data.containsKey(key)) key: data[key],
     };
     for (final raw in [
@@ -609,6 +663,8 @@ class SkillMarket {
       'versions': versions.values.toList(),
       'id': 'market-$id',
       'origin': 'market',
+      if (old?.value['deleted_at'] == null && old?.value[uiInstallationGrantsKey] is Map)
+        uiInstallationGrantsKey: old!.value[uiInstallationGrantsKey],
       if (value['owner_tenant'] == '_official-curated' &&
           value['capability_id'] is String)
         'curated_capability_id': value['capability_id'],
@@ -626,6 +682,10 @@ class SkillMarket {
         'publication_revision': revision,
       },
       'enabled': old?.value['enabled'] ?? true,
+      if (old?.value['keywords_edited'] == true) ...{
+        'keywords': old!.value['keywords'],
+        'keywords_edited': true,
+      },
       'show_in_menu': old?.value['show_in_menu'] ?? true,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     }, old?.revision);

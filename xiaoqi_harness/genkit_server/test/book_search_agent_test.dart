@@ -644,6 +644,7 @@ void main() {
                         'material_id': call == 6
                             ? 'learning-7-reading-book-reference-book'
                             : 'fixture-material',
+                        if (call == 6) 'local_candidate': 1,
                         'mode': 'query',
                         'query': '花园小径',
                         'show_sources': true,
@@ -678,6 +679,7 @@ void main() {
 
       final output = await runFixture(model.port, args: ['reading-citations']);
       expect(requests.length, 7, reason: jsonEncode(output));
+      expect(jsonEncode(requests[5]['messages']),contains('本机语义候选 local_candidate 1–1'));
       expect(
         jsonEncode(requests.first['tools']),
         contains('read_task_material'),
@@ -750,6 +752,285 @@ void main() {
       expect(knowledgeSource['material_id'], 'learning-7-reading-book-reference-book');
       expect(knowledgeSource['source_version'], 'd' * 64);
       expect(knowledgeSource['page'], 21);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+  test(
+    'compressed follow-ups can reread evidence only on its authorized edition and branch',
+    () async {
+      final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => model.close(force: true));
+      final visible = <String, bool>{};
+      String? sourceId;
+      var summaries = 0;
+      var reads = 0;
+      Map? replayResult;
+      Map? reread;
+      model.listen((request) async {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        final messages = (body['messages'] as List).cast<Map>();
+        final system = messages
+            .where((m) => m['role'] == 'system')
+            .map((m) => m['content'])
+            .join('\n');
+        if (system.contains('XIAOQI_CONTEXT_SUMMARY_V1')) {
+          summaries++;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'id': 'summary',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {
+                    'role': 'assistant',
+                    'content': 'Earlier turns discussed a book.',
+                  },
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+          );
+          await request.response.close();
+          return;
+        }
+
+        final latest = messages
+            .lastWhere((m) => m['role'] == 'user')['content']
+            .toString();
+        final wire = messages.map((m) => m['content']).join('\n');
+        final closingRead = messages.last['role'] == 'tool';
+        final name = (body['tools'] as List? ?? const [])
+            .whereType<Map>()
+            .map((tool) => tool['function']['name'])
+            .where((name) => name == 'read_task_material')
+            .firstOrNull;
+        final material = RegExp(
+          r'material_id: ([^,\s)]+)',
+        ).firstMatch(system)?.group(1);
+        Map<String, Object?>? arguments;
+        var reply = '已记录。';
+        if (closingRead) {
+          final json = jsonDecode(messages.last['content'] as String);
+          final result = (json is String ? jsonDecode(json) : json) as Map;
+          if (latest.contains('旧版引用 ID')) {
+            replayResult = result;
+          } else if (result['ok'] == true && result['sources'] is List) {
+            reads++;
+            sourceId ??= result['sources'][0]['source_id'] as String;
+            if (latest.contains('请重读上一段')) reread = result;
+          }
+        } else if (name != null &&
+            material != null &&
+            latest.contains('查一下花园小径')) {
+          arguments = {
+            'material_id': material,
+            'mode': 'query',
+            'query': '花园小径',
+          };
+        } else if (latest.contains('讨论其他问题')) {
+          reply = '一般的讨论。' + 'A' * 88000;
+        } else {
+          final hasEvidence = sourceId != null && wire.contains(sourceId!);
+          if (latest.contains('请重读上一段')) {
+            visible['follow'] = hasEvidence;
+            final cited = RegExp(
+              r'"source_id"\s*:\s*"([a-f0-9]{64})"',
+            ).firstMatch(wire)?.group(1);
+            if (cited != null && name != null && material != null) {
+              arguments = {
+                'material_id': material,
+                'mode': 'query',
+                'source_id': cited,
+              };
+            }
+          } else if (latest.contains('另一分支')) {
+            visible['sibling'] = hasEvidence;
+          } else if (latest.contains('换版后')) {
+            visible['edition'] = hasEvidence;
+          } else if (latest.contains('撤销资料后')) {
+            visible['revoked'] = hasEvidence;
+          } else if (latest.contains('旧版引用 ID') &&
+              name != null &&
+              material != null) {
+            final oldId = RegExp(
+              r'旧版引用 ID ([a-f0-9]{64})',
+            ).firstMatch(latest)!.group(1);
+            arguments = {
+              'material_id': material,
+              'mode': 'query',
+              'source_id': oldId,
+            };
+          }
+        }
+        final delta = arguments == null
+            ? {'content': reply}
+            : {
+                'reasoning_content': '核实读本中对应的位置。',
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': 'read-$reads',
+                    'type': 'function',
+                    'function': {
+                      'name': name,
+                      'arguments': jsonEncode(arguments),
+                    },
+                  },
+                ],
+              };
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        );
+        request.response.write(
+          'data: ${jsonEncode({
+            'id': 'long-discussion',
+            'choices': [
+              {'index': 0, 'delta': delta, 'finish_reason': arguments == null ? 'stop' : 'tool_calls'},
+            ],
+          })}\n\ndata: [DONE]\n\n',
+        );
+        await request.response.close();
+      });
+
+      final records = await runFixture(model.port, args: ['evidence-recall']);
+      final original = (records['lookup'] as List).single as Map;
+      expect(original['id'], sourceId);
+      expect(original['source_version'], 'b' * 64);
+      expect(original['page'], 21);
+      expect(summaries, greaterThan(0));
+      expect(visible, {
+        'follow': true,
+        'sibling': false,
+        'edition': false,
+        'revoked': false,
+      });
+      expect(reads, 2);
+      expect(records['follow'], [original]);
+      expect(reread?['source_version'], original['source_version']);
+      expect(
+        (reread?['sources'] as List?)?.single,
+        containsPair('source_id', sourceId),
+      );
+      expect(replayResult?['ok'], isFalse);
+      expect(jsonEncode(replayResult), isNot(contains('沿着花园小径走到了门口')));
+    },
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+  test(
+    'legacy full-file receipts survive a follow-up only on the selected authorized branch',
+    () async {
+      final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => model.close(force: true));
+      final inputs = <String, String>{};
+      Map? returned;
+      var notedPassage = false;
+      model.listen((request) async {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        final messages = (body['messages'] as List).cast<Map>();
+        final system = messages
+            .where((m) => m['role'] == 'system')
+            .map((m) => m['content'])
+            .join('\n');
+        final latest = messages
+            .lastWhere((m) => m['role'] == 'user')['content']
+            .toString();
+        var delta = <String, dynamic>{'content': '已记录。'};
+        if (latest.contains('用户全文分析要求')) {
+          notedPassage = latest.contains('潮汐记录显示清晨五点涨潮');
+        } else if (messages.last['role'] == 'tool') {
+          final result = jsonDecode(messages.last['content'] as String);
+          returned = (result is String ? jsonDecode(result) : result) as Map;
+        } else if (latest.contains('回读刚才')) {
+          inputs['follow'] = system;
+          final source = RegExp(
+            r'"source_id"\s*:\s*"([a-f0-9]{64})"',
+          ).firstMatch(system)?.group(1);
+          final material = RegExp(
+            r'"material_id"\s*:\s*"([^"]+)"',
+          ).firstMatch(system)?.group(1);
+          final read = (body['tools'] as List? ?? const [])
+              .whereType<Map>()
+              .map((tool) => tool['function']['name'])
+              .where((name) => name == 'read_task_material')
+              .firstOrNull;
+          if (source != null && material != null && read != null) {
+            delta = {
+              'reasoning_content': '回读文档。',
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'recall',
+                  'type': 'function',
+                  'function': {
+                    'name': read,
+                    'arguments': jsonEncode({
+                      'source_id': source,
+                      'material_id': material,
+                    }),
+                  },
+                },
+              ],
+            };
+          }
+        } else if (latest.contains('另一个分支')) {
+          inputs['sibling'] = system;
+        } else if (latest.contains('当前工作范围')) {
+          inputs['excluded'] = system;
+        } else if (latest.contains('附件过期后')) {
+          inputs['expired'] = system;
+        }
+        final streaming = body['stream'] == true;
+        final response = jsonEncode({
+          'id': 'full-file',
+          'choices': [
+            {
+              'index': 0,
+              if (streaming)
+                'delta': delta
+              else
+                'message': {'role': 'assistant', ...delta},
+              'finish_reason': delta.containsKey('tool_calls')
+                  ? 'tool_calls'
+                  : 'stop',
+            },
+          ],
+        });
+        request.response.headers.contentType = streaming
+            ? ContentType('text', 'event-stream', charset: 'utf-8')
+            : ContentType.json;
+        request.response.write(
+          streaming ? 'data: $response\n\ndata: [DONE]\n\n' : response,
+        );
+        await request.response.close();
+      });
+
+      final records = await runFixture(model.port, args: ['full-file-recall']);
+      final receipt = (records['full'] as List).single as Map;
+      final source = receipt['id'] as String;
+      expect(notedPassage, isTrue);
+      expect(records['snapshot_receipt'], [receipt]);
+      expect(receipt['source_version'], records['version']);
+      final legacyMessages = jsonEncode(records['snapshot_messages']);
+      expect(
+        legacyMessages,
+        isNot(contains('xiaoqi_material_source_snapshot')),
+      );
+      expect(legacyMessages, isNot(contains('read_task_material')));
+      expect(legacyMessages, isNot(contains(source)));
+      expect(inputs['excluded'], isNotNull);
+      expect(inputs['excluded'], isNot(contains(source)));
+      expect(records['middle'], isEmpty);
+      expect(inputs['follow'], contains(source));
+      expect(inputs['sibling'], isNotNull);
+      expect(inputs['sibling'], isNot(contains(source)));
+      expect(inputs['expired'], isNotNull);
+      expect(inputs['expired'], isNot(contains(source)));
+      expect(records['follow'], [receipt]);
+      expect(returned?['text'], contains('潮汐记录显示清晨五点涨潮'));
+      expect(returned?['source_version'], records['version']);
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );

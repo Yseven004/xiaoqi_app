@@ -322,6 +322,28 @@ class AttachmentService {
     return _json(await _snapshot(_existingKey(tenant, id)));
   });
 
+  String? currentSourceVersion(String tenant, String id) {
+    try {
+      return store.get(_existingKey(tenant, id))?.value['sha256'] as String?;
+    } on AttachmentFailure {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> materialAtSourcePage(
+    String tenant,
+    String id,
+    int page,
+  ) async {
+    await _initialization;
+    final record = store.get(_existingKey(tenant, id))!.value;
+    // Converted PDFs can skip blank pages or split one page across units.
+    if (record['kind'] == 'document' && record['source_format'] == 'pdf') {
+      return material(tenant, id, mode: 'query', query: 'PDF 第 $page 页');
+    }
+    return material(tenant, id, mode: 'pages', pages: [page]);
+  }
+
   Future<Response> submitSegments(Request request, String tenant, String id) =>
       _respond(() async {
         await _initialization;
@@ -1313,7 +1335,7 @@ class AttachmentService {
     }
     if (mode == 'query' && query.trim().isNotEmpty) {
       final originalPages =
-          _isReadingBook(record) && record['source_format'] == 'pdf'
+          record['kind'] == 'document' && record['source_format'] == 'pdf'
           ? RegExp(r'第\s*([0-9]+)\s*页')
                 .allMatches(query)
                 .map((match) => int.tryParse(match.group(1)!))

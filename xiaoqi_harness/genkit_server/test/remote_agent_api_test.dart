@@ -20,6 +20,8 @@ import 'package:genkit/genkit.dart'
         ToolResponsePart;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/agent_context_budget.dart';
+import 'package:xiaoqi_genkit_server/src/agent_turn_observation.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
@@ -41,6 +43,7 @@ class _StreamingRuntime
   List<ToolResponsePart>? lastRespond;
   Map<String, dynamic>? lastRequest;
   List<Message>? lastMessages;
+  List<String> lastDeviceMemory = [];
   Completer<void>? pauseBeforeReturn;
   void Function(String tenantId, String taskId)? beforeReturn;
   Completer<void>? turnStarted;
@@ -50,6 +53,7 @@ class _StreamingRuntime
   Completer<void>? finishNetworkDisable;
   final preparationEvents = <Map<String, Object?>>[];
   bool failAfterPreparation = false;
+  Object? modelFailure;
   bool waitForCancellation = false;
   bool waitForUser = false;
   CloudStore? effectStore;
@@ -84,6 +88,8 @@ class _StreamingRuntime
     required String taskId,
     required Map<String, dynamic> request,
     required List<Message> messages,
+    List<Map<String, Object?>> priorMaterialEvidence = const [],
+    List<String> deviceMemory = const [],
     List<ToolResponsePart>? respond,
     List<ToolRequestPart>? restart,
     bool continueAbortedTurn = false,
@@ -98,6 +104,7 @@ class _StreamingRuntime
     lastRespond = respond;
     lastRequest = Map<String, dynamic>.from(request);
     lastMessages = List<Message>.of(messages);
+    lastDeviceMemory = deviceMemory;
     if (effectStore != null) {
       final execution = ToolExecution(
         effectStore!,
@@ -162,6 +169,7 @@ class _StreamingRuntime
     for (final event in preparationEvents) {
       onProcessEvent(event);
     }
+    if (modelFailure case final error?) throw error;
     if (failAfterPreparation) throw StateError('private-runtime-failure');
     onProcessEvent({'type': 'tool_started', 'tool': 'execute_python'});
     onChunk(
@@ -1478,6 +1486,252 @@ void main() {
     },
   );
 
+  test(
+    'device memory is transient across authenticated snapshot branches',
+    () async {
+      const marker = '合成的海棠记忆';
+      final memoryAgent = remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
+        headers: () async => {
+          'authorization': 'Bearer $ownerToken',
+          'x-xiaoqi-contract': apiContractVersion,
+          'x-pi-memory': base64UrlEncode(utf8.encode(jsonEncode([marker]))),
+        },
+      );
+      addTearDown(memoryAgent.close);
+      final first = await memoryAgent.chat().send(
+        message: userMessage('在哪里', 'memory-first'),
+      );
+      expect(runtime.lastDeviceMemory, [marker]);
+      expect(jsonEncode(runtime.lastRequest), isNot(contains(marker)));
+      final snapshot = await ownerAgent.getSnapshot(
+        snapshotId: first.snapshotId,
+      );
+      expect(snapshot, isNotNull);
+      expect(jsonEncode(snapshot!.raw.toJson()), isNot(contains(marker)));
+      await ownerAgent
+          .chat(snapshotId: first.snapshotId)
+          .send(message: userMessage('继续', 'memory-next'));
+      expect(runtime.lastDeviceMemory, isEmpty);
+      expect(
+        jsonEncode(runtime.lastMessages!.map((m) => m.toJson()).toList()),
+        isNot(contains(marker)),
+      );
+    },
+  );
+
+  test(
+    'worker restarts authorized reads only and rejects an effect before dispatch',
+    () async {
+      final account = sha256
+          .convert(utf8.encode('owner-device@example.com'))
+          .toString();
+      final device = 'device/${sha256.convert(utf8.encode(ownerToken))}';
+      final parent = await ownerAgent.chat().send(
+        message: userMessage('开始', 'root'),
+      );
+      void seed(String id, Map<String, dynamic> extra) {
+        store.put('task/personal/$id', {
+          'task_id': id,
+          'tenant_id': 'personal',
+          'device_id': 'owner-device',
+          '_request_account': account,
+          'remote_agent_turn': true,
+          'status': 'running',
+          'background_read_only': true,
+          'agent_session_id': parent.sessionId,
+          'agent_snapshot_id': 'missing-$id',
+          '_recovery_parent': parent.snapshotId,
+          '_recovery_device': device,
+          '_recovery_reading': false,
+          'attempt': 1,
+          '_worker': 'dead-worker',
+          '_worker_until': 0,
+          ...extra,
+        }, null);
+        store.put('agent-replay/task/personal/$id', {
+          'snapshot': 'missing-$id',
+          'input': {'message': userMessage('合成问题', id).toJson()},
+        }, null);
+      }
+
+      seed('read', {});
+      seed('commit-window', {'status': 'completed'});
+      seed('write', {'background_effectful': true});
+      seed('unknown', {
+        'scope_operations': {
+          'op': {'status': 'unknown', 'effect': 'external'},
+        },
+      });
+      seed('revoked', {'_recovery_device': 'device/no-longer-valid'});
+      seed('removed-book', {
+        '_recovery_books': {'source-no-longer-authorized': 'pinned-version'},
+      });
+      seed('stopped', {'status': 'pausing', 'cancel_requested': true});
+      // These requests go through the installed Genkit Agent.action and SessionStore.
+      // The fixture model requests a write during a run declared read-only.
+      seed('upgrade', {});
+      final calls = <String>[];
+      runtime.beforeReturn = (_, id) {
+        calls.add(id);
+        final obs = AgentTurnObservation.current!;
+        obs.checkRoute(true);
+        obs.checkTool(
+          id == 'upgrade' ? 'append_learning_notes' : 'read_task_material',
+        );
+        obs.onModel({
+          'model_id': 'fixture',
+          'provider_input_tokens': 3,
+          'provider_output_tokens': 2,
+        });
+      };
+      final restarted = XiaoqiApi(store, runtime);
+      addTearDown(restarted.close);
+      final until = DateTime.now().add(const Duration(seconds: 15));
+      while (DateTime.now().isBefore(until) &&
+          (store.get('task/personal/read')?.value['status'] != 'completed' ||
+              !calls.contains('upgrade'))) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      final read = store.get('task/personal/read')!.value;
+      expect(read['status'], 'completed');
+      final checkpoint = await CloudSessionStore(store).getSnapshot(
+        snapshotId: read['agent_snapshot_id'] as String,
+        context: {'tenant_id': 'personal', '_annotation_account': account},
+      );
+      expect(checkpoint!.parentId, parent.snapshotId);
+      expect(checkpoint.sessionId, parent.sessionId);
+      expect(read['observability']['input_tokens'], 3);
+      expect(read['_recovery_input'], isNull);
+      expect(store.get('agent-replay/task/personal/read'), isNull);
+      for (final id in [
+        'upgrade',
+        'stopped',
+        'revoked',
+        'removed-book',
+        'unknown',
+        'write',
+      ]) {
+        expect(
+          store.get('task/personal/$id')!.value['status'],
+          'paused',
+          reason: id,
+        );
+      }
+      expect(calls, unorderedEquals(['commit-window', 'read', 'upgrade']));
+      final continued = await ownerAgent
+          .chat(snapshotId: 'missing-write')
+          .send(
+            message: Message(
+              role: Role.user,
+              content: [],
+              metadata: {'xiaoqi_agent_resume': <String, dynamic>{}},
+            ),
+          );
+      expect(continued.text, '你好');
+      expect(store.get('task/personal/write')!.value['status'], 'completed');
+      final evidence = Platform.environment['PI_AGENT_EVAL_JSONL'];
+      if (evidence != null) {
+        File(evidence).writeAsStringSync(
+          '${jsonEncode({
+            'reference': {
+              'recovery': {'task_id': 'read', 'session_id': parent.sessionId, 'snapshot_id': parent.snapshotId},
+            },
+            'output': {
+              'recovery': {'task_id': read['task_id'], 'session_id': checkpoint.sessionId, 'parent_snapshot_id': checkpoint.parentId, 'status': read['status'], 'duplicate_effects': (read['scope_operations'] as Map? ?? {}).isNotEmpty},
+            },
+          })}\n',
+          mode: FileMode.append,
+        );
+      }
+    },
+  );
+
+  test(
+    'foreground heartbeat cannot restart a parked write and dashboard is account scoped',
+    () async {
+      const outsider = 'other-person-same-tenant';
+      addDevice(outsider, 'personal', 'outsider');
+      const id = 'visible-task';
+      final key = 'task/personal/$id';
+      final digest = sha256.convert(utf8.encode(ownerToken));
+      store.put(key, {
+        'tenant_id': 'personal',
+        'task_id': id,
+        'device_id': 'owner-device',
+        '_request_account': sha256
+            .convert(utf8.encode('owner-device@example.com'))
+            .toString(),
+        '_recovery_device': 'device/$digest',
+        'remote_agent_turn': true,
+        'status': 'running',
+        'background_read_only': false,
+        'observability': {
+          'task_id': id,
+          'request_id': 'r',
+          'session_id': 's',
+          'model_calls': 1,
+          'started_at_ms': 0,
+        },
+      }, null);
+      final http = HttpClient();
+      addTearDown(() => http.close(force: true));
+      Future<Map> call(String token, {String? state}) async {
+        final request = await http.openUrl(
+          state == null ? 'GET' : 'POST',
+          Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/agent/${state == null ? 'observability' : 'tasks/$id/heartbeat'}',
+          ),
+        );
+        request.headers
+          ..set('authorization', 'Bearer $token')
+          ..set('x-xiaoqi-contract', apiContractVersion);
+        if (state != null) request.headers.set('x-pi-client-state', state);
+        final response = await request.close();
+        return jsonDecode(await response.transform(utf8.decoder).join()) as Map;
+      }
+
+      expect((await call(ownerToken, state: 'background'))['status'], 'paused');
+      expect((await call(ownerToken, state: 'foreground'))['status'], 'paused');
+      final visible = await call(ownerToken);
+      expect(visible['tasks'], 1);
+      expect(visible['estimated_cost_usd'], isNull);
+      expect((visible['recent_tasks'] as List).single['task_id'], id);
+      final denied = await call(outsider);
+      expect(denied['recent_tasks'], isEmpty);
+      expect(denied['tasks'], 0);
+      expect(denied.toString(), isNot(contains(id)));
+    },
+  );
+
+  test(
+    'revoked device stops an already executing read before it can publish a final result',
+    () async {
+      const id = 'revoked-during-read';
+      runtime.turnStarted = Completer<void>();
+      runtime.pauseBeforeReturn = Completer<void>();
+      runtime.beforeReturn = (_, _) =>
+          AgentTurnObservation.current!.checkRoute(true);
+      final turn = ownerAgent.chat().send(message: userMessage('查资料', id));
+      await runtime.turnStarted!.future;
+      final deviceKey = 'device/${sha256.convert(utf8.encode(ownerToken))}';
+      final existing = store.get(deviceKey)!;
+      store.put(deviceKey, {
+        ...existing.value,
+        'revoked_at': 1,
+      }, existing.revision);
+      runtime.pauseBeforeReturn!.complete();
+      try {
+        await turn;
+      } on Exception {
+        /* An aborted HTTP stream may already have closed. */
+      }
+      final task = store.get('task/personal/$id')!.value;
+      expect(task['status'], 'paused');
+      expect(task['result'], isNull);
+    },
+  );
+
   test('stop pauses and restores the same task from its checkpoint', () async {
     runtime.waitForCancellation = true;
     runtime.effectStore = store;
@@ -1894,6 +2148,66 @@ void main() {
       expect(jsonEncode(stored['events']), isNot(contains('private-')));
     },
   );
+
+  for (final failure in [
+    ModelContextLimitExceeded(),
+    StateError('context_length_exceeded (private provider details)'),
+  ]) {
+    test(
+      'remote context limit is actionable for ${failure.runtimeType}',
+      () async {
+        runtime.modelFailure = failure;
+        const task = 'context-budget-rejection';
+        final turn = ownerAgent.chat().sendStream(
+          message: userMessage('保留原问题', task),
+        );
+        await expectLater(() async {
+          await turn.stream.drain<void>();
+          await turn.response;
+        }(), throwsA(anything));
+        final http = HttpClient();
+        try {
+          final request = await http.getUrl(
+            Uri.parse('http://127.0.0.1:${server.port}/v1/agent/tasks/$task'),
+          );
+          request.headers.set('authorization', 'Bearer $ownerToken');
+          request.headers.set('x-xiaoqi-contract', apiContractVersion);
+          final response = await request.close();
+          final payload =
+              jsonDecode(await response.transform(utf8.decoder).join()) as Map;
+          expect(response.statusCode, 200);
+          expect(payload['status'], 'failed');
+          expect(payload['error_code'], ModelContextLimitExceeded.code);
+          expect(payload['error'], ModelContextLimitExceeded.guidance);
+          expect(
+            jsonEncode(payload),
+            isNot(contains('private provider details')),
+          );
+          final checkpoint = payload['agent_snapshot_id'] as String;
+          final snapshot = await ownerAgent.getSnapshot(snapshotId: checkpoint);
+          expect(snapshot!.status?.value, 'failed');
+          expect(
+            snapshot.messages.any(
+              (message) =>
+                  message.role == Role.user &&
+                  message.content.any((part) => part.text == '保留原问题'),
+            ),
+            isTrue,
+          );
+          runtime.modelFailure = null;
+          final retry = ownerAgent.chat(snapshotId: checkpoint).sendStream();
+          await retry.stream.drain<void>();
+          expect((await retry.response).text, '你好');
+          final completed = store.get('task/personal/$task')!.value;
+          expect(completed['status'], 'completed');
+          expect(completed.containsKey('error_code'), isFalse);
+          expect(completed.containsKey('error'), isFalse);
+        } finally {
+          http.close(force: true);
+        }
+      },
+    );
+  }
 
   test(
     'failed turns settle pending tools before the stream reports failure',

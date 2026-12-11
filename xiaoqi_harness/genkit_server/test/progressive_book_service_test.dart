@@ -174,6 +174,11 @@ void main() {
       if (!finish.isCompleted) finish.complete();
     }
     await _waitFor(() => service.status('a', id)?['status'] == 'complete');
+    final chapter = service.readUnitBatch('a', id, chapterId: 'c7')!;
+    expect(chapter['text'], contains('参考编号7'));
+    expect((chapter['segments'] as List).single['chapter_id'], 'c7');
+    expect(service.readUnitBatch('a', id, chapterId: 'missing'), isNull);
+    expect(service.readUnitBatch('b', id, chapterId: 'c7'), isNull);
     expect(service.lookup('a', 'book', 'v1')?['completed_units'], [
       1,
       2,

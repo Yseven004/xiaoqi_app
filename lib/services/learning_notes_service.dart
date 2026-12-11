@@ -55,7 +55,8 @@ class LearningNotesService with WidgetsBindingObserver {
     for (final item in refs.whereType<Map>()) {
       final id = item['id']?.toString();
       if (id != null) {
-        final record = await CapabilityStore.instance.find(id);
+        final record = await CapabilityStore.instance.findForOwner(
+          id, await CapabilityCloudSync.instance.capabilityOwnerEmail);
         final selectedVersionId =
             item['version_id']?.toString() ?? record?.currentVersionId;
         final version = record?.versions

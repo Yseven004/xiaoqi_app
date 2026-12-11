@@ -5,33 +5,81 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import 'capability_import_service.dart';
+import 'capability_host_contract.dart';
+import 'mcp_connection_service.dart';
+import 'plugin_dependencies.dart';
 import 'skill_market.dart';
+import 'package_dependencies.dart';
 import 'store.dart';
 
 const _catalogUri =
     'https://raw.githubusercontent.com/Yseven004/xiaoqi-capabilities/main/catalog.json';
 const _catalogRepository = 'Yseven004/xiaoqi-capabilities';
 const _curatedTenant = '_official-curated';
-const _approvedPackages = {'conversation-notes'};
-const _hostTools = {
-  'read_skill_resource',
-  'execute_skill_script',
-  'set_task_deliverables',
-  'generate_image',
-  'append_learning_notes',
-  'manage_notes',
-  'write_task_text_file',
-};
-const _capabilityClaims = {
-  'image.annotate_original',
-  'learning_notes.append',
-  'notes.manage',
-};
+typedef OfficialCatalogDownloader =
+    Future<List<int>> Function(
+      Uri uri, {
+      required int maxBytes,
+      required Set<String> allowedHosts,
+    });
+final _packageIdPattern = RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$');
 
-Map<String, dynamic> _inspection(Map<String, List<int>> files) =>
-    files.containsKey('plugin.json')
-    ? CapabilityImportService.discover(files, '').single
-    : CapabilityImportService.inspectSkill(files, '');
+Map<String, dynamic> _inspectPackage(
+  Map<String, List<int>> files,
+  String kind,
+) {
+  if (kind == 'skill') {
+    final skill = CapabilityImportService.inspectSkill(files, '');
+    if (skill['status'] != 'supported' ||
+        [
+          'plugin.json',
+          '.codex-plugin/plugin.json',
+          '.claude-plugin/plugin.json',
+        ].any(files.containsKey)) {
+      throw const FormatException('官方技能包含不支持的内容或清单');
+    }
+    return {
+      'status': 'supported',
+      'components': [
+        {...skill, 'type': 'skill'},
+      ],
+    };
+  }
+  final candidates = CapabilityImportService.discover(files, '');
+  if (candidates.length != 1 ||
+      candidates.single['root'] != '' ||
+      candidates.single['kind'] != kind) {
+    throw const FormatException('官方能力包内容类型与发布清单不符');
+  }
+  final candidate = candidates.single;
+  if ((candidate['warnings'] as List).isNotEmpty) {
+    throw const FormatException('官方能力包含尚不支持的组件或清单');
+  }
+  final components = (candidate['components'] as List)
+      .cast<Map<String, dynamic>>();
+  if (components.isEmpty) throw const FormatException('官方能力包缺少可用组件');
+  final declarations = PluginDependencies.declarations(files);
+  for (final component in components) {
+    if (component['status'] == 'supported') continue;
+    final config = declarations[component['mcp_server_name']];
+    if (component['status'] != 'partial' ||
+        component['type'] != 'mcp' ||
+        config is! Map ||
+        config['url'] is! String ||
+        config.keys.any((key) => key != 'type' && key != 'url') ||
+        !const {null, 'http', 'streamable-http'}.contains(config['type'])) {
+      throw const FormatException('官方能力包含尚不支持的组件配置');
+    }
+    McpConnectionService.parseRemoteUrl(config['url'] as String);
+  }
+  return {
+    ...candidate,
+    'components': [
+      for (final component in components)
+        {...component, 'type': component['type'] ?? 'skill'},
+    ],
+  };
+}
 
 /// Atomically add or update one package after its release archive is verified.
 Map<String, dynamic> installOfficialPackage(
@@ -40,38 +88,24 @@ Map<String, dynamic> installOfficialPackage(
   required Map<String, List<int>> files,
   required Map<String, dynamic> release,
 }) {
-  if (SkillMarket.retiredOfficialPackages.contains(packageId)) {
+  if (OfficialPackageRetirements(store).packageIds.contains(packageId)) {
     throw const FormatException('此官方扩展已下架');
   }
-  if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$').hasMatch(packageId) ||
-      release['id'] != packageId) {
+  if (!_packageIdPattern.hasMatch(packageId) || release['id'] != packageId) {
     throw const FormatException('精选包标识无效');
   }
   _validateReleaseRow(release);
-  final inspection = _inspection(files);
-  if (inspection['status'] != 'supported' ||
-      !files.containsKey('PROVENANCE.json') ||
+  final isPlugin = release['type'] == 'plugin';
+  final compatibility = _inspectPackage(files, release['type'] as String);
+  if (!files.containsKey('PROVENANCE.json') ||
       !files.keys.any((key) => key.toLowerCase().startsWith('license'))) {
-    throw FormatException('精选能力包检查失败：$packageId ${inspection['issues']}');
+    throw FormatException('官方能力包缺少来源或许可证：$packageId');
   }
   _validatePackageMetadata(packageId, files, release);
   final provenance = jsonDecode(utf8.decode(files['PROVENANCE.json']!)) as Map;
   final manifest =
       jsonDecode(utf8.decode(files['xiaoqi-capability.json']!)) as Map;
   final original = provenance['original'] == true;
-  final components = files.containsKey('plugin.json')
-      ? (inspection['components'] as List)
-            .whereType<Map>()
-            .map(
-              (component) => {
-                ...component,
-                'type': component['type'] ?? 'skill',
-              },
-            )
-            .toList()
-      : [
-          {...inspection, 'type': 'skill'},
-        ];
   final digest = CapabilityImportService.digestFiles(files);
   final version = 'release-${release['version']}-${digest.substring(0, 16)}';
   final publicId = SkillMarket.publicationId(_curatedTenant, packageId);
@@ -82,10 +116,17 @@ Map<String, dynamic> installOfficialPackage(
   }
   final previousRecord = previous?.value['record'] as Map?;
   final previousRelease = previous?.value['capability_release'];
-  if (previousRelease is Map &&
-      previousRelease['version'] == release['version'] &&
-      !_jsonEqual(previousRelease, release)) {
-    throw const FormatException('已发布能力包版本不可变，现有目录保持不变');
+  if (previousRelease is Map) {
+    final compared = _compareSemver(
+      release['version'] as String,
+      previousRelease['version'] as String,
+    );
+    if (compared < 0) throw const FormatException('官方目录版本低于当前已发布版本，拒绝降级');
+    if (compared == 0 &&
+        (!_jsonEqual(previousRelease, release) ||
+            previousRecord?['current_version_id'] != version)) {
+      throw const FormatException('已发布能力包版本不可变，现有目录保持不变');
+    }
   }
   final oldVersions = <String, Map<String, dynamic>>{};
   for (final raw in previousRecord?['versions'] as List? ?? const []) {
@@ -111,14 +152,14 @@ Map<String, dynamic> installOfficialPackage(
     'id': version,
     'number': number,
     'version_label': release['version'],
+    ...PackageDependencies.snapshot(files[PackageDependencies.filename]),
     'capability_release': release,
-    'content': files.containsKey('plugin.json')
-        ? ''
-        : utf8.decode(files['SKILL.md']!),
+    'content': isPlugin ? '' : utf8.decode(files['SKILL.md']!),
     'content_hash': digest,
     'created_at': DateTime.now().toUtc().toIso8601String(),
     'artifact_key': artifact,
-    'components': components,
+    'components': compatibility['components'],
+    'ui_manifest_checked': true,
   };
   final priorVersion = oldVersions[version];
   if (priorVersion != null && priorVersion['artifact_key'] != artifact) {
@@ -143,6 +184,13 @@ Map<String, dynamic> installOfficialPackage(
               '按能力包说明使用小七现有工具；需要授权的操作仍由小七检查。',
     'icon_asset': 'book',
   });
+  versionRecord['market_display'] = {
+    'name': packageId,
+    'description': description,
+    'presentation': presentation,
+    'compatibility': compatibility,
+    'keywords': compatibility['keywords'] ?? <String>[],
+  };
   store.putImmutable(artifact, files);
   final saved = store.put(key, {
     'id': publicId,
@@ -159,6 +207,8 @@ Map<String, dynamic> installOfficialPackage(
       'kind': manifest['type'],
       'name': packageId,
       'description': description,
+      'compatibility': compatibility,
+      'keywords': compatibility['keywords'] ?? <String>[],
       'origin': 'market',
       'enabled': previousRecord?['enabled'] ?? true,
       'show_in_menu': previousRecord?['show_in_menu'] ?? true,
@@ -183,7 +233,9 @@ Future<Map<String, dynamic>> refreshOfficialCapability(
   CloudStore store,
   String publicationId,
 ) async {
-  if (SkillMarket.retiredPublications.contains(publicationId)) {
+  if (OfficialPackageRetirements(
+    store,
+  ).publicationIds.contains(publicationId)) {
     throw const FormatException('此官方扩展已下架');
   }
   final publication = store.get('skill-market/$publicationId');
@@ -192,22 +244,22 @@ Future<Map<String, dynamic>> refreshOfficialCapability(
     throw const FormatException('只有官方维护的能力包支持在线检查更新');
   }
   final packageId = publication.value['capability_id']?.toString() ?? '';
-  if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$').hasMatch(packageId)) {
+  if (!_packageIdPattern.hasMatch(packageId)) {
     throw const FormatException('官方能力包标识无效');
   }
-  final rows = await _fetchOfficialCatalog();
+  final rows = await _fetchOfficialCatalog(store, _getHttpsBytes);
   final metadata = rows.where((row) => row['id'] == packageId).firstOrNull;
   if (metadata == null) throw const FormatException('官方能力索引中没有此能力包');
-  return _refreshPackage(store, metadata);
+  return _refreshPackage(store, metadata, _getHttpsBytes);
 }
 
 /// Refresh package publications from the maintainer feed. It updates only the
 /// server catalog; installations still require a user's explicit action.
-Future<Map<String, dynamic>> refreshOfficialCatalog(CloudStore store) async {
-  if (_approvedPackages.isEmpty) {
-    return {'updated_count': 0, 'failed_packages': <String>[]};
-  }
-  final rows = await _fetchOfficialCatalog();
+Future<Map<String, dynamic>> refreshOfficialCatalog(
+  CloudStore store, {
+  OfficialCatalogDownloader download = _getHttpsBytes,
+}) async {
+  final rows = await _fetchOfficialCatalog(store, download);
   var updated = 0;
   final failed = <String>[];
   for (var start = 0; start < rows.length; start += 3) {
@@ -215,7 +267,7 @@ Future<Map<String, dynamic>> refreshOfficialCatalog(CloudStore store) async {
     final outcomes = await Future.wait(
       batch.map((row) async {
         try {
-          final result = await _refreshPackage(store, row);
+          final result = await _refreshPackage(store, row, download);
           return (
             id: row['id'].toString(),
             updated: result['updated'] == true,
@@ -240,20 +292,25 @@ Future<Map<String, dynamic>> refreshOfficialCatalog(CloudStore store) async {
   return {'updated_count': updated, 'failed_packages': failed};
 }
 
-Future<List<Map<String, dynamic>>> _fetchOfficialCatalog() async {
-  final catalogBytes = await _getHttpsBytes(
+Future<List<Map<String, dynamic>>> _fetchOfficialCatalog(
+  CloudStore store,
+  OfficialCatalogDownloader download,
+) async {
+  final catalogBytes = await download(
     Uri.parse(_catalogUri),
     maxBytes: 256 * 1024,
     allowedHosts: const {'raw.githubusercontent.com'},
   );
   final catalog = jsonDecode(utf8.decode(catalogBytes));
-  return validateOfficialCatalogPayload(catalog);
+  return readOfficialCatalog(store, catalog);
 }
 
-/// Validate the publisher index while allowing staged package migration.
-/// Existing curated publications remain available when a later package has
-/// not been released yet.
-List<Map<String, dynamic>> validateOfficialCatalogPayload(Object? catalog) {
+/// Remember explicit withdrawals. Omission from the index alone is reversible
+/// and must not revoke an installation or discard its retained artifacts.
+List<Map<String, dynamic>> readOfficialCatalog(
+  CloudStore store,
+  Object? catalog,
+) {
   if (catalog is! Map ||
       catalog['schema_version'] != 1 ||
       catalog['repository'] != _catalogRepository ||
@@ -268,29 +325,38 @@ List<Map<String, dynamic>> validateOfficialCatalogPayload(Object? catalog) {
       .map((row) => Map<String, dynamic>.from(row as Map))
       .toList(growable: false);
   final ids = rows.map((row) => row['id']).toSet();
-  if (ids.length != rows.length ||
-      ids.any(
-        (id) =>
-            id is! String ||
-            (!_approvedPackages.contains(id) &&
-                !SkillMarket.retiredOfficialPackages.contains(id)) ||
-            !RegExp(r'^[a-z0-9][a-z0-9-]{1,63}$').hasMatch(id),
+  final rawRetired = catalog.containsKey('retired_package_ids')
+      ? catalog['retired_package_ids']
+      : const [];
+  if (rawRetired is! List ||
+      rawRetired.length > 1000 ||
+      rawRetired.any(
+        (id) => id is! String || !_packageIdPattern.hasMatch(id),
       )) {
-    throw const FormatException('官方能力索引包含重复或未批准的能力包');
+    throw const FormatException('官方能力索引退役条目无效');
   }
+  if (ids.length != rows.length ||
+      ids.any((id) => id is! String || !_packageIdPattern.hasMatch(id))) {
+    throw const FormatException('官方能力索引包含无效或重复的能力包标识');
+  }
+  final retired = rawRetired.cast<String>().toSet();
+  OfficialPackageRetirements.remember(store, retired);
+  final retiredIds = OfficialPackageRetirements(store).packageIds;
   final activeRows = rows
-      .where((row) => _approvedPackages.contains(row['id']))
+      .where((row) => !retiredIds.contains(row['id']))
       .toList();
-  for (final row in activeRows) {
-    _validateReleaseRow(row);
-  }
+  // Each release validates against this host inside _refreshPackage. A
+  // release for a newer host cannot prevent its compatible siblings updating.
   return activeRows;
 }
 
 Map<String, dynamic> _validateReleaseRow(Map<String, dynamic> metadata) {
-  final packageId = metadata['id']?.toString() ?? '';
-  final version = metadata['version']?.toString() ?? '';
-  if (!_isSemver(version) ||
+  final packageId = metadata['id'];
+  final version = metadata['version'];
+  if (packageId is! String ||
+      !_packageIdPattern.hasMatch(packageId) ||
+      version is! String ||
+      !_isSemver(version) ||
       metadata['type'] != 'skill' && metadata['type'] != 'plugin' ||
       metadata['host_api'] != 1 ||
       metadata['required_tools'] is! List ||
@@ -317,9 +383,9 @@ Map<String, dynamic> _validateReleaseRow(Map<String, dynamic> metadata) {
       .map((value) => value.toString())
       .toSet();
   if (tools.length != (metadata['required_tools'] as List).length ||
-      !tools.every(_hostTools.contains) ||
+      !tools.every(capabilityHostTools.contains) ||
       capabilities.length != (metadata['capabilities'] as List).length ||
-      !capabilities.every(_capabilityClaims.contains)) {
+      !capabilities.every(capabilityHostClaims.contains)) {
     throw const FormatException('官方能力包声明了不受支持的工具或能力');
   }
   return metadata;
@@ -328,6 +394,7 @@ Map<String, dynamic> _validateReleaseRow(Map<String, dynamic> metadata) {
 Future<Map<String, dynamic>> _refreshPackage(
   CloudStore store,
   Map<String, dynamic> metadata,
+  OfficialCatalogDownloader download,
 ) async {
   _validateReleaseRow(metadata);
   final packageId = metadata['id'] as String;
@@ -352,7 +419,7 @@ Future<Map<String, dynamic>> _refreshPackage(
     throw const FormatException('官方目录版本低于当前已发布版本，拒绝降级');
   }
 
-  final archive = await _getHttpsBytes(
+  final archive = await download(
     Uri.parse(expectedUrl),
     maxBytes: CapabilityImportService.maxArchiveBytes,
     allowedHosts: const {
@@ -369,13 +436,13 @@ Future<Map<String, dynamic>> _refreshPackage(
     archive,
   );
   _validatePackageMetadata(packageId, files, metadata);
-  installOfficialPackage(
+  final installed = installOfficialPackage(
     store,
     packageId: packageId,
     files: files,
     release: metadata,
   );
-  return {'updated': true, 'version': version};
+  return {'updated': installed['updated'], 'version': version};
 }
 
 void _validatePackageMetadata(
@@ -410,7 +477,7 @@ void _validatePackageMetadata(
       manifestTools.length != rawManifestTools.length ||
       manifestTools.length != releaseTools.length ||
       !manifestTools.containsAll(releaseTools) ||
-      !manifestTools.every(_hostTools.contains)) {
+      !manifestTools.every(capabilityHostTools.contains)) {
     throw const FormatException('能力包声明了不受支持的小七工具');
   }
   final rawManifestCapabilities = manifest['capabilities'];
@@ -428,7 +495,7 @@ void _validatePackageMetadata(
       manifestCapabilities.length != rawManifestCapabilities.length ||
       manifestCapabilities.length != releaseCapabilities.length ||
       !manifestCapabilities.containsAll(releaseCapabilities) ||
-      !manifestCapabilities.every(_capabilityClaims.contains)) {
+      !manifestCapabilities.every(capabilityHostClaims.contains)) {
     throw const FormatException('能力包声明了不受支持的小七能力');
   }
   if (jsonEncode(manifest['runtime'] ?? {}) !=

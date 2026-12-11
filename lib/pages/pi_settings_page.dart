@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../config/colors.dart';
 import '../features/app_update/android_update.dart';
 import '../features/app_update/android_update_prompt.dart';
+import 'agent_platform_page.dart';
 
 class PiSettingsPage extends StatefulWidget {
   const PiSettingsPage({super.key});
@@ -35,6 +36,17 @@ class _PiSettingsPageState extends State<PiSettingsPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
               children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Agent 系统组件'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AgentPlatformPage(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Text('关于 π', style: theme.textTheme.titleMedium),

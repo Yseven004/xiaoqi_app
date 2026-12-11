@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'capability_import_service.dart';
 import 'skill_market.dart';
 import 'store.dart';
+import 'package_dependencies.dart';
 
 class SelectedPluginComponents {
   SelectedPluginComponents(
@@ -27,10 +28,11 @@ class SelectedPluginComponents {
     }
     final selected = references.map((r) => r['id']).toSet();
     if (discover) {
+      final retired = OfficialPackageRetirements(store);
       for (final (_, document) in store.list('cap/$tenant/', limit: 500)) {
         final value = document.value;
         if (value['kind'] != 'plugin' ||
-            SkillMarket.isRetiredInstallation(value) ||
+            retired.isRetiredInstallation(value) ||
             selected.contains(value['id']) ||
             excludedIds.contains(value['id']) ||
             value['enabled'] == false ||
@@ -55,7 +57,8 @@ class SelectedPluginComponents {
               .whereType<Map>()
               .where((v) => v['id'] == selection['version_id'])
               .firstOrNull;
-      if (version == null)
+      if (version == null ||
+          !PackageDependencies.available(store, tenant, version))
         continue; // Existing selection failure reporting owns this.
       try {
         version = refreshVersion(store, tenant, id, version);
@@ -160,6 +163,7 @@ class SelectedPluginComponents {
         record['enabled'] == false ||
         record['deleted_at'] != null ||
         version == null ||
+        !PackageDependencies.available(store, tenant, version) ||
         !(version['components'] as List? ?? const []).whereType<Map>().any(
           (c) =>
               c['id'] == entry['component_id'] &&

@@ -25,8 +25,10 @@ import '../services/reading_companion_preferences.dart';
 import '../services/offline_speech_plugin.dart';
 import '../services/speech_recognition_service.dart';
 import '../widgets/app_toast.dart';
+import 'agent_platform_page.dart';
 
 part 'extension_market_details.dart';
+part 'extension_market_ui_permissions.dart';
 part 'extension_market_skill_document.dart';
 part 'extension_market_forms.dart';
 part 'extension_market_builtins.dart';
@@ -197,6 +199,7 @@ class _MarketEntry {
   bool get usesBearerToken =>
       (connection?.authMode ?? catalog?.authMode) == 'bearer';
   bool get connectionReady =>
+      connection?.enabled == true &&
       connection?.isReady == true &&
       (!usesBearerToken ||
           (connection!.hasBearerToken && (connection!.toolCount ?? 0) > 0));
@@ -238,10 +241,19 @@ class _MarketEntry {
     return null;
   }
 
-  bool get supportsVersionManagement =>
-      record != null &&
-      (record!.source['curated_capability_id'] is String ||
-          publication?['curated_capability_id'] is String);
+  bool supportsVersionManagement(bool retainedVersions) {
+    final installed = record;
+    if (installed == null) return false;
+    if (installed.source['curated_capability_id'] is String ||
+        publication?['curated_capability_id'] is String)
+      return true;
+    return retainedVersions &&
+        installed.cloudRevision > 0 &&
+        installed.syncState == CapabilitySyncState.synced &&
+        installed.versions.length > 1 &&
+        (installed.isServerInstallation || installed.origin == 'local');
+  }
+
   String get developer => author.isEmpty ? '未提供' : author;
   String get version =>
       displayVersion ??
@@ -506,6 +518,7 @@ class ExtensionMarketPage extends StatefulWidget {
   const ExtensionMarketPage({
     this.initialKind = ExtensionKind.plugin,
     this.initialOfficial = false,
+    this.initialInstalled = false,
     this.canReturnToComposer = true,
     this.cloud,
     this.shareLink,
@@ -513,6 +526,7 @@ class ExtensionMarketPage extends StatefulWidget {
   });
   final ExtensionKind initialKind;
   final bool initialOfficial;
+  final bool initialInstalled;
   final bool canReturnToComposer;
   final CapabilityCloudSync? cloud;
   final CapabilityShareLink? shareLink;
@@ -569,7 +583,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _kind = widget.initialKind == ExtensionKind.skill
         ? ExtensionKind.skill
         : ExtensionKind.plugin;
-    if (widget.initialKind == ExtensionKind.mcp) _scope = _MarketScope.mine;
+    if (widget.initialInstalled || widget.initialKind == ExtensionKind.mcp) {
+      _scope = _MarketScope.mine;
+    }
     _search.addListener(_searchChanged);
     _cloud.emailSessionRevision.addListener(_marketAccountChanged);
     if (_offlineSpeech.supported) {
@@ -684,13 +700,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       });
     try {
       final store = CapabilityStore.instance;
-      await store.retireLegacyDrafts(
-        accountEmail: await _cloud.signedInAccountId ?? '',
-      );
-      final local = await store.listedCapabilities();
-      final drafts = await store.authoringDrafts(
-        await _cloud.signedInAccountId,
-      );
+      final owner = await _cloud.capabilityOwnerEmail;
+      Future<List<CapabilityRecord>> recordsForOwner() async => owner != null
+          ? store.listForOwner(owner)
+          : (await store.listedCapabilities())
+                .where((r) => r.origin == 'local' && r.localOwnerEmail == null)
+                .toList();
+      await store.retireLegacyDrafts(accountEmail: owner ?? '');
+      final local = await recordsForOwner();
+      final drafts = await store.authoringDrafts(owner);
       if (!mounted || request != _recordsRequest) return;
       setState(() {
         _records = local;
@@ -700,10 +718,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       if (localOnly) return;
       await _cloud.refreshCapabilityRecords();
       if (!mounted || request != _recordsRequest) return;
-      final current = await store.listedCapabilities();
-      final currentDrafts = await store.authoringDrafts(
-        await _cloud.signedInAccountId,
-      );
+      final current = await recordsForOwner();
+      final currentDrafts = await store.authoringDrafts(owner);
       if (mounted && request == _recordsRequest)
         setState(() {
           _records = current;
@@ -1143,7 +1159,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       } catch (_) {
         // A background upload may have already updated this record.
       }
-      final current = await CapabilityStore.instance.find(record.id);
+      final current = await CapabilityStore.instance.findForOwner(record.id, owner);
       if (!mounted || session != _cloud.emailSessionRevision.value) return;
       await _reload(localOnly: true);
       if (!mounted || session != _cloud.emailSessionRevision.value) return;
@@ -1243,7 +1259,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           entry.record!.cloudRevision > 0) {
         await _cloud.manageInstallation(entry.record!, uninstall: true);
       } else {
-        await CapabilityStore.instance.markDeleted(entry.record!.id);
+        await CapabilityStore.instance.markDeleted(entry.record!.id, ownerEmail: entry.record!.localOwnerEmail);
         if (mounted) await _reload(localOnly: true);
         if (await _cloud.hasEmailSession) await _cloud.syncCapabilityRecords();
       }
@@ -1530,6 +1546,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       MaterialPageRoute(
         builder: (detailContext) {
           Widget build(_MarketEntry item) => _MarketDetailPage(
+            cloud: _cloud,
             entry: item,
             readOnly: readOnly,
             prepareInstall: _confirmInstall,
@@ -1539,17 +1556,19 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 ? (current) => _edit(record: current.record)
                 : null,
             onManage: (current) => _mcpForm(current.connection),
+            onEnable: (current) => _toggle(current, true),
             onLogin: _login,
             onReconnect: _reconnect,
             onCopyLink: readOnly ? null : _copyShareLink,
-            onCheckUpdate: (current) => _isCurated(current)
-                ? _checkOfficialPackageUpdate(current)
+            onCheckUpdate: (current) => current.record?.origin == 'market'
+                ? _checkMarketPackageUpdate(current)
                 : _import(
                     update: current.record,
                     upload: current.record?.origin == 'upload',
                   ),
             onManageVersions: (current) =>
-                _chooseOfficialPackageVersion(current.record!),
+                _choosePackageVersion(current.record!),
+            retainedVersions: () => _cloud.supportsRetainedVersions,
             onPluginConnection: _connectPluginDependency,
             availableConnections: () => _connections,
             readDocuments: _cloud.readInstalledCapabilityDocuments,
@@ -1568,7 +1587,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     );
   }
 
-  Future<void> _checkOfficialPackageUpdate(_MarketEntry entry) async {
+  Future<void> _checkMarketPackageUpdate(_MarketEntry entry) async {
     final record = entry.record!;
     final session = _cloud.emailSessionRevision.value;
     bool active() => mounted && session == _cloud.emailSessionRevision.value;
@@ -1578,13 +1597,19 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       final publicationId =
           record.publicationId ?? record.source['publication_id']?.toString();
       if (publicationId == null || publicationId.isEmpty) {
-        throw StateError('官方能力包缺少发布记录，未修改当前安装');
+        throw StateError('安装记录缺少市场来源，当前版本已保留');
       }
-      final publication = await _cloud.checkOfficialMarketUpdate(publicationId);
+      final publication = _isCurated(entry)
+          ? await _cloud.checkOfficialMarketUpdate(publicationId)
+          : await _cloud.skillMarketDetail(publicationId);
       if (!active()) return;
       final latestVersion = publication['current_version_id']?.toString() ?? '';
-      if (latestVersion.isEmpty || latestVersion == record.currentVersionId) {
-        if (mounted) AppToast.show(context, '当前已是官方最新版本');
+      final revision = publication['publication_revision'];
+      if (latestVersion.isEmpty || revision is! int || revision < 1) {
+        throw const FormatException('市场版本信息不完整，当前版本已保留');
+      }
+      if (latestVersion == record.currentVersionId) {
+        if (mounted) AppToast.show(context, '当前已是最新版本');
         return;
       }
       final versions = (publication['versions'] as List? ?? const [])
@@ -1599,14 +1624,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       if (!mounted ||
           !await _confirm(
             '更新 ${entry.name}',
-            '已找到官方 $label。安装后只影响新工作；正在进行的工作继续使用原版本，旧版本也会保留，可随时切回。',
+            '已找到 $label。新工作将使用新版本，正在进行的工作继续使用已绑定版本。',
             '安装更新',
           ) || !active()) {
         return;
       }
       await _cloud.installMarketSkill(
         publicationId,
-        (publication['publication_revision'] as num).toInt(),
+        revision,
+        expectedInstallation: record,
       );
       if (!active()) return;
       await _reload();
@@ -1618,7 +1644,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
-  Future<void> _chooseOfficialPackageVersion(CapabilityRecord record) async {
+  Future<void> _choosePackageVersion(CapabilityRecord record) async {
     final session = _cloud.emailSessionRevision.value;
     final selected = await showDialog<String>(
       context: context,
@@ -1703,7 +1729,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         entry.builtIn ||
         (_isOffline(entry)
             ? _offlineSpeech.enabled
-            : entry.record?.enabled == true);
+            : entry.connection?.enabled ?? entry.record?.enabled == true);
     final busy =
         _busyIds.contains(entry.id) ||
         (_isOffline(entry) && _offlineSpeech.changing);
@@ -1746,14 +1772,26 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       }
       return;
     }
-    final record = entry.record;
-    if (record == null || _busyIds.contains(entry.id)) return;
+    if (_busyIds.contains(entry.id)) return;
+    final session = _cloud.emailSessionRevision.value;
     setState(() => _busyIds.add(entry.id));
     try {
-      await _cloud.manageInstallation(record, enabled: enabled);
-      await _reload();
+      if (entry.connection case final connection?) {
+        try {
+          await _cloud.setMcpEnabled(connection, enabled);
+        } finally {
+          if (mounted && session == _cloud.emailSessionRevision.value) {
+            await _reloadMcp();
+          }
+        }
+      } else if (entry.record case final record?) {
+        await _cloud.manageInstallation(record, enabled: enabled);
+        if (mounted && session == _cloud.emailSessionRevision.value) await _reload();
+      }
     } catch (_) {
-      if (mounted) AppToast.show(context, '开关未保存，请重试。');
+      if (mounted && session == _cloud.emailSessionRevision.value) {
+        AppToast.show(context, '开关未保存，请确认当前状态后重试。');
+      }
     } finally {
       if (mounted) setState(() => _busyIds.remove(entry.id));
     }
@@ -1839,7 +1877,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final tail =
         entry.builtIn ||
             (offline && _offlineSpeech.installed) ||
-            (!inMarket && entry.record != null)
+            (!inMarket && (entry.record != null ||
+                (_cloud.supportsMcpVisibility && entry.connection?.revision != null)))
         ? _marketSwitch(entry)
         : inMarket
         ? _installAction(entry, busy: busy, error: error)
@@ -2044,6 +2083,19 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         if (_kind == ExtensionKind.plugin && _offlineSpeech.supported)
           _offlineSpeechEntry,
       ]);
+      if (_kind == ExtensionKind.plugin &&
+          AgentPlatformPage.matchesSearch(_searchQuery)) {
+        return Column(children: [
+          if (entries.isNotEmpty) _list(entries, inMarket: true),
+          ListTile(
+            title: const Text('Agent 系统组件'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => AgentPlatformPage(cloud: _cloud),
+            )),
+          ),
+        ]);
+      }
       return entries.isEmpty ? _noMatch() : _list(entries, inMarket: true);
     }
     return _publicContent();
@@ -2498,7 +2550,24 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   );
 
   @override
-  Widget build(BuildContext context) => Theme(
+  Widget build(BuildContext context) {
+    if (widget.initialInstalled && widget.initialKind == ExtensionKind.mcp) {
+      // Personal connections and installed catalog connections share this view.
+      return Scaffold(
+        appBar: AppBar(title: const Text('MCP 连接')),
+        body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
+          ListTile(title: const Text('添加连接'), trailing: const Icon(Icons.add),
+            onTap: () => _mcpForm()),
+          if (_loadingMcp) _skeleton()
+          else if (_mcpError != null)
+            ListTile(title: const Text('暂时无法读取当前账号的连接'), trailing: TextButton(onPressed: _reloadMcp, child: const Text('重试')))
+          else if (_connections.isEmpty)
+            const ListTile(title: Text('当前账号没有 MCP 连接'))
+          else _list([for (final entry in _entries) if (entry.connection != null) entry], inMarket: false),
+        ])),
+      );
+    }
+    return Theme(
     data: marketTheme(context),
     child: MarketInputFocusScope(
       child: MarketFrame(
@@ -2515,7 +2584,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         ],
       ),
     ),
-  );
+    );
+  }
 }
 
 enum _MarketScope { market, mine }

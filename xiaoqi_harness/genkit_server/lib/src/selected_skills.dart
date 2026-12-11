@@ -5,6 +5,7 @@ import 'package:yaml/yaml.dart';
 
 import 'capability_import_service.dart';
 import 'skill_market.dart';
+import 'package_dependencies.dart';
 import 'store.dart';
 
 /// A turn-local allow-list. A model-provided ID can only address this list,
@@ -44,12 +45,13 @@ class SelectedSkills {
     explicitIds.addAll(entries.keys);
     if (discover) {
       final pinnedParents = selectedParents;
+      final retired = OfficialPackageRetirements(store);
       for (final (_, document) in store.list('cap/$tenant/', limit: 500)) {
         final record = document.value;
         final id = record['id']?.toString() ?? '';
         if (record['enabled'] == false ||
             record['deleted_at'] != null ||
-            SkillMarket.isRetiredInstallation(record) ||
+            retired.isRetiredInstallation(record) ||
             excludedIds.contains(id) ||
             pinnedParents.contains(id) ||
             !const {'skill', 'plugin'}.contains(record['kind']))
@@ -92,6 +94,8 @@ class SelectedSkills {
         .where((v) => v['id'] == versionId)
         .firstOrNull;
     if (version == null) throw StateError('扩展版本不存在，请刷新后重新选择');
+    if (!PackageDependencies.available(store, tenant, version))
+      throw StateError('包依赖未安装、未启用或版本不匹配');
     // Root skills keep their existing alias in persisted task checkpoints.
     final components =
         version['components'] is List &&
@@ -175,7 +179,10 @@ class SelectedSkills {
           .whereType<Map>()
           .where((item) => item['id'] == entry?['version_id'])
           .firstOrNull;
-      final release = version?['capability_release'];
+      if (version == null ||
+          !PackageDependencies.available(store, tenant, version))
+        continue;
+      final release = version['capability_release'];
       final claims = release is Map && release['id'] == curatedId
           ? release['capabilities'] as List? ?? const []
           : const [];
@@ -238,14 +245,24 @@ class SelectedSkills {
   }
 
   /// Curated identity is assigned by the trusted market installer.
-  bool permitsGeneratedCode(Iterable<String> activeAliases) =>
-      activeAliases.any(
-        (alias) =>
-            store
-                .get('cap/$tenant/${entries[alias]?['parent_id']}')
-                ?.value['curated_capability_id'] ==
-            'book-to-skill',
-      );
+  bool permitsGeneratedCode(Iterable<String> activeAliases) {
+    for (final alias in activeAliases) {
+      final entry = entries[alias];
+      if (entry == null ||
+          store
+                  .get('cap/$tenant/${entry['parent_id']}')
+                  ?.value['curated_capability_id'] !=
+              'book-to-skill')
+        continue;
+      try {
+        _assertCurrent(entry);
+        return true;
+      } on StateError {
+        continue;
+      }
+    }
+    return false;
+  }
 
   Map<String, dynamic> reference(String alias) {
     final entry = resolve({'skill_id': alias});
@@ -327,7 +344,9 @@ class SelectedSkills {
               version['artifact_key'] == entry['artifact_key'],
         )
         .firstOrNull;
-    if (version == null) throw StateError('本次绑定的技能版本已移除或变更，请重新选择');
+    if (version == null ||
+        !PackageDependencies.available(store, tenant, version))
+      throw StateError('本次绑定的技能版本或包依赖已失效，请重新选择');
     if (const {'github', 'upload'}.contains(record['origin']) &&
         !(version['components'] as List? ?? const []).whereType<Map>().any(
           (component) =>

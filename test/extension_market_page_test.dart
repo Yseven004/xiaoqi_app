@@ -11,6 +11,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_skill_editor.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
@@ -106,6 +107,20 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
     },
   );
+
+  testWidgets('official directory opens system components and the connection manager', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ExtensionMarketPage(initialOfficial: true)));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Agent 系统组件'));
+    await tester.tap(find.text('Agent 系统组件'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('能力运行时'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('管理 MCP 连接'));
+    await tester.pumpAndSettle();
+    expect(find.text('MCP 连接'), findsOneWidget);
+    expect(find.text('添加连接'), findsOneWidget);
+  });
 
   testWidgets('MCP listings remain available when publications fail', (
     tester,
@@ -428,6 +443,489 @@ void main() {
       expect(find.text(token), findsNothing);
     },
   );
+
+  testWidgets(
+    'MCP switch preserves the installation and refreshes the detail action',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'test-token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': 'reader@example.com',
+      });
+      var enabled = true;
+      var revision = 1;
+      final writes = <Object?>[];
+      Map<String, Object?> connection() => {
+        'id': 'connection-a',
+        'catalog_id': 'papers',
+        'name': '论文索引',
+        'url': 'https://example.org/mcp',
+        'status': 'ready',
+        'enabled': enabled,
+        'revision': revision,
+      };
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        final Object body;
+        if (path == '/health') {
+          body = {
+            'api_contract_version': apiContractVersion,
+            'capability_mcp_visibility': true,
+            'capability_market_v2': true,
+          };
+        } else if (path == '/v1/mcp/connections/connection-a/visibility') {
+          expect(request.method, 'PATCH');
+          final data = jsonDecode(request.body) as Map;
+          writes.add(data);
+          enabled = data['enabled'] as bool;
+          revision++;
+          body = {'connection': connection()};
+        } else if (path == '/v1/mcp/connections') {
+          body = {
+            'items': [connection()],
+          };
+        } else {
+          body = {'items': []};
+        }
+        return http.Response(
+          jsonEncode(body),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      addTearDown(client.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExtensionMarketPage(
+            cloud: CapabilityCloudSync.forTesting(client),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      final toggle = find.descendant(
+        of: find.byKey(const ValueKey('connection-a')),
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(find.text('论文索引'));
+      await tester.pumpAndSettle();
+      expect(find.text('在聊天中使用'), findsNothing);
+      await tester.tap(find.text('启用'));
+      await tester.pumpAndSettle();
+      expect(find.text('在聊天中使用'), findsOneWidget);
+      expect(writes, [
+        {'enabled': false, 'expected_revision': 1},
+        {'enabled': true, 'expected_revision': 2},
+      ]);
+    },
+  );
+
+  testWidgets(
+    'accounts can install and authorize the same plugin independently',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(830, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      void signIn(String owner) => FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': owner,
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': owner,
+      });
+      const firstOwner = 'first@example.com',
+          secondOwner = 'reader@example.com';
+      SharedPreferences.setMockInitialValues({
+        'xiaoqi_capabilities_v1': jsonEncode([
+          {
+            'id': 'offline',
+            'kind': 'skill',
+            'origin': 'local',
+            'sync_state': 'pending',
+            'name': '未同步的草稿',
+            'local_owner_email': firstOwner,
+          },
+          {
+            'id': 'legacy-unassigned',
+            'kind': 'skill',
+            'origin': 'local',
+            'sync_state': 'pending',
+            'name': '待确认归属的草稿',
+          },
+        ]),
+      });
+      var granted = false;
+      var revision = 3;
+      final writes = <Map>[];
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        expect(path, isNot('/v1/capabilities/sync'));
+        final Object body;
+        if (path == '/health') {
+          body = {
+            'api_contract_version': apiContractVersion,
+            'ui_extensions_v1': true,
+            'capability_market_v2': true,
+          };
+        } else if (path == '/v1/capabilities' ||
+            path == '/v1/skill-market/reader/install') {
+          final first =
+              request.headers['authorization'] == 'Bearer $firstOwner';
+          final record = {
+            'id': 'reader-install',
+            'kind': 'plugin',
+            'origin': 'market',
+            'name': first ? '甲的旧版笔记' : '选段笔记',
+            'source': {
+              'curated_capability_id': 'reader',
+              'publication_id': 'reader',
+            },
+            'current_version_id': 'reader-v1',
+            'cloud_revision': first ? 12 : revision,
+            'versions': [
+              {'id': 'reader-v1', 'number': 1},
+            ],
+          };
+          body = path.endsWith('/install')
+              ? {'record': record}
+              : {
+                  'items': [record],
+                };
+        } else if (path == '/v1/ui-extensions') {
+          body = {
+            'items': [
+              {
+                'capability_id': 'reader-install',
+                'version_id': 'reader-v1',
+                'permissions': ['reader.selection', 'workspace.panel'],
+                'developer': '研发组',
+                'plugin_version': '1.2.0',
+                'cloud_revision': revision,
+                'authorized': granted,
+              },
+              {
+                'capability_id': 'another-install',
+                'version_id': 'another-version',
+                'permissions': ['reader.annotations'],
+                'authorized': true,
+              },
+            ],
+          };
+        } else if (path == '/v1/capabilities/reader-install/ui-grant') {
+          expect(request.method, 'PUT');
+          expect(request.headers['authorization'], 'Bearer $secondOwner');
+          final data = jsonDecode(request.body) as Map;
+          writes.add(data);
+          granted = data['authorized'] as bool;
+          revision++;
+          body = {'ok': true, 'cloud_revision': revision};
+        } else {
+          body = {'items': []};
+        }
+        return http.Response(
+          jsonEncode(body),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      addTearDown(client.close);
+      signIn(firstOwner);
+      final firstCloud = CapabilityCloudSync.forTesting(client);
+      await firstCloud.installMarketSkill('reader', 1);
+      signIn(secondOwner);
+      final cloud = CapabilityCloudSync.forTesting(client);
+      await cloud.installMarketSkill('reader', 2);
+      await cloud.syncCapabilityRecords();
+      await tester.pumpWidget(
+        MaterialApp(home: ExtensionMarketPage(cloud: cloud)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选段笔记'));
+      await tester.pumpAndSettle();
+      expect(find.text('研发组 · 版本 1.2.0'), findsOneWidget);
+      expect(find.text('读取你主动选中的文字'), findsOneWidget);
+      expect(find.text('在工作台显示插件面板'), findsOneWidget);
+      expect(find.text('在阅读器中使用批注'), findsNothing);
+      expect(writes, isEmpty);
+      await tester.tap(find.text('允许此版本使用界面权限'));
+      await tester.pumpAndSettle();
+      expect(cloud.uiExtensionsRevision.value, 2);
+      await tester.tap(find.text('撤销此版本的界面授权'));
+      await tester.pumpAndSettle();
+      expect(find.text('允许此版本使用界面权限'), findsOneWidget);
+      expect(writes, [
+        {'version_id': 'reader-v1', 'expected_revision': 3, 'authorized': true},
+        {
+          'version_id': 'reader-v1',
+          'expected_revision': 4,
+          'authorized': false,
+        },
+      ]);
+      final store = CapabilityStore.instance;
+      expect(
+        (await store.findForOwner('reader-install', firstOwner))!.cloudRevision,
+        12,
+      );
+      expect(
+        (await store.findForOwner(
+          'reader-install',
+          secondOwner,
+        ))!.cloudRevision,
+        5,
+      );
+      expect(
+        (await store.findForOwner('offline', firstOwner))!.syncState.name,
+        'pending',
+      );
+      expect(await store.findForOwner('offline', secondOwner), isNull);
+      expect(
+        (await store.findForOwner('legacy-unassigned', null))!.syncState.name,
+        'pending',
+      );
+      expect(await store.findForOwner('legacy-unassigned', secondOwner), isNull);
+    },
+  );
+
+  testWidgets(
+    'installed details verify exact package pins and recover after an offline read',
+    (tester) async {
+      const owner = 'reader@example.com';
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': owner,
+      });
+      final record = {
+        'id': 'consumer',
+        'kind': 'plugin',
+        'origin': 'market',
+        'name': '读书札记',
+        'source': {'publication_id': 'consumer-publication'},
+        'current_version_id': 'current',
+        'cloud_revision': 5,
+        'versions': [
+          {'id': 'current', 'number': 1},
+        ],
+      };
+      SharedPreferences.setMockInitialValues({
+        'xiaoqi_capabilities_v1': jsonEncode([
+          {...record, 'local_owner_email': owner, 'sync_state': 'synced'},
+        ]),
+      });
+      final requirements = [
+        for (final status in [
+          'ready',
+          'install',
+          'enable',
+          'switch_version',
+          'prerequisites',
+        ])
+          {
+            'id': 'base-$status',
+            'version': '1.2.0',
+            'source': 'official',
+            'status': status,
+          },
+      ];
+      var checks = 0;
+      final client = MockClient((request) async {
+        final body = switch (request.url.path) {
+          '/health' => {
+            'api_contract_version': apiContractVersion,
+            'capability_market_v2': true,
+          },
+          '/v1/capabilities' => {
+            'items': [
+              {...record, 'package_requirements': requirements},
+            ],
+          },
+          '/v1/capabilities/consumer' => {
+            'record': {...record, 'package_requirements': requirements},
+          },
+          _ => {'items': []},
+        };
+        final offline =
+            request.url.path == '/v1/capabilities/consumer' && ++checks == 1;
+        return http.Response(
+          jsonEncode(body),
+          offline ? 503 : 200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      addTearDown(client.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExtensionMarketPage(
+            cloud: CapabilityCloudSync.forTesting(client),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('我的'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('读书札记'));
+      await tester.pumpAndSettle();
+      expect(find.text('所需能力包'), findsOneWidget);
+      expect(find.text('已满足'), findsNothing);
+      await tester.ensureVisible(find.text('重新核对'));
+      await tester.tap(find.text('重新核对'));
+      await tester.pumpAndSettle();
+      expect(checks, 2);
+      for (final row in requirements) {
+        expect(find.text('${row['id']} · 1.2.0'), findsOneWidget);
+      }
+      for (final status in [
+        '已满足',
+        '请先安装指定来源和版本的能力包',
+        '请在「我的」中启用此包',
+        '请在此包的「版本管理」中切换至指定版本',
+        '请打开此包详情，处理它所需的能力包',
+      ]) {
+        expect(find.text(status), findsOneWidget);
+      }
+    },
+  );
+
+  for (final supportsHistory in [true, false]) {
+    testWidgets(
+      'market installation checks its publication and gates history on host support ($supportsHistory)',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({
+          'xiaoqi.capabilities.device_token.v1': 'test-token',
+          'xiaoqi.auth.method.v1': 'email',
+          'xiaoqi.auth.email.v1': 'reader@example.com',
+        });
+        const name = '论文提纲';
+        SharedPreferences.setMockInitialValues({
+          'xiaoqi_capabilities_v1': jsonEncode([
+            {
+              'id': 'other-install',
+              'name': '另一账号的私有插件',
+              'kind': 'plugin',
+              'origin': 'market',
+              'local_owner_email': 'other@example.com',
+              'sync_state': 'synced',
+            },
+          ]),
+        });
+        const installation = 'market-paper';
+        String current = 'v1';
+        var revision = 4;
+        final installs = <Object?>[];
+        final switches = <Object?>[];
+        final versions = [
+          for (var i = 1; i <= 2; i++)
+            {'id': 'v$i', 'number': i, 'version_label': '1.$i'},
+        ];
+        Map<String, Object?> installed() => {
+          'id': installation,
+          'name': name,
+          'kind': 'plugin',
+          'origin': 'market',
+          'source': {'publication_id': 'paper'},
+          'compatibility': {
+            'components': [
+              {'type': 'mcp', 'name': '论文索引', 'url': 'https://example.org/mcp'},
+            ],
+          },
+          'current_version_id': current,
+          'versions': revision == 4 ? [versions.first] : versions,
+          'cloud_revision': revision,
+        };
+        final client = MockClient((request) async {
+          Object? body;
+          switch (request.url.path) {
+            case '/health':
+              body = {
+                'api_contract_version': apiContractVersion,
+                if (supportsHistory) 'capability_retained_versions': true,
+              };
+            case '/v1/capabilities':
+              body = {
+                'items': [installed()],
+              };
+            case '/v1/skill-market/paper':
+              body = {
+                'publication': {
+                  'id': 'paper',
+                  'kind': 'plugin',
+                  'publication_revision': 7,
+                  'current_version_id': 'v2',
+                  'versions': versions,
+                },
+              };
+            case '/v1/skill-market/paper/install':
+              installs.add(jsonDecode(request.body));
+              current = 'v2';
+              revision++;
+              body = {'record': installed()};
+            case '/v1/capabilities/$installation/version':
+              switches.add(jsonDecode(request.body));
+              current = 'v1';
+              revision++;
+              body = {'record': installed()};
+            default:
+              body = {'items': []};
+          }
+          return http.Response(
+            jsonEncode(body),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+        addTearDown(client.close);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ExtensionMarketPage(
+              cloud: CapabilityCloudSync.forTesting(client),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Future<void> tap(Finder finder) async {
+          await tester.tap(finder);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+
+        final more = find.byTooltip('更多操作');
+        await tap(find.text('我的'));
+        expect(find.text('另一账号的私有插件'), findsNothing);
+        await tap(find.text(name));
+        await tap(more);
+        expect(find.text('连接设置 · 论文索引'), findsOneWidget);
+        expect(find.text('版本管理'), findsNothing);
+        await tap(find.text('检查更新'));
+        await tap(find.text('取消'));
+        expect(installs, isEmpty);
+        await tap(more);
+        await tap(find.text('检查更新'));
+        await tap(find.text('安装更新'));
+        expect(installs, [
+          {'publication_revision': 7, 'expected_revision': 4},
+        ]);
+        await tap(more);
+        if (!supportsHistory) {
+          expect(find.text('版本管理'), findsNothing);
+          return;
+        }
+        await tap(find.text('版本管理'));
+        expect(find.text('当前默认版本'), findsOneWidget);
+        await tap(find.text('切换'));
+        await tap(find.text('切换版本'));
+        expect(switches, [
+          {'version_id': 'v1', 'expected_revision': 5},
+        ]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('recommended and official rows share the same tablet layout', (
     tester,

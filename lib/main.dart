@@ -7,6 +7,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'config/colors.dart';
 import 'features/app_update/android_update_prompt.dart';
 import 'features/capabilities/data/capability_cloud_sync.dart';
+import 'features/capabilities/presentation/ui_extension_slot.dart';
 import 'pages/email_login_page.dart';
 import 'pages/home_page.dart';
 import 'pages/pi_account_page.dart';
@@ -61,7 +62,8 @@ class MyApp extends StatelessWidget {
         ),
       ),
       navigatorObservers: [androidUpdateNavigator],
-      builder: (_, child) => AndroidUpdatePrompt(child: child!),
+      builder: (_, child) =>
+          UiExtensionHost(child: AndroidUpdatePrompt(child: child!)),
       home: const _BetaEntry(),
     );
   }

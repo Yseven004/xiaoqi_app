@@ -55,9 +55,6 @@ Map<String, dynamic> resolveCapabilityScope(
     }
     result[key] = next;
   }
-  result['excluded_capability_ids'] = excluded
-      .where((id) => id.isNotEmpty)
-      .toList();
   result['capability_scope_operation'] = operation;
   if (operation == 'inherit' &&
       previous?['capability_scope_schema'] == 2 &&
@@ -74,7 +71,7 @@ Map<String, dynamic> resolveCapabilityScope(
     ...?previous?['task_active_capabilities'] as List?,
     ...?current['work_bound_capabilities'] as List?,
     ...?current['task_active_capabilities'] as List?,
-    ...?current['selected_capabilities'] as List?,
+    if (operation == 'replace') ...?current['selected_capabilities'] as List?,
   ]) {
     if (raw is Map && raw['version_id'] is String) {
       final id = raw['parent_id'] ?? raw['id'];
@@ -84,13 +81,16 @@ Map<String, dynamic> resolveCapabilityScope(
     }
   }
   if (operation != 'inherit') {
-    final selected = (current['selected_capabilities'] as List? ?? const [])
+    final selected = (result['selected_capabilities'] as List)
         .whereType<Map>()
         .map((item) => (item['id'] ?? '').toString())
         .toSet();
     excluded.addAll(bindings.keys.where((id) => !selected.contains(id)));
     excluded.removeAll(selected);
   }
+  result['excluded_capability_ids'] = excluded
+      .where((id) => id.isNotEmpty)
+      .toList();
   result['work_bound_capabilities'] = bindings.values.toList();
   // Runtime activation is not a preference and must not leak into a new turn.
   result.remove('task_active_capabilities');

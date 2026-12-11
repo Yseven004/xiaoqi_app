@@ -158,6 +158,8 @@ class McpConnectionRecord {
     this.version,
     this.status = McpInstallationState.ready,
     this.authMode = 'none',
+    this.enabled = true,
+    this.revision,
     this.toolCount,
     this.error,
     this.icon = const {'icon_asset': 'mcp', 'icon_data': ''},
@@ -169,6 +171,8 @@ class McpConnectionRecord {
   final String name;
   final String url;
   final bool hasBearerToken;
+  final bool enabled;
+  final int? revision;
   final String? catalogId;
   final String? version;
   final McpInstallationState status;
@@ -189,6 +193,8 @@ class McpConnectionRecord {
       name: raw['name']?.toString() ?? '',
       url: raw['url']?.toString() ?? '',
       hasBearerToken: raw['has_bearer_token'] == true,
+      enabled: raw['enabled'] != false,
+      revision: raw['revision'] as int?,
       catalogId: raw['catalog_id']?.toString(),
       version: raw['version']?.toString(),
       status: _mcpState(raw['status']),
@@ -304,6 +310,7 @@ class CapabilityRecord {
     this.enabled = true,
     this.source = const {},
     this.compatibility = const {},
+    this.packageRequirements = const [],
     this.keywords,
     this.keywordsEdited = false,
     this.presentation = const {},
@@ -328,6 +335,7 @@ class CapabilityRecord {
   final bool enabled;
   final Map<String, dynamic> source;
   final Map<String, dynamic> compatibility;
+  final List<Map<String, dynamic>> packageRequirements;
   final List<String>? keywords;
   final bool keywordsEdited;
   final Map<String, dynamic> presentation;
@@ -365,6 +373,7 @@ class CapabilityRecord {
     String? name,
     String? description,
     List<CapabilityVersion>? versions,
+    List<Map<String, dynamic>>? packageRequirements,
     String? currentVersionId,
     DateTime? updatedAt,
     bool? showInMenu,
@@ -394,6 +403,7 @@ class CapabilityRecord {
     enabled: enabled ?? this.enabled,
     source: source,
     compatibility: compatibility,
+    packageRequirements: packageRequirements ?? this.packageRequirements,
     keywords: keywords,
     keywordsEdited: keywordsEdited,
     presentation: presentation ?? this.presentation,
@@ -420,6 +430,8 @@ class CapabilityRecord {
     'enabled': enabled,
     'source': source,
     'compatibility': compatibility,
+    if (includeLocalMetadata && packageRequirements.isNotEmpty)
+      'package_requirements': packageRequirements,
     if (keywords != null) 'keywords': keywords,
     if (keywordsEdited) 'keywords_edited': true,
     'presentation': presentation,
@@ -467,6 +479,12 @@ class CapabilityRecord {
       compatibility: raw['compatibility'] is Map
           ? Map<String, dynamic>.from(raw['compatibility'] as Map)
           : const {},
+      packageRequirements: raw['package_requirements'] is List
+          ? (raw['package_requirements'] as List)
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList(growable: false)
+          : const [],
       keywords: raw['keywords'] is List
           ? (raw['keywords'] as List).whereType<String>().toList()
           : null,

@@ -12,6 +12,7 @@ import 'package:schemantic/schemantic.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:uuid/uuid.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
+import 'package:xiaoqi_genkit_server/src/agent_evaluation.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
 import 'package:xiaoqi_genkit_server/src/attachment_service.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
@@ -106,6 +107,113 @@ Future<void> main() async {
   final annotationAgent = agentFor(annotationToken);
 
   final genkit = Genkit(isDevEnv: true, promptDir: null);
+  registerAgentEvaluators(genkit);
+  // Only the local DevTools harness can seed this synthetic long conversation.
+  genkit.defineFlow<Map<String, dynamic>, Map<String, dynamic>, void, void>(
+    name: 'pi_context_retention',
+    fn: (_, ctx) async {
+      final workflow = _uuid.v4();
+      final client = agentFor(token);
+      final sessions = CloudSessionStore(store);
+      const scope = {'tenant_id': _devTenantId};
+      Message turn(String text) {
+        final id = 'retention-${_uuid.v4()}';
+        return Message(
+          role: Role.user,
+          content: [TextPart(text: text)],
+          metadata: {
+            'xiaoqi_agent_turn': {
+              'task_id': id,
+              'attempt_id': id,
+              'workflow_id': workflow,
+              'user_message_id': _uuid.v4(),
+              'model_id': 'deepseek-flash',
+              'current_turn_text': text,
+              'reasoning_level': 'low',
+            },
+          },
+        );
+      }
+
+      try {
+        final first = await client.chat().send(
+          message: turn(
+            '我们讨论一项虚构项目。目标代号为灯塔蓝。会议最初选了赤松，最终决定改为白桦。'
+            '约束代号为石桥七。先只回答“收到”。',
+          ),
+          cancel: ctx.cancel,
+        );
+        first.assertValid();
+        final prior = (await sessions.getSnapshot(
+          snapshotId: first.snapshotId!,
+          context: scope,
+        ))!;
+        final state = Map<String, dynamic>.of(
+          prior.toJson()['state'] as Map<String, dynamic>,
+        );
+        state['messages'] = [
+          ...state['messages'] as List,
+          for (var i = 0; i < 8; i++) ...[
+            Message(
+              role: Role.user,
+              content: [TextPart(text: '排版练习 $i')],
+            ).toJson(),
+            Message(
+              role: Role.model,
+              content: [TextPart(text: "练习 $i [${' ' * 44000}]")],
+            ).toJson(),
+          ],
+        ];
+        final id = _uuid.v4();
+        final seeded = SessionSnapshot.fromJson({
+          ...prior.toJson(),
+          'snapshotId': id,
+          'parentId': first.snapshotId,
+          'state': state,
+        });
+        await sessions.saveSnapshot(id, (_) => seeded, context: scope);
+        final result = await client
+            .chat(snapshotId: id)
+            .send(
+              message: turn('请仅列出最初项目的目标代号、最终选定的代号和约束代号。'),
+              cancel: ctx.cancel,
+            );
+        result.assertValid();
+        final saved = await sessions.getSnapshot(
+          snapshotId: result.snapshotId!,
+          context: scope,
+        );
+        final compressed =
+            saved?.state?.messages?.any((m) {
+              final metadata = m.metadata?['contextCompression'];
+              return metadata is Map &&
+                  metadata['summary'] is String &&
+                  metadata['summary'].isNotEmpty;
+            }) ??
+            false;
+        return {
+          'evaluation_evidence': {
+            'compressed': compressed,
+            'retained_facts': [
+              if (result.text.contains('灯塔蓝')) 'goal',
+              if (result.text.contains('白桦') && !result.text.contains('赤松'))
+                'decision',
+              if (result.text.contains('石桥七')) 'constraint',
+            ],
+          },
+          'compressed': compressed,
+          'parent_verified': saved?.parentId == id,
+          'goal': result.text.contains('灯塔蓝'),
+          'decision': result.text.contains('白桦') && !result.text.contains('赤松'),
+          'constraint': result.text.contains('石桥七'),
+          'finish': result.finishReason.value,
+          'snapshot_id': result.snapshotId,
+        };
+      } finally {
+        await client.close();
+      }
+    },
+  );
   genkit.defineFlow<Map<String, dynamic>, Map<String, dynamic>, void, void>(
     name: 'xiaoqi_reading_dev_test',
     inputSchema: SchemanticType.from<Map<String, dynamic>>(
@@ -477,6 +585,12 @@ Future<void> main() async {
             ? input['session_id']!.toString().trim()
             : null,
       );
+      final priorOperations =
+          (store.get('task/$_devTenantId/$taskId')?.value['scope_operations']
+                      as Map? ??
+                  const {})
+              .keys
+              .toSet();
       final turn = chat.sendStream(
         message: message,
         cancel: flowContext.cancel,
@@ -526,7 +640,57 @@ Future<void> main() async {
             ?.value['status']
             ?.toString();
         final resultSnapshotId = response.snapshotId ?? snapshotId;
+        final snapshot = resultSnapshotId == null
+            ? null
+            : await CloudSessionStore(store).getSnapshot(
+                snapshotId: resultSnapshotId,
+                context: {
+                  'tenant_id': _devTenantId,
+                  if (annotationRun)
+                    '_annotation_account': sha256
+                        .convert(utf8.encode(_annotationFixtureEmail))
+                        .toString(),
+                },
+              );
+        final fullHistory = snapshot?.state?.messages;
+        final index =
+            fullHistory?.lastIndexWhere((m) => m.role == Role.user) ?? -1;
+        final task = store.get('task/$_devTenantId/$taskId')?.value;
+        final operations = (task?['scope_operations'] as Map? ?? const {}).keys
+            .toSet();
         result = <String, dynamic>{
+          'evaluation_evidence': {
+            if (index >= 0)
+              'tools': fullHistory!
+                  .skip(index)
+                  .expand((m) => m.content)
+                  .map((p) => p.toJson()['toolRequest'])
+                  .whereType<Map>()
+                  .map((r) => r['name'])
+                  .whereType<String>()
+                  .toSet()
+                  .toList(),
+            'retrieved_ids': [
+              for (final evidence
+                  in (response.state?['material_evidence'] as List? ?? const [])
+                      .whereType<Map>())
+                if (evidence['id'] case final String id) id,
+            ],
+            'cited_ids': RegExp(
+              r'\]\(pi-source:([a-zA-Z0-9_/-]+)\)',
+            ).allMatches(finalText).map((m) => m[1]!).toSet().toList(),
+            if (isResume && snapshot != null)
+              'recovery': {
+                'task_id': taskId,
+                'session_id': snapshot.sessionId,
+                'parent_snapshot_id': snapshot.parentId,
+                'status': taskStatus,
+                // Read-only fixtures expect no new external submissions. For an
+                // effectful recovery a scenario must additionally verify receipts.
+                if (priorOperations.isEmpty)
+                  'duplicate_effects': operations.isNotEmpty,
+              },
+          },
           'operation': operation,
           'finish_reason': response.finishReason.value,
           'task_status': taskStatus,

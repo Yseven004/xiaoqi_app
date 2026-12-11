@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import '../lib/services/database_service.dart';
+import 'package:xiaoqi_app/services/database_service.dart';
 
 Map<String, dynamic> update(String receipt, {String conversation = 'chat-1'}) =>
     {
@@ -29,6 +31,7 @@ void main() {
   late Directory root;
   late String path;
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     root = Directory.systemTemp.createTempSync('learning-notes-');
     path = '${root.path}/notes.db';
     db = await databaseFactoryFfi.openDatabase(path);

@@ -23,6 +23,15 @@ const second = HomeChatAttachment(
   source: 'file',
 );
 
+// Material route transitions can have their own RotationTransition.
+Finder get _rotatingProgressRing => find.ancestor(
+  of: find.byType(CircularProgressIndicator),
+  matching: find.descendant(
+    of: find.byType(HomeComposerAttachmentTray),
+    matching: find.byType(RotationTransition),
+  ),
+);
+
 void main() {
   testWidgets('home thumbnail center previews while its upper corner removes', (
     tester,
@@ -56,7 +65,7 @@ void main() {
       ),
     );
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    expect(find.byType(RotationTransition), findsNothing);
+    expect(_rotatingProgressRing, findsNothing);
     await tester.tapAt(tester.getCenter(find.byType(Image)));
     await tester.tap(find.byTooltip('移除照片.jpg'));
     expect(tapped, ['preview image', 'remove image']);
@@ -84,7 +93,7 @@ void main() {
       );
       expect(find.text('准备中…'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
-      expect(find.byType(RotationTransition), findsOneWidget);
+      expect(_rotatingProgressRing, findsOneWidget);
       final rect = tester.getRect(find.text(first.name));
       for (final (phase, label, progress) in [
         ('uploading', '上传中…', .42),
@@ -110,7 +119,7 @@ void main() {
           progress ?? .72,
         );
         expect(
-          find.byType(RotationTransition),
+          _rotatingProgressRing,
           progress == null ? findsOneWidget : findsNothing,
         );
       }

@@ -18,6 +18,7 @@ import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/reader_pagination.dart';
 import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
+import 'package:xiaoqi_app/pages/book_sources_page.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
 import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
@@ -25,6 +26,8 @@ import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
 import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/services/reading_task_context.dart';
+import 'package:xiaoqi_app/services/reading_task_materials.dart';
+import 'package:xiaoqi_app/widgets/agent_material_navigation.dart';
 import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_explanation.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_sources.dart';
@@ -144,6 +147,87 @@ void main() {
       expect(unchanged.markdown, alreadyCited);
       expect(unchanged.materials, [existing]);
       expect(unchanged.readingTargets, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'book citation opens its original chapter and rejects a changed version or file',
+    (tester) async {
+      final database = await _setUpHome(tester);
+      final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('pi-cited-book-'),
+      ))!;
+      addTearDown(() => directory.delete(recursive: true));
+      const secondChapter = '第二章的潮汐观测原文。';
+      final source = (await tester.runAsync(() async {
+        final library = BookLibraryService();
+        final bookId = await library.saveBook(BookRecord(title: '潮汐读本'));
+        await _addChapter(
+          database,
+          directory,
+          bookId,
+          '潮汐读本',
+          secondChapter: secondChapter,
+        );
+        return (await library.listSourcesForBook(bookId)).single;
+      }))!;
+      final file = File(source.filePath);
+      final materialId = ReadingTaskMaterials.localMaterialId(
+        source,
+        (await tester.runAsync(file.stat))!,
+      );
+      final record = AiConversationRecord.empty(bookId: source.bookId);
+      var version = source.contentHash;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openAgentMaterialEvidence(
+                  context,
+                  AgentMaterialEvidence(
+                    id: 'tide-citation',
+                    materialId: materialId,
+                    title: source.displayName,
+                    version: version,
+                    chapterId: 'tides',
+                  ),
+                  record,
+                ),
+                child: const Text('查看第二章出处'),
+              ),
+            ),
+          ),
+        ),
+      );
+      final citation = find.text('查看第二章出处');
+      final reader = find.byType(EpubSourceReaderPage);
+      await tester.tap(citation);
+      await _waitFor(tester, find.text(secondChapter));
+      final page = tester.widget<EpubSourceReaderPage>(reader);
+      expect(page.source?.filePath, source.filePath);
+      expect(page.source?.contentHash, source.contentHash);
+      expect(page.chapterId, 'tides');
+      expect(find.text('这是一段测试原文。'), findsNothing);
+      await tester.tap(find.byTooltip('返回本书资料'));
+      await tester.pumpAndSettle();
+
+      Future<void> expectUnavailable() async {
+        final unavailable = find.text('此版本的资料暂不可用');
+        await tester.tap(citation);
+        await _waitFor(tester, unavailable, settle: false);
+        expect(reader, findsNothing);
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+        expect(unavailable, findsNothing);
+      }
+
+      // A matching local material ID cannot override a different issued version.
+      version = sha256.convert(utf8.encode('旧版本')).toString();
+      await expectUnavailable();
+      version = source.contentHash;
+      await tester.runAsync(() => file.writeAsString('原路径上的新版文件'));
+      await expectUnavailable();
     },
   );
 
@@ -313,11 +397,14 @@ void main() {
     await _waitFor(tester, homeMessage);
     await _selectSidebarBook(tester, '伴读测试书');
     expect(homeMessage, findsNothing);
-    final initialHomeX = tester.getCenter(companionEntry).dx;
+    // The toolbar entry disappears on tap. The conversation composer travels
+    // with the outgoing page throughout the slide.
+    final homeComposer = find.byType(EditableText).first;
+    final initialHomeX = tester.getCenter(homeComposer).dx;
     await tester.tap(companionEntry);
     await _waitFor(tester, reader, settle: false);
     await tester.pump(const Duration(milliseconds: 100));
-    expect(tester.getCenter(companionEntry).dx, lessThan(initialHomeX));
+    expect(tester.getCenter(homeComposer).dx, lessThan(initialHomeX));
     final firstReaderX = tester.getTopLeft(reader).dx;
     expect(firstReaderX, greaterThan(0));
     await tester.pump(const Duration(milliseconds: 200));
@@ -703,15 +790,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(reader, findsNothing);
     await tester.tap(find.bySemanticsLabel('打开侧边栏'));
-    final marketAction = find.text('技能·插件').hitTestable();
+    final marketAction = find.text('市场').hitTestable();
     await _waitFor(tester, marketAction);
     await tester.tap(marketAction);
-    await _waitFor(tester, find.text('我的'));
-    await tester.tap(find.text('我的'));
+    final builtins = find.text('官方内置');
+    await _waitFor(tester, builtins);
+    await tester.tap(builtins);
     final companionPlugin = find.text('沉浸伴读');
     await _waitFor(tester, companionPlugin);
     await tester.tap(companionPlugin);
-    final openLibrary = find.text('打开资料库');
+    final openLibrary = find.text('打开知识库');
     await _waitFor(tester, openLibrary);
     await tester.ensureVisible(openLibrary);
     await tester.tap(openLibrary);
@@ -1184,17 +1272,24 @@ Future<void> _addChapter(
   int bookId,
   String title, {
   String text = '这是一段测试原文。',
+  String? secondChapter,
   bool primary = false,
 }) async {
+  final extraItem = secondChapter == null
+      ? ''
+      : '<item id="tides" href="tides.xhtml" media-type="application/xhtml+xml"/>';
+  final extraSpine = secondChapter == null ? '' : '<itemref idref="tides"/>';
   final files = {
     'META-INF/container.xml':
         '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
     'book.opf':
         '<package><metadata><title>$title</title></metadata>'
-        '<manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>'
-        '<spine><itemref idref="chapter"/></spine></package>',
+        '<manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>$extraItem</manifest>'
+        '<spine><itemref idref="chapter"/>$extraSpine</spine></package>',
     'chapter.xhtml':
         '<html><head><title>$title</title></head><body><p>$text</p></body></html>',
+    if (secondChapter != null)
+      'tides.xhtml': '<html><body><p>$secondChapter</p></body></html>',
   };
   final archive = Archive();
   for (final entry in files.entries) {

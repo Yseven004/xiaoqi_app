@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
 
 import 'execution_limits.dart';
+import 'agent_turn_observation.dart';
 import 'store.dart';
 import 'turn_contract.dart';
 import 'user_action_authorization.dart';
@@ -618,6 +619,8 @@ class ToolExecution {
     String? authorizationScopeHash,
     Map<String, dynamic>? authorizationArguments,
   }) async {
+    if (effect != 'read')
+      AgentTurnObservation.current?.checkTool('effect/$effect');
     check(effect);
     final operationId = operationIdentity(effect, slot);
     final hash = digest(arguments);

@@ -184,6 +184,41 @@ void main() {
     },
   );
 
+  group(
+    'attached material turns',
+    _attachedMaterialTurns,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+}
+
+void _attachedMaterialTurns() {
+  late File fixture;
+  setUpAll(() async {
+    // Compile once, outside the measured provider/Agent scenarios. Each run
+    // still starts an isolated VM with its own store and local model server.
+    final temporary = await Directory.systemTemp.createTemp(
+      'pi-attachment-fixture-',
+    );
+    addTearDown(() => temporary.delete(recursive: true));
+    fixture = File.fromUri(
+      temporary.uri.resolve(
+        'bundle/bin/attachment_runtime_fixture${Platform.isWindows ? '.exe' : ''}',
+      ),
+    );
+    final compilation = await Process.run(Platform.resolvedExecutable, [
+      'build',
+      'cli',
+      '-o',
+      temporary.path,
+      '-t',
+      'test/support/attachment_runtime_fixture.dart',
+    ]);
+    expect(
+      compilation.exitCode,
+      0,
+      reason: '${compilation.stdout}\n${compilation.stderr}',
+    );
+  });
   for (final scenario in ['overview', 'image', 'full', 'mixed', 'followup']) {
     test(
       switch (scenario) {
@@ -263,13 +298,8 @@ void main() {
         });
         try {
           final result = await Process.run(
-            Platform.resolvedExecutable,
-            [
-              '--disable-dart-dev',
-              '--packages=.dart_tool/package_config.json',
-              'test/support/attachment_runtime_fixture.dart',
-              scenario,
-            ],
+            fixture.path,
+            [scenario],
             stdoutEncoding: utf8,
             stderrEncoding: utf8,
             environment: {

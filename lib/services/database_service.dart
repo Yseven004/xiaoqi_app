@@ -12,6 +12,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart' as p;
 import 'account_paths.dart';
 import 'account_storage.dart';
+import 'agent_memory_schema.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/chat_note_capture.dart';
 import '../models/note_attachment.dart';
@@ -71,7 +72,10 @@ class DatabaseService {
 
   Future<Database> openAccountDatabase(String path) => openDatabase(
     path, version: _dbVersion, onCreate: _onCreate, onUpgrade: _onUpgrade,
-    onOpen: ensureLearningTaskManagementTable,
+    onOpen: (db) async {
+      await ensureLearningTaskManagementTable(db);
+      await ensureAgentMemoryTables(db);
+    },
   );
 
   Future<void> _onCreate(Database db, int version) async {

@@ -104,6 +104,7 @@ Uri? _https(String value) {
 
 bool _ready(McpConnectionRecord? record) =>
     record != null &&
+    record.enabled &&
     record.isReady &&
     (record.authMode != 'bearer' || record.hasBearerToken) &&
     (record.toolCount ?? 0) > 0;
@@ -140,6 +141,9 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
           : catalogId.isNotEmpty && record.catalogId == catalogId,
     );
     final existing = matches.firstOrNull;
+    if (existing?.enabled == false) {
+      throw StateError('连接已停用，请先到插件市场启用');
+    }
     if (matches.length > 1 ||
         (id.isNotEmpty && existing == null) ||
         (existing != null &&

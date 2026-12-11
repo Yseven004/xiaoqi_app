@@ -6,6 +6,7 @@ import 'package:yaml/yaml.dart';
 
 import 'capability_import_service.dart';
 import 'skill_market.dart';
+import 'package_dependencies.dart';
 import 'store.dart';
 import 'tool_execution.dart';
 
@@ -286,6 +287,7 @@ String _canonical(Object? value) {
 }
 
 String _skillFilePath(String path) {
+  if (path == PackageDependencies.filename) return path;
   path = path.replaceAll('\\', '/');
   final parts = path.split('/');
   if (path.startsWith('/') ||
@@ -300,8 +302,9 @@ String _skillFilePath(String path) {
 Map<String, dynamic> normalizeAuthoredSkill(
   CloudStore store,
   String tenant,
-  Map raw,
-) {
+  Map raw, {
+  Map<String, Map<String, List<int>>>? stagedArtifacts,
+}) {
   final id = _safeId(raw['id'], '能力 ID');
   final name = raw['name']?.toString().trim() ?? '';
   final description = raw['description']?.toString().trim() ?? '';
@@ -380,7 +383,12 @@ Map<String, dynamic> normalizeAuthoredSkill(
       throw const FormatException('技能版本校验值不匹配');
     final artifactKey =
         'tenants/$tenant/capabilities/$id/versions/$versionId-$digest.zip';
-    store.putImmutable(artifactKey, files);
+    final dependencies = PackageDependencies.snapshot(files[PackageDependencies.filename]);
+    if (stagedArtifacts == null) {
+      store.putImmutable(artifactKey, files);
+    } else {
+      stagedArtifacts[artifactKey] = files;
+    }
     normalized.add({
       'id': versionId,
       'number': _asInt(rawVersion['number']) ?? normalized.length + 1,
@@ -388,6 +396,7 @@ Map<String, dynamic> normalizeAuthoredSkill(
       'created_at': rawVersion['created_at']?.toString() ?? '',
       'parent_version_id': rawVersion['parent_version_id'],
       'artifact_key': artifactKey,
+      ...dependencies,
     });
   }
   final currentVersionId = versions.isEmpty

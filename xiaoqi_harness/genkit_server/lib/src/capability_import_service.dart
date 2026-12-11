@@ -17,6 +17,9 @@ import 'plugin_commands.dart';
 import 'plugin_agents.dart';
 import 'plugin_hook_catalog.dart';
 import 'skill_market.dart';
+import 'ui_extension_manifest.dart';
+import 'package_dependencies.dart';
+import 'capability_installation_state.dart';
 
 typedef DependencyPreparer =
     Future<Map<String, List<int>>> Function(
@@ -304,9 +307,10 @@ class CapabilityImportService {
     CancellationToken? cancellation,
   }) {
     cancellation?.throwIfCancelled();
+    final retired = OfficialPackageRetirements(store);
     final candidates = discover(files, directory)
         .where(
-          (candidate) => !SkillMarket.isRetiredGithubPackage(
+          (candidate) => !retired.isRetiredGithubPackage(
             source['source_url'],
             candidate['root'],
           ),
@@ -728,6 +732,25 @@ class CapabilityImportService {
       if (manifest['extensions'] != null)
         unsupported.add('客户端专有 extensions 不执行');
       final scoped = subtree(files, root);
+      var needsChatSelection = false;
+      try {
+        PackageDependencies.snapshot(scoped[PackageDependencies.filename]);
+        final ui = UiExtensionManifest.parse(
+          scoped[UiExtensionManifest.filename], (path) => scoped[path],
+        );
+        if (ui.isNotEmpty) {
+          needsChatSelection = ui.any((entry) => entry['action'] == 'chat.select');
+          components.add({
+            'id': 'ui-extensions', 'type': 'ui', 'root': root,
+            'name': manifest['name'], 'description': '宿主界面扩展',
+            'status': 'supported',
+          });
+        }
+      } on FormatException catch (error) {
+        results.add(_candidate(root, 'plugin', manifest['name']?.toString() ?? '插件',
+            '', [], [error.message]));
+        continue;
+      }
       try {
         for (final entry in PluginDependencies.declarations(scoped).entries) {
           final config = entry.value;
@@ -798,6 +821,13 @@ class CapabilityImportService {
       } on Object {
         unsupported.add('hooks 声明路径或配置无效');
       }
+      if (needsChatSelection && !components.any((c) =>
+          c['status'] != 'unsupported' &&
+          const {null, 'skill', 'mcp', 'command', 'agent'}.contains(c['type']))) {
+        results.add(_candidate(root, 'plugin', manifest['name']?.toString() ?? '插件',
+            '', [], ['聊天选择入口需要同包的技能、命令、Agent 或 MCP 组件']));
+        continue;
+      }
       for (final type in ['apps']) {
         if (manifest[type] != null ||
             scoped.keys.any((p) => p.startsWith('$type/')) ||
@@ -828,6 +858,12 @@ class CapabilityImportService {
       if (covered.any((p) => p.isEmpty || root == p || root.startsWith('$p/')))
         continue;
       final skill = inspectSkill(files, root);
+      try {
+        PackageDependencies.snapshot(files[_join(root, PackageDependencies.filename)]);
+      } on FormatException catch (error) {
+        results.add(_candidate(root, 'skill', skill['name'].toString(), '', [], [error.message]));
+        continue;
+      }
       results.add(
         _candidate(
           root,
@@ -1009,12 +1045,13 @@ class CapabilityImportService {
     ).isBefore(DateTime.now()))
       throw const FormatException('检查已过期，请重新导入');
     final source = doc.value;
+    final retired = OfficialPackageRetirements(store);
     return {
       ...source,
       'candidates': (source['candidates'] as List)
           .whereType<Map>()
           .where(
-            (candidate) => !SkillMarket.isRetiredGithubPackage(
+            (candidate) => !retired.isRetiredGithubPackage(
               source['source_url'],
               candidate['root'],
             ),
@@ -1282,6 +1319,14 @@ class CapabilityImportService {
           .whereType<Map>()
           .where((v) => v['id'] == versionId)
           .firstOrNull;
+      final source = {
+        for (final key in const [
+          'source_url', 'requested_url', 'commit', 'ref', 'source_type',
+          'file_name', 'archive_sha256', 'content_sha256',
+        ])
+          if (inspection.containsKey(key)) key: inspection[key],
+        'root': candidate['root'],
+      };
       if (previous != null) {
         return store.put(key, {
           ...current!.value,
@@ -1293,20 +1338,11 @@ class CapabilityImportService {
           'updated_at': DateTime.now().toUtc().toIso8601String(),
           'compatibility': candidate,
           'origin': origin,
-          'source': {
-            for (final k in [
-              'source_url',
-              'requested_url',
-              'commit',
-              'ref',
-              'source_type',
-              'file_name',
-              'archive_sha256',
-              'content_sha256',
-            ])
-              if (inspection.containsKey(k)) k: inspection[k],
-            'root': candidate['root'],
-          },
+          'name': candidate['name'],
+          'description': candidate['description'],
+          if (candidate['kind'] == 'plugin' && current.value['keywords_edited'] != true)
+            'keywords': candidate['keywords'] ?? <String>[],
+          'source': source,
         }, current.revision);
       }
       final all = store.getImmutable(inspection['artifact_key'].toString());
@@ -1353,6 +1389,7 @@ class CapabilityImportService {
         }
         components.add({...raw, 'root': relative});
       }
+      final dependencies = PackageDependencies.snapshot(package[PackageDependencies.filename]);
       final normalizedPackage = _preserveSourceExecutables(package, const []);
       package
         ..clear()
@@ -1374,7 +1411,10 @@ class CapabilityImportService {
           'content_hash': digest,
           'created_at': now,
           'artifact_key': artifact,
+          'ui_manifest_checked': true,
+          ...dependencies,
           'components': components,
+          'import_snapshot': {'source': source, 'compatibility': candidate},
           if (candidate['kind'] == 'plugin')
             'plugin_command_profile': PluginCommand.profileVersion,
           if (candidate['kind'] == 'plugin')
@@ -1384,6 +1424,8 @@ class CapabilityImportService {
         });
       final saved = store.put(key, {
         'schema_version': 2,
+        if (current?.value['deleted_at'] == null && current?.value[uiInstallationGrantsKey] is Map)
+          uiInstallationGrantsKey: current!.value[uiInstallationGrantsKey],
         'id': id,
         'kind': candidate['kind'],
         'name': candidate['name'],
@@ -1403,20 +1445,7 @@ class CapabilityImportService {
         'enabled': current?.value['enabled'] ?? true,
         'deleted_at': null,
         'origin': origin,
-        'source': {
-          for (final k in [
-            'source_url',
-            'requested_url',
-            'commit',
-            'ref',
-            'source_type',
-            'file_name',
-            'archive_sha256',
-            'content_sha256',
-          ])
-            if (inspection.containsKey(k)) k: inspection[k],
-          'root': candidate['root'],
-        },
+        'source': source,
         'compatibility': candidate,
         'installation_state': 'installed',
       }, current?.revision);
@@ -1426,6 +1455,58 @@ class CapabilityImportService {
       if (pendingArtifact != null) store.deleteImmutable(pendingArtifact);
       _installing.remove(key);
     }
+  }
+
+  /// Reconstruct display and connector metadata for the exact retained archive.
+  /// Legacy imports predate per-version provenance snapshots.
+  static Map<String, dynamic> retainedVersionFields(
+    Map record,
+    Map version,
+    Map<String, List<int>> files,
+  ) {
+    final imported = record['origin'] == 'github' || record['origin'] == 'upload';
+    if (!imported && record['kind'] == 'skill') return {};
+    final snapshot = version['import_snapshot'] as Map?;
+    final candidate = snapshot?['compatibility'] as Map? ??
+        discover(
+          {for (final e in files.entries) if (!e.key.startsWith('.xiaoqi/')) e.key: e.value},
+          '',
+        ).where((c) => c['kind'] == record['kind'] && c['root'] == '').firstOrNull;
+    if (candidate == null || candidate['status'] == 'unsupported') {
+      throw const FormatException('无法还原该版本的扩展清单');
+    }
+    final source = snapshot?['source'] as Map? ??
+        (imported ? _legacyVersionSource(record, version) : null);
+    return {
+      'name': candidate['name'],
+      if (imported) 'description': candidate['description'],
+      'compatibility': candidate,
+      if (record['kind'] == 'plugin' && record['keywords_edited'] != true)
+        'keywords': candidate['keywords'] ?? <String>[],
+      if (source != null) 'source': source,
+    };
+  }
+
+  static Map<String, dynamic> _legacyVersionSource(Map record, Map version) {
+    final source = record['source'] as Map;
+    final github = record['origin'] == 'github';
+    final parts = version['id'].toString().split('-');
+    if (parts.length != 2 ||
+        !RegExp(r'^[0-9a-f]{20}$').hasMatch(parts.last) ||
+        !(github ? RegExp(r'^[0-9a-f]{40}$') : RegExp(r'^[0-9a-f]{64}$')).hasMatch(parts.first)) {
+      throw const FormatException('无法核对历史版本的来源');
+    }
+    // GitHub installations use a stable repository and root. An upload may
+    // have changed its root; only carry it over if the candidate ID matches.
+    final root = source['root'];
+    final sameRoot = root is String &&
+        sha256.convert(utf8.encode('${record['kind']}:$root')).toString().startsWith(parts.last);
+    return {
+      for (final key in ['source_type', if (github) ...['source_url', 'requested_url']])
+        if (source.containsKey(key)) key: source[key],
+      if (github || sameRoot) 'root': root,
+      if (github) 'commit': parts.first else 'content_sha256': parts.first,
+    };
   }
 
   static String digestFiles(Map<String, List<int>> files) {

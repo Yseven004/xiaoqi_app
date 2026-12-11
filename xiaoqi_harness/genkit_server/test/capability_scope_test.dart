@@ -122,4 +122,75 @@ void main() {
       ]);
     },
   );
+
+  for (final operation in ['clear', 'replace']) {
+    test(
+      '$operation withdraws an implicitly activated skill until reselected',
+      () {
+        const skill = {'id': 'skill-1', 'version_id': 'v1'};
+        const work = {'workflow_id': 'chat', 'work_id': 'work'};
+        final initial = resolveCapabilityScope({
+          ...work,
+          'task_active_capabilities': [
+            {...skill, 'id': 'skill-alias', 'parent_id': 'skill-1'},
+          ],
+        }, []);
+        final withdrawn = resolveCapabilityScope(
+          {
+            ...work,
+            'capability_scope_operation': operation,
+            if (operation == 'replace')
+              'selected_capabilities': [
+                {'id': 'skill-2', 'version_id': 'v2'},
+              ],
+          },
+          [initial],
+        );
+        expect(withdrawn['excluded_capability_ids'], ['skill-1']);
+        expect(withdrawn['work_bound_capabilities'], [
+          skill,
+          if (operation == 'replace') {'id': 'skill-2', 'version_id': 'v2'},
+        ]);
+        final continued = resolveCapabilityScope(work, [withdrawn]);
+        expect(continued['excluded_capability_ids'], ['skill-1']);
+        final reselected = resolveCapabilityScope(
+          {
+            ...work,
+            'capability_scope_operation': 'replace',
+            'selected_capabilities': [skill],
+          },
+          [continued],
+        );
+        expect(
+          reselected['excluded_capability_ids'],
+          isNot(contains('skill-1')),
+        );
+        expect(reselected['selected_capabilities'], [skill]);
+        expect(
+          resolveCapabilityScope(
+            {...work, 'work_id': 'new'},
+            [continued],
+          )['excluded_capability_ids'],
+          isEmpty,
+        );
+      },
+    );
+  }
+
+  test(
+    'ignored selections cannot introduce bindings during clear or inherit',
+    () {
+      for (final operation in ['clear', 'inherit']) {
+        final resolved = resolveCapabilityScope({
+          'work_id': 'work',
+          'capability_scope_operation': operation,
+          'selected_capabilities': [
+            {'id': 'old-form', 'version_id': 'v0'},
+          ],
+        }, []);
+        expect(resolved['selected_capabilities'], isEmpty);
+        expect(resolved['work_bound_capabilities'], isEmpty);
+      }
+    },
+  );
 }

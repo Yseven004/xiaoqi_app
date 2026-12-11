@@ -1,5 +1,8 @@
 import 'store.dart';
 
+/// Private per-version consent, owned by the installation and wiped on uninstall.
+const uiInstallationGrantsKey = '_ui_grants';
+
 class CapabilityInstallationState {
   CapabilityInstallationState(this.store);
 
@@ -26,7 +29,8 @@ class CapabilityInstallationState {
     if (uninstall) {
       if (current.value['deleted_at'] != null) return current;
       return store.put(key, {
-        ...current.value,
+        for (final e in current.value.entries)
+          if (e.key != uiInstallationGrantsKey) e.key: e.value,
         'deleted_at': now,
         'updated_at': now,
         'cloud_revision': current.revision + 1,

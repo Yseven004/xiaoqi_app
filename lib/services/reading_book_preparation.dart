@@ -569,6 +569,7 @@ class ReadingBookPreparation {
         'id': 'reading-book-$remote',
         'name': source.displayName,
         'reading_book_id': remote,
+        'source_version': id.version,
         'kind': 'document',
       };
     }

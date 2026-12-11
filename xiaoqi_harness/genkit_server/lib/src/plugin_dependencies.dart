@@ -4,11 +4,42 @@ import 'package:crypto/crypto.dart';
 
 import 'mcp_connection_service.dart';
 import 'store.dart';
+import 'package_dependencies.dart';
 import 'isolated_mcp_spec.dart';
 
 class PluginDependencies {
   final connectionIds = <String>{};
   final connectionParents = <String, Set<String>>{};
+  final _parentVersions = <String, Set<(String, String)>>{};
+
+  void _bindParent(String connectionId, Map selection) {
+    final id = selection['id'].toString();
+    connectionParents.putIfAbsent(connectionId, () => {}).add(id);
+    _parentVersions.putIfAbsent(connectionId, () => {}).add((
+      id,
+      selection['version_id'].toString(),
+    ));
+  }
+
+  bool hasCurrentParent(CloudStore store, String tenant, String connectionId) {
+    final parents = _parentVersions[connectionId];
+    if (parents == null) return true;
+    return parents.any((binding) {
+      final record = store.get('cap/$tenant/${binding.$1}')?.value;
+      final versions = record?['versions'];
+      if (record == null ||
+          record['enabled'] == false ||
+          record['deleted_at'] != null ||
+          versions is! List)
+        return false;
+      return versions.whereType<Map>().any(
+        (version) =>
+            version['id'] == binding.$2 &&
+            PackageDependencies.available(store, tenant, version),
+      );
+    });
+  }
+
   final isolatedConnections = <McpConnectionCredentials>[];
   final messages = <String>[];
   final unavailable = <String>[];
@@ -115,6 +146,10 @@ class PluginDependencies {
         addUnavailable('插件所选版本已失效', component: 'version');
         continue;
       }
+      if (!PackageDependencies.available(store, tenant, version)) {
+        addUnavailable('包依赖未安装、未启用或版本不匹配', component: 'package_dependencies');
+        continue;
+      }
       Map<String, List<int>> files;
       Map<String, dynamic> definitions;
       try {
@@ -148,9 +183,7 @@ class PluginDependencies {
                 isolated: spec,
               ),
             );
-            result.connectionParents
-                .putIfAbsent(id, () => <String>{})
-                .add(selection['id'].toString());
+            result._bindParent(id, selection);
             result.messages.add(
               '插件 ${record['name']} 的 ${entry.key} 将在任务隔离工作区运行，默认断网',
             );
@@ -212,9 +245,7 @@ class PluginDependencies {
           );
         } else {
           result.connectionIds.add(owned.$2.value['id'].toString());
-          result.connectionParents
-              .putIfAbsent(owned.$2.value['id'].toString(), () => <String>{})
-              .add(selection['id'].toString());
+          result._bindParent(owned.$2.value['id'].toString(), selection);
           result.messages.add(
             '插件 ${record['name']} 的 ${entry.key} 已绑定账号连接，调用仍需通过权限检查',
           );

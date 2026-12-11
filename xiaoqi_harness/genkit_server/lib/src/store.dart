@@ -97,6 +97,47 @@ class CloudStore {
     ];
   }
 
+  Iterable<String> get interruptedAgentTasks sync* {
+    for (final row in _db.select(r"""
+      SELECT key FROM documents WHERE key >= 'task/' AND key < 'task0'
+       AND json_extract(document,'$._recovery_device') IS NOT NULL
+       AND json_extract(document,'$.status') IN ('running','pausing')
+      UNION SELECT substr(key,length('agent-replay/')+1)
+        FROM documents WHERE key >= 'agent-replay/task/' AND key < 'agent-replay/task0'
+    """)) {
+      yield row['key'] as String;
+    }
+  }
+
+  /// Select the metadata projection in SQLite so private task content is never
+  /// copied into the account dashboard or its response.
+  Iterable<Map<String, dynamic>> agentUsageRecords(
+    String tenant,
+    String? account,
+    String? deviceId,
+  ) sync* {
+    final prefix = 'task/$tenant/';
+    final rows = _db.select(
+      r"""
+      SELECT json_extract(document,'$.observability') AS metrics,
+             json_extract(document,'$.status') AS status
+        FROM documents WHERE key>=? AND key<?
+         AND json_extract(document,'$.tenant_id')=?
+         AND json_type(document,'$.observability')='object'
+         AND (json_extract(document,'$.annotation_account') IS NULL OR json_extract(document,'$.annotation_account')=?)
+         AND (json_extract(document,'$._request_account')=? OR
+              (json_extract(document,'$._request_account') IS NULL AND json_extract(document,'$.device_id')=?))
+    """,
+      [prefix, '$prefix\uffff', tenant, account, account, deviceId],
+    );
+    for (final row in rows) {
+      yield {
+        ...jsonDecode(row['metrics'] as String) as Map<String, dynamic>,
+        'status': row['status'],
+      };
+    }
+  }
+
   StoredDocument put(
     String key,
     Map<String, dynamic> value,
@@ -497,6 +538,22 @@ class CloudSessionStore implements SessionStore {
   SessionSnapshot? _readSnapshot(String tenant, String snapshotId) {
     final document = _snapshotDocument(tenant, snapshotId);
     return document == null ? null : SessionSnapshot.fromJson(document.value);
+  }
+
+  /// Boot-time consistency check without exposing any session content.
+  bool hasFinalTaskSnapshot(
+    String tenant,
+    String sessionId,
+    String snapshotId,
+  ) {
+    final snapshot = _readSnapshot(tenant, snapshotId);
+    return snapshot?.sessionId == sessionId &&
+        snapshot?.state != null &&
+        const {
+          'completed',
+          'aborted',
+          'failed',
+        }.contains(snapshot?.status?.value);
   }
 
   List<SessionSnapshot> _readSessionSnapshots(String tenant, String sessionId) {
