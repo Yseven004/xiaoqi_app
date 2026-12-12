@@ -575,7 +575,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
         filename: filename,
       );
       if (mounted) {
-        AppToast.show(context, saved ? '原图已保存到相册' : '请在系统设置中允许小七保存图片到相册');
+        AppToast.show(context, saved ? '原图已保存到相册' : '请在系统设置中允许 π 保存图片到相册');
       }
     } catch (_) {
       if (mounted) AppToast.show(context, '原图保存失败，请重试');

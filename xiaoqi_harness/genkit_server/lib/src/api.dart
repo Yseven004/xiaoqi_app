@@ -2464,8 +2464,10 @@ class XiaoqiApi {
       final sessionStore = CloudSessionStore(store);
       final sessionId = session.session.sessionId;
       final readingDiscussion = context['_reading_discussion'] == true;
-      final privateNoteTools =
-          annotationAccount != null && config['device_note_tools'] == true;
+      final privateDeviceTools =
+          annotationAccount != null &&
+          (config['device_note_tools'] == true ||
+              (!readingDiscussion && config['device_file_lookup'] == true));
       final rawReadingVersion = config['reading_companion_version'];
       final readingVersion =
           rawReadingVersion is String &&
@@ -2500,7 +2502,7 @@ class XiaoqiApi {
       if (sessionOwner != null && sessionOwner != annotationAccount) {
         throw GenkitException('会话不存在', status: StatusCode.notFound);
       }
-      if (privateNoteTools && sessionOwner == null) {
+      if (privateDeviceTools && sessionOwner == null) {
         final parent = session.lastSnapshot;
         if (parent != null &&
             !_canClaimExistingSession(
@@ -2753,9 +2755,25 @@ class XiaoqiApi {
       currentUser = messages[currentUserIndex];
       session.setMessages(messages);
 
+      // Public history on the selected branch can locate a prior deliverable
+      // even after the work scope changes. Never grant it to scripts or plugins.
+      final recentTaskIds = messages
+          .take(currentUserIndex)
+          .where((m) => m.role == Role.user)
+          .map((m) => m.metadata?[_remoteAgentTurnMetadataKey])
+          .whereType<Map>()
+          .map((m) => m['task_id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty && id != taskId);
       final request = Map<String, dynamic>.from(cleanConfig)
         ..['remote_agent'] = true
         ..['_reading_discussion'] = readingDiscussion
+        ..['_recent_files'] = visibleTaskArtifacts(
+          store,
+          tenantId,
+          recentTaskIds,
+          annotationAccount: annotationAccount,
+          deviceId: context['device_id'],
+        )
         ..['_visible_artifacts'] = visibleTaskArtifacts(
           store,
           tenantId,
@@ -2770,6 +2788,7 @@ class XiaoqiApi {
               .whereType<Map>()
               .map((m) => m['task_id']?.toString() ?? ''),
           annotationAccount: annotationAccount,
+          deviceId: context['device_id'],
         );
       if (resumeControl != null) {
         request['_continue_aborted_turn'] = true;
@@ -2779,10 +2798,10 @@ class XiaoqiApi {
         taskId,
         context['device_id'],
         annotationAccount: annotationAccount,
-        allowPrivateClaim: privateNoteTools,
+        allowPrivateClaim: privateDeviceTools,
         privateAnnotations:
             isAnnotationBatch ||
-            privateNoteTools ||
+            privateDeviceTools ||
             sessionOwner != null ||
             readingDiscussion ||
             hasAuthorizedReadingBook,
@@ -3916,6 +3935,7 @@ class XiaoqiApi {
   }
 
   static const _capabilityInterrupts = {
+    'file_lookup',
     'capability_approval',
     'capability_refresh',
     'capability_mcp_setup',
@@ -6098,7 +6118,14 @@ class XiaoqiApi {
       final safeTask = _safeId(taskId, '任务 ID');
       final safeArtifact = _safeId(artifactId, '产物 ID');
       final doc = store.get('task/${device.tenant}/$safeTask');
-      if (doc == null) return _error('任务不存在', 404);
+      if (doc == null ||
+          !ownsTaskFiles(
+            doc.value,
+            device.annotationAccount,
+            device.value['device_id'],
+          )) {
+        return _error('任务不存在', 404);
+      }
       final artifact = (doc.value['artifacts'] as List? ?? const [])
           .whereType<Map>()
           .cast<Map<String, dynamic>>()

@@ -90,6 +90,7 @@ import '../services/conversation_sidebar_status.dart'
     show ConversationSidebarStatusStore;
 import '../services/pi_profile_store.dart';
 import '../services/home_chat_attachment_preparer.dart';
+import '../services/conversation_file_lookup.dart';
 import '../services/home_chat_drawing_draft_store.dart';
 import '../models/chat_annotation.dart';
 import '../widgets/chat_annotation_controls.dart';
@@ -1362,28 +1363,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           );
           if (useSavedFile != true) return;
         }
-        final files = await FilePicker.pickFiles(
-          type: FileType.custom,
-          allowedExtensions: const [
-            'jpg',
-            'jpeg',
-            'png',
-            'webp',
-            'gif',
-            'heic',
-            'pdf',
-            'epub',
-            'doc',
-            'docx',
-            'ppt',
-            'pptx',
-            'xls',
-            'xlsx',
-            'txt',
-            'md',
-            'markdown',
-          ],
-        );
+        final files = await _pickChatFiles();
         if (files.isEmpty) return;
         await _importPickedFiles(
           files.map((file) => file.xFile).toList(),
@@ -1393,6 +1373,60 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (error) {
       if (mounted) _showReplyError('添加失败：${error.toString()}');
     }
+  }
+
+  Future<List<PlatformFile>> _pickChatFiles() => FilePicker.pickFiles(
+    type: FileType.custom,
+    allowedExtensions: const [
+      'jpg',
+      'jpeg',
+      'png',
+      'webp',
+      'gif',
+      'heic',
+      'pdf',
+      'epub',
+      'doc',
+      'docx',
+      'ppt',
+      'pptx',
+      'xls',
+      'xlsx',
+      'txt',
+      'md',
+      'markdown',
+    ],
+  );
+
+  Future<List<PlatformFile>> _chooseFilesForReply(
+    bool Function() isCurrent,
+  ) async {
+    if (!mounted || !isCurrent() || ModalRoute.of(context)?.isCurrent != true) {
+      return const [];
+    }
+    _dismissComposerFocus();
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('从手机选择文件？'),
+        content: const Text('π 只能读取你选中的文件。所选文件会上传到 π，用于回答这次问题。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('选择文件'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true || !isCurrent()) return const [];
+    final files = await _pickChatFiles();
+    if (!isCurrent()) return const [];
+    if (files.length > 9) throw const FormatException('一次最多选择 9 个文件');
+    return files;
   }
 
   Future<void> _addRecentImageToDraft(
@@ -4938,6 +4972,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final nativeNotesEnabled = await notesService.selected(capability);
     if (nativeNotesEnabled) notesService.processing(conversationId);
     final turnMetadata = <String, dynamic>{
+      if (notesScope != null && !readingDiscussion) 'device_file_lookup': true,
+      'visual_preview': 'image_gallery',
       if (notesScope != null) 'device_note_tools': true,
       if (nativeNotesEnabled)
         'learning_note_topics': await notesService.topics(),
@@ -5257,6 +5293,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final autoRefreshedInterrupts = <Object?>{};
       bool sameActionContext() =>
           isCurrent() && cloud.emailSessionRevision.value == accountRevision;
+      ConversationFileLookup? fileLookup;
       var replayStatus =
           restoredTurn == null && resumeTaskId != null && !continueAbortedTurn
           ? recoveryStatus
@@ -5630,6 +5667,47 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             .metadata?['interrupt'];
         if (input is! Map) {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
+        }
+        if (input['type'] == 'file_lookup' &&
+            notesScope != null &&
+            !readingDiscussion &&
+            (interrupt.name == 'list_task_files' &&
+                    const {'device', 'library'}.contains(input['action']) ||
+                interrupt.name == 'read_task_material' &&
+                    input['action'] == 'read')) {
+          if (!mounted || !sameActionContext() || interrupt.ref == null) {
+            return null;
+          }
+          fileLookup ??= ConversationFileLookup(
+            currentId: conversationId,
+            taskId: taskId,
+            history: _historyService,
+            books: _bookLibrary,
+            reading: _readingTaskMaterials,
+            mime: _attachmentMime,
+            authorization:
+                authorization ??
+                (await cloud.authenticatedHeaders())['Authorization']!,
+            isCurrent: sameActionContext,
+            pick: () => _chooseFilesForReply(sameActionContext),
+          );
+          if (!sameActionContext()) return null;
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(
+                currentStep: switch (input['action']) {
+                  'device' => '等待选择文件',
+                  'read' => '正在读取文件',
+                  _ => '正在查找文件',
+                },
+              );
+          final result = await fileLookup.handle(input);
+          if (!sameActionContext()) return null;
+          turn = input['action'] == 'read'
+              ? chat.resumeStream(restart: [interrupt.restart(result)])
+              : chat.resumeStream(
+                  respond: [interrupt.respond(jsonEncode(result))],
+                );
+          continue;
         }
         if (input['type'] == 'note_device_operation' &&
             const {
@@ -7902,6 +7980,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'capability_refresh',
       'capability_mcp_setup',
       'note_device_operation',
+      'file_lookup',
     }.contains(task['interrupt_type'])) {
       if (incompleteAnswer == null) {
         setState(() {
@@ -16269,7 +16348,12 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     );
     if (artifacts.isEmpty) return const SizedBox.shrink();
     final images = artifacts
-        .where((a) => a['media_type']?.toString().startsWith('image/') == true)
+        .where(
+          (a) =>
+              a['media_type']?.toString().startsWith('image/') == true ||
+              (isChatVisualization(a) &&
+                  a['task_id']?.toString().isNotEmpty == true),
+        )
         .toList(growable: false);
 
     return Padding(
@@ -16422,8 +16506,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     final taskId = artifact['task_id']?.toString() ?? '';
     if (taskId.isNotEmpty &&
         artifactId.isNotEmpty &&
-        (artifact['workspace_path'] ?? name).toString().split('/').last ==
-            'visualization.json') {
+        isChatVisualization(artifact)) {
       final revision = _artifactSessionRevision.value;
       return FutureBuilder<Uint8List>(
         key: ValueKey((taskId, artifactId, revision)),
@@ -16436,8 +16519,14 @@ class _ConversationMessagesState extends State<_ConversationMessages>
           final bytes = snapshot.data;
           if (bytes == null) return const Text('正在准备可视化');
           try {
+            final visual = NoteVisualArtifact.parse(bytes);
             return ConversationNoteVisual(
-              artifact: NoteVisualArtifact.parse(bytes),
+              artifact: visual,
+              onPreview: () => unawaited(
+                _showImagePreview(
+                  artifact, imageGroup ?? [artifact], visual: visual,
+                ),
+              ),
             );
           } on Exception {
             return const Text('可视化暂时无法预览');
@@ -16651,12 +16740,34 @@ class _ConversationMessagesState extends State<_ConversationMessages>
 
   Future<void> _showImagePreview(
     Map<String, Object?> artifact,
-    List<Map<String, Object?>> group,
-  ) async {
+    List<Map<String, Object?>> group, {
+    NoteVisualArtifact? visual,
+  }) async {
+    final revision = _artifactSessionRevision.value;
     final images = group.map((item) {
       final taskId = item['task_id']?.toString() ?? '';
       final id = item['id']?.toString() ?? '';
       final key = '$taskId:$id';
+      if (isChatVisualization(item)) {
+        final parsed = identical(artifact, item) ? visual : null;
+        return ChatImageSource(
+          id: key,
+          name: '${parsed?.title ?? '可视化'}.png',
+          loadOriginal: () async {
+            if (revision != _artifactSessionRevision.value) {
+              throw StateError('账号已切换');
+            }
+            final data =
+                parsed ??
+                NoteVisualArtifact.parse(await _artifactImageBytes(taskId, id));
+            final png = await renderChatVisualization(data);
+            if (revision != _artifactSessionRevision.value) {
+              throw StateError('账号已切换');
+            }
+            return png;
+          },
+        );
+      }
       return ChatImageSource(
         id: key,
         name: item['name']?.toString() ?? '生成图片.png',

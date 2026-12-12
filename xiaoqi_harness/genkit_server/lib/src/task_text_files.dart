@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
+import 'artifact_context.dart';
 import 'capability_import_service.dart';
 import 'store.dart';
 import 'tool_execution.dart';
@@ -224,21 +225,78 @@ class TaskTextFiles {
     );
   }
 
+  /// Accept only a reference from the selected branch or an authenticated
+  /// device lookup. Re-resolve the precise version before every page read.
+  Future<Map<String, dynamic>> readReference(
+    String reference, {
+    required Iterable<String> allowed,
+    String? expectedPath,
+    int offset = 0,
+    int maxChars = 12000,
+  }) async {
+    owner.check('read');
+    final parts = reference.split('/');
+    if (parts.length != 2 ||
+        !allowed.contains(reference) ||
+        parts.any(
+          (id) => !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$').hasMatch(id),
+        )) {
+      throw StateError('文件不在可读范围内，请重新查找');
+    }
+    if (offset < 0 || maxChars < 1 || maxChars > 32000) {
+      throw const FormatException('文本读取分页参数无效');
+    }
+    final current = owner.store.get(owner.key)?.value;
+    final task = owner.store
+        .get('task/${owner.tenantId}/${parts.first}')
+        ?.value;
+    final account =
+        current?['annotation_account'] ?? current?['_request_account'];
+    if (task == null ||
+        current == null ||
+        !ownsTaskFiles(task, account as String?, current['device_id'])) {
+      throw StateError('文件不可访问或已移除');
+    }
+    final artifact = (task['artifacts'] as List? ?? const [])
+        .whereType<Map>()
+        .where((a) => a['internal'] != true && a['id'] == parts.last)
+        .firstOrNull;
+    if (artifact == null ||
+        _path(artifact) == null ||
+        (expectedPath != null && path(expectedPath) != _path(artifact))) {
+      throw StateError('找不到指定的文件版本，请重新查找');
+    }
+    final record = Map<String, dynamic>.from(artifact)..['id'] = reference;
+    return owner.query(
+      slot: 'read_task_text_file',
+      arguments: {
+        'artifact_id': reference,
+        'offset': offset,
+        'max_chars': maxChars,
+      },
+      invoke: (_) => _read(record, offset, maxChars, sourceTask: parts.first),
+    );
+  }
+
   Future<Map<String, dynamic>> _read(
     Map<String, dynamic> artifact,
     int offset,
-    int limit,
-  ) async {
+    int limit, {
+    String? sourceTask,
+  }) async {
     final key = artifact['object_key'];
     final expected = artifact['size'];
     if (key is! String ||
         !key.startsWith(
-          'tenants/${owner.tenantId}/tasks/${owner.taskId}/artifacts/',
+          'tenants/${owner.tenantId}/tasks/${sourceTask ?? owner.taskId}/artifacts/',
         ) ||
         expected is! int ||
         expected < 0 ||
         expected > maxBytes)
       throw StateError('文件归属或体积校验失败');
+    if (!owner.store.taskBlobFile(key).existsSync()) {
+      throw StateError('文件已过期或已移除');
+    }
     final digest = _Digest();
     final hashing = sha256.startChunkedConversion(digest);
     final text = _TextSlice(offset, limit);

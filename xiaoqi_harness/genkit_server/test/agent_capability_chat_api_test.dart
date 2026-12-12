@@ -25,10 +25,13 @@ Map<String, dynamic> responseJson(Object? value) {
 void main() {
   checkChatFixture(notesOnly: false);
   checkChatFixture(notesOnly: true);
+  checkChatFixture(notesOnly: false, filesOnly: true);
 }
 
-void checkChatFixture({required bool notesOnly}) {
-  final name = notesOnly
+void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
+  final name = filesOnly
+      ? 'file lookup resumes the same agent and reads the checked historical version'
+      : notesOnly
       ? 'installed official notes plugin writes through the real device interrupt'
       : 'real remote Agent installs, resumes, isolates and privately creates';
   test(name, () async {
@@ -116,6 +119,26 @@ void checkChatFixture({required bool notesOnly}) {
             'generated_fields': [],
             'generation_instruction': '',
           });
+        } else if (userText == fixture.filesChat) {
+          final files = result('find-file');
+          final read = result('read-file');
+          if (files == null) {
+            ref = 'find-file';
+            tool = 'list_task_files';
+            input = {'scope': 'library', 'query': '沉浸伴读'};
+          } else if (read == null) {
+            final entry = ((files['files'] as List).single as Map);
+            ref = 'read-file';
+            tool = 'read_task_material';
+            input = {'material_id': entry['material_id'], 'mode': 'overview'};
+          } else {
+            fixture.expectThat(
+              read['data']?['text'] == '{"width":320,"height":180}',
+              'missing verified artifact body',
+              read,
+            );
+            output = '画布为 320×180';
+          }
         } else if (userText == fixture.notesChat) {
           const loadRef = 'load-conversation-notes';
           const writeRef = 'create-conversation-note';
@@ -508,6 +531,7 @@ void checkChatFixture({required bool notesOnly}) {
           '--packages=.dart_tool/package_config.json',
           'test/support/agent_capability_chat_api_fixture.dart',
           if (notesOnly) '--notes-only',
+          if (filesOnly) '--files-only',
         ],
         environment: {
           'DEEPSEEK_API_KEY': 'chat-fixture',
@@ -529,6 +553,7 @@ void checkChatFixture({required bool notesOnly}) {
         reason: '${process.stdout}\n${process.stderr}',
       );
       expect(process.stdout, contains('CHAT_CAPABILITY_OK'));
+      if (filesOnly) return;
       if (notesOnly) {
         expect(reachedNativeNotes, isTrue);
         return;

@@ -17,6 +17,11 @@ class LearningMaterialPreparation {
   final _queued = <int>{};
   Future<void> _queue = Future<void>.value();
 
+  Future<void> ensurePrepared(LearningSpaceStore store, LearningMaterial item) {
+    prepare(store, item, retry: true);
+    return _queue;
+  }
+
   void prepare(
     LearningSpaceStore store,
     LearningMaterial item, {

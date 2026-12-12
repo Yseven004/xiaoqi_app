@@ -447,11 +447,19 @@ class LearningSpaceStore {
     });
   }
 
-  Future<List<LearningMaterial>> materials({int? baseId, int? taskId}) async {
+  Future<List<LearningMaterial>> materials({
+    int? baseId,
+    int? taskId,
+    bool linkedOnly = false,
+  }) async {
     await checkAccount();
     final rows = await _db.rawQuery(
       '''
       SELECT m.* FROM $_materials m WHERE m.scope = ?
+        ${linkedOnly ? '''AND EXISTS (
+          SELECT 1 FROM $_links l JOIN $_bases b ON b.id = l.knowledge_base_id
+          WHERE l.material_id = m.id AND b.scope = m.scope
+        )''' : ''}
         ${taskId == null ? '' : '''AND EXISTS (
           SELECT 1 FROM $_tasks t JOIN $_links l
           ON l.knowledge_base_id = t.knowledge_base_id
@@ -491,8 +499,10 @@ class LearningSpaceStore {
       ''');
       for (final book in books) {
         final id = book['id'] as int;
-        if ((baseId != null || taskId != null) && !byBook.containsKey(id))
+        if ((baseId != null || taskId != null || linkedOnly) &&
+            !byBook.containsKey(id)) {
           continue;
+        }
         result.add(
           LearningMaterial(
             id: byBook.remove(id)?.id ?? -id,

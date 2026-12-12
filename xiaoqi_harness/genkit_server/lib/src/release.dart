@@ -1,4 +1,4 @@
-const releaseId = '2026-12-11-capability-sync-recovery';
+const releaseId = '2026-12-12-visual-file-reuse';
 const legacyAndroidReleaseId = '2026-12-08-conversation-notes';
 // Network approval scopes and checkpoint data use the same format as this release.
 const networkCheckpointReleaseId = '2026-12-09-android-beta';

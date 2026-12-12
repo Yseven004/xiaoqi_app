@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_painter/flutter_painter.dart';
+import 'package:photo_manager/photo_manager.dart' show PermissionState;
 import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/pages/drawing_board_page.dart';
 import 'package:xiaoqi_app/services/home_chat_drawing_draft_store.dart';
+import 'package:xiaoqi_app/services/note_editor_visual_artifact.dart';
+import 'package:xiaoqi_app/widgets/conversation_note_visual.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_controls.dart';
 import 'package:xiaoqi_app/widgets/chat_image_gallery.dart';
 import 'package:xiaoqi_app/widgets/message_selection_action_card.dart';
@@ -748,6 +751,165 @@ void main() {
       await tester.tap(find.byTooltip('关闭预览'));
       await tester.pumpAndSettle();
       expect(find.text('草稿图片'), findsOneWidget);
+    },
+  );
+
+  testWidgets('static diagram is tappable and exports its own pixels', (
+    tester,
+  ) async {
+    final visual = NoteVisualArtifact.parse(
+      utf8.encode(
+        jsonEncode({
+          'schemaVersion': 1,
+          'title': '静态图解',
+          'summary': '查看详情',
+          'previewSvg':
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="50" height="100" fill="#0000ff"/></svg>',
+        }),
+      ),
+    );
+    var opened = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConversationNoteVisual(
+            artifact: visual,
+            onPreview: () => opened++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('打开交互版本'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('预览图片：静态图解'));
+    expect(opened, 1);
+    final pixels = await tester.runAsync(() async {
+      final png = await renderChatVisualization(visual);
+      final codec = await ui.instantiateImageCodec(png, targetWidth: 10);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      try {
+        return await frame.image.toByteData();
+      } finally {
+        frame.image.dispose();
+      }
+    });
+    expect(pixels!.getUint32(4 * 52), 0x0000FFFF);
+    expect(pixels.getUint32(4 * 57), 0xFFFFFFFF);
+  });
+
+  testWidgets(
+    'tapping the SVG opens a sharp image, supports comments and preserves interaction',
+    (tester) async {
+      final visual = NoteVisualArtifact.parse(
+        utf8.encode(
+          jsonEncode({
+            'schemaVersion': 1,
+            'title': '沉浸伴读',
+            'summary': '选书后提问',
+            'previewSvg':
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect x="20" y="10" width="280" height="160" fill="blue"/></svg>',
+            'interactiveHtml': '<button>交互</button>',
+          }),
+        ),
+      );
+      expect(
+        isChatVisualization({'workspace_path': 'result/visualization.json'}),
+        isTrue,
+      );
+      final png = await tester.runAsync(() => renderChatVisualization(visual));
+      final header = ByteData.sublistView(png!);
+      expect(header.getUint32(0), 0x89504E47);
+      expect(header.getUint32(16), 3072);
+      expect(header.getUint32(20), 1728);
+      const channel = MethodChannel('com.fluttercandies/photo_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var permission = PermissionState.denied;
+      Map? saved;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getPermissionState' ||
+            call.method == 'requestPermissionExtend') {
+          return permission.index;
+        }
+        if (call.method == 'saveImage') {
+          saved = call.arguments as Map;
+          return {'id': 'photo', 'type': 1, 'width': 3072, 'height': 1728};
+        }
+        throw MissingPluginException(call.method);
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      List<ChatImageEdit>? completed;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ConversationNoteVisual(
+                artifact: visual,
+                onPreview: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ChatImageGallery(
+                        images: [
+                          ChatImageSource(
+                            id: 'task:chart',
+                            name: '沉浸伴读.png',
+                            loadOriginal: () async => png,
+                          ),
+                        ],
+                        initialIndex: 0,
+                        conversationId: 'fixture',
+                        accountScope: 'fixture',
+                        onComplete: (edits) async {
+                          completed = edits;
+                        },
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('打开交互版本'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('预览图片：沉浸伴读'));
+      await waitFor(
+        tester,
+        () => tester
+            .widgetList<RawImage>(find.byType(RawImage))
+            .any((image) => image.image?.width == 3072),
+      );
+      expect(find.byTooltip('下载原图'), findsOneWidget);
+      expect(find.text('标注'), findsOneWidget);
+      await tester.tap(find.byTooltip('下载原图'));
+      await tester.pumpAndSettle();
+      expect(saved, isNull);
+      expect(find.textContaining('请在系统设置中允许'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      permission = PermissionState.authorized;
+      await tester.tap(find.byTooltip('下载原图'));
+      await tester.pumpAndSettle();
+      expect(saved?['filename'], '沉浸伴读.png');
+      expect(saved?['image'], png);
+      expect(find.text('原图已保存到相册'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('注释'));
+      await tester.pump();
+      await tester.tapAt(
+        tester.getCenter(find.byType(InteractiveViewer).first),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '这里加大字号');
+      await tester.tap(find.byTooltip('确认评论'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(completed?.single.annotations.single.comment, '这里加大字号');
+      expect(completed?.single.source.id, 'task:chart');
+      expect(find.text('打开交互版本'), findsOneWidget);
     },
   );
 

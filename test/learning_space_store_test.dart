@@ -226,6 +226,10 @@ void main() {
       expect((await store.materials(baseId: second)).single.id, material.id);
       expect((await store.material(material.id))?.location, material.location);
       expect(await File(material.location).readAsString(), '动画时长和曲线');
+      expect((await store.materials(linkedOnly: true)).single.id, material.id);
+      await store.unlinkMaterial(second, material.id);
+      expect(await store.materials(linkedOnly: true), isEmpty);
+      expect((await store.materials()).single.id, material.id);
 
       final saved = (await AiConversationHistoryService().get(record.id))!;
       expect(saved.learningTaskId, topic.id);

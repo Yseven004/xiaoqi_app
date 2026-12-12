@@ -411,6 +411,10 @@ Future<void> main() async {
             'description': '仅本地调试：延迟取消当前任务，用于验证暂停和快照恢复。',
           },
           'model_id': {'type': 'string'},
+          'visual_preview': {
+            'type': 'string',
+            'enum': ['image_gallery'],
+          },
           'annotation_fixture': {
             'type': 'boolean',
             'description': '通过真实业务入口上传两张合成解释图，按注释顺序验证多模态。',
@@ -553,6 +557,8 @@ Future<void> main() async {
               if (annotationGroups.isNotEmpty)
                 'annotation_groups': annotationGroups,
               'current_turn_text': messageText,
+              if (input['visual_preview'] == 'image_gallery')
+                'visual_preview': 'image_gallery',
             };
 
       final snapshotId = _nonEmpty(input['snapshot_id'])

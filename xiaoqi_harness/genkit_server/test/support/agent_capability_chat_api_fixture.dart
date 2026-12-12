@@ -44,6 +44,8 @@ const makerTitle = '考前笔记';
 const owner = 'alice';
 const other = 'bob';
 const notesChat = '把刚才讨论的运费要点记一下。';
+const filesChat = '找另一段对话里的沉浸伴读图，查明画布尺寸。';
+const lookupId = 'file_12345678901234567890123456789012';
 const notesSkillDescription =
     'Fixture rules for recording conversational notes.';
 const notesSkillMarker = 'VERIFIED-CONVERSATION-NOTES';
@@ -119,6 +121,7 @@ Message turn(
   String text, {
   bool creator = false,
   bool deviceNoteTools = false,
+  bool deviceFiles = false,
 }) => Message(
   role: Role.user,
   content: [TextPart(text: text)],
@@ -132,6 +135,7 @@ Message turn(
       'network_mode': 'off',
       if (creator) 'capability': {'type': 'action', 'id': 'create-skill'},
       if (deviceNoteTools) 'device_note_tools': true,
+      if (deviceFiles) 'device_file_lookup': true,
     },
   },
 );
@@ -348,6 +352,76 @@ Future<void> main(List<String> args) async {
     httpClient: coalescingClient,
   );
   try {
+    if (args.contains('--files-only')) {
+      final bytes = utf8.encode('{"width":320,"height":180}');
+      const key = 'tenants/alice/tasks/previous/artifacts/graph';
+      store.putTaskBlob(key, bytes);
+      store.put('task/alice/previous', {
+        'status': 'completed',
+        'device_id': 'device-alice',
+        'artifacts': [
+          {
+            'id': 'graph',
+            'name': 'visualization.json',
+            'media_type': 'application/json',
+            'object_key': key,
+            'size': bytes.length,
+            'sha256': sha256.convert(bytes).toString(),
+          },
+        ],
+      }, null);
+      final files = alice.chat();
+      final list = await finish(
+        files.sendStream(
+          message: turn('file-task', filesChat, deviceFiles: true),
+        ),
+      );
+      expectThat(
+        details(list)['action'] == 'library' &&
+            list.interrupts.single.name == 'list_task_files',
+        'library lookup expected',
+      );
+      final read = await finish(
+        files.resumeStream(
+          respond: [
+            list.interrupts.single.respond(
+              jsonEncode({
+                'ok': true,
+                'files': [
+                  {'name': 'visualization.json', 'material_id': lookupId},
+                ],
+              }),
+            ),
+          ],
+        ),
+      );
+      expectThat(
+        details(read)['material_id'] == lookupId &&
+            read.interrupts.single.name == 'read_task_material',
+        'exact file selection expected',
+      );
+      final done = await finish(
+        files.resumeStream(
+          restart: [
+            read.interrupts.single.restart({
+              'ok': true,
+              'material_id': lookupId,
+              'name': 'visualization.json',
+              'artifact_id': 'previous/graph',
+            }),
+          ],
+        ),
+      );
+      expectThat(
+        done.sessionId == list.sessionId &&
+            done.text.contains('320×180') &&
+            done.finishReason == AgentFinishReason.stop,
+        'expected verified content',
+        done.text,
+      );
+      print('CHAT_CAPABILITY_OK');
+      return;
+    }
     if (args.contains('--notes-only')) {
       installNotesFromMarket(store);
       final notes = alice.chat();

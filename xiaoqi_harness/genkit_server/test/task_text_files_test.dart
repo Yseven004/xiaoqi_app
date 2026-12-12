@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/artifact_context.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/task_text_files.dart';
@@ -48,6 +49,97 @@ void main() {
     store.close();
     root.deleteSync(recursive: true);
   });
+
+  test(
+    'recent branch lists newest deliveries and reads exact versions without grants to edit',
+    () async {
+      final tasks = [for (var i = 0; i < 46; i++) 'prior$i'];
+      for (final id in tasks) {
+        store.put('task/tenant/$id', {
+          'status': 'running',
+          'artifacts': [],
+        }, null);
+      }
+      final previous = TaskTextFiles(
+        ToolExecution(
+          store,
+          'tenant',
+          tasks.last,
+          TurnContract(mode: 'workflow', imageLimit: 0),
+          requestIdentity: 'prior',
+        )..bind(),
+      );
+      final first =
+          (await previous.write('visualization.json', '甲乙'))['artifact'] as Map;
+      final second =
+          (await previous.write(
+                'visualization.json',
+                '图😀解',
+                baseArtifactId: first['id'],
+              ))['artifact']
+              as Map;
+      final visible = visibleTaskArtifacts(store, 'tenant', tasks);
+      final ref = 'prior45/${second['id']}';
+      expect(visible.single['id'], ref);
+      final exact = validateArtifactReferences(store, 'tenant', [
+        {'id': 'prior45/${first['id']}'},
+      ]);
+      expect(exact.single['sha256'], first['sha256']);
+      final files = TaskTextFiles(owner());
+      final part = await files.readReference(
+        ref,
+        allowed: [ref],
+        expectedPath: 'visualization.json',
+        offset: 1,
+        maxChars: 1,
+      );
+      expect(part['text'], '😀');
+      expect(part['next_offset'], 2);
+      expect((await files.list())['files'], isEmpty);
+      await expectLater(
+        files.readReference(ref, allowed: []),
+        throwsStateError,
+      );
+      await expectLater(
+        files.readReference(ref, allowed: [ref], expectedPath: 'other.json'),
+        throwsStateError,
+      );
+      await expectLater(
+        files.readReference('prior45/${first['id']}', allowed: [ref]),
+        throwsStateError,
+      );
+      await expectLater(files.edit(ref, '图', '字'), throwsStateError);
+      final task = store.get('task/tenant/prior45')!;
+      store.put('task/tenant/prior45', {
+        ...task.value,
+        '_request_account': 'other',
+      }, task.revision);
+      expect(visibleTaskArtifacts(store, 'tenant', tasks), isEmpty);
+      await expectLater(
+        files.readReference(ref, allowed: [ref]),
+        throwsStateError,
+      );
+      expect(visibleTaskArtifacts(store, 'another', tasks), isEmpty);
+      final current = store.get('task/tenant/prior45')!;
+      store.put('task/tenant/prior45', {
+        ...task.value,
+        'device_id': 'original-device',
+      }, current.revision);
+      expect(
+        visibleTaskArtifacts(store, 'tenant', tasks, deviceId: 'another'),
+        isEmpty,
+      );
+      expect(
+        visibleTaskArtifacts(
+          store,
+          'tenant',
+          tasks,
+          deviceId: 'original-device',
+        ),
+        hasLength(1),
+      );
+    },
+  );
 
   test(
     'task writes preserve nested paths and exact versions without implicit overwrite',
