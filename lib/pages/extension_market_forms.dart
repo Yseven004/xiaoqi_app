@@ -1,5 +1,25 @@
 part of 'extension_market_page.dart';
 
+Widget _previewSaveButton(
+  String label,
+  VoidCallback onPressed, {
+  bool forSkill = false,
+}) => Padding(
+  padding: const EdgeInsetsDirectional.only(end: 12),
+  child: marketDialogButton(
+    label,
+    onPressed,
+    primary: true,
+    primaryColor: forSkill
+        ? const Color(0xFFE4F2E8)
+        : const Color(0xFF0069D9),
+    primaryForegroundColor: forSkill ? marketSuccess : null,
+    height: forSkill ? 38 : 48,
+    fontSize: forSkill ? 13 : 14,
+    padding: EdgeInsets.symmetric(horizontal: forSkill ? 9 : 12, vertical: 4),
+  ),
+);
+
 class _MarketAuthoringPage extends StatefulWidget {
   const _MarketAuthoringPage({
     required this.kind,
@@ -89,10 +109,10 @@ class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
               ? _detailPluginSkills(routeContext, entry, files: draft.files)
               : const [],
           source: isPlugin ? null : draft.content,
-          topAction: TextButton(
-            style: TextButton.styleFrom(foregroundColor: Colors.black),
-            onPressed: () => Navigator.pop(routeContext, true),
-            child: Text('保存到我的${isPlugin ? '插件' : '技能'}'),
+          topAction: _previewSaveButton(
+            '保存到我的${isPlugin ? '插件' : '技能'}',
+            () => Navigator.pop(routeContext, true),
+            forSkill: !isPlugin,
           ),
         ),
       ),
@@ -1311,14 +1331,18 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
       toolCount: _toolCount,
       tools: _tools,
     );
-    await Navigator.push<void>(
+    final save = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (routeContext) => _UnifiedDetailPage(
           entry: _MarketEntry.fromMcp(null, connection),
           pageTitle: 'MCP 预览',
           actionLabel: '返回编辑',
-          onAction: () => Navigator.pop(routeContext),
+          onAction: () => Navigator.pop(routeContext, false),
+          topAction: _previewSaveButton(
+            '保存 MCP',
+            () => Navigator.pop(routeContext, true),
+          ),
           status: _toolCount == null ? '待连接' : '已连接',
           connected: _toolCount != null,
           tools: [
@@ -1328,6 +1352,7 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
         ),
       ),
     );
+    if (save == true && mounted) await _submit(test: false);
   }
 
   Widget _toolList() {
@@ -1472,7 +1497,7 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
           _busy ? null : () => _submit(test: true),
         ),
         marketAuthoringButton(
-          _saving ? '保存中…' : '保存',
+          _saving ? '保存中…' : '保存 MCP',
           _busy ? null : () => _submit(test: false),
           primary: true,
         ),

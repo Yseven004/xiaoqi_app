@@ -199,13 +199,11 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     final versions = widget.onManageVersions;
     final pluginConnection = widget.onPluginConnection;
     final hasConnection = _entry.connection != null;
+    final draft = _entry.draft;
+    final record = _entry.record;
     return [
       if (_entry.editable && edit != null)
-        _DetailMenuAction(
-          _entry.draft == null ? '编辑' : '继续编辑草稿',
-          'edit',
-          () => _perform(edit),
-        ),
+        _DetailMenuAction('编辑', 'edit', () => _perform(edit)),
       if (hasConnection)
         _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
       if (_entry.record?.isServerInstallation == true && check != null)
@@ -225,7 +223,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             ),
       if (copy != null && !_entry.awaitingSync)
         _DetailMenuAction.copyLink(() => copy(_entry)),
-      if (_entry.draft case final draft?) ...[
+      if (draft != null &&
+          (_entry.awaitingSync ||
+              record == null ||
+              !_matchesSavedVersion(draft, record))) ...[
         _DetailMenuAction(
           '复制草稿链接',
           'link',

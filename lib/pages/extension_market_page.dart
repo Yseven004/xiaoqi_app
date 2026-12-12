@@ -101,6 +101,26 @@ CapabilityDraft? _draftForRecord(
   return newest;
 }
 
+bool _matchesSavedVersion(CapabilityDraft draft, CapabilityRecord record) {
+  final version = record.currentVersion;
+  if (version == null ||
+      draft.kind != record.kind ||
+      draft.syncIssue != DraftSyncIssue.none ||
+      draft.content != version.content ||
+      !mapEquals(draft.files, version.files)) {
+    return false;
+  }
+  final metadata = draft.copyWith(content: '', files: const {});
+  return skillDraftFingerprint(metadata) ==
+      skillDraftFingerprint(
+        metadata.copyWith(
+          name: record.name,
+          description: record.description,
+          presentation: record.presentation,
+        ),
+      );
+}
+
 Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
   BuildContext context, {
   required CapabilityCloudSync cloud,
@@ -746,17 +766,22 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final request = ++_recordsRequest;
     if (mounted)
       setState(() {
-        _loading = !_recordsLoaded && _records.isEmpty;
+        _loading =
+            !_recordsLoaded && !_records.any((record) => !record.isDeleted);
         _recordsError = null;
       });
     try {
       final store = CapabilityStore.instance;
       final owner = await _cloud.capabilityOwnerEmail;
-      Future<List<CapabilityRecord>> recordsForOwner() async => owner != null
-          ? store.listForOwner(owner)
-          : (await store.listedCapabilities())
-                .where((r) => r.origin == 'local' && r.localOwnerEmail == null)
-                .toList();
+      Future<List<CapabilityRecord>> recordsForOwner() async =>
+          (await store.list(includeDeleted: true))
+              .where(
+                (record) =>
+                    !record.isRetired &&
+                    record.localOwnerEmail == owner &&
+                    (owner != null || record.origin == 'local'),
+              )
+              .toList();
       await store.retireLegacyDrafts(accountEmail: owner ?? '');
       final local = await recordsForOwner();
       final drafts = await store.authoringDrafts(owner);
@@ -764,7 +789,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       setState(() {
         _records = local;
         _authoringDrafts = drafts;
-        if (local.isNotEmpty || localOnly) _loading = false;
+        if (localOnly || local.any((record) => !record.isDeleted)) {
+          _loading = false;
+        }
       });
       if (localOnly) return;
       await _cloud.refreshCapabilityRecords();
@@ -867,11 +894,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     ..._entries.where((entry) => !entry.personal),
   ];
   List<_MarketEntry> get _personalEntries {
-    final drafts = _authoringDrafts.where(
-      (draft) =>
-          (draft.kind == CapabilityKind.skill) ==
-          (_kind == ExtensionKind.skill),
-    );
+    final removedWorks = {
+      for (final record in _records)
+        if (record.origin == 'local' && record.isDeleted) record.id: record,
+    };
+    final drafts = _authoringDrafts.where((draft) {
+      if ((draft.kind == CapabilityKind.skill) !=
+          (_kind == ExtensionKind.skill)) {
+        return false;
+      }
+      final removed = removedWorks[draft.targetCapabilityId ?? draft.id];
+      return removed == null || !_matchesSavedVersion(draft, removed);
+    }).toList(growable: false);
     final linkedDrafts = <String>{};
     final entries = <_MarketEntry>[];
     for (final record in _recordsForKind.where(_MarketEntry.isPersonalRecord)) {

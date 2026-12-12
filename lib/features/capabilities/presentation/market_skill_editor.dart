@@ -175,6 +175,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
       _feedback == _DraftFeedback.deleted;
   bool get _syncFailed => _draftConflict || _feedback == _DraftFeedback.pending;
   bool _savedInSession = false;
+  bool _saveToLibraryRequested = false;
   int _syncGeneration = 0;
   Future<void> _syncWork = Future<void>.value();
   String? _syncHint;
@@ -456,14 +457,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
     );
   }
 
-  Future<void> _save() async {
-    await _persistDraft(sync: true);
-  }
-
-  Future<bool> _persistDraft({
-    bool sync = false,
-    bool waitForSync = false,
-  }) async {
+  Future<bool> _persistDraft({bool waitForSync = false}) async {
     if (_busy) return false;
     final displayError = _validateDisplay(privateDraft: true);
     if (displayError != null) {
@@ -509,7 +503,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
         _savedInSession = true;
         _feedback = _DraftFeedback.saved;
       });
-      if (sync && (!_cloud.keepsLearningDataLocally || waitForSync)) {
+      if (!_cloud.keepsLearningDataLocally || waitForSync) {
         final operation = _syncSavedDraft();
         if (waitForSync) return await operation;
         unawaited(operation);
@@ -725,7 +719,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
         ),
       );
       if (!mounted || choice == null || choice == 'continue') return;
-      if (choice == 'save' && !await _persistDraft(sync: true)) return;
+      if (choice == 'save' && !await _persistDraft()) return;
       if (!mounted) return;
     }
     setState(() => _allowPop = true);
@@ -911,7 +905,7 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
     };
     var detail = switch (_feedback) {
       _DraftFeedback.saving => '正在保存这次修改。',
-      _DraftFeedback.syncing => '正在同步，你可以继续编辑。',
+      _DraftFeedback.syncing => _busy ? '正在同步，完成后返回。' : '正在同步，你可以继续编辑。',
       _DraftFeedback.conflict => '云端版本有变化，暂未同步。',
       _DraftFeedback.deleted => '云端草稿已删除，本机内容已保留。',
       _DraftFeedback.pending => _syncHint ?? '暂未同步，联网后可重试。',
@@ -976,8 +970,10 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
                     ? null
                     : _draftConflict
                     ? _processDraftSync
+                    : _saveToLibraryRequested
+                    ? _saveToLibrary
                     : _feedback == _DraftFeedback.saveFailed
-                    ? _save
+                    ? _persistDraft
                     : _retrySync,
                 child: Text(action),
               ),
@@ -1395,13 +1391,15 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
   }
 
   Future<void> _saveToLibrary() async {
-    if (_busy || _testingMcp) return;
+    if (_locked) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     final validation = _validation;
     if (validation != null) {
       setState(() => _error = validation);
       return;
     }
-    if (!await _persistDraft(sync: true, waitForSync: true) || !mounted) return;
+    _saveToLibraryRequested = true;
+    if (!await _persistDraft(waitForSync: true) || !mounted) return;
     if (_syncFailed || _draftConflict) return;
     setState(() {
       _busy = true;
@@ -1684,8 +1682,8 @@ class _MarketSkillEditorState extends State<MarketSkillEditor> {
             ? marketAuthoringActions(
                 marketAuthoringButton('预览', _locked ? null : _previewCurrent),
                 marketAuthoringButton(
-                  _busy ? '保存中…' : '保存草稿',
-                  _locked ? null : _save,
+                  _busy ? '保存中…' : '保存$_kindLabel',
+                  _locked ? null : _saveToLibrary,
                   primary: true,
                 ),
               )

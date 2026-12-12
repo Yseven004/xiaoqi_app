@@ -363,6 +363,7 @@ Widget marketButton(
   double height = 48,
   double fontSize = 15,
   Color? primaryColor,
+  Color? primaryForegroundColor,
   String? fontFamily,
   EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
     horizontal: 18,
@@ -373,8 +374,12 @@ Widget marketButton(
   style: TextButton.styleFrom(
     minimumSize: Size(0, height),
     padding: padding,
-    foregroundColor: primary ? Colors.white : marketInk,
-    disabledForegroundColor: primary ? Colors.white : marketMuted,
+    foregroundColor: primary
+        ? primaryForegroundColor ?? Colors.white
+        : marketInk,
+    disabledForegroundColor: primary
+        ? primaryForegroundColor ?? Colors.white
+        : marketMuted,
     disabledBackgroundColor: primary ? const Color(0xFFA3A3A3) : null,
     backgroundColor: primary
         ? primaryColor ?? const Color(0xFF1D1D1D)
@@ -415,6 +420,7 @@ Widget marketDialogButton(
   double height = 48,
   double fontSize = 15,
   Color? primaryColor,
+  Color? primaryForegroundColor,
   EdgeInsetsGeometry padding = const EdgeInsets.symmetric(
     horizontal: 18,
     vertical: 10,
@@ -430,6 +436,7 @@ Widget marketDialogButton(
   height: height,
   fontSize: fontSize,
   primaryColor: primaryColor,
+  primaryForegroundColor: primaryForegroundColor,
   fontFamily: 'NotoSansCJKSC',
   padding: padding,
 );
