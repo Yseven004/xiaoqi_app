@@ -78,7 +78,8 @@ class LearningMaterial {
     this.attachmentId,
     this.attachmentExpiresAt,
     this.preparationError,
-    this.bookAuthors = const [],
+    this.bookPreview,
+    this.bookFile,
     this.unavailable = false,
   });
 
@@ -92,7 +93,9 @@ class LearningMaterial {
   final String? attachmentId;
   final DateTime? attachmentExpiresAt;
   final String? preparationError;
-  final List<String> bookAuthors;
+  final BookRecord? bookPreview;
+  final String? bookFile;
+  List<String> get bookAuthors => bookPreview?.authors ?? const [];
   final bool unavailable;
   int? get bookId => kind == 'book' ? int.tryParse(location) : null;
   bool get hasReadyAttachment =>
@@ -475,12 +478,17 @@ class LearningSpaceStore {
       }
     }
     if (byBook.isNotEmpty || (baseId == null && taskId == null)) {
-      final books = await _db.query(
-        'books',
-        columns: ['id', 'title', 'authors'],
-        where: 'is_deleted = 0',
-        orderBy: 'id DESC',
-      );
+      // Read the current cover with the list. Older empty book covers can
+      // preview the original file without rewriting the user's book record.
+      final books = await _db.rawQuery('''
+        SELECT b.id, b.title, b.authors, b.cover_type, b.cover_path,
+               b.cover_url, b.cover_template,
+               CASE WHEN b.cover_type = 'auto' AND b.cover_path = '' AND b.cover_url = ''
+                 THEN (SELECT s.file_path FROM book_sources s WHERE s.book_id = b.id
+                       ORDER BY s.is_primary DESC, s.updated_at DESC LIMIT 1)
+               END AS book_file
+        FROM books b WHERE b.is_deleted = 0 ORDER BY b.id DESC
+      ''');
       for (final book in books) {
         final id = book['id'] as int;
         if ((baseId != null || taskId != null) && !byBook.containsKey(id))
@@ -491,7 +499,8 @@ class LearningSpaceStore {
             kind: 'book',
             title: book['title'] as String,
             location: '$id',
-            bookAuthors: BookRecord.fromMap(book).authors,
+            bookPreview: BookRecord.fromMap(book),
+            bookFile: book['book_file'] as String?,
           ),
         );
       }
@@ -632,7 +641,8 @@ class LearningSpaceStore {
         'attachment_expires_at': expiresAt?.toIso8601String(),
         'preparation_error': error,
       },
-      where: 'id = ? AND scope = ? AND readable_text '
+      where:
+          'id = ? AND scope = ? AND readable_text '
           '${readableText == null ? 'IS NULL' : '= ?'}',
       whereArgs: [material.id, scope, if (readableText != null) readableText],
     );

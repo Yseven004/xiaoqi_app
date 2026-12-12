@@ -35,7 +35,42 @@ Future<bool> _hasCompleteManifest(File marker, int pages) async {
 final _preparingBooks = <String, Future<PreparedCompanionPdf>>{};
 // Keep the last ebook that was opened. Its figure pixels remain on disk.
 ({String key, PreparedCompanionPdf book})? _recentlyOpenedEbook;
-Future<void>? _extractionTail;
+// A book the user has opened can interrupt a long background import at a
+// page boundary. Close the old PDF first, then resume from its page cache.
+final _extractions =
+    <
+      String,
+      ({
+        CompanionPdfReflow reflow,
+        bool tryRestore,
+        Completer<PreparedCompanionPdf> result,
+      })
+    >{};
+String? _foregroundBook;
+
+String get _nextBook => _extractions.containsKey(_foregroundBook)
+    ? _foregroundBook!
+    : _extractions.keys.first;
+
+Future<void> _drainExtractions() async {
+  while (_extractions.isNotEmpty) {
+    final key = _nextBook;
+    final request = _extractions[key]!;
+    try {
+      final book = await _extractBook(
+        request.reflow,
+        tryRestoreCompleteCache: request.tryRestore,
+      );
+      if (book == null) continue;
+      _extractions.remove(key);
+      request.result.complete(book);
+    } catch (error, stack) {
+      _extractions.remove(key);
+      request.result.completeError(error, stack);
+    }
+  }
+}
+
 const _pdfMetadataSlice = Duration(milliseconds: 50);
 final _preparationClock = Stopwatch()..start();
 int _preparationResumeAt = 0;
@@ -113,6 +148,7 @@ Future<PreparedCompanionPdf> _prepareCompanionBook(
       recent.book.pages.length == loadedPageCount) {
     return Future.value(recent.book);
   }
+  if (allowsCopying == true && loadedPageCount != null) _foregroundBook = key;
   final current = _preparingBooks[key];
   if (current != null) return current;
   final result =
@@ -121,6 +157,7 @@ Future<PreparedCompanionPdf> _prepareCompanionBook(
         allowsCopying == true ? loadedPageCount : null,
       ).whenComplete(() {
         _preparingBooks.remove(key);
+        if (_foregroundBook == key) _foregroundBook = null;
       });
   _preparingBooks[key] = result;
   return result;
@@ -138,20 +175,39 @@ Future<PreparedCompanionPdf> _restoreOrExtractBook(
     final cached = await _restorePreparedBook(directory.path, loadedPageCount);
     if (cached != null) return cached;
   }
-  final result = (_extractionTail ?? Future<void>.value()).then(
-    (_) => _extractBook(reflow, tryRestoreCompleteCache: !checkedCache),
+  final result = Completer<PreparedCompanionPdf>();
+  final idle = _extractions.isEmpty;
+  _extractions[reflow._cacheKey] = (
+    reflow: reflow,
+    tryRestore: !checkedCache,
+    result: result,
   );
-  final tail = result.then<void>((_) {}, onError: (Object _) {});
-  _extractionTail = tail;
-  unawaited(
-    tail.then((_) {
-      if (identical(_extractionTail, tail)) _extractionTail = null;
-    }),
-  );
-  return result;
+  if (idle) unawaited(_drainExtractions());
+  return result.future;
 }
 
-Future<PreparedCompanionPdf> _extractBook(
+// Keep disk work off the UI isolate. Only text pages may be batched: large
+// pictures must be written and released before starting the next page.
+Future<void> _writeTextPages(
+  String directory,
+  List<CompanionReflowPage> pages,
+) => Isolate.run(() async {
+  await Future.wait(
+    pages.map((page) async {
+      try {
+        await CompanionPdfReflow._saveCache(
+          File('$directory/${page.number}.json'),
+          page,
+          'book-${page.number}',
+        );
+      } on FileSystemException {
+        throw FormatException('第 ${page.number} 页无法写入，请检查可用存储空间后重试');
+      }
+    }),
+  );
+}, debugName: 'write PDF text pages');
+
+Future<PreparedCompanionPdf?> _extractBook(
   CompanionPdfReflow reflow, {
   required bool tryRestoreCompleteCache,
 }) async {
@@ -170,25 +226,49 @@ Future<PreparedCompanionPdf> _extractBook(
     if (pageCount == 0) throw const FormatException('这份 PDF 没有可读页面');
     final pages = <int, CompanionReflowPage>{};
     final marker = File('${directory.path}/complete.json');
-    final published = await _hasCompleteManifest(marker, pageCount);
-    if (published && tryRestoreCompleteCache) {
+    if (tryRestoreCompleteCache && await marker.exists()) {
       final cached = await _restorePreparedBook(directory.path, pageCount);
       if (cached != null) return cached;
     }
+    // A missing or unreadable page must invalidate the old completion flag,
+    // even when re-extraction gets interrupted or fails.
+    if (await marker.exists()) await marker.delete();
     await _waitForPdfReadingIdle();
+    var paused = false;
     await pdf.loadPagesProgressively<void>(
       loadUnitDuration: _pdfMetadataSlice,
       onPageLoadProgress: (_, _, _) async {
         await _waitForPdfReadingIdle();
-        return true;
+        paused = _nextBook != reflow._cacheKey;
+        return !paused;
       },
     );
-    for (var number = 1; number <= pageCount; number++) {
+    if (paused || _nextBook != reflow._cacheKey) return null;
+    // Keep at most two pages in flight. pdfrx serializes native rendering,
+    // while the other page can be analysing pixels or replacing cache files.
+    // Drain both workers on failure before releasing the PDF handle.
+    final cold = await directory.list().isEmpty;
+    final textPages = <CompanionReflowPage>[];
+    Future<void> flush() async {
+      if (textPages.isEmpty) return;
+      final batch = textPages.toList();
+      textPages.clear();
+      await _writeTextPages(directory.path, batch);
+    }
+
+    var nextPage = 1;
+    var failed = false;
+    Future<void> readPage(int number) async {
       try {
         final page = await reflow._readPage(
           pdf,
           number,
-          _ReflowJob('book-$number', prefetch: false, preparingBook: true),
+          _ReflowJob(
+            'book-$number',
+            prefetch: false,
+            queueText: textPages.add,
+            cold: cold,
+          ),
         );
         if (page == null || !page.canRead) {
           throw const FormatException('缺少可读内容');
@@ -202,12 +282,33 @@ Future<PreparedCompanionPdf> _extractBook(
         throw FormatException('第 $number 页未能完整解析，请重试');
       }
     }
-    if (!published) {
-      final staging = File('${marker.path}.tmp');
-      await staging.writeAsString(jsonEncode({'pages': pages.length}));
-      await staging.rename(marker.path);
+
+    Future<void> readPages() async {
+      try {
+        while (!failed &&
+            nextPage <= pageCount &&
+            _nextBook == reflow._cacheKey) {
+          await readPage(nextPage++);
+          if (textPages.length >= 16) await flush();
+        }
+      } catch (_) {
+        failed = true;
+        rethrow;
+      }
     }
-    return await _assembleBook(pages, File('${directory.path}/layout.json'));
+
+    try {
+      await Future.wait([readPages(), if (pageCount > 1) readPages()]);
+    } finally {
+      await flush();
+    }
+    if (pages.length != pageCount) return null;
+    // Disk I/O may complete out of order. Document order is always physical.
+    final ordered = {for (var i = 1; i <= pageCount; i++) i: pages[i]!};
+    final staging = File('${marker.path}.tmp');
+    await staging.writeAsString(jsonEncode({'pages': pages.length}));
+    await staging.rename(marker.path);
+    return await _assembleBook(ordered, File('${directory.path}/layout.json'));
   } finally {
     await pdf.dispose();
   }

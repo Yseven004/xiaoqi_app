@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:ffi/ffi.dart';
 import 'package:image/image.dart' as image;
@@ -15,6 +16,7 @@ import '../models/book_recognition.dart';
 import '../plugins/document_recognition/fast_ocr_plugin.dart';
 import 'epub_document_service.dart';
 import 'pdf_catalog_service.dart';
+import 'pdf_native_document.dart';
 
 class BookSourceMetadataPreview {
   BookSourceMetadataPreview(this.book, this.coverFile, this.coverDirectory);
@@ -40,81 +42,42 @@ class BookSourceMetadataPreview {
     String path,
     BookRecord fallback,
   ) async {
-    File? coverFile;
-    Directory? coverDirectory;
+    var book = fallback;
+    BookFileCover? cover;
     try {
       if (fallback.source == 'local_epub') {
         final metadata = await Isolate.run(
           () => const EpubDocumentService().readMetadata(path),
         );
-        var edition = metadata.edition;
-        final cover = metadata.cover;
-        if (cover != null) {
-          try {
-            final decoded = await Isolate.run(
-              () => validateEmbeddedBookCover(cover.bytes, cover.mimeType),
-            );
-            if (decoded != null) {
-              coverDirectory = await (await getTemporaryDirectory()).createTemp(
-                'book-metadata-',
-              );
-              coverFile = File(
-                p.join(coverDirectory.path, 'cover.${decoded.extension}'),
-              );
-              await coverFile.writeAsBytes(decoded.bytes);
-              if (edition.isEmpty) {
-                edition = _explicitEdition(await _readCoverText(coverFile));
-              }
-            }
-          } on Object {
-            await BookSourceMetadataPreview(
-              fallback,
-              coverFile,
-              coverDirectory,
-            ).dispose();
-            coverFile = null;
-            coverDirectory = null;
-          }
-        }
-        return BookSourceMetadataPreview(
-          fallback.copyWith(
-            title: metadata.title.isEmpty ? fallback.title : metadata.title,
-            authors: metadata.authors,
-            publisher: metadata.publisher,
-            edition: edition,
-            publishedDate: metadata.publishedDate,
-            coverPath: coverFile?.path,
-            coverType: coverFile == null ? null : 'uploaded',
-          ),
-          coverFile,
-          coverDirectory,
+        book = fallback.copyWith(
+          title: metadata.title.isEmpty ? fallback.title : metadata.title,
+          authors: metadata.authors,
+          publisher: metadata.publisher,
+          edition: metadata.edition,
+          publishedDate: metadata.publishedDate,
         );
-      }
-      if (fallback.source == 'local_pdf') {
-        if (await File(path).length() > PdfCatalogService.maxPdfBytes) {
-          return BookSourceMetadataPreview(fallback, null, null);
+        final asset = metadata.cover;
+        if (asset != null) {
+          cover = await Isolate.run(
+            () => validateEmbeddedBookCover(asset.bytes, asset.mimeType),
+          );
         }
+      } else if (fallback.source == 'local_pdf' &&
+          await File(path).length() <= PdfCatalogService.maxPdfBytes) {
         await pdfrxFlutterInitialize();
         final document = await PdfDocument.openFile(path);
-        late BookRecord book;
-        var hasCoverTitle = false;
-        var checkScannedCover = false;
         try {
           var fields = const <String, String>{};
           try {
-            fields = await document.useNativeDocumentHandle(_readPdfMetadata);
+            fields = await readNativePdfDocument(document, _readPdfMetadata);
           } on Object {
             // Extracted page text is still available without native metadata.
           }
-          var firstPageText = '';
           final frontMatter = StringBuffer();
-          final allowsCopying = document.permissions?.allowsCopying != false;
-          if (allowsCopying) {
+          if (document.permissions?.allowsCopying != false) {
             for (final page in document.pages.take(3)) {
               try {
-                final text = (await page.loadText())?.fullText ?? '';
-                if (page.pageNumber == 1) firstPageText = text;
-                frontMatter.writeln(text);
+                frontMatter.writeln((await page.loadText())?.fullText ?? '');
               } on Object {
                 // An unreadable preliminary page does not hide the PDF info.
               }
@@ -127,12 +90,6 @@ class BookSourceMetadataPreview {
           final author = fields['Author']?.isNotEmpty == true
               ? fields['Author']!
               : _explicitField(frontText, '作者|著者');
-          hasCoverTitle = _containsTitle(firstPageText, title);
-          checkScannedCover =
-              allowsCopying &&
-              title.isNotEmpty &&
-              firstPageText.trim().isEmpty &&
-              (Platform.isAndroid || Platform.isIOS);
           book = fallback.copyWith(
             title: title.isEmpty ? fallback.title : title,
             authors: author.isEmpty ? [] : [author],
@@ -142,39 +99,116 @@ class BookSourceMetadataPreview {
             edition: _explicitEdition(frontText),
             publishedDate: _explicitPublicationYear(frontText),
           );
+          cover = await _pdfCover(document);
         } finally {
           await document.dispose();
         }
-        if (hasCoverTitle || checkScannedCover) {
-          try {
-            final coverPath = await const PdfCatalogService()
-                .renderPageForEditing(path, 1);
-            coverFile = File(coverPath);
-            if (hasCoverTitle ||
-                _containsTitle(await _readCoverText(coverFile), book.title)) {
-              book = book.copyWith(coverPath: coverPath, coverType: 'uploaded');
-            }
-          } on Object {
-            // Confirm the available metadata even when the cover render fails.
-          }
-        }
-        return BookSourceMetadataPreview(book, coverFile, null);
       }
     } on Object {
-      await BookSourceMetadataPreview(
-        fallback,
-        coverFile,
-        coverDirectory,
-      ).dispose();
+      // A damaged or missing cover does not invalidate the book metadata.
     }
-    return BookSourceMetadataPreview(fallback, null, null);
+    if (cover == null) return BookSourceMetadataPreview(book, null, null);
+    Directory? directory;
+    File? file;
+    try {
+      directory = await (await getTemporaryDirectory()).createTemp(
+        'book-metadata-',
+      );
+      file = File(p.join(directory.path, 'cover.${cover.extension}'));
+      await file.writeAsBytes(cover.bytes);
+      if (book.source == 'local_epub' && book.edition.isEmpty) {
+        book = book.copyWith(
+          edition: _explicitEdition(await _readCoverText(file)),
+        );
+      }
+      return BookSourceMetadataPreview(
+        book.copyWith(coverPath: file.path, coverType: 'uploaded'),
+        file,
+        directory,
+      );
+    } on Object {
+      await BookSourceMetadataPreview(book, file, directory).dispose();
+      return BookSourceMetadataPreview(book, null, null);
+    }
   }
 }
 
-({Uint8List bytes, String extension})? validateEmbeddedBookCover(
-  List<int> asset,
-  String mimeType,
-) {
+typedef BookFileCover = ({Uint8List bytes, String extension});
+
+/// Reads the original file locally. Metadata and OCR are unnecessary for a
+/// thumbnail. Callers may validate a PDF without encoding a throwaway image.
+Future<BookFileCover?> readBookFileCover(
+  String path,
+  String format, {
+  int maxEdge = 1080,
+  bool validateOnly = false,
+}) async {
+  if (format == 'epub') {
+    return Isolate.run(() async {
+      final metadata = await const EpubDocumentService().readMetadata(path);
+      final cover = metadata.cover;
+      return cover == null
+          ? null
+          : validateEmbeddedBookCover(cover.bytes, cover.mimeType);
+    });
+  }
+  if (format != 'pdf' ||
+      await File(path).length() > PdfCatalogService.maxPdfBytes) {
+    return null;
+  }
+  await pdfrxFlutterInitialize();
+  final document = await PdfDocument.openFile(
+    path,
+    useProgressiveLoading: true,
+  );
+  try {
+    return await _pdfCover(
+      document,
+      maxEdge: maxEdge,
+      validateOnly: validateOnly,
+    );
+  } finally {
+    await document.dispose();
+  }
+}
+
+Future<BookFileCover?> _pdfCover(
+  PdfDocument document, {
+  int maxEdge = 1080,
+  bool validateOnly = false,
+}) async {
+  if (document.pages.isEmpty) throw const FormatException('PDF 没有首页');
+  final save = !validateOnly && document.permissions?.allowsCopying != false;
+  final page = document.pages.first;
+  final scale = (save ? maxEdge : 256) / math.max(page.width, page.height);
+  final raster = await page.render(
+    fullWidth: math.max(1.0, page.width * scale),
+    fullHeight: math.max(1.0, page.height * scale),
+    backgroundColor: 0xffffffff,
+  );
+  if (raster == null) throw const FormatException('PDF 首页无法渲染');
+  try {
+    if (!save) return null;
+    final bitmap = await raster.createImage();
+    try {
+      final png = await bitmap.toByteData(format: ui.ImageByteFormat.png);
+      if (png == null) return null;
+      return (
+        bytes: png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+        extension: 'png',
+      );
+    } finally {
+      bitmap.dispose();
+    }
+  } on Exception {
+    // The first page rendered successfully. A preview is optional.
+    return null;
+  } finally {
+    raster.dispose();
+  }
+}
+
+BookFileCover? validateEmbeddedBookCover(List<int> asset, String mimeType) {
   final bytes = asset is Uint8List ? asset : Uint8List.fromList(asset);
   final (decoder, extension) = switch (mimeType) {
     'image/jpeg' => (image.JpegDecoder(), 'jpg'),
@@ -210,12 +244,6 @@ String _explicitEdition(String text) {
     caseSensitive: false,
   ).firstMatch(text)?.group(1);
   return value?.replaceAll(RegExp(r'[ \t]'), '').replaceAll('．', '.') ?? '';
-}
-
-bool _containsTitle(String text, String title) {
-  String compact(String value) => value.replaceAll(RegExp(r'[\s\u3000]'), '');
-  final target = compact(title);
-  return target.isNotEmpty && compact(text).contains(target);
 }
 
 String _explicitField(String text, String labels) =>

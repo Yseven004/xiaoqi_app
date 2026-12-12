@@ -412,7 +412,7 @@ class _BookPdfImportSheetState extends State<_BookPdfImportSheet> {
     File? sourceFile;
     try {
       var path = widget.file.path;
-      if (path == null || path.isEmpty) {
+      if (path == null || path.isEmpty || !await File(path).exists()) {
         try {
           sourceDirectory = await (await getTemporaryDirectory()).createTemp(
             'book-import-preview-',

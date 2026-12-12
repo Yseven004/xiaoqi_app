@@ -551,72 +551,89 @@ class EpubDocumentService {
     Map<String, ArchiveFile> entries,
     XmlDocument opf,
   ) {
-    final legacyCovers = metadata == null
-        ? const <String?>[]
-        : _allElements(metadata, 'meta')
-              .where((element) => element.getAttribute('name') == 'cover')
-              .map((element) => element.getAttribute('content'));
-    final guide = _firstElement(opf, 'guide');
-    final coverPage = guide == null
-        ? null
-        : _allElements(guide, 'reference')
-              .where((r) => r.getAttribute('type') == 'cover')
-              .firstOrNull
-              ?.getAttribute('href');
-    _ManifestItem? guideImage;
-    if (coverPage != null) {
-      final candidate = manifest.values
-          .where((m) => m.originalHref == coverPage.split('#').first)
-          .firstOrNull;
-      if (candidate != null && candidate.mediaType.startsWith('image/')) {
-        guideImage = candidate;
-      } else if (candidate != null && entries.containsKey(candidate.href)) {
-        final chapter = entries[candidate.href]!;
-        final wrapper = html_parser.parse(
-          utf8.decode(chapter.content, allowMalformed: true),
-        );
-        final image = wrapper.querySelector('img, image');
-        final reference = image?.attributes.entries
-            .where(
-              (entry) =>
-                  entry.key.toString() == 'src' ||
-                  entry.key.toString().split(':').last == 'href',
-            )
-            .firstOrNull
-            ?.value;
-        final path = _navigationTarget(candidate.href, reference)?.path;
-        guideImage = manifest.values.where((m) => m.href == path).firstOrNull;
-      }
-    }
-    for (final candidate in [
+    final declared = <_ManifestItem>{
       ...manifest.values.where(
         (item) => item.properties.split(RegExp(r'\s+')).contains('cover-image'),
       ),
-      ...legacyCovers.map((id) => manifest[id]).whereType<_ManifestItem>(),
-      ?guideImage,
-    ]) {
-      if (!const {
-        'image/jpeg',
-        'image/png',
-        'image/webp',
-      }.contains(candidate.mediaType)) {
-        continue;
+    };
+    if (metadata != null) {
+      for (final meta in _allElements(metadata, 'meta')) {
+        if (meta.getAttribute('name')?.trim().toLowerCase() != 'cover') {
+          continue;
+        }
+        final item = manifest[meta.getAttribute('content')?.trim()];
+        if (item != null) declared.add(item);
       }
-      final entry = entries[candidate.href];
-      if (entry == null || entry.size <= 0 || entry.size > 5 * 1024 * 1024) {
-        continue;
+    }
+    final guide = _firstElement(opf, 'guide');
+    if (guide != null) {
+      for (final ref in _allElements(guide, 'reference')) {
+        if (ref.getAttribute('type')?.trim().toLowerCase() != 'cover') continue;
+        final href = ref.getAttribute('href')?.split('#').first;
+        final item = manifest.values
+            .where((m) => m.originalHref == href)
+            .firstOrNull;
+        if (item != null) declared.add(item);
       }
+    }
+    // Some publishers supply only a cover page or a named image. Never use
+    // an arbitrary illustration from the first chapter as a fallback.
+    final named = RegExp(r'^cover(?:[-_]?image)?$', caseSensitive: false);
+    declared.addAll(
+      manifest.values.where(
+        (item) =>
+            named.hasMatch(item.id) ||
+            named.hasMatch(p.posix.basenameWithoutExtension(item.href)),
+      ),
+    );
+    for (final candidate in declared) {
       try {
+        var image = candidate;
+        if (candidate.mediaType.contains('html') ||
+            candidate.mediaType == 'image/svg+xml') {
+          final page = entries[candidate.href];
+          if (page == null || page.size > 1024 * 1024) continue;
+          final wrapper = html_parser.parse(
+            utf8.decode(page.content, allowMalformed: true),
+          );
+          final reference = wrapper
+              .querySelector('img, image')
+              ?.attributes
+              .entries
+              .where(
+                (e) =>
+                    e.key.toString() == 'src' ||
+                    e.key.toString().split(':').last == 'href',
+              )
+              .firstOrNull
+              ?.value;
+          final path = _navigationTarget(candidate.href, reference)?.path;
+          final target = manifest.values
+              .where((item) => item.href == path)
+              .firstOrNull;
+          if (target == null) continue;
+          image = target;
+        }
+        final mime = image.mediaType == 'image/jpg'
+            ? 'image/jpeg'
+            : image.mediaType;
+        if (!const {'image/jpeg', 'image/png', 'image/webp'}.contains(mime)) {
+          continue;
+        }
+        final entry = entries[image.href];
+        if (entry == null || entry.size <= 0 || entry.size > 5 * 1024 * 1024) {
+          continue;
+        }
         final bytes = entry.content;
         if (bytes.length == entry.size) {
           return XiaoqiDocumentAsset(
             id: 'epub-cover',
-            mimeType: candidate.mediaType,
+            mimeType: mime,
             bytes: bytes,
-            sourceLocator: candidate.href,
+            sourceLocator: image.href,
           );
         }
-      } catch (_) {
+      } on Object {
         // A damaged optional cover does not invalidate a readable EPUB.
       }
     }

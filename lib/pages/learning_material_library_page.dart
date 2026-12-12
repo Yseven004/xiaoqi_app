@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -13,9 +14,9 @@ import '../config/book_flow_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../models/book_library_query.dart';
-import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
 import '../services/book_learning_preferences.dart';
+import '../services/book_source_metadata.dart';
 import '../services/database_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/learning_material_preparation.dart';
@@ -1283,7 +1284,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
                               id: 0,
                               kind: 'file',
                               title: picked.name,
-                              location: '',
+                              location: picked.xFile.path,
                             ),
                             width: 44,
                             height: 46,
@@ -2180,10 +2181,32 @@ class _MaterialIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = item.bookId;
-    final child = id != null && !item.unavailable
-        ? _BookMaterialThumbnail(bookId: id)
+    final book = item.bookPreview;
+    final fallback = book != null
+        ? BookCover(book: book, borderRadius: 5)
         : _typeMark();
+    final path = item.kind == 'file' ? item.location : item.bookFile;
+    final extension = p
+        .extension(item.kind == 'file' ? item.title : path ?? '')
+        .toLowerCase();
+    Widget child = fallback;
+    if (!item.unavailable &&
+        path != null &&
+        path.isNotEmpty &&
+        (extension == '.pdf' || extension == '.epub')) {
+      child = Image(
+        image: ResizeImage(
+          _FileCoverImage(path, extension.substring(1)),
+          width: 270,
+          height: 300,
+          policy: ResizeImagePolicy.fit,
+        ),
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+        frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
     return SizedBox(
       width: width,
       height: height,
@@ -2231,35 +2254,48 @@ class _MaterialIcon extends StatelessWidget {
   }
 }
 
-class _BookMaterialThumbnail extends StatefulWidget {
-  const _BookMaterialThumbnail({required this.bookId});
+typedef _FileCoverKey = ({
+  String path,
+  String format,
+  DateTime modified,
+  int size,
+});
 
-  final int bookId;
+/// Use Flutter's image cache for both the import preview and saved files.
+/// A picker can reuse its temporary file name for a different document.
+class _FileCoverImage extends ImageProvider<_FileCoverKey> {
+  const _FileCoverImage(this.path, this.format);
+
+  final String path;
+  final String format;
 
   @override
-  State<_BookMaterialThumbnail> createState() => _BookMaterialThumbnailState();
-}
-
-class _BookMaterialThumbnailState extends State<_BookMaterialThumbnail> {
-  late Future<BookRecord?> _book = BookLibraryService().getBook(widget.bookId);
-
-  @override
-  void didUpdateWidget(covariant _BookMaterialThumbnail oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.bookId != widget.bookId)
-      _book = BookLibraryService().getBook(widget.bookId);
+  Future<_FileCoverKey> obtainKey(ImageConfiguration configuration) async {
+    final stat = await File(path).stat();
+    return (
+      path: path,
+      format: format,
+      modified: stat.modified,
+      size: stat.size,
+    );
   }
 
+  // A long list can contain many large EPUB archives. Open one at a time.
+  static Future<void> _pending = Future.value();
+
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: _book,
-    builder: (_, snapshot) {
-      final book = snapshot.data;
-      return book != null
-          ? BookCover(book: book, borderRadius: 5)
-          : const ColoredBox(color: Color(0xFFEDEFE7));
-    },
-  );
+  ImageStreamCompleter loadImage(
+    _FileCoverKey key,
+    ImageDecoderCallback decode,
+  ) {
+    final codec = _pending.then((_) async {
+      final cover = await readBookFileCover(key.path, key.format, maxEdge: 360);
+      if (cover == null) throw const FormatException('文件没有可用封面');
+      return decode(await ui.ImmutableBuffer.fromUint8List(cover.bytes));
+    });
+    _pending = codec.then<void>((_) {}, onError: (Object _) {});
+    return MultiFrameImageStreamCompleter(codec: codec, scale: 1);
+  }
 }
 
 class _Cover extends StatelessWidget {

@@ -667,7 +667,10 @@ class _ReflowDocumentPagerState extends State<ReflowDocumentPager> {
     required TextScaler textScaler,
   }) async {
     bool isCancelled() => !mounted || epoch != _paginationEpoch;
-    final gate = _PageYieldGate(isCancelled: isCancelled);
+    final gate = _PageYieldGate(
+      isCancelled: isCancelled,
+      wholePdf: widget.document.format == 'pdf-reflow',
+    );
     final translations = Map.of(
       widget.translations ?? const <String, String>{},
     );
@@ -1817,7 +1820,12 @@ const int _pagesPerPublish = 8;
 /// platform thread for seconds. Awaiting that timer returns control to the
 /// event loop; it is a scheduler hand-off, not a delay.
 class _PageYieldGate {
-  _PageYieldGate({required this.isCancelled});
+  _PageYieldGate({required this.isCancelled, required bool wholePdf})
+    : _slice = wholePdf ? (Stopwatch()..start()) : null;
+
+  // PDF readiness requires a complete layout. Budget actual UI isolate time
+  // instead of queuing thousands of timers for short, cheap measurements.
+  final Stopwatch? _slice;
 
   /// Whether the pass that owns this gate has been superseded or disposed.
   final bool Function() isCancelled;
@@ -1834,9 +1842,15 @@ class _PageYieldGate {
   bool get cancelled => isCancelled();
 
   Future<void> tick() async {
-    if (++_units < _unitsPerYield) return;
+    final slice = _slice;
+    if (slice != null) {
+      if (slice.elapsedMicroseconds < 3000) return;
+    } else if (++_units < _unitsPerYield) {
+      return;
+    }
     _units = 0;
     await Future<void>.delayed(Duration.zero);
+    slice?.reset();
   }
 
   /// Safety valve for blocks that measure no text (page breaks, dividers, empty
@@ -2004,7 +2018,7 @@ Future<void> _paginateDocumentProgressive(
         textScaler: textScaler,
         gate: gate,
         initialOriginalPageLabel: pendingOriginalPageLabel,
-        onPageFlushed: prefixPlaced
+        onPageFlushed: prefixPlaced && !fitPdfFigures
             ? (List<ReaderPageSlice> chapterPages, int count) {
                 if (gate.cancelled) return;
                 final total = base + count;
@@ -2040,7 +2054,7 @@ Future<void> _paginateDocumentProgressive(
         placingHead ||
         publishedPageCount < 0 ||
         pages.length - publishedPageCount >= _pagesPerPublish;
-    if (prefixPlaced && needsPublish) {
+    if (prefixPlaced && needsPublish && !fitPdfFigures) {
       publishedPageCount = pages.length;
       onPublish(
         _PaginationPublish(

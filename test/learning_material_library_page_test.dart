@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pdf/pdf.dart' as pdf;
+import 'package:pdfrx/pdfrx.dart' show Pdfrx;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
@@ -20,6 +23,93 @@ import 'package:xiaoqi_app/widgets/learning_text_preview.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
+
+  testWidgets('imports show the saved PDF cover and tolerate damaged files', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    const provider = MethodChannel('plugins.flutter.io/path_provider');
+    await tester.binding.setSurfaceSize(const Size(720, 1146));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final previous = Pdfrx.cacheDirectoryPath;
+    final setup = (await tester.runAsync(() async {
+      final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+      DatabaseService().useDatabaseForTesting(db);
+      await DatabaseService().createForTesting(db);
+      final root = await Directory.systemTemp.createTemp('pi-cover-test-');
+      Pdfrx.cacheDirectoryPath = root.path;
+      messenger.setMockMethodCallHandler(provider, (_) async => root.path);
+      final store = await LearningSpaceStore.open();
+      final id = await store.saveKnowledgeBase(title: '书架', description: '');
+      final doc = pdf.PdfDocument();
+      pdf.PdfPage(doc).getGraphics()
+        ..drawRect(0, 0, 500, 700)
+        ..fillPath();
+      final file = await File(
+        '${root.path}/cover.pdf',
+      ).writeAsBytes(await doc.save());
+      await store.importFile(id, file, '封面.pdf');
+      await file.delete();
+      final saved = (await store.materials(baseId: id)).single;
+      final legacy = await db.insert('books', {
+        'canonical_key': 'legacy',
+        'title': '旧书',
+        'created_at': '2026-12-01',
+        'updated_at': '2026-12-01',
+      });
+      await db.insert('book_sources', {
+        'book_id': legacy,
+        'file_path': saved.location,
+        'display_name': saved.title,
+        'content_hash': 'legacy-pdf',
+        'created_at': '2026-12-01',
+        'updated_at': '2026-12-01',
+      });
+      await store.associateMaterials(id, [-legacy]);
+      final damaged = await File(
+        '${root.path}/bad.epub',
+      ).writeAsString('broken');
+      await store.importFile(id, damaged, '损坏.epub');
+      final materials = await store.materials(baseId: id);
+      expect(
+        materials.singleWhere((m) => m.bookId == legacy).bookFile,
+        saved.location,
+      );
+      expect(materials.length, 3);
+      return (id: id, root: root, db: db);
+    }))!;
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(provider, null);
+      Pdfrx.cacheDirectoryPath = previous;
+      DatabaseService().useDatabaseForTesting(null);
+      await setup.db.close();
+      await setup.root.delete(recursive: true);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LearningMaterialLibraryPage(
+          initialBaseId: setup.id,
+          onReadBook: (_, _) async {},
+        ),
+      ),
+    );
+    await _waitFor(tester, find.text('封面.pdf'));
+    Finder artwork(String title) => find.descendant(
+      of: find
+          .ancestor(of: find.text(title), matching: find.byType(InkWell))
+          .first,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is RawImage && widget.image != null,
+      ),
+    );
+    await _waitFor(tester, artwork('封面.pdf'));
+    await _waitFor(tester, artwork('旧书'));
+    expect(find.text('损坏.epub'), findsOneWidget);
+    expect(artwork('损坏.epub'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'library home contains only knowledge bases and links book actions to one base',

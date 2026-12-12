@@ -18,14 +18,31 @@ class _PdfPictureRegion {
   final int columns;
 }
 
-Future<List<Rect>> _embeddedPdfImages(PdfPage page) async {
+typedef _PdfPageMetadata = ({
+  _PdfTextLayer? layer,
+  List<Rect> embedded,
+  bool allTextMapped,
+  bool hasAnnotations,
+  double? nativeScanEdge,
+});
+
+// Inspect fonts, images and annotation presence while the same native page
+// is open. A missing object or an unknown backend always takes the raster path.
+Future<_PdfPageMetadata?> _loadPdfMetadata(PdfPage page) async {
   try {
-    return await page.document.useNativeDocumentHandle((address) {
+    return await readNativePdfDocument(page.document, (address) {
       final engine = pdfium.getPdfium(modulePath: Pdfrx.pdfiumModulePath);
       final document = pdfium.FPDF_DOCUMENT.fromAddress(address);
       final nativePage = engine.FPDF_LoadPage(document, page.pageNumber - 1);
-      if (nativePage == ffi.nullptr) return const <Rect>[];
+      if (nativePage == ffi.nullptr) return null;
       try {
+        final mappedObjects = <int>{};
+        final layer = _pageTextLayer(
+          engine,
+          nativePage,
+          page.height,
+          mappedObjects,
+        );
         return using((arena) {
           final left = arena<ffi.Float>();
           final bottom = arena<ffi.Float>();
@@ -56,10 +73,20 @@ Future<List<Rect>> _embeddedPdfImages(PdfPage page) async {
 
           final bounds = <Rect>[];
           final count = engine.FPDFPage_CountObjects(nativePage);
+          var allTextMapped = count > 0 && layer != null;
+          double? nativeScanEdge;
           for (var index = 0; index < count; index++) {
             final object = engine.FPDFPage_GetObject(nativePage, index);
-            if (object == ffi.nullptr) continue;
+            if (object == ffi.nullptr) {
+              allTextMapped = false;
+              continue;
+            }
             final type = engine.FPDFPageObj_GetType(object);
+            if (type == pdfium.FPDF_PAGEOBJ_TEXT &&
+                mappedObjects.contains(object.address)) {
+              continue;
+            }
+            allTextMapped = false;
             if (type != pdfium.FPDF_PAGEOBJ_IMAGE &&
                 (type != pdfium.FPDF_PAGEOBJ_FORM ||
                     _graphicFormHasImage(engine, object, 0) != true)) {
@@ -80,7 +107,22 @@ Future<List<Rect>> _embeddedPdfImages(PdfPage page) async {
             final start = devicePoint(left.value, top.value);
             final end = devicePoint(right.value, bottom.value);
             if (start == null || end == null) continue;
-            final box = Rect.fromPoints(start, end).intersect(_pdfWholePage);
+            final original = Rect.fromPoints(start, end);
+            final box = original.intersect(_pdfWholePage);
+            if (count == 1 &&
+                type == pdfium.FPDF_PAGEOBJ_IMAGE &&
+                original == _pdfWholePage) {
+              // Avoid resampling a scan if it is already close to the target.
+              // Render via PDFium so clipping, orientation and masks still apply.
+              final w = arena<ffi.UnsignedInt>();
+              final h = arena<ffi.UnsignedInt>();
+              if (engine.FPDFImageObj_GetImagePixelSize(object, w, h) != 0) {
+                final edge = math.max(w.value, h.value);
+                if (edge >= 1560 && edge <= 1800) {
+                  nativeScanEdge = edge.toDouble();
+                }
+              }
+            }
             // A scan or a full-bleed background is not an independent figure.
             if (box.width < .04 ||
                 box.height < .018 ||
@@ -89,7 +131,13 @@ Future<List<Rect>> _embeddedPdfImages(PdfPage page) async {
             }
             bounds.add(box.inflate(.002).intersect(_pdfWholePage));
           }
-          return bounds;
+          return (
+            layer: layer,
+            embedded: bounds,
+            allTextMapped: allTextMapped,
+            hasAnnotations: engine.FPDFPage_GetAnnotCount(nativePage) != 0,
+            nativeScanEdge: nativeScanEdge,
+          );
         });
       } finally {
         engine.FPDF_ClosePage(nativePage);
@@ -97,7 +145,7 @@ Future<List<Rect>> _embeddedPdfImages(PdfPage page) async {
     });
   } on Object {
     // The original raster also covers paths, nested objects and other engines.
-    return const [];
+    return null;
   }
 }
 
@@ -220,6 +268,44 @@ _PdfPictureRegion _withTableLabels(
   );
 }
 
+// A monochrome scan needs just one byte per pixel. Keep all grey levels
+// losslessly and use the normal colour encoder for any other source.
+Future<({Uint8List? png, List<_PdfPictureRegion> tables})> _encodeScan(
+  TransferableTypedData payload,
+  int width,
+  int height, {
+  required bool detectTables,
+}) => Isolate.run(() {
+  final pixels = payload.materialize().asUint8List();
+  final tables = [
+    if (detectTables)
+      for (final table in _ruledPdfTables(pixels, width, height))
+        _withTableLabels(table, const []),
+  ];
+  final image = img.Image(width: width, height: height, numChannels: 1);
+  final gray = image.buffer.asUint8List();
+  final rgba = pixels.buffer.asUint32List();
+  for (var i = 0; i < gray.length; i++) {
+    if (rgba[i] == 0xffffffff) {
+      gray[i] = 255;
+      continue;
+    }
+    final offset = i * 4;
+    final value = pixels[offset];
+    if (pixels[offset + 1] != value ||
+        pixels[offset + 2] != value ||
+        pixels[offset + 3] != 255) {
+      return (png: null, tables: tables);
+    }
+    gray[i] = value;
+  }
+  final png = img.PngEncoder(
+    filter: img.PngFilter.none,
+    level: 1,
+  ).encode(image);
+  return (png: png, tables: tables);
+});
+
 typedef _RasterRule = ({int left, int right, int y});
 
 List<_PdfPictureRegion> _ruledPdfTables(
@@ -233,21 +319,26 @@ List<_PdfPictureRegion> _ruledPdfTables(
   }
 
   final rules = <_RasterRule>[];
-  final minLength = (width * .14).ceil();
+  final minLength = math.max(1, (width * .14).ceil());
   for (var y = 0; y < height; y++) {
-    var x = 0;
-    while (x < width) {
-      if (!dark(x, y)) {
-        x++;
+    var left = 0;
+    while (left + minLength <= width) {
+      // A rule starting here must cover the entire minimum span. Search
+      // backwards so one light pixel can rule out many candidate starts.
+      var probe = left + minLength - 1;
+      while (probe >= left && dark(probe, y)) {
+        probe--;
+      }
+      if (probe >= left) {
+        left = probe + 1;
         continue;
       }
-      final left = x;
+      var x = left + minLength;
       while (x < width && dark(x, y)) {
         x++;
       }
-      if (x - left >= minLength) {
-        rules.add((left: left, right: x - 1, y: y));
-      }
+      rules.add((left: left, right: x - 1, y: y));
+      left = x + 1;
     }
   }
 

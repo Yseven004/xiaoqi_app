@@ -6,18 +6,27 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
+import 'package:pdf/pdf.dart' as pdf;
+import 'package:pdfrx/pdfrx.dart' show Pdfrx;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/book_source.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/book_download_storage.dart';
 import 'package:xiaoqi_app/services/book_source_metadata.dart';
+import 'package:xiaoqi_app/services/companion_pdf_reflow.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/online_book_import.dart';
 import 'package:xiaoqi_app/services/online_book_search.dart';
 
-List<int> _minimalEpub({String passage = '测试正文。'}) {
+List<int> _minimalEpub({String passage = '测试正文。', bool withCover = false}) {
+  final coverMeta = withCover ? '<meta name="cover" content="front"/>' : '';
+  final coverItems = withCover
+      ? '<item id="front" href="pages/front.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="art" href="art.png" media-type="image/png"/>'
+      : '';
   final archive = Archive()
     ..addFile(
       ArchiveFile.bytes('mimetype', utf8.encode('application/epub+zip'))
@@ -35,7 +44,7 @@ List<int> _minimalEpub({String passage = '测试正文。'}) {
       ArchiveFile.bytes(
         'OEBPS/content.opf',
         utf8.encode(
-          '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Hello 算法</dc:title><dc:creator>靳宇栋</dc:creator><dc:publisher>测试出版社</dc:publisher><dc:date>2024-04-03</dc:date><dc:language>zh-CN</dc:language></metadata><manifest><item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>',
+          '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Hello 算法</dc:title><dc:creator>靳宇栋</dc:creator><dc:publisher>测试出版社</dc:publisher><dc:date>2024-04-03</dc:date><dc:language>zh-CN</dc:language>$coverMeta</metadata><manifest>$coverItems<item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="chapter"/></spine></package>',
         ),
       ),
     )
@@ -47,6 +56,22 @@ List<int> _minimalEpub({String passage = '测试正文。'}) {
         ),
       ),
     );
+  if (withCover) {
+    archive.addFile(
+      ArchiveFile.bytes(
+        'OEBPS/pages/front.xhtml',
+        utf8.encode(
+          '<html><body><svg><image xlink:href="../art.png"/></svg></body></html>',
+        ),
+      ),
+    );
+    archive.addFile(
+      ArchiveFile.bytes(
+        'OEBPS/art.png',
+        img.encodePng(img.Image(width: 70, height: 100)),
+      ),
+    );
+  }
   return ZipEncoder().encode(archive);
 }
 
@@ -439,6 +464,103 @@ void main() {
         (await library.getBook(imported.source.bookId))?.publisher,
         '测试出版社',
       );
+    },
+  );
+
+  test(
+    'untitled PDF keeps the actual first page on create, link and reopen',
+    () async {
+      final previous = Pdfrx.cacheDirectoryPath;
+      Pdfrx.cacheDirectoryPath = root.path;
+      addTearDown(() async {
+        await CompanionPdfReflow.pendingPreparations;
+        Pdfrx.cacheDirectoryPath = previous;
+      });
+      final doc = pdf.PdfDocument();
+      pdf.PdfPage(doc).getGraphics()
+        ..setFillColor(const pdf.PdfColor(1, 0, 0))
+        ..drawRect(0, 0, 600, 850)
+        ..fillPath();
+      final file = await File(
+        '${root.path}/file.pdf',
+      ).writeAsBytes(await doc.save());
+      const fallback = BookRecord(title: 'unknown', source: 'local_pdf');
+      final preview = await BookSourceMetadataPreview.read(file.path, fallback);
+      addTearDown(preview.dispose);
+      final image = img.decodePng(await preview.coverFile!.readAsBytes())!;
+      expect(image.height, 1080);
+      expect(image.getPixel(100, 100).r, 255);
+      expect(image.getPixel(100, 100).g, 0);
+      final imported = await library.importLocalBookWithSource(
+        book: preview.book,
+        sourcePath: file.path,
+        displayName: 'file.pdf',
+        format: 'pdf',
+      );
+      await preview.dispose();
+      expect(await preview.coverFile!.exists(), isFalse);
+      final stored = (await library.getBook(imported.source.bookId))!;
+      expect(stored.coverType, 'uploaded');
+      expect(await File(stored.coverPath).exists(), isTrue);
+
+      final id = await library.saveBook(const BookRecord(title: '已有书籍'));
+      Future<void> link(int bookId) async {
+        await library.importPdfForBook(
+          bookId: bookId,
+          sourcePath: file.path,
+          displayName: 'file.pdf',
+        );
+      }
+
+      await link(id);
+      final path = (await library.getBook(id))!.coverPath;
+      expect(
+        await File(path).readAsBytes(),
+        await File(stored.coverPath).readAsBytes(),
+      );
+      await link(id);
+      expect((await library.getBook(id))!.coverPath, path);
+      final template = await library.saveBook(
+        const BookRecord(title: '自选封面', coverType: 'template'),
+      );
+      await link(template);
+      expect((await library.getBook(template))!.coverType, 'template');
+      expect(await File(path).parent.list().length, 2);
+    },
+  );
+
+  test(
+    'EPUB cover-page SVG resolves relative artwork and cleans up on failure',
+    () async {
+      final file = await File(
+        '${root.path}/art.epub',
+      ).writeAsBytes(_minimalEpub(withCover: true));
+      const fallback = BookRecord(title: 'untitled', source: 'local_epub');
+      final preview = await BookSourceMetadataPreview.read(file.path, fallback);
+      addTearDown(preview.dispose);
+      expect(preview.book.title, 'Hello 算法');
+      final bytes = await preview.coverFile!.readAsBytes();
+      expect(img.decodePng(bytes)!.width, 70);
+      final id = await library.saveBook(const BookRecord(title: '另一本'));
+      Future<BookSourceImportResult> link() => library.importBookSourceForBook(
+        bookId: id,
+        sourcePath: file.path,
+        displayName: 'art.epub',
+        format: 'epub',
+      );
+      await link();
+      final saved = (await library.getBook(id))!;
+      expect(await File(saved.coverPath).readAsBytes(), bytes);
+      await db.update(
+        'books',
+        {'cover_type': 'auto', 'cover_path': ''},
+        where: 'id=?',
+        whereArgs: [id],
+      );
+      await file.writeAsBytes(_minimalEpub(withCover: true, passage: 'second'));
+      await expectLater(link(), throwsA(isA<BookBodyAlreadyAssigned>()));
+      expect((await library.getBook(id))!.coverPath, isEmpty);
+      expect(await File(saved.coverPath).parent.list().length, 1);
     },
   );
 

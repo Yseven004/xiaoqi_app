@@ -9,6 +9,7 @@ import 'dart:ui';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfium_dart/pdfium_dart.dart' as pdfium;
 import 'package:pdfrx/pdfrx.dart';
@@ -17,6 +18,7 @@ import '../models/book_source.dart';
 import '../models/companion_source_range.dart';
 import '../models/xiaoqi_document.dart';
 import '../plugins/document_recognition/fast_ocr_plugin.dart';
+import 'pdf_native_document.dart';
 
 part 'companion_pdf_text_styles.dart';
 part 'companion_pdf_objects.dart';
@@ -302,13 +304,24 @@ class CompanionReflowPage {
   ) {
     final blocks = <XiaoqiDocumentBlock>[];
     CompanionReflowPage? previous;
+    Rect? previousEnd;
     for (final page in pages) {
-      final items = page._blocks();
+      final paragraphs = page._paragraphs;
+      final items = page._blocks(paragraphs);
       if (items.isNotEmpty &&
           blocks.isNotEmpty &&
           previous != null &&
           page.number == previous.number + 1 &&
-          _continuesAcrossPage(blocks.last, items.first, previous, page)) {
+          previousEnd != null &&
+          paragraphs.isNotEmpty &&
+          _continuesAcrossPage(
+            blocks.last,
+            items.first,
+            previous,
+            page,
+            previousEnd,
+            paragraphs.first.lines.first.line.bounds,
+          )) {
         final first = items.removeAt(0);
         final last = blocks.removeLast();
         final prefix =
@@ -358,6 +371,7 @@ class CompanionReflowPage {
       }
       blocks.addAll(items);
       previous = page;
+      previousEnd = paragraphs.lastOrNull?.lines.last.line.bounds;
     }
     return XiaoqiDocument(
       format: 'pdf-reflow',
@@ -383,9 +397,9 @@ class CompanionReflowPage {
     );
   }
 
-  List<XiaoqiDocumentBlock> _blocks() {
+  List<XiaoqiDocumentBlock> _blocks(List<_ReflowParagraph> paragraphs) {
     final items = <({double top, XiaoqiDocumentBlock block})>[
-      for (final paragraph in _paragraphs)
+      for (final paragraph in paragraphs)
         (
           top: paragraph.lines.first.line.bounds.top,
           block: XiaoqiDocumentBlock(
@@ -445,6 +459,8 @@ class CompanionReflowPage {
     XiaoqiDocumentBlock start,
     CompanionReflowPage previous,
     CompanionReflowPage next,
+    Rect last,
+    Rect first,
   ) {
     if (end.kind != 'paragraph' ||
         start.kind != 'paragraph' ||
@@ -453,10 +469,6 @@ class CompanionReflowPage {
         _listMarker.hasMatch(start.text)) {
       return false;
     }
-    final lastParagraph = previous._paragraphs.last;
-    final firstParagraph = next._paragraphs.first;
-    final last = lastParagraph.lines.last.line.bounds;
-    final first = firstParagraph.lines.first.line.bounds;
     final precedingBody = _bodyLines(previous.lines);
     final followingBody = _bodyLines(next.lines);
     final bodyRight = _median(precedingBody.map((line) => line.bounds.right));
@@ -723,8 +735,11 @@ class CompanionReflowLine {
 /// Single owner for extraction and OCR. The same page request joins existing
 /// work, and a foreground page can supersede background prefetch.
 class CompanionPdfReflow {
-  CompanionPdfReflow(BookSourceRecord source)
-    : _source = source,
+  CompanionPdfReflow(BookSourceRecord source, {NativeFastOcrPlugin? ocr})
+    : _ocr =
+          ocr ??
+          (Platform.isAndroid || Platform.isIOS ? NativeFastOcrPlugin() : null),
+      _source = source,
       _cacheKey = sha256
           .convert(
             utf8.encode(
@@ -773,7 +788,7 @@ class CompanionPdfReflow {
     _recentlyOpenedEbook = (key: _cacheKey, book: book);
   }
 
-  final _ocr = NativeFastOcrPlugin();
+  final NativeFastOcrPlugin? _ocr;
   final _results = <int, CompanionReflowPage>{};
   int _cachedImageBytes = 0;
   final _jobs = <int, _ReflowJob>{};
@@ -854,7 +869,7 @@ class CompanionPdfReflow {
     _jobs.remove(number);
     job.cancelled = true;
     job.render?.cancel();
-    if (job.recognizing) unawaited(_ocr.cancelRecognition(job.id));
+    if (job.recognizing) unawaited(_ocr?.cancelRecognition(job.id));
   }
 
   Future<CompanionReflowPage?> _readOrExtract(
@@ -884,9 +899,10 @@ class CompanionPdfReflow {
       cacheFile = File(
         '${directory.path}${Platform.pathSeparator}$number.json',
       );
-      if (await cacheFile.exists()) {
+      if (!job.cold && await cacheFile.exists()) {
         final cached = await _decodeCache(cacheFile, number);
         if (job.cancelled) return null;
+        if (!cached.canRead) throw const FormatException('电子书页面缓存不完整');
         if (preparing || cached.pictures.isEmpty) {
           return preparing ? cached : _remember(cached);
         }
@@ -919,19 +935,26 @@ class CompanionPdfReflow {
     );
     if (job.cancelled || page == null) return null;
     final original = page is _RecognizedPdfPage ? page.original : page;
+    final metadata = await _loadPdfMetadata(original);
+    final layer = metadata?.layer;
     PdfPageText? structured;
     try {
-      structured = await original.loadStructuredText();
+      final textPage = layer == null
+          ? original
+          : _ExtractedPdfPage(original, layer.raw);
+      structured = await textPage.loadStructuredText();
     } on Exception {
       // Broken text maps still have a readable rendered page.
     }
     if (preparing) await _waitForPdfReadingIdle();
     if (job.cancelled) return null;
     var annotations = const <PdfLink>[];
-    try {
-      annotations = await original.loadLinks(enableAutoLinkDetection: false);
-    } on Exception {
-      /* Optional PDF annotations. */
+    if (metadata?.hasAnnotations != false) {
+      try {
+        annotations = await original.loadLinks(enableAutoLinkDetection: false);
+      } on Exception {
+        /* Optional PDF annotations. */
+      }
     }
     final links = <CompanionPdfLink>[];
     for (final link in annotations) {
@@ -963,17 +986,14 @@ class CompanionPdfReflow {
       }
     }
     if (preparing && structured != null) await _waitForPdfReadingIdle();
+    final styles = layer != null && structured != null
+        ? _alignStyles(layer, structured.fullText)
+        : null;
     final lines = structured == null
         ? <CompanionReflowLine>[]
-        : _nativeLines(
-            page,
-            structured,
-            await _loadPdfGlyphStyles(original, structured.fullText),
-            links,
-          );
+        : _nativeLines(page, structured, styles, links);
     if (job.cancelled) return null;
     const whole = Rect.fromLTWH(0, 0, 1, 1);
-    final canRecognize = Platform.isAndroid || Platform.isIOS;
     var keepOriginal =
         structured?.fragments.any(
           (fragment) =>
@@ -983,15 +1003,38 @@ class CompanionPdfReflow {
         false;
     var persistResult = true;
     final corruptGlyphs = RegExp(r'[\u0000\ufffd-\uffff\ue000-\uf8ff]');
-    if (lines.any((line) => corruptGlyphs.hasMatch(line.text))) {
+    final corrupt = lines.any((line) => corruptGlyphs.hasMatch(line.text));
+    if (corrupt) {
       // Encoding defects can affect part of a page. Retain valid native
       // lines, and keep the rest of the printed area available as pixels.
       lines.removeWhere((line) => corruptGlyphs.hasMatch(line.text));
     }
     if (preparing) await _waitForPdfReadingIdle();
-    final embedded = await _embeddedPdfImages(original);
-    var layout = await _pictureRegions(page, lines, embedded, job);
-    if (canRecognize &&
+    final embedded = metadata?.embedded ?? const <Rect>[];
+    // Text-only tables and captioned figures still need object boundaries.
+    final plainText =
+        styles != null &&
+        metadata?.allTextMapped == true &&
+        !corrupt &&
+        !keepOriginal &&
+        lines.isNotEmpty &&
+        !lines.any(
+          (line) => CompanionReflowPage._caption.hasMatch(line.text),
+        ) &&
+        structured!.fragments.every(
+          (f) => f.bounds.isNotEmpty || f.text.trim().isEmpty,
+        ) &&
+        _alignedPdfTables(lines).isEmpty;
+    // With neither native text nor separate images, the only OCR target
+    // is the whole page. Inspect its tables after OCR, using the final raster
+    // if the page must be retained as an image.
+    final wholeScan = lines.isEmpty && embedded.isEmpty;
+    var layout = plainText
+        ? (regions: const <_PdfPictureRegion>[], keepOriginal: false)
+        : wholeScan
+        ? (regions: const [_PdfPictureRegion(whole)], keepOriginal: true)
+        : await _pictureRegions(page, lines, embedded, job);
+    if (_ocr != null &&
         !job.cancelled &&
         !keepOriginal &&
         layout.regions.isNotEmpty) {
@@ -1086,9 +1129,22 @@ class CompanionPdfReflow {
       }
     }
     if (keepOriginal) {
-      final bytes = await _picturePng(page, job, 1560, whole);
-      if (job.cancelled) return null;
-      if (bytes == null) return null;
+      final tables = wholeScan && lines.isEmpty ? <_PdfPictureRegion>[] : null;
+      final bytes = await _picturePng(
+        page,
+        job,
+        metadata?.nativeScanEdge ?? 1560,
+        whole,
+        tables: tables,
+      );
+      if (job.cancelled || bytes == null) return null;
+      if (tables != null) {
+        for (final (index, table) in tables.indexed) {
+          selectable.add(
+            _pictureMetadata(page, table, number, '$index', lines),
+          );
+        }
+      }
       pictures.add(
         _pictureMetadata(
           page,
@@ -1110,6 +1166,10 @@ class CompanionPdfReflow {
     );
     if (cacheFile != null && persistResult) {
       try {
+        if (job.queueText != null && result.pictures.isEmpty) {
+          job.queueText!(result);
+          return result;
+        }
         final stored = await _saveCache(cacheFile, result, job.id);
         return preparing ? stored : _remember(result);
       } on FileSystemException {
@@ -1193,7 +1253,7 @@ class CompanionPdfReflow {
     );
   }
 
-  Future<CompanionReflowPage> _saveCache(
+  static Future<CompanionReflowPage> _saveCache(
     File file,
     CompanionReflowPage result,
     String id,
@@ -1207,8 +1267,9 @@ class CompanionPdfReflow {
       try {
         await staging.writeAsBytes(bytes);
         await staging.rename(image.path);
-      } finally {
+      } on FileSystemException {
         if (await staging.exists()) await staging.delete();
+        rethrow;
       }
       final stored = picture.withBytes(Uint8List(0), cachePath: image.path);
       pictures.add(stored);
@@ -1238,8 +1299,9 @@ class CompanionPdfReflow {
         }),
       );
       await staging.rename(file.path);
-    } finally {
+    } on FileSystemException {
       if (await staging.exists()) await staging.delete();
+      rethrow;
     }
     return CompanionReflowPage(
       result.number,
@@ -1684,12 +1746,25 @@ class CompanionPdfReflow {
     PdfPage page,
     _ReflowJob job,
     double maxEdge,
-    Rect region,
-  ) async {
+    Rect region, {
+    List<_PdfPictureRegion>? tables,
+    bool forOcr = false,
+  }) async {
     final raster = await _render(page, job, maxEdge, region: region);
     if (raster == null) return null;
     try {
       if (job.cancelled) return null;
+      if (tables != null || forOcr) {
+        final scan = await _encodeScan(
+          TransferableTypedData.fromList([raster.pixels]),
+          raster.width,
+          raster.height,
+          detectTables: tables != null,
+        );
+        if (job.cancelled) return null;
+        tables?.addAll(scan.tables);
+        if (scan.png != null) return scan.png;
+      }
       final bitmap = await raster.createImage();
       try {
         final png = await bitmap.toByteData(format: ImageByteFormat.png);
@@ -1736,29 +1811,19 @@ class CompanionPdfReflow {
     _ReflowJob job,
     Rect region,
   ) async {
-    final directory = await getTemporaryDirectory();
+    final directory = await _directory;
     final file = File(
       '${directory.path}${Platform.pathSeparator}companion-${job.id}.png',
     );
-    final raster = await _render(page, job, 2400, region: region);
     const empty = (lines: <CompanionReflowLine>[], reliable: false);
-    if (raster == null) return empty;
     try {
-      if (job.cancelled) return empty;
-      final image = await raster.createImage();
-      try {
-        final png = await image.toByteData(format: ImageByteFormat.png);
-        if (job.cancelled || png == null) return empty;
-        await file.writeAsBytes(
-          png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
-        );
-      } finally {
-        image.dispose();
-      }
+      final png = await _picturePng(page, job, 2400, region, forOcr: true);
+      if (job.cancelled || png == null) return empty;
+      await file.writeAsBytes(png);
       if (job.preparingBook) await _waitForPdfReadingIdle();
       if (job.cancelled) return empty;
       job.recognizing = true;
-      final result = await _ocr.recognizePage(file.path, jobId: job.id);
+      final result = await _ocr!.recognizePage(file.path, jobId: job.id);
       if (job.cancelled || result.imageWidth < 1 || result.imageHeight < 1) {
         return empty;
       }
@@ -1798,7 +1863,6 @@ class CompanionPdfReflow {
       );
     } finally {
       job.recognizing = false;
-      raster.dispose();
       try {
         if (await file.exists()) await file.delete();
       } on FileSystemException {
@@ -1835,10 +1899,17 @@ class CompanionPdfReflow {
 }
 
 class _ReflowJob {
-  _ReflowJob(this.id, {required this.prefetch, this.preparingBook = false});
+  _ReflowJob(
+    this.id, {
+    required this.prefetch,
+    this.queueText,
+    this.cold = false,
+  });
 
   final String id;
-  final bool preparingBook;
+  final bool cold;
+  final void Function(CompanionReflowPage)? queueText;
+  bool get preparingBook => queueText != null;
   bool prefetch;
   bool cancelled = false;
   bool recognizing = false;
@@ -1969,11 +2040,9 @@ class CompanionSelectionDocument extends PdfDocument {
       original.reloadPages(pageNumbersToReload: pageNumbersToReload);
 }
 
-class _RecognizedPdfPage implements PdfPage {
-  _RecognizedPdfPage(this.original, this.reflow);
-
+abstract class _CompanionTextPage implements PdfPage {
+  _CompanionTextPage(this.original);
   final PdfPage original;
-  final CompanionReflowPage reflow;
 
   @override
   PdfDocument get document => original.document;
@@ -2028,6 +2097,19 @@ class _RecognizedPdfPage implements PdfPage {
     flags: flags,
     cancellationToken: cancellationToken,
   );
+}
+
+class _ExtractedPdfPage extends _CompanionTextPage {
+  _ExtractedPdfPage(super.original, this.raw);
+  final PdfPageRawText raw;
+
+  @override
+  Future<PdfPageRawText> loadText() async => raw;
+}
+
+class _RecognizedPdfPage extends _CompanionTextPage {
+  _RecognizedPdfPage(super.original, this.reflow);
+  final CompanionReflowPage reflow;
 
   @override
   Future<PdfPageRawText?> loadText() async {

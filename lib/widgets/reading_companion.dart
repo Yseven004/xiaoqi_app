@@ -2588,7 +2588,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
           fromPdf: true,
         );
       } else {
-        _schedulePdfPageWork();
+        _schedulePdfPageWork(immediate: true);
       }
     } catch (error) {
       if (!mounted) return;
@@ -2615,10 +2615,11 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     );
   }
 
-  void _schedulePdfPageWork({bool probeText = false}) {
+  void _schedulePdfPageWork({bool probeText = false, bool immediate = false}) {
     _pdfTextProbePending = _pdfTextProbePending || probeText;
     _pdfPageWork?.cancel();
-    _pdfPageWork = Timer(const Duration(milliseconds: 140), () {
+    final delay = immediate ? Duration.zero : const Duration(milliseconds: 140);
+    _pdfPageWork = Timer(delay, () {
       final document = _pdfDocumentRef;
       if (!mounted || !_isPdfDocument || document == null || _inkEditing) {
         return;
@@ -6406,7 +6407,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     _pdfSwipeStart = null;
     _pdfPanStart = null;
     _pdfSnapPending = true;
-    if (_isPdfDocument) CompanionPdfReflow.deferBackgroundPreparation();
+    // Restoring the initial position does not animate or compete with a drag.
+    if (_isPdfDocument && (recordProgress || duration != Duration.zero)) {
+      CompanionPdfReflow.deferBackgroundPreparation();
+    }
     if (recordProgress) {
       _rememberPdfPosition(number, recordRecent: recordRecent);
     }
@@ -6617,7 +6621,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                             recordProgress: false,
                           );
                           if (mounted && identical(_pdfDocumentRef, document)) {
-                            _schedulePdfPageWork(probeText: true);
+                            _schedulePdfPageWork(
+                              probeText: true,
+                              immediate: true,
+                            );
                           }
                         }());
                       },
@@ -8343,9 +8350,11 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                             child: SizedBox.square(
                               dimension: 8,
                               child: ExcludeSemantics(
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.4,
-                                  color: _ink,
+                                child: RepaintBoundary(
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.4,
+                                    color: _ink,
+                                  ),
                                 ),
                               ),
                             ),

@@ -25,6 +25,7 @@ import '../utils/isbn.dart';
 import 'book_cover_storage.dart';
 
 import 'book_source_block_merger.dart';
+import 'book_source_metadata.dart';
 import 'companion_pdf_reflow.dart';
 import 'database_service.dart';
 import 'companion_annotation_sync.dart';
@@ -192,12 +193,60 @@ class BookLibraryService {
     }
   }
 
+  Future<_PreparedBookCover?> _storeFileCover(
+    BookRecord book,
+    BookFileCover cover,
+  ) async {
+    final root = await getApplicationDocumentsDirectory();
+    final directory = Directory(p.join(root.path, 'book_covers'));
+    final file = File(
+      p.join(
+        directory.path,
+        'cover_${DateTime.now().microsecondsSinceEpoch}.${cover.extension}',
+      ),
+    );
+    try {
+      await directory.create(recursive: true);
+      await file.writeAsBytes(cover.bytes);
+      return _PreparedBookCover(
+        book.copyWith(coverPath: file.path, coverType: 'uploaded'),
+        file.path,
+      );
+    } on FileSystemException {
+      try {
+        if (await file.exists()) await file.delete();
+      } on FileSystemException {
+        // A read-only cover directory must not prevent importing the source.
+      }
+      return null;
+    }
+  }
+
+  static Future<void> _fillMissingCover(
+    Transaction txn,
+    int id,
+    BookRecord? cover,
+  ) async {
+    if (cover == null ||
+        cover.coverType != 'uploaded' ||
+        cover.coverPath.isEmpty) {
+      return;
+    }
+    await txn.update(
+      'books',
+      {'cover_type': cover.coverType, 'cover_path': cover.coverPath},
+      where:
+          "id = ? AND is_deleted = 0 AND cover_type = 'auto' AND cover_path = '' AND cover_url = ''",
+      whereArgs: [id],
+    );
+  }
+
   Future<bool> _isStoredSourceValid({
     required File file,
     required int expectedSize,
     required String expectedHash,
     required String format,
-    Future<void> Function(String)? onPdfFirstPage,
+    Future<void> Function(BookFileCover)? onPdfFirstPage,
   }) async {
     if (!await file.exists() || await file.length() != expectedSize) {
       return false;
@@ -206,26 +255,24 @@ class BookLibraryService {
     if (actualHash != expectedHash) return false;
     if (format != 'pdf') return true;
 
-    String? renderedPath;
+    BookFileCover? cover;
     try {
-      renderedPath = await _pdfCatalogService.renderPageForEditing(
+      cover = await readBookFileCover(
         file.path,
-        1,
+        format,
+        validateOnly: onPdfFirstPage == null,
       );
-      if (renderedPath.trim().isEmpty) return false;
-      await onPdfFirstPage?.call(renderedPath);
-      return true;
-    } catch (_) {
+    } on Object {
       return false;
-    } finally {
-      if (renderedPath != null && renderedPath.trim().isNotEmpty) {
-        try {
-          await File(renderedPath).delete();
-        } catch (_) {
-          // The temporary render is only a validation artifact.
-        }
+    }
+    if (cover != null && onPdfFirstPage != null) {
+      try {
+        await onPdfFirstPage(cover);
+      } on FileSystemException {
+        // A cover storage failure must not invalidate a readable document.
       }
     }
+    return true;
   }
 
   Future<void> _persistCatalogueCover(int id, BookRecord book) async {
@@ -846,24 +893,54 @@ class BookLibraryService {
     required String format,
     bool Function()? canCommit,
   }) async {
+    _checkBookImportScope(canCommit);
     final db = await _databaseService.database;
-    final result = await _writeBookSource(db, canCommit, (
-      txn,
-      storeFile,
-    ) async {
-      await _requireActiveBook(txn, bookId);
-      return _importBookSource(
+    final book = await getBook(bookId);
+    if (book == null) throw StateError('要导入资料的书籍已不存在');
+    final needsCover =
+        book.coverType == 'auto' &&
+        book.coverPath.isEmpty &&
+        book.coverUrl.isEmpty;
+    _PreparedBookCover? prepared;
+    Future<void> prepareCover(BookFileCover cover) async {
+      _checkBookImportScope(canCommit);
+      prepared = await _storeFileCover(book, cover);
+    }
+
+    try {
+      if (needsCover && normalizeBookSourceFormat(format) == 'epub') {
+        // Unpack the optional image outside the database write transaction.
+        BookFileCover? embedded;
+        try {
+          embedded = await readBookFileCover(sourcePath, 'epub');
+        } on Object {
+          // Older or damaged EPUBs remain available for manual import.
+        }
+        if (embedded != null) await prepareCover(embedded);
+      }
+      final result = await _writeBookSource(db, canCommit, (
         txn,
-        bookId: bookId,
-        sourcePath: sourcePath,
-        displayName: displayName,
-        format: format,
-        canCommit: canCommit,
-        storeFile: storeFile,
-      );
-    });
-    _prepareCompanionSource(result);
-    return result;
+        storeFile,
+      ) async {
+        await _requireActiveBook(txn, bookId);
+        final imported = await _importBookSource(
+          txn,
+          bookId: bookId,
+          sourcePath: sourcePath,
+          displayName: displayName,
+          format: format,
+          canCommit: canCommit,
+          storeFile: storeFile,
+          onPdfFirstPage: needsCover ? prepareCover : null,
+        );
+        await _fillMissingCover(txn, bookId, prepared?.book);
+        return imported;
+      });
+      _prepareCompanionSource(result);
+      return result;
+    } finally {
+      await discardUnreferencedBookCover(prepared?.createdPath);
+    }
   }
 
   Future<BookSourceImportResult> importLocalBookWithSource({
@@ -896,9 +973,12 @@ class BookLibraryService {
           limit: 1,
         );
         if (rows.isEmpty) throw StateError('这本书已移至回收站，请先恢复');
+        final id = rows.single['id'] as int;
+        // An existing record with the same canonical key may lack a cover.
+        await _fillMissingCover(txn, id, prepared.book);
         return _importBookSource(
           txn,
-          bookId: rows.single['id'] as int,
+          bookId: id,
           sourcePath: sourcePath,
           displayName: displayName,
           format: format,
@@ -1014,11 +1094,16 @@ class BookLibraryService {
           format: format,
           sourcePage: sourcePage.toString(),
           capturedAt: now,
-          onPdfFirstPage: canAddCover ? prepareCover : null,
+          onPdfFirstPage: canAddCover
+              ? (cover) async {
+                  _checkBookImportScope(canCommit);
+                  preparedCover = await _storeFileCover(book, cover);
+                }
+              : null,
           canCommit: canCommit,
           storeFile: storeFile,
         );
-        if (canAddCover && embeddedCoverPath != null) {
+        if (canAddCover && embeddedCoverPath != null && preparedCover == null) {
           await prepareCover(embeddedCoverPath);
         }
         final cover = preparedCover?.book;
@@ -1117,7 +1202,7 @@ class BookLibraryService {
     required String format,
     String sourcePage = '',
     String capturedAt = '',
-    Future<void> Function(String)? onPdfFirstPage,
+    Future<void> Function(BookFileCover)? onPdfFirstPage,
     required bool Function()? canCommit,
     required Future<void> Function(File source, File destination) storeFile,
   }) async {
