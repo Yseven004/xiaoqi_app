@@ -1,68 +1,105 @@
 import 'package:flutter/material.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
-import 'agent_memory_page.dart';
+import '../features/capabilities/presentation/market_ui.dart';
+import '../features/capabilities/presentation/skill_presentation.dart';
 import 'agent_evaluation_report.dart';
+import 'agent_memory_page.dart';
 import 'extension_market_page.dart';
 import 'local_knowledge_search_page.dart';
 
 enum _Component {
-  capabilities('能力运行时', 'Capability Runtime', '管理已安装的技能、插件和 MCP 连接'),
-  ui('界面扩展', 'UI Extension Runtime', '查看插件挂载的位置、渲染方式和授权状态'),
-  context('上下文管理', 'Context Manager', '查看当前模型的上下文预算'),
-  memory('跨会话记忆', 'Memory Service', '管理本机记忆和自动提取设置'),
-  knowledge('知识检索', 'Knowledge Service', '搜索本机资料并打开原文位置'),
-  state('会话与任务', 'Session & State Manager', '查看当前任务状态和恢复规则'),
-  security('权限与安全', 'Permission & Security Center', '管理插件权限和外部工具连接'),
-  observability('监控与评测', 'Observability & Evaluation', '查看任务、模型调用和已报告用量');
+  capabilities('能力运行时', 'Capability Runtime', '管理已安装的技能、插件和 MCP 连接', 'gear'),
+  ui('界面扩展', 'UI Extension Runtime', '查看插件挂载的位置、渲染方式和授权状态', 'table'),
+  context('上下文管理', 'Context Manager', '查看当前模型的上下文预算', 'code'),
+  memory('跨会话记忆', 'Memory Service', '管理本机记忆和自动提取设置', 'database'),
+  knowledge('知识检索', 'Knowledge Service', '搜索本机资料并打开原文位置', 'search'),
+  state('会话与任务', 'Session & State Manager', '查看当前任务状态和恢复规则', 'file-text'),
+  security('权限与安全', 'Permission & Security Center', '管理插件权限和外部工具连接', 'info'),
+  observability(
+    '监控与评测',
+    'Observability & Evaluation',
+    '查看任务、模型调用和已报告用量',
+    'research',
+  );
 
-  const _Component(this.title, this.english, this.description);
-  final String title;
-  final String english;
-  final String description;
+  const _Component(this.title, this.english, this.description, this.icon);
+  final String title, english, description, icon;
+
+  bool matches(String term) => [
+    title,
+    english,
+    description,
+  ].any((field) => field.toLowerCase().contains(term));
+}
+
+class AgentSystemComponents extends StatelessWidget {
+  const AgentSystemComponents({this.query = '', this.cloud, super.key});
+
+  static const title = 'Agent 系统组件';
+  final String query;
+  final CapabilityCloudSync? cloud;
+
+  static Iterable<_Component> _matching(String query) {
+    final term = query.trim().toLowerCase();
+    if (title.toLowerCase().contains(term)) return _Component.values;
+    return _Component.values.where((component) => component.matches(term));
+  }
+
+  static bool matchesSearch(String query) => _matching(query).isNotEmpty;
+
+  void _open(BuildContext context, _Component component) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => switch (component) {
+          _Component.memory => const AgentMemoryPage(),
+          _Component.knowledge => const LocalKnowledgeSearchPage(),
+          _ => _ComponentPage(component, cloud ?? CapabilityCloudSync.instance),
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => MarketCatalogGrid(
+    children: [
+      for (final component in _matching(query))
+        MarketCatalogRow(
+          key: ValueKey('agent-component-${component.name}'),
+          name: component.title,
+          description: component.description,
+          icon: SkillPresentationIcon({
+            'asset_path': '${marketAssets}detail/${component.icon}.svg',
+          }, size: MarketCatalogRow.iconSize),
+          action: MarketRowSwitch.alwaysOn(name: component.title),
+          onTap: () => _open(context, component),
+        ),
+    ],
+  );
 }
 
 class AgentPlatformPage extends StatelessWidget {
   const AgentPlatformPage({super.key, this.cloud});
+
   final CapabilityCloudSync? cloud;
 
-  static bool matchesSearch(String query) {
-    final term = query.trim().toLowerCase();
-    return 'agent 系统组件'.contains(term) ||
-        _Component.values.any(
-          (component) => [
-            component.title,
-            component.english,
-            component.description,
-          ].any((field) => field.toLowerCase().contains(term)),
-        );
-  }
-
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Agent 系统组件')),
-    body: SafeArea(
-      child: ListView(
-        children: [
-          for (final component in _Component.values)
-            ListTile(
-              title: Text(component.title),
-              subtitle: Text(component.description),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => switch (component) {
-                    _Component.memory => const AgentMemoryPage(),
-                    _Component.knowledge => const LocalKnowledgeSearchPage(),
-                    _ => _ComponentPage(
-                      component,
-                      cloud ?? CapabilityCloudSync.instance,
-                    ),
-                  },
-                ),
-              ),
+  Widget build(BuildContext context) => Theme(
+    data: marketTheme(context),
+    child: Scaffold(
+      appBar: AppBar(title: const Text(AgentSystemComponents.title)),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1040),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: AgentSystemComponents(cloud: cloud),
             ),
-        ],
+          ),
+        ),
       ),
     ),
   );

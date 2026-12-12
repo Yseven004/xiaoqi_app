@@ -4,6 +4,50 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
 
 void main() {
+  testWidgets('catalog actions fit at large text sizes and share button dimensions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Center(
+              child: SizedBox(
+                width: 240,
+                child: MarketCatalogGrid(
+                  children: [
+                    for (final label in ['编辑', '安装', '查看问题'])
+                      MarketCatalogRow(
+                        name: '较长的技能名称',
+                        description: '较长的简介在操作区前截断。',
+                        icon: const Icon(Icons.extension),
+                        action: marketRowButton(label, () {}),
+                        actionFeedback: label == '查看问题'
+                            ? const Text('资源路径不受支持')
+                            : null,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getSize(find.widgetWithText(OutlinedButton, '编辑')),
+      tester.getSize(find.widgetWithText(OutlinedButton, '安装')),
+    );
+    final problem = find.text('资源路径不受支持');
+    final recovery = find.widgetWithText(OutlinedButton, '查看问题');
+    expect(
+      tester.getRect(problem).top,
+      greaterThanOrEqualTo(tester.getRect(recovery).bottom),
+    );
+  });
+
   testWidgets('wide market segment keeps the selected button inside rounded corners', (
     tester,
   ) async {

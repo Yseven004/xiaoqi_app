@@ -104,7 +104,7 @@ void main() {
         '监控与评测',
       ];
       for (final label in labels) {
-        expect(AgentPlatformPage.matchesSearch(label), isTrue);
+        expect(AgentSystemComponents.matchesSearch(label), isTrue);
       }
       await tester.scrollUntilVisible(find.text('监控与评测'), 160);
       expect(find.text('监控与评测'), findsOneWidget);

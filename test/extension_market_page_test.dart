@@ -15,6 +15,7 @@ import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_skill_editor.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 
 void main() {
@@ -109,12 +110,30 @@ void main() {
     },
   );
 
-  testWidgets('official directory opens system components and the connection manager', (tester) async {
+  testWidgets('official directory lists system components inline and retains details', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(760, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(const MaterialApp(home: ExtensionMarketPage(initialOfficial: true)));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Agent 系统组件'));
-    await tester.tap(find.text('Agent 系统组件'));
-    await tester.pumpAndSettle();
+    for (final component in const [
+      'capabilities', 'ui', 'context', 'memory',
+      'knowledge', 'state', 'security', 'observability',
+    ]) {
+      final row = find.byKey(ValueKey('agent-component-$component'));
+      final toggle = find.descendant(of: row, matching: find.byType(Switch));
+      expect(row, findsOneWidget);
+      final switchWidget = tester.widget<Switch>(toggle);
+      expect(switchWidget.value, isTrue);
+      expect(switchWidget.onChanged, isNull);
+    }
+    final left = tester.getTopLeft(find.text('能力运行时'));
+    final right = tester.getTopLeft(find.text('界面扩展'));
+    expect(left.dx, lessThan(right.dx));
+    expect(left.dy, right.dy);
+    await tester.enterText(find.byType(TextField), 'Capability Runtime');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('能力运行时'), findsOneWidget);
+    expect(find.text('界面扩展'), findsNothing);
     await tester.tap(find.text('能力运行时'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('管理 MCP 连接'));
@@ -1126,6 +1145,8 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(760, 960));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const owner = 'reader@example.com';
+      final longName = List.filled(8, 'science-content-').join();
+      final longSummary = List.filled(12, '将资料写成简明提纲').join();
       FlutterSecureStorage.setMockInitialValues({
         'xiaoqi.capabilities.device_token.v1': 'token',
         'xiaoqi.auth.method.v1': 'email',
@@ -1151,7 +1172,7 @@ void main() {
         'id': id,
         'name': name,
         'kind': 'skill',
-        'description': '将资料写成简明提纲',
+        'description': target == null ? longSummary : '将资料写成简明提纲',
         'content': '技能说明',
         'cloud_owner_email': owner,
         'updated_at': '2026-12-10T10:00:00Z',
@@ -1166,7 +1187,7 @@ void main() {
         'xiaoqi_skill_authoring_${sha256.convert(utf8.encode(owner))}':
             jsonEncode({
               'linked-draft': draft('linked-draft', '科普网页', target: 'invalid'),
-              'standalone-draft': draft('standalone-draft', '写作提纲'),
+              'standalone-draft': draft('standalone-draft', longName),
             }),
       });
       final client = MockClient(
@@ -1198,14 +1219,26 @@ void main() {
 
       expect(find.text('科普网页'), findsOneWidget);
       expect(find.byType(Switch), findsOneWidget);
-      expect(find.text('继续编辑'), findsOneWidget);
+      final edit = find.widgetWithText(OutlinedButton, '编辑');
+      expect(edit, findsOneWidget);
+      expect(find.text('草稿'), findsNothing);
+      for (final value in [longName, longSummary]) {
+        final text = find.text(value);
+        final widget = tester.widget<Text>(text);
+        expect(widget.maxLines, 1);
+        expect(widget.overflow, TextOverflow.ellipsis);
+        expect(
+          tester.getRect(text).right,
+          lessThanOrEqualTo(tester.getRect(edit).left - MarketCatalogRow.actionGap),
+        );
+      }
       expect(
         tester.getTopLeft(find.text('读书摘要')).dx,
         tester.getTopLeft(find.text('会议纪要')).dx,
       );
       expect(
         tester.getTopLeft(find.text('科普网页')).dx,
-        tester.getTopLeft(find.text('写作提纲')).dx,
+        tester.getTopLeft(find.text(longName)).dx,
       );
       expect(
         tester.getTopLeft(find.text('读书摘要')).dx,
@@ -1213,12 +1246,18 @@ void main() {
       );
 
       for (final (label, failure) in [('查看问题', '资源路径不受支持'), ('重试', '连接超时')]) {
-        final action = find.widgetWithText(TextButton, label);
+        final action = find.widgetWithText(OutlinedButton, label);
         expect(
           tester.getTopLeft(find.text(failure)).dy,
           greaterThanOrEqualTo(tester.getBottomLeft(action).dy),
         );
       }
+      await tester.longPress(find.text(longName));
+      await tester.pumpAndSettle();
+      expect(find.text('复制链接'), findsOneWidget);
+      expect(find.text('删除草稿'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭').last);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('科普网页'));
       await tester.pumpAndSettle();
       expect(find.text('在聊天中使用'), findsNothing);

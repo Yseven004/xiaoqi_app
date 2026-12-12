@@ -292,16 +292,17 @@ class _MarketEntry {
 
   factory _MarketEntry.fromDraft(CapabilityDraft draft) {
     final isSkill = draft.kind == CapabilityKind.skill;
+    final description = normalizeMarketSummary(
+      _marketField(draft.presentation['short_description']) ??
+          draft.description,
+    );
     return _MarketEntry(
       id: draft.id,
       name:
           _marketField(draft.presentation['title']) ??
           _marketField(draft.name) ??
           (isSkill ? '未命名技能' : '未命名插件'),
-      description: _marketIntro(
-        draft.description,
-        shortDescription: draft.presentation['short_description'],
-      ),
+      description: description.isEmpty ? '暂未提供简介' : description,
       kind: isSkill ? ExtensionKind.skill : ExtensionKind.plugin,
       draft: draft,
     );
@@ -1881,43 +1882,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   bool _isOffline(_MarketEntry entry) => identical(entry, _offlineSpeechEntry);
 
   Widget _marketSwitch(_MarketEntry entry) {
-    final enabled =
-        entry.builtIn ||
-        (_isOffline(entry)
-            ? _offlineSpeech.enabled
-            : entry.connection?.enabled ?? entry.record?.enabled == true);
+    if (entry.builtIn) return MarketRowSwitch.alwaysOn(name: entry.name);
+    final enabled = _isOffline(entry)
+        ? _offlineSpeech.enabled
+        : entry.connection?.enabled ?? entry.record?.enabled == true;
     final busy =
         _busyIds.contains(entry.id) ||
         (_isOffline(entry) && _offlineSpeech.changing);
-    final busyOrReadOnly = busy || entry.builtIn;
-    final toggle = Transform.scale(
-      scale: .77,
-      alignment: Alignment.centerRight,
-      transformHitTests: false,
-      child: Switch(
-        value: enabled,
-        onChanged: busyOrReadOnly ? null : (value) => _toggle(entry, value),
-        thumbColor: const WidgetStatePropertyAll(Colors.white),
-        trackColor: WidgetStatePropertyAll(
-          enabled
-              ? entry.builtIn
-                    ? const Color(0xFF839BC0)
-                    : const Color(0xFF217AFF)
-              : const Color(0xFFD4D8DE),
-        ),
-        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-        materialTapTargetSize: MaterialTapTargetSize.padded,
-      ),
+    return MarketRowSwitch(
+      name: entry.name,
+      value: enabled,
+      onChanged: busy ? null : (value) => _toggle(entry, value),
     );
-    return entry.builtIn
-        ? Semantics(
-            label: '${entry.name}，已开启，不可关闭',
-            enabled: false,
-            toggled: true,
-            excludeSemantics: true,
-            child: toggle,
-          )
-        : Semantics(label: '启用${entry.name}', child: toggle);
   }
 
   Future<void> _toggle(_MarketEntry entry, bool enabled) async {
@@ -1966,65 +1942,20 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         child: Text('已安装', style: TextStyle(color: marketMuted, fontSize: 13)),
       );
     }
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: marketInk,
-        minimumSize: const Size(58, 36),
-        tapTargetSize: MaterialTapTargetSize.padded,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        side: const BorderSide(color: Color(0xFF8E8E8E)),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ),
-      onPressed: busy ? null : () => _install(entry, confirm: error == null),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (busy) ...[
-            const SizedBox.square(
-              dimension: 13,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.5,
-                valueColor: AlwaysStoppedAnimation<Color>(marketMuted),
-              ),
-            ),
-            const SizedBox(width: 5),
-          ],
-          Text(
-            busy
-                ? '安装中'
-                : error == null
-                ? '安装'
-                : '重试',
-            style: const TextStyle(fontSize: 13),
-          ),
-        ],
-      ),
+    return marketRowButton(
+      busy
+          ? '安装中'
+          : error == null
+          ? '安装'
+          : '重试',
+      busy ? null : () => _install(entry, confirm: error == null),
+      busy: busy,
     );
   }
-
-  static const _summaryStyle = TextStyle(
-    fontSize: 13,
-    height: 1.3,
-    color: marketMuted,
-  );
-  static const _entryIconSize = 40.0;
-  static const _entryIconGap = 12.0;
-  static const _entryTextInset = _entryIconSize + _entryIconGap;
-  static const _entryActionGap = 8.0;
-
-  Widget _syncAction(String label, VoidCallback? action) => marketButton(
-    label,
-    action,
-    radius: 8,
-    fontSize: 13,
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-  );
 
   Widget _row(
     _MarketEntry entry, {
     required bool inMarket,
-    required double actionWidth,
-    required double cellWidth,
   }) {
     final offline = _isOffline(entry);
     final busy =
@@ -2048,21 +1979,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final canRetry = issue?.canRetry != false;
     final Widget action;
     if (draftOnly || editPending) {
-      final edit = _syncAction(
-        '继续编辑',
+      action = marketRowButton(
+        '编辑',
         busy ? null : () => _edit(draft: draft, record: record),
       );
-      action = draftOnly
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _DetailMenu(busy: busy, actions: _draftActions(draft)),
-                Flexible(child: edit),
-              ],
-            )
-          : edit;
     } else if (pending) {
-      action = _syncAction(
+      action = marketRowButton(
         busy
             ? '同步中'
             : canRetry
@@ -2073,6 +1995,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             : canRetry
             ? () => _retryCapabilitySync(record!)
             : () => _viewSyncIssue(entry, issue!),
+        busy: busy,
       );
     } else if (entry.builtIn ||
         (offline && _offlineSpeech.installed) ||
@@ -2097,217 +2020,73 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final connectionStatus = !inMarket && entry.connection != null
         ? (entry.connectionReady ? '已连接' : '待连接')
         : null;
-    final wideAction = draftOnly || pending || !inMarket && problem != null;
-    final trailingWidth = wideAction
-        ? math.max(actionWidth, math.min(cellWidth * .45, 172.0))
-        : actionWidth;
-    final title = Text(
-      entry.name,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-    );
-    final summary = Text(
-      entry.description,
-      maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.ellipsis,
-      style: _summaryStyle,
-    );
-    final showProblemInline = !inMarket && problem != null;
-    return Container(
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
+    return MarketCatalogRow(
+      name: entry.name,
+      description: entry.description,
+      icon: SkillPresentationIcon(
+        entry.presentation,
+        size: MarketCatalogRow.iconSize,
+        defaultAsset: entry.defaultIcon,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 71),
-            child: Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: draftOnly
-                        ? () => _edit(draft: draft)
-                        : () => _open(entry),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: Row(
-                        children: [
-                          SkillPresentationIcon(
-                            entry.presentation,
-                            size: _entryIconSize,
-                            defaultAsset: entry.defaultIcon,
-                          ),
-                          const SizedBox(width: _entryIconGap),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                title,
-                                const SizedBox(height: 3),
-                                if (inMarket)
-                                  FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    alignment: Alignment.centerLeft,
-                                    child: summary,
-                                  )
-                                else
-                                  summary,
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: _entryActionGap),
-                SizedBox(
-                  width: trailingWidth,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      action,
-                      if (connectionStatus != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            connectionStatus,
-                            style: const TextStyle(fontSize: 12, color: marketMuted),
-                          ),
-                        ),
-                      if (showProblemInline)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              problem,
-                              textAlign: TextAlign.end,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: Color(0xFFB3261E),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (inMarket && (entry.connection != null || error != null))
-            Padding(
-              padding: const EdgeInsets.only(left: _entryTextInset, bottom: 10),
+      action: action,
+      onTap: draftOnly ? () => _edit(draft: draft) : () => _open(entry),
+      onLongPress: draftOnly && !busy ? () => _showDraftActions(draft) : null,
+      actionFeedback: !inMarket && (connectionStatus != null || problem != null)
+          ? Padding(
+              padding: const EdgeInsets.only(bottom: 8),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  if (entry.connection != null)
-                    Text(
-                      entry.connectionReady ? '已连接' : '待连接',
-                      style: const TextStyle(fontSize: 12, color: marketMuted),
-                    ),
-                  if (inMarket && error != null)
-                    Semantics(
-                      liveRegion: true,
-                      child: Text(
-                        error,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFFB3261E),
-                        ),
-                      ),
-                    ),
+                  if (connectionStatus != null) _rowStatus(connectionStatus),
+                  if (problem != null) _rowError(problem, inline: true),
                 ],
               ),
-            ),
-        ],
-      ),
+            )
+          : null,
+      footer: inMarket && (entry.connection != null || error != null)
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (entry.connection != null)
+                  _rowStatus(entry.connectionReady ? '已连接' : '待连接'),
+                if (error != null) _rowError(error),
+              ],
+            )
+          : null,
     );
   }
 
-  Widget _list(
-    List<_MarketEntry> entries, {
-    required bool inMarket,
-  }) => LayoutBuilder(
-    builder: (context, constraints) {
-      const gap = 18.0;
-      final scaler = MediaQuery.textScalerOf(context);
-      double textWidth(String text, TextStyle style) =>
-          TextPainter.computeWidth(
-            text: TextSpan(
-              text: text,
-              style: DefaultTextStyle.of(context).style.merge(style),
-            ),
-            textDirection: Directionality.of(context),
-            textScaler: scaler,
-            maxLines: 1,
-          );
-      // Reserve the pending button width before installation changes the row.
-      final actionWidth = math.max(60.0, textWidth('安装中', _summaryStyle) + 39);
-      final widestSummary = entries.fold<double>(
-        0,
-        (widest, entry) =>
-            math.max(widest, textWidth(entry.description, _summaryStyle)),
-      );
-      final minimumCellWidth =
-          _entryTextInset + _entryActionGap + widestSummary + actionWidth;
-      final twoColumns = MarketGrid.usesTwoColumns(
-        context,
-        constraints.maxWidth,
-        inMarket
-            ? math.max(MarketGrid.defaultMinTwoColumnWidth, 2 * minimumCellWidth + gap)
-            : MarketGrid.defaultMinTwoColumnWidth,
-      );
-      final cellWidth = twoColumns
-          ? (constraints.maxWidth - gap) / 2
-          : constraints.maxWidth;
-      final rows = [
-        for (final entry in entries)
-          KeyedSubtree(
-            key: entry.draft != null && entry.record == null
-                ? ValueKey(('draft', entry.id))
-                : ValueKey(entry.id),
-            child: _row(
-              entry,
-              inMarket: inMarket,
-              actionWidth: actionWidth,
-              cellWidth: cellWidth,
-            ),
-          ),
-      ];
-      if (!twoColumns) return Column(children: rows);
-      return Table(
-        columnWidths: {1: FixedColumnWidth(gap)},
-        defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+  Widget _rowStatus(String text) =>
+      Text(text, style: const TextStyle(fontSize: 12, color: marketMuted));
+
+  Widget _rowError(String text, {bool inline = false}) => Semantics(
+    liveRegion: true,
+    child: Text(
+      text,
+      textAlign: inline ? TextAlign.end : TextAlign.start,
+      maxLines: inline ? 2 : null,
+      overflow: inline ? TextOverflow.ellipsis : null,
+      style: const TextStyle(fontSize: 12, color: Color(0xFFB3261E)),
+    ),
+  );
+
+  Widget _list(List<_MarketEntry> entries, {required bool inMarket}) =>
+      MarketCatalogGrid(
         children: [
-          for (var index = 0; index < rows.length; index += 2)
-            TableRow(
-              children: [
-                rows[index],
-                const SizedBox.shrink(),
-                if (index + 1 < rows.length)
-                  rows[index + 1]
-                else
-                  const SizedBox.shrink(),
-              ],
+          for (final entry in entries)
+            KeyedSubtree(
+              key: entry.draft != null && entry.record == null
+                  ? ValueKey(('draft', entry.id))
+                  : ValueKey(entry.id),
+              child: _row(entry, inMarket: inMarket),
             ),
         ],
       );
-    },
-  );
 
   Widget _skeleton() => Semantics(
     label: '正在加载',
     child: ExcludeSemantics(
-      child: MarketGrid(
+      child: MarketCatalogGrid(
         children: List.generate(4, (_) => const _MarketRowSkeleton()),
       ),
     ),
@@ -2337,17 +2116,21 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           _offlineSpeechEntry,
       ]);
       if (_kind == ExtensionKind.plugin &&
-          AgentPlatformPage.matchesSearch(_searchQuery)) {
-        return Column(children: [
-          if (entries.isNotEmpty) _list(entries, inMarket: true),
-          ListTile(
-            title: const Text('Agent 系统组件'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => AgentPlatformPage(cloud: _cloud),
-            )),
-          ),
-        ]);
+          AgentSystemComponents.matchesSearch(_searchQuery)) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (entries.isNotEmpty) _list(entries, inMarket: true),
+            Padding(
+              padding: EdgeInsets.only(top: entries.isNotEmpty ? 18 : 0, bottom: 4),
+              child: const Text(
+                AgentSystemComponents.title,
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+            AgentSystemComponents(query: _searchQuery, cloud: _cloud),
+          ],
+        );
       }
       return entries.isEmpty ? _noMatch() : _list(entries, inMarket: true);
     }
@@ -2441,15 +2224,33 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
-  List<_DetailMenuAction> _draftActions(CapabilityDraft draft) => [
-    _DetailMenuAction.copyLink(() => _copyDraftLink(draft)),
-    _DetailMenuAction(
-      '删除草稿',
-      'trash-danger',
-      () => _deleteDraft(draft),
-      destructive: true,
-    ),
-  ];
+  Future<void> _showDraftActions(CapabilityDraft draft) async {
+    _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
+    final session = _cloud.emailSessionRevision.value;
+    final remove = await showDialog<bool>(
+      context: context,
+      requestFocus: false,
+      barrierColor: marketBarrier,
+      builder: (context) => MarketDialog(
+        title: '更多操作',
+        actions: [
+          marketDialogButton('复制链接', () => Navigator.pop(context, false)),
+          marketDialogButton('删除草稿', () => Navigator.pop(context, true)),
+        ],
+        children: const [],
+      ),
+    );
+    if (!mounted || session != _cloud.emailSessionRevision.value) return;
+    if (remove == true) {
+      await _deleteDraft(draft);
+    } else if (remove == false) {
+      try {
+        await _copyDraftLink(draft);
+      } catch (_) {
+        if (mounted) AppToast.show(context, '复制链接失败，请重试');
+      }
+    }
+  }
 
   Future<void> _copyDraftLink(CapabilityDraft draft) async {
     final url = await _cloud.shareCapabilityDraft(draft);
@@ -2848,14 +2649,12 @@ class _MarketRowSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    height: 70,
-    decoration: const BoxDecoration(
-      border: Border(bottom: BorderSide(color: Color(0xFFF0F0F0))),
-    ),
+    height: MarketCatalogRow.minHeight,
+    decoration: const BoxDecoration(border: MarketCatalogRow.divider),
     child: Row(
       children: [
-        block(40, width: 40),
-        const SizedBox(width: 12),
+        block(MarketCatalogRow.iconSize, width: MarketCatalogRow.iconSize),
+        const SizedBox(width: MarketCatalogRow.iconGap),
         Expanded(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,

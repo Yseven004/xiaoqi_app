@@ -95,6 +95,249 @@ Widget marketIcon(String name, {double size = 22, Color? color}) =>
           : ColorFilter.mode(color, BlendMode.srcIn),
     );
 
+class MarketCatalogGrid extends StatelessWidget {
+  const MarketCatalogGrid({required this.children, super.key});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      if (!MarketGrid.usesTwoColumns(
+        context,
+        constraints.maxWidth,
+        MarketGrid.defaultMinTwoColumnWidth,
+      )) {
+        return Column(children: children);
+      }
+      return Table(
+        columnWidths: const {1: FixedColumnWidth(18)},
+        defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
+        children: [
+          for (var index = 0; index < children.length; index += 2)
+            TableRow(
+              children: [
+                children[index],
+                const SizedBox.shrink(),
+                index + 1 < children.length
+                    ? children[index + 1]
+                    : const SizedBox.shrink(),
+              ],
+            ),
+        ],
+      );
+    },
+  );
+}
+
+class MarketCatalogRow extends StatelessWidget {
+  const MarketCatalogRow({
+    required this.name,
+    required this.description,
+    required this.icon,
+    required this.action,
+    this.onTap,
+    this.onLongPress,
+    this.actionFeedback,
+    this.footer,
+    super.key,
+  });
+
+  static const iconSize = 40.0;
+  static const iconGap = 12.0;
+  static const actionGap = 8.0;
+  static const minHeight = 71.0;
+  static const divider = Border(bottom: BorderSide(color: Color(0xFFF0F0F0)));
+  static const _summaryStyle = TextStyle(
+    fontSize: 13,
+    height: 1.3,
+    color: marketMuted,
+  );
+
+  final String name, description;
+  final Widget icon, action;
+  final Widget? actionFeedback, footer;
+  final VoidCallback? onTap, onLongPress;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final content = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            SizedBox.square(dimension: iconSize, child: icon),
+            const SizedBox(width: iconGap),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    description,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: _summaryStyle,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+      return Container(
+        decoration: const BoxDecoration(border: divider),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: minHeight),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: onTap == null && onLongPress == null
+                        ? content
+                        : InkWell(
+                            onTap: onTap,
+                            onLongPress: onLongPress,
+                            child: content,
+                          ),
+                  ),
+                  const SizedBox(width: actionGap),
+                  if (actionFeedback == null)
+                    action
+                  else
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: (constraints.maxWidth * .45).clamp(
+                          0.0,
+                          172.0,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [action, actionFeedback!],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (footer != null)
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: iconSize + iconGap,
+                  bottom: 10,
+                ),
+                child: footer!,
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+Widget marketRowButton(
+  String label,
+  VoidCallback? onPressed, {
+  bool busy = false,
+}) => OutlinedButton(
+  style: OutlinedButton.styleFrom(
+    foregroundColor: marketInk,
+    minimumSize: const Size(58, 36),
+    tapTargetSize: MaterialTapTargetSize.padded,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    side: const BorderSide(color: Color(0xFF8E8E8E)),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+  ),
+  onPressed: onPressed,
+  child: Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (busy) ...[
+        const SizedBox.square(
+          dimension: 13,
+          child: CircularProgressIndicator(
+            strokeWidth: 1.5,
+            valueColor: AlwaysStoppedAnimation<Color>(marketMuted),
+          ),
+        ),
+        const SizedBox(width: 5),
+      ],
+      Flexible(
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 13),
+        ),
+      ),
+    ],
+  ),
+);
+
+class MarketRowSwitch extends StatelessWidget {
+  const MarketRowSwitch({
+    required this.name,
+    required this.value,
+    required this.onChanged,
+    super.key,
+  }) : _alwaysOn = false;
+
+  const MarketRowSwitch.alwaysOn({required this.name, super.key})
+    : value = true,
+      onChanged = null,
+      _alwaysOn = true;
+
+  final String name;
+  final bool value, _alwaysOn;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final toggle = Transform.scale(
+      scale: .77,
+      alignment: Alignment.centerRight,
+      transformHitTests: false,
+      child: Switch(
+        value: value,
+        onChanged: onChanged,
+        thumbColor: const WidgetStatePropertyAll(Colors.white),
+        trackColor: WidgetStatePropertyAll(
+          _alwaysOn
+              ? const Color(0xFF839BC0)
+              : value
+              ? const Color(0xFF217AFF)
+              : const Color(0xFFD4D8DE),
+        ),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+      ),
+    );
+    return _alwaysOn
+        ? Semantics(
+            label: '$name，已开启，不可关闭',
+            enabled: false,
+            toggled: true,
+            excludeSemantics: true,
+            child: toggle,
+          )
+        : Semantics(label: '启用$name', child: toggle);
+  }
+}
+
 Widget marketIconButton(
   String icon,
   String label,
