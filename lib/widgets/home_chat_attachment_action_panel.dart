@@ -503,6 +503,17 @@ class _HomeChatAttachmentActionPanelState
     final showRecentPhotos =
         _recentPhotos.isNotEmpty ||
         (_loadingRecentPhotos && !_didLoadRecentPhotos);
+    final photos = showRecentPhotos
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _recentPhotoStrip(),
+              const SizedBox(
+                height: HomeChatAttachmentActionPanel._recentPhotosGap,
+              ),
+            ],
+          )
+        : const SizedBox.shrink();
     final actionHeight = math
         .max(60.0, 36 + MediaQuery.textScalerOf(context).scale(13))
         .toDouble();
@@ -513,24 +524,16 @@ class _HomeChatAttachmentActionPanelState
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AnimatedSize(
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: showRecentPhotos
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _recentPhotoStrip(),
-                      const SizedBox(
-                        height: HomeChatAttachmentActionPanel._recentPhotosGap,
-                      ),
-                    ],
-                  )
-                : const SizedBox.shrink(),
-          ),
+          // A zero-duration AnimatedSize can request layout during a resize.
+          if (MediaQuery.disableAnimationsOf(context))
+            photos
+          else
+            AnimatedSize(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: photos,
+            ),
           SizedBox(
             height: actionHeight,
             child: Row(

@@ -89,6 +89,8 @@ flutter:
     - third_party/anthropic-skill-creator/SKILL.md
     - third_party/anthropic-skill-creator/agents/grader.md
     - assets/images/
+    - assets/fonts/Tinos-OFL.txt
+    - assets/pi/
     - assets/login/
     - assets/icons/
     - assets/icons/capabilities/
@@ -105,6 +107,10 @@ flutter:
     - family: NotoSerifCJKSC
       fonts:
         - asset: assets/fonts/NotoSerifCJKsc-Regular.otf
+    - family: Tinos
+      fonts:
+        - asset: assets/fonts/Tinos-Italic.ttf
+          style: italic
     - family: LXGWWenKai
       fonts:
         - asset: assets/fonts/LXGWWenKai-Regular.ttf

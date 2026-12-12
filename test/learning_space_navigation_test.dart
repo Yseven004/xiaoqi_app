@@ -19,6 +19,8 @@ import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
 import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/widgets/book_cover.dart';
+import 'package:xiaoqi_app/widgets/pi_greeting.dart';
+import 'package:xiaoqi_app/widgets/pi_mascot.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 
 void main() {
@@ -357,19 +359,18 @@ void main() {
       );
       final tasks = taskChip('学习任务');
       final taskSearch = find.widgetWithText(TextField, '搜索学习任务');
-      final continueReading = find.text('继续阅读');
-      await _waitFor(tester, continueReading.hitTestable());
-      expect(
-        tester.widget<BookCover>(find.byType(BookCover)).book.title,
-        '动画手册',
-      );
+      final welcome = find.text('今天想一起做点什么？');
+      await _waitFor(tester, welcome.hitTestable());
+      expect(find.text('继续阅读', skipOffstage: false), findsNothing);
+      expect(find.byType(BookCover), findsNothing);
       await tester.enterText(composer, draft);
       tester.view.viewInsets = const FakeViewPadding(bottom: 240);
       await tester.pumpAndSettle();
-      expect(continueReading.hitTestable(), findsNothing);
+      expect(welcome.hitTestable(), findsNothing);
       tester.view.resetViewInsets();
       await tester.pumpAndSettle();
-      expect(continueReading.hitTestable(), findsOneWidget);
+      expect(welcome.hitTestable(), findsOneWidget);
+      expect(find.text('继续阅读'), findsNothing);
 
       final spaceSwitcher = find.byWidgetPredicate(
         (widget) =>
@@ -419,7 +420,8 @@ void main() {
       expect(tester.getRect(card).height, greaterThan(120));
       expect(tester.getRect(card).center.dx, closeTo(viewport.width / 2, 2));
       expect(tester.widget<TextField>(editor).focusNode?.hasFocus, isFalse);
-      final greeting = find.text('你好，LUCKY', skipOffstage: false);
+      final greeting = find.byType(PiGreeting, skipOffstage: false);
+      expect(find.byType(PiMascot, skipOffstage: false), findsOneWidget);
       final greetingPosition = tester.getTopLeft(greeting);
       await tester.showKeyboard(editor);
       tester.view.viewInsets = const FakeViewPadding(bottom: 240);
@@ -607,7 +609,9 @@ void main() {
             CapabilityCloudSync.instance.emailSessionRevision
                 as ValueNotifier<int>;
         revision.value++;
-        await _waitFor(tester, continueReading.hitTestable());
+        await tester.pumpAndSettle();
+        expect(welcome.hitTestable(), findsOneWidget);
+        expect(find.text('继续阅读'), findsNothing);
         expect(taskChip(taskTitle), findsOneWidget);
 
         FlutterSecureStorage.setMockInitialValues({

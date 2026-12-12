@@ -18,6 +18,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../widgets/chat_message_scroll_view.dart';
+import '../widgets/pi_activity.dart';
+import '../widgets/pi_greeting.dart';
+import '../widgets/pi_mascot.dart';
 
 import 'package:flutter/services.dart';
 import 'package:app_links/app_links.dart';
@@ -55,14 +58,12 @@ import '../features/capabilities/presentation/skill_presentation.dart';
 import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
 import '../features/capabilities/presentation/mcp_app_card.dart';
 import '../models/book_library_item.dart';
-import '../models/book_recognition.dart';
 import '../models/book_source.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/book_library_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/local_knowledge_service.dart';
 import '../services/learning_material_preparation.dart';
-import '../services/reader_pagination_preferences.dart';
 import '../services/reading_companion_preferences.dart';
 import '../services/reading_task_context.dart';
 import '../services/reading_task_materials.dart';
@@ -103,7 +104,6 @@ import '../widgets/image_generation_glow.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/offline_speech_plugin.dart';
-import '../widgets/book_cover.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_task_dialog.dart';
 import '../widgets/online_book_search_dialog.dart';
@@ -687,7 +687,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   LearningTask? _selectedLearningTask;
   String? _learningTaskChoiceDraftId;
   int? _learningReaderTaskId;
-  ({BookLibraryItem book, int sourceId})? _lastReadBook;
   String _selectedReadingTaskBookName = '';
   String? _pendingReplyParentId;
   String? _pendingContinuationMessageId;
@@ -767,7 +766,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     CapabilityCloudSync.instance.emailSessionRevision.addListener(
       _onLearningAccountChanged,
     );
-    unawaited(_refreshLastReadBook());
     unawaited(_refreshEmailSession());
     unawaited(
       _syncCapabilitiesAtStartup().whenComplete(
@@ -1170,6 +1168,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void _dismissComposerFocus() {
     _composerFocusNode.unfocus();
     _companionFocusNode.unfocus();
+  }
+
+  Widget _pi({double? homeWidth, bool reading = false}) {
+    final focus = reading ? _companionFocusNode : _composerFocusNode;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        _agentStreamPresentation,
+        _imageGenerationInProgress,
+        _agentClarification,
+        focus,
+      ]),
+      builder: (context, _) {
+        final progress = _agentStreamPresentation.value;
+        if (homeWidth == null &&
+            _agentClarification.value?.questionPanel == true) {
+          return const SizedBox(width: 64, height: 56);
+        }
+        return PiMascot(
+          homeWidth: homeWidth,
+          turn: (_conversation?.id, _requestGeneration),
+          quiet: focus.hasFocus || (!reading && _userScrollingMessages),
+          onInteract: _dismissComposerFocus,
+          activity: PiActivity.fromProgress(
+            generating: _isGenerating,
+            preparing: _isPreparingToSend,
+            listening: _voicePanelVisible || _voiceTranscribing,
+            drawing: _imageGenerationInProgress.value,
+            status: progress.processStatus,
+            phase: progress.phase,
+            events: progress.events,
+          ),
+        );
+      },
+    );
   }
 
   void _cacheCurrentDraft() {
@@ -10849,34 +10881,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _refreshLastReadBook() async {
-    final revision = CapabilityCloudSync.instance.emailSessionRevision;
-    final account = revision.value;
-    bool current() => mounted && revision.value == account;
-    try {
-      final recent = await const ReaderPaginationPreferences().recentBooks();
-      for (final item in recent) {
-        final book = await _bookLibrary.getBookLibraryItem(item.bookId);
-        if (!current()) return;
-        if (book == null) continue;
-        setState(() => _lastReadBook = (book: book, sourceId: item.sourceId));
-        return;
-      }
-      if (current() && _lastReadBook != null)
-        setState(() => _lastReadBook = null);
-    } catch (_) {
-      // Reading progress is optional on the conversation homepage.
-    }
-  }
-
   void _onLearningAccountChanged() {
     if (!mounted) return;
-    setState(() => _lastReadBook = null);
     final current = _conversation;
     if (current != null && current.learningTaskId != null) {
       unawaited(_revalidateLearningTask(current));
     }
-    unawaited(_refreshLastReadBook());
   }
 
   void _onLearningTasksRemoved(Set<int> ids) {
@@ -10958,7 +10968,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _openLearningBook(
     BookLibraryItem item, {
-    int? preferredSourceId,
     int? fromTaskId,
     BuildContext? importContext,
     bool Function()? isOriginCurrent,
@@ -10996,13 +11005,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             title: item.book.title,
             preferredSourceId: sourceId,
           );
-      var target = await resolve(preferredSourceId);
+      var target = await resolve(null);
       if (!current()) return;
       if (target == null) {
-        if (preferredSourceId != null) {
-          _showReplyError('上次阅读的原资料暂不可用，阅读位置已保留');
-          return;
-        }
         final hasBody = await _bookLibrary.hasBookBody(bookId);
         if (!current()) return;
         if (hasBody) {
@@ -11307,7 +11312,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _selectedReadingTaskBookId = target.source.bookId;
       }
     }
-    unawaited(_refreshLastReadBook());
   }
 
   Future<void> _openCompanionMarket(ExtensionKind kind) async {
@@ -11484,6 +11488,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             )
           : ReadingCompanionComposer(
               content: history,
+              mascot: _pi(reading: true),
               covered: _agentClarification.value?.questionPanel == true,
               hintText: hasPassage ? '继续问这段…' : '问问这本书…',
               controller: _composerController,
@@ -12309,18 +12314,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             maintainBottomViewPadding: keepViewportFixed,
             child: LayoutBuilder(
               builder: (context, constraints) {
+                final dockPi =
+                    _messages.isNotEmpty || _isPreparingToSend || _isGenerating;
                 final conversation = SizedBox.expand(
                   child: Stack(
                     children: [
-                      if (_messages.isEmpty)
+                      if (!dockPi)
                         Builder(
                           builder: (context) {
                             final hidden =
                                 MediaQuery.viewInsetsOf(windowContext).bottom >
                                     0 &&
                                 !keepComposerFixed;
+                            final titleTop =
+                                constraints.maxHeight *
+                                (constraints.maxHeight >= 680 ? .38 : .34);
+                            final bodyWidth = min(
+                              (constraints.maxWidth * .16).clamp(78.0, 126.0),
+                              max(0.0, (titleTop - 66) / 1.5),
+                            );
+                            final showPi = bodyWidth >= 32;
                             return Positioned(
-                              top: constraints.maxHeight * .34,
+                              top: titleTop -
+                                  (showPi ? bodyWidth * 1.5 + 18 : 0),
                               left: 20,
                               right: 20,
                               child: IgnorePointer(
@@ -12332,18 +12348,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                     curve: Curves.easeInOut,
                                     opacity: hidden ? 0 : 1,
                                     child: _WelcomeCopy(
-                                      recentBook: _lastReadBook?.book.book,
-                                      onContinueReading: () {
-                                        if (_lastReadBook case final recent?) {
-                                          unawaited(
-                                            _openLearningBook(
-                                              recent.book,
-                                              preferredSourceId:
-                                                  recent.sourceId,
-                                            ),
-                                          );
-                                        }
-                                      },
+                                      profile: widget.accountProfile,
+                                      mascot: showPi
+                                          ? TickerMode(
+                                              enabled:
+                                                  !hidden && !_composerExpanded,
+                                              child: _pi(homeWidth: bodyWidth),
+                                            )
+                                          : null,
                                     ),
                                   ),
                                 ),
@@ -12563,6 +12575,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                   },
                                               child: _HomeComposer(
                                                 key: _composerKey,
+                                                mascot: dockPi ? _pi() : null,
                                                 annotations: _annotations,
                                                 onReviewAnnotations:
                                                     _reviewAnnotations,
@@ -13127,137 +13140,31 @@ class _ReadingModeTransition extends StatelessWidget {
 }
 
 class _WelcomeCopy extends StatelessWidget {
-  const _WelcomeCopy({this.recentBook, required this.onContinueReading});
+  const _WelcomeCopy({this.profile, this.mascot});
 
-  final BookRecord? recentBook;
-  final VoidCallback onContinueReading;
+  final ValueListenable<PiProfile>? profile;
+  final Widget? mascot;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (mascot != null) ...[mascot!, const SizedBox(height: 18)],
+        PiGreeting(profile: profile),
+        const SizedBox(height: 13),
         const Text(
-          '你好，LUCKY',
+          '今天想一起做点什么？',
           textAlign: TextAlign.center,
           style: TextStyle(
-            color: Color(0xFF2D2E30),
-            fontFamily: 'NotoSansCJKSC',
-            fontSize: 36,
+            color: Color(0xFF505154),
+            fontFamily: 'LXGWWenKai',
+            fontSize: 18,
             height: 1.15,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.1,
+            fontWeight: FontWeight.w400,
           ),
         ),
-        if (recentBook case final book?) ...[
-          const SizedBox(height: 26),
-          _ContinueReadingCard(book: book, onTap: onContinueReading),
-        ] else ...[
-          const SizedBox(height: 13),
-          const Text(
-            '今天想一起做点什么？',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Color(0xFF505154),
-              fontFamily: 'LXGWWenKai',
-              fontSize: 18,
-              height: 1.15,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-        ],
       ],
-    );
-  }
-}
-
-class _ContinueReadingCard extends StatelessWidget {
-  const _ContinueReadingCard({required this.book, required this.onTap});
-
-  final BookRecord book;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = (constraints.maxWidth - 16).clamp(0.0, 350.0);
-        final compact = width < 320;
-        return SizedBox(
-          width: width,
-          child: Semantics(
-            button: true,
-            child: Material(
-              color: const Color(0xFFFCFCFC),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: Color(0xFFDDDEE0)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: onTap,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: compact ? 12 : 16,
-                    vertical: compact ? 11 : 14,
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: compact ? 46 : 58,
-                        height: compact ? 62 : 78,
-                        child: ExcludeSemantics(
-                          child: BookCover(book: book, borderRadius: 5),
-                        ),
-                      ),
-                      SizedBox(width: compact ? 10 : 15),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              book.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: const Color(0xFF24272C),
-                                fontSize: compact ? 16.5 : 19,
-                                height: 1.25,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              '继续阅读',
-                              style: TextStyle(
-                                color: const Color(0xFF62656A),
-                                fontSize: compact ? 13 : 16,
-                                height: 1.2,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      SvgPicture.asset(
-                        'assets/icons/extension_market/detail/caret-right.svg',
-                        width: 16,
-                        height: 16,
-                        colorFilter: const ColorFilter.mode(
-                          Color(0xFF303134),
-                          BlendMode.srcIn,
-                        ),
-                        excludeFromSemantics: true,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }
@@ -13579,6 +13486,7 @@ class _SpaceMenuItem extends StatelessWidget {
 
 class _HomeComposer extends StatefulWidget {
   const _HomeComposer({
+    this.mascot,
     required this.attachmentPreparationStates,
     required this.onRetryAttachment,
     super.key,
@@ -13639,6 +13547,7 @@ class _HomeComposer extends StatefulWidget {
   });
 
   final Future<bool> Function()? onRequestLogin;
+  final Widget? mascot;
   final List<ChatAnnotation> annotations;
   final VoidCallback? onReviewAnnotations;
   final VoidCallback? onRemoveAnnotations;
@@ -14299,6 +14208,7 @@ class _HomeComposerState extends State<_HomeComposer> {
         if (!widget.expanded)
           SkillsPluginsComposerControls(
             isReadingSpace: true,
+            trailingControl: widget.mascot,
             onRequestLogin: widget.onRequestLogin,
             isSignedIn: widget.isSignedIn,
             composer: composerCard,

@@ -32,6 +32,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
     this.dismissMenu = false,
     this.reviewDraft,
     this.leadingControl,
+    this.trailingControl,
     super.key,
   });
 
@@ -51,6 +52,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final Object? editorTapRegionGroup;
   final bool dismissMenu;
   final Widget? leadingControl;
+  final Widget? trailingControl;
 
   @override
   State<SkillsPluginsComposerControls> createState() =>
@@ -832,7 +834,7 @@ class _SkillsPluginsComposerControlsState
                 final buttonConstraints = BoxConstraints(
                   maxWidth: math.max(1.0, (constraints.maxWidth - gap) / 2),
                 );
-                return SingleChildScrollView(
+                final controls = SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     spacing: gap,
@@ -856,6 +858,21 @@ class _SkillsPluginsComposerControlsState
                       ),
                     ],
                   ),
+                );
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(child: controls),
+                    if (widget.trailingControl != null) ...[
+                      TickerMode(
+                        enabled: _menu == null,
+                        child: widget.trailingControl!,
+                      ),
+                      SizedBox(
+                        width: (constraints.maxWidth * .13 - 32).clamp(0, 88),
+                      ),
+                    ],
+                  ],
                 );
               },
             ),

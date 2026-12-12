@@ -42,6 +42,7 @@ class ReadingCompanionComposer extends StatefulWidget {
     required this.signedIn,
     this.requestLogin,
     this.content,
+    this.mascot,
     this.hintText = '问问这本书…',
     this.generating = false,
     this.sendingEnabled = true,
@@ -80,6 +81,7 @@ class ReadingCompanionComposer extends StatefulWidget {
   final bool signedIn;
   final Future<bool> Function()? requestLogin;
   final Widget? content;
+  final Widget? mascot;
   final String hintText;
   final bool generating;
   final bool sendingEnabled;
@@ -318,6 +320,16 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
             id: _ComposerSlot.conversation,
             child: widget.content ?? const SizedBox.shrink(),
           ),
+          if (widget.mascot != null)
+            LayoutId(
+              id: _ComposerSlot.mascot,
+              child: LayoutBuilder(
+                builder: (context, constraints) =>
+                    constraints.maxHeight == 0 || menu != null || widget.covered
+                    ? const SizedBox.shrink()
+                    : widget.mascot!,
+              ),
+            ),
           LayoutId(
             id: _ComposerSlot.composer,
             child: Visibility(
@@ -651,7 +663,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   }
 }
 
-enum _ComposerSlot { conversation, composer, menu }
+enum _ComposerSlot { conversation, composer, menu, mascot }
 
 class _CompanionComposerLayout extends MultiChildLayoutDelegate {
   _CompanionComposerLayout(this.menu);
@@ -668,11 +680,27 @@ class _CompanionComposerLayout extends MultiChildLayoutDelegate {
     );
     final composerTop = size.height - composerSize.height;
     positionChild(_ComposerSlot.composer, Offset(0, composerTop));
+    var gap = 12.0;
+    if (hasChild(_ComposerSlot.mascot)) {
+      final fits = composerTop >= 120 && size.width >= 96;
+      if (fits) gap = 56;
+      layoutChild(
+        _ComposerSlot.mascot,
+        BoxConstraints.tight(fits ? const Size(64, 56) : Size.zero),
+      );
+      positionChild(
+        _ComposerSlot.mascot,
+        Offset(
+          (size.width * .87 - 32).clamp(0.0, math.max(0.0, size.width - 64)),
+          composerTop - gap,
+        ),
+      );
+    }
     layoutChild(
       _ComposerSlot.conversation,
       BoxConstraints.tightFor(
         width: size.width,
-        height: math.max(0.0, composerTop - 12),
+        height: math.max(0.0, composerTop - gap),
       ),
     );
     positionChild(_ComposerSlot.conversation, Offset.zero);

@@ -28,6 +28,8 @@ import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/services/reading_task_context.dart';
 import 'package:xiaoqi_app/services/reading_task_materials.dart';
 import 'package:xiaoqi_app/widgets/agent_material_navigation.dart';
+import 'package:xiaoqi_app/widgets/pi_greeting.dart';
+import 'package:xiaoqi_app/widgets/pi_mascot.dart';
 import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_explanation.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_sources.dart';
@@ -237,6 +239,19 @@ void main() {
       await _setUpHome(tester);
       await tester.pumpWidget(const MaterialApp(home: HomePage()));
       await tester.pumpAndSettle();
+      final mascot = find.byType(PiMascot);
+      expect(tester.widget<PiMascot>(mascot).homeWidth, isNotNull);
+      expect(find.text('继续阅读'), findsNothing);
+      expect(
+        tester.getBottomLeft(mascot).dy,
+        lessThan(tester.getTopLeft(find.byType(PiGreeting)).dy),
+      );
+      final editor = find.byType(TextField);
+      await tester.enterText(editor, '保留草稿');
+      await tester.tap(mascot);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(editor).focusNode!.hasFocus, isFalse);
+      expect(tester.widget<TextField>(editor).controller!.text, '保留草稿');
       final companionButton = find.byTooltip('沉浸伴读');
       final notesButton = find.bySemanticsLabel('笔记');
       for (final (button, catalogId) in [
@@ -263,6 +278,35 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     },
   );
+
+  testWidgets('first send docks one pi without shifting the input', (
+    tester,
+  ) async {
+    await _setUpHome(tester);
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await tester.pumpAndSettle();
+    final mascot = find.byType(PiMascot);
+    final field = find.byType(TextField);
+    expect(tester.widget<PiMascot>(mascot).homeWidth, isNotNull);
+    const question = '第一条学习消息';
+    await tester.enterText(field, question);
+    await tester.pump();
+    final send = find.bySemanticsLabel('发送');
+    final position = tester.getCenter(send);
+    await tester.tap(send);
+    await _waitFor(tester, find.text(question), settle: false);
+    await _waitFor(tester, find.bySemanticsLabel('发送'));
+    expect(find.byType(PiGreeting), findsNothing);
+    expect(tester.widget<PiMascot>(mascot).homeWidth, isNull);
+    expect(tester.getCenter(send), position);
+    expect(
+      tester.getRect(mascot).bottom,
+      lessThanOrEqualTo(tester.getRect(field).top),
+    );
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  });
 
   testWidgets('companion slides beside home and keeps its sidebar context', (
     tester,
@@ -395,6 +439,13 @@ void main() {
     await tester.tap(independentChat);
     final homeMessage = find.text('上次的阅读问题');
     await _waitFor(tester, homeMessage);
+    final mascot = find.byType(PiMascot);
+    expect(tester.widget<PiMascot>(mascot).homeWidth, isNull);
+    expect(find.byType(PiGreeting), findsNothing);
+    expect(
+      tester.getRect(mascot).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(TextField)).top),
+    );
     await _selectSidebarBook(tester, '伴读测试书');
     expect(homeMessage, findsNothing);
     // The toolbar entry disappears on tap. The conversation composer travels
@@ -427,9 +478,15 @@ void main() {
       tester,
       find.byKey(const ValueKey('companion-discussion-page')),
     );
+    expect(tester.widget<PiMascot>(mascot).homeWidth, isNull);
+    expect(
+      tester.getRect(mascot).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(TextField)).top),
+    );
     await tester.pump(const Duration(seconds: 3));
     expect(await readingPreferences.recentBooks(), isEmpty);
     await _returnFromDiscussion(tester);
+    expect(mascot, findsNothing);
     await _sendLifecycle(tester, AppLifecycleState.paused);
     await tester.pump(const Duration(seconds: 3));
     expect(await readingPreferences.recentBooks(), isEmpty);
@@ -726,9 +783,18 @@ void main() {
     await tester.tap(independentChat);
     await _waitFor(tester, homeMessage);
     await tester.tap(find.byTooltip('新建会话'));
-    final continueReading = find.text('继续阅读');
-    await _waitFor(tester, continueReading);
-    await tester.tap(continueReading);
+    await _waitFor(tester, find.byType(PiGreeting));
+    expect(find.text('继续阅读', skipOffstage: false), findsNothing);
+    // Resize an empty conversation with reduced motion and a reading history.
+    for (final size in [const Size(390, 844), const Size(800, 1280)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(PiGreeting), findsOneWidget);
+      expect(find.text('继续阅读'), findsNothing);
+    }
+    await _selectSidebarBook(tester, '另一本在读书');
+    await tester.tap(companionEntry);
     await _waitFor(tester, reader, settle: false);
     expect(tester.getTopLeft(reader).dx, 0);
     expect(
@@ -746,6 +812,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(ReadingCompanion), findsNothing);
     expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('继续阅读', skipOffstage: false), findsNothing);
 
     await tester.tap(find.bySemanticsLabel('打开侧边栏'));
     final taskMenu = find.byTooltip('参考书试读任务的操作');
@@ -1263,7 +1330,10 @@ Future<void> _selectSidebarBook(WidgetTester tester, String title) async {
 }
 
 Finder _selectedTaskTitle(String title) => find
-    .descendant(of: find.byType(ReadingTaskSwitcher), matching: find.text(title))
+    .descendant(
+      of: find.byType(ReadingTaskSwitcher),
+      matching: find.text(title),
+    )
     .hitTestable();
 
 Future<void> _addChapter(
