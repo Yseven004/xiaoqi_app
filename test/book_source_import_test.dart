@@ -480,6 +480,63 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('knowledge cover separates framing and replacement', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    void account(String email) => FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': email,
+    });
+    account('alice@example.test');
+    final database = (await tester.runAsync(() async {
+      sqfliteFfiInit();
+      final db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+      DatabaseService().useDatabaseForTesting(db);
+      await DatabaseService().createForTesting(db);
+      await (await LearningSpaceStore.open()).saveKnowledgeBase(
+        title: '甲的知识库',
+        description: '',
+      );
+      return db;
+    }))!;
+    addTearDown(() async {
+      FlutterSecureStorage.setMockInitialValues({});
+      DatabaseService().useDatabaseForTesting(null);
+      await database.close();
+    });
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LearningMaterialLibraryPage(onReadBook: (_, _) async {}),
+      ),
+    );
+    await _awaitUi(tester, find.text('甲的知识库'));
+    await tester.tap(find.byTooltip('新建知识库'));
+    await _awaitUi(tester, find.text('更换封面'));
+    await tester.tap(find.bySemanticsLabel('调整封面'));
+    await tester.pumpAndSettle();
+    expect(find.text('官方封面'), findsNothing);
+    await tester.tap(find.text('更换图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('官方封面'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('更换封面'));
+    await tester.pumpAndSettle();
+    expect(find.text('更换图片'), findsNothing);
+    expect(find.text('官方封面'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('从相册选择')).dy,
+      closeTo(tester.getCenter(find.text('重置')).dy, 2),
+    );
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('官方封面'), findsNothing);
+  });
+
   testWidgets('switching accounts withdraws the local book import and draft', (
     tester,
   ) async {

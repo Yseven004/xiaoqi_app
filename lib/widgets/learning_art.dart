@@ -115,14 +115,18 @@ class _TileState extends State<ArtTile> {
       child: const SizedBox.expand(),
     );
     return widget.asset == 'pifolio12'
-        ? ClipPath(clipper: const _NotebookContour(), child: tile)
+        ? ClipPath(
+            clipper: _NotebookContour(widget.region.top > 504),
+            child: tile,
+          )
         : tile;
   }
 }
 
 // Coordinates within the 357 × 504 artwork, excluding the paper backdrop.
 class _NotebookContour extends CustomClipper<Path> {
-  const _NotebookContour();
+  const _NotebookContour(this.lowerRow);
+  final bool lowerRow;
   @override
   Path getClip(Size size) {
     final dst = (size.aspectRatio - 357 / 504).abs() < .01
@@ -135,22 +139,23 @@ class _NotebookContour extends CustomClipper<Path> {
     final p = Path()
       ..addRRect(
         RRect.fromRectXY(
-          Rect.fromLTRB(12 * x, 10 * y, 344 * x, 457 * y),
+          Rect.fromLTRB(12 * x, 10 * y, 344 * x, (lowerRow ? 464 : 457) * y),
           20 * x,
           20 * y,
         ),
       );
+    // Wind clockwise like the rounded cover so the overlap stays filled.
     p.moveTo(44 * x, 456 * y);
-    p.lineTo(44 * x, 499 * y);
-    p.lineTo(52 * x, 493 * y);
-    p.lineTo(59 * x, 499 * y);
     p.lineTo(59 * x, 456 * y);
+    p.lineTo(59 * x, 499 * y);
+    p.lineTo(52 * x, 493 * y);
+    p.lineTo(44 * x, 499 * y);
     p.close();
     return p.shift(dst.topLeft);
   }
 
   @override
-  bool shouldReclip(_NotebookContour old) => false;
+  bool shouldReclip(_NotebookContour old) => old.lowerRow != lowerRow;
 }
 
 class _TilePaint extends CustomPainter {

@@ -147,6 +147,8 @@ void main() {
     );
     await tester.tap(find.text('编辑'));
     await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel(RegExp('观星 π')));
+    await tester.pumpAndSettle();
     final cover = find.bySemanticsLabel('更换笔记本封面');
     await tester.tap(cover);
     await tester.pumpAndSettle();
@@ -157,6 +159,11 @@ void main() {
     expect(
       tester.widget<NotebookCover>(preview).previewImage,
       isA<MemoryImage>(),
+    );
+    expect(tester.widget<NotebookCover>(preview).notebook.coverIndex, 1);
+    expect(
+      find.descendant(of: preview, matching: find.byType(ClipPath)),
+      findsNWidgets(2),
     );
     await tester.tapAt(tester.getBottomRight(cover) - const Offset(12, 12));
     await tester.pumpAndSettle();
@@ -177,6 +184,7 @@ void main() {
     }
     expect(result.isCompleted, isTrue);
     final saved = (await result.future)!;
+    expect(saved.coverIndex, 1);
     expect(saved.coverPath, isNotEmpty);
     await tester.runAsync(() async {
       expect((await database.getNotebookById(id))!.coverPath, saved.coverPath);

@@ -7,11 +7,11 @@ Future<_ArtChoice?> _adjustArtwork(
   LibraryArt original,
   String? source, {
   bool banner = false,
+  bool choosing = false,
 }) {
   final tablet = isLearningTablet(context);
   var art = original;
   var path = source;
-  var choosing = false;
   return showDialog<_ArtChoice>(
     context: context,
     requestFocus: false,
@@ -21,8 +21,28 @@ Future<_ArtChoice?> _adjustArtwork(
         void change(int index, String? file) => update(() {
           if (path != file || art.index != index) art = LibraryArt(index);
           path = file;
-          choosing = false;
         });
+        Future<void> pickPhoto() async {
+          try {
+            final file = await FilePicker.pickFile(type: FileType.image);
+            if (file == null || !context.mounted) return;
+            final selected = file.xFile.path;
+            if (selected.isEmpty) throw const FormatException();
+            final buffer = await ui.ImmutableBuffer.fromFilePath(selected);
+            try {
+              final descriptor = await ui.ImageDescriptor.encoded(buffer);
+              descriptor.dispose();
+            } finally {
+              buffer.dispose();
+            }
+            if (context.mounted) change(art.index, selected);
+          } catch (_) {
+            if (context.mounted) {
+              AppToast.show(context, '无法读取图片，请检查相册权限或重新选择');
+            }
+          }
+        }
+
         return LearningTheme(
           child: Dialog(
             backgroundColor: Colors.white,
@@ -96,11 +116,12 @@ Future<_ArtChoice?> _adjustArtwork(
                               style: TextButton.styleFrom(
                                 padding: EdgeInsets.zero,
                               ),
-                              onPressed: () =>
-                                  update(() => choosing = !choosing),
+                              onPressed: choosing
+                                  ? pickPhoto
+                                  : () => update(() => choosing = true),
                               icon: const LearningGlyph(Mark.image),
                               label: Text(
-                                '更换图片',
+                                choosing ? '从相册选择' : '更换图片',
                                 style: TextStyle(fontSize: tablet ? 16 : 13),
                               ),
                             ),
@@ -124,34 +145,7 @@ Future<_ArtChoice?> _adjustArtwork(
                     ),
                     if (choosing) ...[
                       const Divider(),
-                      ListTile(
-                        leading: const Icon(Icons.add_photo_alternate_outlined),
-                        title: const Text('从相册选择'),
-                        onTap: () async {
-                          try {
-                            final file = await FilePicker.pickFile(
-                              type: FileType.image,
-                            );
-                            if (file == null || !context.mounted) return;
-                            final selected = file.xFile.path;
-                            if (selected.isEmpty) throw const FormatException();
-                            final buffer =
-                                await ui.ImmutableBuffer.fromFilePath(selected);
-                            try {
-                              final descriptor =
-                                  await ui.ImageDescriptor.encoded(buffer);
-                              descriptor.dispose();
-                            } finally {
-                              buffer.dispose();
-                            }
-                            if (context.mounted) change(art.index, selected);
-                          } catch (_) {
-                            if (context.mounted) {
-                              AppToast.show(context, '无法读取图片，请检查相册权限或重新选择');
-                            }
-                          }
-                        },
-                      ),
+                      const SizedBox(height: 6),
                       const Align(
                         alignment: Alignment.centerLeft,
                         child: Text('官方封面', style: _materialTitle),

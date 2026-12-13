@@ -80,7 +80,6 @@ class _EditorState extends State<_NotebookEditor>
       if (mounted) {
         setState(() {
           photo = bytes;
-          preset = false;
           error = null;
         });
       }

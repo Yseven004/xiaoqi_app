@@ -241,9 +241,10 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
     });
   }
 
-  Future<void> _changeCover() async {
+  Future<void> _changeCover({bool choosing = false}) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    Future<_ArtChoice?> open() => _adjustArtwork(context, _art, _cover);
+    Future<_ArtChoice?> open() =>
+        _adjustArtwork(context, _art, _cover, choosing: choosing);
     final pick = await (widget.routes?.show(context, open) ?? open());
     if (mounted && pick != null) {
       setState(() {
@@ -416,38 +417,34 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
                       label: '调整封面',
                       child: InkWell(
                         onTap: _saving ? null : _changeCover,
-                        child: Column(
-                          children: [
-                            SizedBox(
-                              width: tablet
-                                  ? math.min(
-                                      size.shortestSide * (portrait ? .57 : .4),
-                                      520,
-                                    )
-                                  : 224,
-                              child: BoundCover(_art, path: _cover),
-                            ),
-                            const SizedBox(height: 18),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const LearningGlyph(Mark.image),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '更换封面',
-                                  style: TextStyle(
-                                    fontSize: tablet ? 16 : 14,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                        child: SizedBox(
+                          width: tablet
+                              ? math.min(
+                                  size.shortestSide * (portrait ? .57 : .4),
+                                  520,
+                                )
+                              : 224,
+                          child: BoundCover(_art, path: _cover),
                         ),
                       ),
                     ),
                   ),
-                  SizedBox(height: tablet && portrait ? 42 : 26),
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: _saving
+                          ? null
+                          : () => _changeCover(choosing: true),
+                      icon: const LearningGlyph(Mark.image),
+                      label: Text(
+                        '更换封面',
+                        style: TextStyle(
+                          fontSize: tablet ? 16 : 14,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: tablet && portrait ? 32 : 16),
                   const _EditorLabel('名称'),
                   field(false),
                   SizedBox(height: tablet ? 26 : 18),
