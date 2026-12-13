@@ -10,6 +10,7 @@ import '../models/note_editor_result.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
 import '../widgets/add_chat_note_sheet.dart';
+import '../widgets/learning_controls.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/companion_annotation_sheet.dart';
 import 'ai_note_detail_page.dart';
@@ -17,11 +18,12 @@ import 'note_editor_page.dart';
 import 'photo_note_detail_page.dart';
 import 'text_note_detail_page.dart';
 
-/// One note panel: a resizable dialog in chat, or expanded inside the library.
+/// Shared note panel for home and reading companion.
 class NoteManagementPage extends StatefulWidget {
   const NoteManagementPage({
     super.key,
     this.initialBookId,
+    this.taskId,
     this.initialBookName = '',
     this.initialNotebookId,
     this.asPanel = false,
@@ -29,7 +31,7 @@ class NoteManagementPage extends StatefulWidget {
     this.onClose,
   });
 
-  final int? initialBookId;
+  final int? initialBookId, taskId;
   final String initialBookName;
   final int? initialNotebookId;
   final bool asPanel;
@@ -44,7 +46,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
   final _db = DatabaseService();
   final _sheetController = DraggableScrollableController();
   final _accountRevision = CapabilityCloudSync.instance.emailSessionRevision;
-  late Future<List<Notebook>> _notebooksFuture;
+
   int _reloadToken = 0;
   bool _expanded = false;
   double _compactSize = 0.6;
@@ -55,32 +57,12 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
   void initState() {
     super.initState();
     _accountRevision.addListener(_reloadForAccount);
-    _notebooksFuture = _loadNotebooks();
-  }
-
-  Future<List<Notebook>> _loadNotebooks() async {
-    final notebooks = await _db.queryNotebooks();
-    final bookId = widget.initialBookId;
-    if (bookId != null && !notebooks.any((item) => item.bookId == bookId)) {
-      final now = DateTime.now().toIso8601String();
-      return [
-        Notebook(
-          name: widget.initialBookName,
-          bookId: bookId,
-          createdAt: now,
-          updatedAt: now,
-        ),
-        ...notebooks,
-      ];
-    }
-    return notebooks;
   }
 
   @override
   void didUpdateWidget(covariant NoteManagementPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active) {
-      _notebooksFuture = _loadNotebooks();
       _reloadToken++;
     }
   }
@@ -94,7 +76,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
 
   void _reloadForAccount() {
     setState(() {
-      _notebooksFuture = _loadNotebooks();
       _reloadToken++;
     });
   }
@@ -195,7 +176,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     }
   }
 
-  Future<void> _createNote({int? notebookId, int? bookId}) async {
+  Future<void> _createNote({int? notebookId, int? taskId, int? bookId}) async {
     final revision = _accountRevision.value;
     FocusManager.instance.primaryFocus?.unfocus();
     try {
@@ -206,6 +187,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
                 revision,
                 NoteEditorPage(
                   notebookId: notebookId,
+                  taskId: taskId,
                   bookId: bookId,
                   bookName: widget.initialBookName,
                 ),
@@ -218,48 +200,70 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     }
   }
 
-  Future<void> _openTrash() async {
-    await Navigator.of(
-      context,
-    ).push<void>(MaterialPageRoute(builder: (_) => const NoteTrashPage()));
-    _reload();
-  }
-
-  Future<void> _noteActions(Note note) async {
-    final action = await showModalBottomSheet<String>(
+  Future<void> _noteActions(Note note, VoidCallback select) async {
+    final revision = _accountRevision.value;
+    final action = await showLearningSheet<String>(
       context: context,
-      useSafeArea: true,
-      backgroundColor: Colors.white,
       builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
+            ListTile(
+              title: Text(
+                noteListText(note).title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              trailing: const CloseButton(),
+            ),
+            const Divider(height: 1, thickness: .5, indent: 20, endIndent: 20),
             for (final item in [
+              ('select', '选择'),
+              ('edit', '编辑'),
               ('pin', note.isPinned ? '取消置顶' : '置顶'),
               ('move', '移动到其他笔记本'),
               ('sources', '来源与引用'),
               ('delete', '移入回收站'),
             ])
               ListTile(
-                title: Text(item.$2),
+                title: Text(
+                  item.$2,
+                  style: item.$1 == 'delete'
+                      ? TextStyle(color: Colors.red.shade800)
+                      : null,
+                ),
                 onTap: () => Navigator.pop(sheetContext, item.$1),
               ),
           ],
         ),
       ),
     );
-    if (!mounted || action == null || note.id == null) return;
+    if (!mounted ||
+        action == null ||
+        note.id == null ||
+        revision != _accountRevision.value) {
+      return;
+    }
     try {
       switch (action) {
+        case 'select':
+          select();
+          return;
+        case 'edit':
+          await _openNote(note);
+          return;
         case 'pin':
           await _db.setNotePinned(note.id!, !note.isPinned);
           break;
         case 'move':
           final updatedNotebooks = await _db.queryNotebooks();
           if (!mounted) return;
-          final target = await showModalBottomSheet<Notebook>(
+          final target = await showLearningSheet<Notebook>(
             context: context,
-            useSafeArea: true,
             builder: (sheetContext) => SafeArea(
               child: ListView(
                 shrinkWrap: true,
@@ -274,7 +278,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               ),
             ),
           );
-          if (target?.id != null) {
+          if (target?.id != null && revision == _accountRevision.value) {
             await _db.moveNoteToNotebook(note.id!, target!.id!);
           }
           break;
@@ -282,7 +286,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           await _showSources(note);
           break;
         case 'delete':
-          final confirmed = await showDialog<bool>(
+          final confirmed = await showLearningDialog<bool>(
             context: context,
             builder: (dialogContext) => AlertDialog(
               title: const Text('移入回收站？'),
@@ -299,7 +303,9 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               ],
             ),
           );
-          if (confirmed == true) await _db.softDelete(note.id!);
+          if (confirmed == true && revision == _accountRevision.value) {
+            await _db.softDelete(note.id!);
+          }
           break;
       }
     } catch (_) {
@@ -311,10 +317,10 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     final revision = _accountRevision.value;
     final notes = await _db.queryAllNotes();
     if (!mounted || revision != _accountRevision.value) return;
-    await showModalBottomSheet<void>(
+    await showLearningSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
+
       builder: (sheetContext) => guardPrivateAnnotationContent(
         revision,
         SizedBox(
@@ -353,9 +359,8 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
       AppToast.show(context, '暂无可引用的其他笔记');
       return;
     }
-    final target = await showModalBottomSheet<Note>(
+    final target = await showLearningSheet<Note>(
       context: context,
-      useSafeArea: true,
       builder: (sheetContext) => guardPrivateAnnotationContent(
         revision,
         ListView(
@@ -387,55 +392,34 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
       borderRadius: BorderRadius.vertical(
         top: Radius.circular(widget.asPanel && !_expanded ? 28 : 0),
       ),
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFFF4F6F8), Colors.white],
-          ),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: FutureBuilder<List<Notebook>>(
-            future: _notebooksFuture,
-            builder: (context, snapshot) {
-              if (snapshot.hasError || snapshot.data?.isEmpty == true) {
-                return Center(
-                  child: TextButton(
-                    onPressed: () => setState(() {
-                      _notebooksFuture = _loadNotebooks();
-                    }),
-                    child: const Text('笔记本加载失败，点此重试'),
-                  ),
-                );
-              }
-              if (!snapshot.hasData) return const _NotePagePlaceholder();
-              return AddChatNoteSheet(
-                notebooks: snapshot.data!,
-                initialNotebookId: widget.initialNotebookId,
-                bookId: widget.initialBookId,
-                bookName: widget.initialBookName,
-                active: widget.active,
-                expanded: !widget.asPanel || _expanded,
-                scrollController: scrollController,
-                reloadToken: _reloadToken,
-                onToggleExpanded: widget.asPanel
-                    ? () => _setExpanded(!_expanded)
-                    : null,
-                onClose:
-                    widget.onClose ??
-                    (widget.asPanel ? () => Navigator.maybePop(context) : null),
-                onHeaderDragUpdate: widget.asPanel ? _dragHeader : null,
-                onHeaderDragStart: widget.asPanel ? _beginHeaderDrag : null,
-                onHeaderDragEnd: widget.asPanel ? _endHeaderDrag : null,
-                onOpenTrash: _openTrash,
-                onOpenNote: _openNote,
-                onNoteActions: _noteActions,
-                onCreateNote: _createNote,
-              );
-            },
-          ),
+      child: Material(
+        color: Colors.white,
+        child: AddChatNoteSheet(
+          key: ValueKey((
+            _accountRevision.value,
+            widget.taskId,
+            widget.initialBookId,
+          )),
+          taskId: widget.taskId,
+          initialNotebookId: widget.initialNotebookId,
+          bookId: widget.initialBookId,
+          bookName: widget.initialBookName,
+          active: widget.active,
+          expanded: !widget.asPanel || _expanded,
+          scrollController: scrollController,
+          reloadToken: _reloadToken,
+          onToggleExpanded: widget.asPanel
+              ? () => _setExpanded(!_expanded)
+              : null,
+          onClose:
+              widget.onClose ??
+              (widget.asPanel ? () => Navigator.maybePop(context) : null),
+          onHeaderDragUpdate: widget.asPanel ? _dragHeader : null,
+          onHeaderDragStart: widget.asPanel ? _beginHeaderDrag : null,
+          onHeaderDragEnd: widget.asPanel ? _endHeaderDrag : null,
+          onOpenNote: _openNote,
+          onNoteActions: _noteActions,
+          onCreateNote: _createNote,
         ),
       ),
     );
@@ -450,7 +434,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           if (!widget.asPanel) return _surface(null);
           final media = MediaQuery.of(context);
           _availableHeight = math.max(1.0, constraints.maxHeight);
-          _compactSize = media.size.shortestSide >= 600 ? 0.60 : 0.88;
+          _compactSize = media.size.height < 520 ? .88 : .62;
           return NotificationListener<DraggableScrollableNotification>(
             onNotification: (notification) {
               if (notification.depth != 0) return false;
@@ -646,7 +630,7 @@ class _DetailSection extends StatelessWidget {
                   ),
                 ),
               ),
-              if (trailing != null) trailing!,
+              ?trailing,
             ],
           ),
           const SizedBox(height: 8),
@@ -655,179 +639,4 @@ class _DetailSection extends StatelessWidget {
       ),
     );
   }
-}
-
-class _NotePagePlaceholder extends StatelessWidget {
-  const _NotePagePlaceholder();
-
-  @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-    children: List.generate(
-      5,
-      (index) => const Padding(
-        padding: EdgeInsets.only(bottom: 14),
-        child: SizedBox(
-          height: 54,
-          child: DecoratedBox(
-            decoration: BoxDecoration(color: Color(0xFFF2F2F2)),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-class NoteTrashPage extends StatefulWidget {
-  const NoteTrashPage({super.key});
-
-  @override
-  State<NoteTrashPage> createState() => _NoteTrashPageState();
-}
-
-class _NoteTrashPageState extends State<NoteTrashPage> {
-  final _db = DatabaseService();
-  late Future<(List<Notebook>, List<Note>)> _future;
-  bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _future = _loadTrash();
-  }
-
-  Future<(List<Notebook>, List<Note>)> _loadTrash() =>
-      (_db.queryNotebooks(status: 'deleted'), _db.queryDeletedNotes()).wait;
-
-  void _reload() {
-    if (mounted) setState(() => _future = _loadTrash());
-  }
-
-  Future<void> _restore(Future<void> Function() restore) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      await restore();
-      _reload();
-    } catch (_) {
-      if (mounted) AppToast.show(context, '恢复失败，请重试');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _deleteForever(Note note) async {
-    if (note.id == null || _busy) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('永久删除？'),
-        content: const Text('删除后无法恢复，附件也可能被清理。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('永久删除'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    setState(() => _busy = true);
-    try {
-      await _db.permanentlyDeleteNotes([note.id!]);
-      _reload();
-    } catch (_) {
-      if (mounted) AppToast.show(context, '删除失败，请重试');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Colors.white,
-    appBar: AppBar(
-      title: const Text('回收站'),
-      backgroundColor: Colors.white,
-      foregroundColor: const Color(0xFF111111),
-      surfaceTintColor: Colors.white,
-      elevation: 0,
-    ),
-    body: FutureBuilder<(List<Notebook>, List<Note>)>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(
-            child: TextButton(
-              onPressed: _reload,
-              child: const Text('回收站加载失败，点此重试'),
-            ),
-          );
-        }
-        if (!snapshot.hasData) return const _NotePagePlaceholder();
-        final (notebooks, notes) = snapshot.data!;
-        if (notebooks.isEmpty && notes.isEmpty) {
-          return const Center(child: Text('回收站为空'));
-        }
-        final busy =
-            _busy || snapshot.connectionState == ConnectionState.waiting;
-        return ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: notebooks.length + notes.length,
-          separatorBuilder: (_, _) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            if (index < notebooks.length) {
-              final notebook = notebooks[index];
-              final id = notebook.id;
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(notebook.name),
-                subtitle: Text('笔记本 · ${notebook.noteCount} 篇笔记'),
-                trailing: TextButton(
-                  onPressed: busy || id == null
-                      ? null
-                      : () => _restore(() => _db.restoreNotebook(id)),
-                  child: const Text('恢复'),
-                ),
-              );
-            }
-
-            final note = notes[index - notebooks.length];
-            final id = note.id;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                noteListText(note).title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${note.bookName.trim().isEmpty ? '无来源' : note.bookName} · 保留 30 天',
-              ),
-              trailing: Wrap(
-                spacing: 4,
-                children: [
-                  TextButton(
-                    onPressed: busy || id == null
-                        ? null
-                        : () => _restore(() => _db.restoreNotes([id])),
-                    child: const Text('恢复'),
-                  ),
-                  IconButton(
-                    tooltip: '永久删除',
-                    onPressed: busy ? null : () => _deleteForever(note),
-                    icon: const Icon(Icons.delete_forever_outlined),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    ),
-  );
 }

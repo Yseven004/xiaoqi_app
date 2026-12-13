@@ -36,6 +36,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认'));
     await tester.pumpAndSettle();
-    expect(answer, {'approved': true, 'title': '采购成本', 'notebook': '1'});
+    expect(answer, {
+      'approved': true,
+      'title': '采购成本',
+      'notebook': '1',
+      'picked': true,
+    });
   });
 }

@@ -48,13 +48,14 @@ class NoteEditorPage extends StatefulWidget {
     super.key,
     this.noteId,
     this.notebookId,
+    this.taskId,
     this.bookId,
     this.bookName = '',
     this.draftKey,
   });
 
   final int? noteId;
-  final int? notebookId;
+  final int? notebookId, taskId;
   final int? bookId;
   final String bookName;
   final String? draftKey;
@@ -292,6 +293,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       final session = noteId == null
           ? await NoteEditorSession.openEditor(
               notebookId: widget.notebookId,
+              taskId: widget.taskId,
               bookId: widget.bookId,
               draftKey: draftKey ?? widget.draftKey,
             )
@@ -371,6 +373,15 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final note = session.note;
     var name = '';
     try {
+      if (note.notebookId == null && widget.taskId != null) {
+        final store = await LearningSpaceStore.open();
+        name =
+            (await store.tasks())
+                .where((t) => t.id == widget.taskId)
+                .firstOrNull
+                ?.title ??
+            '';
+      }
       if (note.notebookId != null) {
         final notebooks = await _db.queryNotebooks();
         for (final notebook in notebooks) {
@@ -2114,12 +2125,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final revision = account.value;
     if (session == null || !await _submitAndFlush() || !mounted) return;
     final id = session.note.id;
-    if (id == null) {
+    if (id == null && widget.taskId == null) {
       AppToast.show(context, '保存笔记后才能移动');
       return;
     }
     try {
-      final notebooks = await _db.queryNotebooks();
+      final notebooks = await _db.queryNotebooks(
+        taskId: id == null ? widget.taskId : null,
+      );
+      if (mounted && notebooks.isEmpty) {
+        AppToast.show(context, '首次保存时会创建同名笔记本');
+        return;
+      }
       if (!mounted ||
           !identical(session, _session) ||
           revision != account.value) {
@@ -2154,9 +2171,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           !await _submitAndFlush()) {
         return;
       }
-      final moved = await _db.moveNoteToNotebook(id, target);
-      if (!mounted || !identical(session, _session)) return;
-      session.acceptDocument(moved);
+      final savedId = session.note.id;
+      if (savedId == null) {
+        session.note = session.note.copyWith(notebookId: target);
+      } else {
+        final moved = await _db.moveNoteToNotebook(
+          savedId,
+          target,
+          writingTaskId: widget.taskId,
+        );
+        if (!mounted || !identical(session, _session)) return;
+        session.acceptDocument(moved);
+      }
       await _loadPlaceName(session);
       if (!mounted) return;
       setState(() => _didChange = true);

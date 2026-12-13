@@ -1224,7 +1224,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       if (pin != null) {
         await store.setTasksPinned(ids, pin);
       } else {
-        await store.removeTasks(ids);
+        if (!await confirmTaskRemoval(context, store, tasks)) return;
         if (mounted) widget.onTasksRemoved?.call(ids);
       }
       if (!mounted) return;

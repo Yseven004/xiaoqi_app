@@ -120,6 +120,7 @@ class _NoteConfirmationState extends State<_NoteConfirmation>
     with WidgetsBindingObserver {
   late final _title = TextEditingController(text: widget.title);
   final _focus = FocusNode();
+  bool _picked = false;
   late String? _notebook = widget.notebook;
   String? _disposition;
   bool _keyboard = false;
@@ -159,6 +160,7 @@ class _NoteConfirmationState extends State<_NoteConfirmation>
             'approved': approved,
             if (widget.title != null) 'title': _title.text.trim(),
             'notebook': ?_notebook,
+            if (_picked) 'picked': true,
             'source_disposition': ?_disposition,
           },
         },
@@ -203,6 +205,7 @@ class _NoteConfirmationState extends State<_NoteConfirmation>
             ],
             onChanged: (value) {
               _focus.unfocus();
+              _picked = true;
               setState(() => _notebook = value);
             },
           ),
@@ -229,6 +232,7 @@ class _NoteConfirmationState extends State<_NoteConfirmation>
             FilledButton(
               onPressed:
                   (widget.title == null || _title.text.trim().isNotEmpty) &&
+                      (widget.notebooks.isEmpty || _notebook != null) &&
                       (!widget.merge || _disposition != null)
                   ? () => _dispatch(true)
                   : null,

@@ -3,6 +3,7 @@ class Notebook {
     this.id,
     required this.name,
     this.bookId,
+    this.taskId,
     this.isDefault = false,
     this.category = '默认分类',
     this.description = '',
@@ -25,6 +26,7 @@ class Notebook {
   final int? id;
   final String name;
   final int? bookId;
+  final int? taskId;
   final bool isDefault;
   final String category;
   final String description;
@@ -50,6 +52,7 @@ class Notebook {
     return Notebook(
       id: map['id'] as int?,
       name: map['name'] as String? ?? '未命名笔记本',
+      taskId: map['task_id'] as int?,
       bookId: map['book_id'] as int?,
       isDefault: (map['is_default'] as int? ?? 0) == 1,
       category: map['category'] as String? ?? '默认分类',
@@ -76,6 +79,7 @@ class Notebook {
       if (id != null && id! > 0) 'id': id,
       'name': name,
       'book_id': bookId,
+      'task_id': taskId,
       'is_default': isDefault ? 1 : 0,
       'category': category,
       'description': description,
@@ -98,6 +102,7 @@ class Notebook {
   Notebook copyWith({
     int? id,
     String? name,
+    Object? taskId = _sentinel,
     Object? bookId = _sentinel,
     bool? isDefault,
     String? category,
@@ -120,6 +125,7 @@ class Notebook {
     return Notebook(
       id: id ?? this.id,
       name: name ?? this.name,
+      taskId: identical(taskId, _sentinel) ? this.taskId : taskId as int?,
       bookId: identical(bookId, _sentinel) ? this.bookId : bookId as int?,
       isDefault: isDefault ?? this.isDefault,
       category: category ?? this.category,

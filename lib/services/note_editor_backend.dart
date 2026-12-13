@@ -28,10 +28,11 @@ class NoteEditorSession {
     this.draftKey,
     this.note,
     this.autoNotebookBookId,
+    this.taskId,
     this.attachments,
   );
   final String draftKey;
-  final int? autoNotebookBookId;
+  final int? autoNotebookBookId, taskId;
   Note note;
   final List<NoteAttachment> attachments;
   final _db = DatabaseService();
@@ -66,6 +67,7 @@ class NoteEditorSession {
   static Future<NoteEditorSession> openEditor({
     int? noteId,
     int? notebookId,
+    int? taskId,
     int? bookId,
     String? draftKey,
   }) async {
@@ -99,7 +101,7 @@ class NoteEditorSession {
               whereArgs: [id],
               orderBy: 'position,id',
             )).map(NoteAttachment.fromMap).toList();
-      final session = NoteEditorSession._(key, note, bookId, resources);
+      final session = NoteEditorSession._(key, note, bookId, taskId, resources);
       session.ackSeq = receipts.firstOrNull?['ack_seq'] as int? ?? 0;
       session._queued = session.ackSeq;
       return session;
@@ -179,6 +181,7 @@ class NoteEditorSession {
         title: title,
         delta: data,
         bookId: autoNotebookBookId,
+        taskId: taskId,
         attachments: staged,
         annotationEdits: _annotationEdits
             .where(submittedAnnotationEdits.contains)
@@ -301,6 +304,7 @@ class NoteEditorSession {
       newDraftKey: draftKey,
       notebookId: note.notebookId,
       bookId: autoNotebookBookId,
+      taskId: taskId,
       ackSeq: ackSeq,
     );
     note = result.parent;

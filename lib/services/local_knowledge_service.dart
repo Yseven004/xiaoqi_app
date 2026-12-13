@@ -525,7 +525,7 @@ class LocalKnowledgeService {
       final rows = await tx.query(
         'notes',
         where:
-            'id=? AND is_deleted=0 AND ${DatabaseService.visibleNote('notes')}',
+            'id=? AND is_deleted=0 AND ${DatabaseService.activeNotebook('notes')} AND ${DatabaseService.visibleNote('notes')}',
         whereArgs: [id, store.scope],
       );
       return rows.isNotEmpty &&

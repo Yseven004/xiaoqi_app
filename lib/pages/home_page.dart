@@ -9290,6 +9290,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         (_) => NoteManagementPage(
           asPanel: true,
           initialBookId: bookId,
+          taskId: _readingCompanionOpen
+              ? _learningReaderTaskId ?? conversation?.learningTaskId
+              : conversation?.learningTaskId ?? _selectedLearningTask?.id,
           initialBookName: bookName,
         ),
         slideFromBottom: true,

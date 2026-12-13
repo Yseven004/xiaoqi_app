@@ -200,7 +200,7 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher>
     );
     if (!mounted || !_taskMenu.isShowing || remove != true) return;
     try {
-      await store.removeTasks([task.id]);
+      if (!await confirmTaskRemoval(context, store, [task])) return;
       if (!mounted) return;
       widget.onTasksRemoved({task.id});
       if (_taskMenu.isShowing) await _loadReadingBooks();

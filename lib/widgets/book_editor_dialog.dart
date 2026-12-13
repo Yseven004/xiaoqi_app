@@ -132,6 +132,8 @@ class BookEditorDialog extends StatelessWidget {
     this.padding = const EdgeInsets.fromLTRB(18, 12, 18, 14),
     this.alignment = const Alignment(0, .15),
     this.elevation = 0,
+    this.pinTitle = false,
+    this.titleSize = 20,
   }) : _matchDescriptionSize = false,
        onEdit = null,
        titleIcon = null,
@@ -146,7 +148,9 @@ class BookEditorDialog extends StatelessWidget {
     this.onEdit,
     this.titleIcon,
     this.closeTooltip = '关闭',
-  }) : width = 880,
+  }) : pinTitle = false,
+       titleSize = 20,
+       width = 880,
        padding = const EdgeInsets.fromLTRB(22, 10, 22, 12),
        alignment = Alignment.center,
        elevation = 0,
@@ -163,9 +167,10 @@ class BookEditorDialog extends StatelessWidget {
   final EdgeInsets padding;
   final Alignment alignment;
   final double elevation;
+  final bool pinTitle;
   final bool _matchDescriptionSize;
 
-  static const _titleSize = 20.0;
+  final double titleSize;
 
   @override
   Widget build(BuildContext context) {
@@ -174,7 +179,7 @@ class BookEditorDialog extends StatelessWidget {
         : null;
     final textScaler = MediaQuery.textScalerOf(context);
     final actionHeight = math.max(48.0, textScaler.scale(14) * 1.45);
-    final headingHeight = math.max(48.0, textScaler.scale(_titleSize) * 1.35);
+    final headingHeight = math.max(48.0, textScaler.scale(titleSize) * 1.35);
     return Dialog(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
@@ -206,10 +211,14 @@ class BookEditorDialog extends StatelessWidget {
               final pinFooter =
                   action != null && constraints.maxHeight >= actionHeight + 24;
               final inlineFooter = pinFooter ? null : action;
+              final fixedTitle =
+                  pinTitle &&
+                  constraints.maxHeight >= headingHeight + actionHeight + 96;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (fixedTitle) _header(),
                   Flexible(
                     fit: _matchDescriptionSize ? FlexFit.tight : FlexFit.loose,
                     child: LayoutBuilder(
@@ -224,11 +233,12 @@ class BookEditorDialog extends StatelessWidget {
                                       (inlineFooter == null ? 0 : actionHeight),
                                 )
                               : null,
-                          child: _buildContent(inlineFooter),
+                          child: _buildContent(inlineFooter, fixedTitle),
                         ),
                       ),
                     ),
                   ),
+                  if (pinFooter && fixedTitle) const SizedBox(height: 8),
                   if (pinFooter) action,
                 ],
               );
@@ -239,74 +249,70 @@ class BookEditorDialog extends StatelessWidget {
     );
   }
 
-  Widget _buildContent(Widget? inlineFooter) => TextSelectionTheme(
-    data: const TextSelectionThemeData(
-      cursorColor: BookFlowTheme.ink,
-      selectionColor: Color(0xFFD9D9D9),
-      selectionHandleColor: BookFlowTheme.ink,
-    ),
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+  Widget _header() => Row(
+    children: [
+      Expanded(
+        child: Semantics(
+          header: true,
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  style: BookFlowTheme.heading.copyWith(fontSize: titleSize),
+                ),
+              ),
+              if (titleIcon case final icon?) ...[
+                const SizedBox(width: 8),
+                icon,
+              ],
+            ],
+          ),
+        ),
+      ),
+      if (onEdit != null)
+        IconButton(
+          tooltip: '编辑简介',
+          onPressed: onEdit,
+          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+          style: IconButton.styleFrom(splashFactory: NoSplash.splashFactory)
+              .copyWith(
+                overlayColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.pressed)
+                      ? Colors.transparent
+                      : null,
+                ),
+              ),
+          icon: bookEditorIcon('pencil', size: 18),
+        ),
+      IconButton(
+        tooltip: closeTooltip,
+        onPressed: onClose,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        padding: EdgeInsets.zero,
+        alignment: Alignment.centerRight,
+        icon: bookEditorIcon('close', size: 18),
+      ),
+    ],
+  );
+
+  Widget _buildContent(Widget? inlineFooter, bool fixedTitle) =>
+      TextSelectionTheme(
+        data: const TextSelectionThemeData(
+          cursorColor: BookFlowTheme.ink,
+          selectionColor: Color(0xFFD9D9D9),
+          selectionHandleColor: BookFlowTheme.ink,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: Semantics(
-                header: true,
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        title,
-                        style: BookFlowTheme.heading.copyWith(
-                          fontSize: _titleSize,
-                        ),
-                      ),
-                    ),
-                    if (titleIcon case final icon?) ...[
-                      const SizedBox(width: 8),
-                      icon,
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            if (onEdit != null)
-              IconButton(
-                tooltip: '编辑简介',
-                onPressed: onEdit,
-                constraints: const BoxConstraints.tightFor(
-                  width: 48,
-                  height: 48,
-                ),
-                style:
-                    IconButton.styleFrom(
-                      splashFactory: NoSplash.splashFactory,
-                    ).copyWith(
-                      overlayColor: WidgetStateProperty.resolveWith(
-                        (states) => states.contains(WidgetState.pressed)
-                            ? Colors.transparent
-                            : null,
-                      ),
-                    ),
-                icon: bookEditorIcon('pencil', size: 18),
-              ),
-            IconButton(
-              tooltip: closeTooltip,
-              onPressed: onClose,
-              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              padding: EdgeInsets.zero,
-              alignment: Alignment.centerRight,
-              icon: bookEditorIcon('close', size: 18),
-            ),
+            if (!fixedTitle) _header(),
+            if (_matchDescriptionSize) Expanded(child: child) else child,
+            ?inlineFooter,
           ],
         ),
-        if (_matchDescriptionSize) Expanded(child: child) else child,
-        ?inlineFooter,
-      ],
-    ),
-  );
+      );
 }
 
 ButtonStyle bookEditorActionStyle(
@@ -319,6 +325,9 @@ ButtonStyle bookEditorActionStyle(
 }) => FilledButton.styleFrom(
   backgroundColor: background,
   foregroundColor: foreground,
+  overlayColor: Theme.of(context).splashFactory == NoSplash.splashFactory
+      ? Colors.transparent
+      : null,
   disabledBackgroundColor: bookEditorChip,
   disabledForegroundColor: BookFlowTheme.inkSecondary,
   minimumSize: Size(width, height),

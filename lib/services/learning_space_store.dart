@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/book_recognition.dart';
 import 'database_service.dart';
+import '../models/library_art.dart';
 
 enum LearningTaskMembership { active, removed, absent }
 
@@ -45,6 +46,8 @@ class KnowledgeBase {
     required this.createdAt,
     required this.materialCount,
     this.coverPath,
+    this.categoryId,
+    this.art = const LibraryArt(1),
   });
 
   final int id;
@@ -53,6 +56,8 @@ class KnowledgeBase {
   final String creatorName;
   final DateTime createdAt;
   final int materialCount;
+  final int? categoryId;
+  final LibraryArt art;
   final String? coverPath;
 
   factory KnowledgeBase.fromRow(Map<String, Object?> row) => KnowledgeBase(
@@ -63,6 +68,8 @@ class KnowledgeBase {
     createdAt: DateTime.parse(row['created_at'] as String),
     materialCount: (row['material_count'] as int?) ?? 0,
     coverPath: row['cover_path'] as String?,
+    categoryId: row['category_id'] as int?,
+    art: LibraryArt.load(row['artwork'] as String?, row['title'] as String),
   );
 }
 
@@ -275,17 +282,106 @@ class LearningSpaceStore {
         pinnedAt: pinned ? DateTime.now().microsecondsSinceEpoch : null,
       );
 
-  Future<void> removeTasks(Iterable<int> ids) =>
-      _updateTaskManagement(ids, removed: true);
+  Future<({int books, int notes, String fingerprint})> removalImpact(
+    Iterable<int> ids,
+  ) async {
+    await checkAccount();
+    return _db.transaction(
+      (tx) async => (await _impact(tx, ids.toSet())).summary,
+    );
+  }
+
+  Future<
+    ({List<int> books, ({int books, int notes, String fingerprint}) summary})
+  >
+  _impact(Transaction tx, Set<int> ids) async {
+    final books = <int>[], identity = <int>[];
+    var count = 0;
+    for (final id in ids.toList()..sort()) {
+      final rows = await tx.rawQuery(
+        """
+        SELECT t.id,b.id AS book,n.id AS note FROM learning_tasks t
+        LEFT JOIN learning_task_management m ON m.task_id=t.id
+        LEFT JOIN notebooks b ON b.task_id=t.id AND b.is_default=0 AND b.is_deleted=0
+          AND NOT EXISTS(SELECT 1 FROM conversation_note_notebooks cn WHERE cn.notebook_id=b.id AND cn.scope!=?)
+        LEFT JOIN notes n ON n.notebook_id=b.id AND n.is_deleted=0 AND n.private_account_scope IN ('',?)
+        WHERE t.scope=? AND t.id=? AND COALESCE(m.removed,0)=0
+        ORDER BY b.id,n.id""",
+        [scope, scope, scope, id],
+      );
+      if (rows.isEmpty) continue;
+      for (final row in rows) {
+        final book = row['book'] as int?, note = row['note'] as int?;
+        if (book != null && books.lastOrNull != book) books.add(book);
+        if (note != null) count++;
+        identity.addAll([id, book ?? 0, note ?? 0]);
+      }
+    }
+    return (
+      books: books,
+      summary: (
+        books: books.length,
+        notes: count,
+        fingerprint: sha256.convert(utf8.encode(identity.join(','))).toString(),
+      ),
+    );
+  }
+
+  Future<void> removeTasks(
+    Iterable<int> ids, {
+    bool trash = false,
+    String? fingerprint,
+  }) => _updateTaskManagement(
+    ids,
+    removed: true,
+    trash: trash,
+    fingerprint: fingerprint,
+  );
 
   Future<void> _updateTaskManagement(
     Iterable<int> ids, {
     int? pinnedAt,
     bool removed = false,
+    bool trash = false,
+    String? fingerprint,
   }) async {
     await checkAccount();
     await _db.transaction((db) async {
       await checkAccount();
+      if (removed) {
+        final impact = await _impact(db, ids.toSet());
+        if (fingerprint != null && impact.summary.fingerprint != fingerprint) {
+          throw const TaskImpactChanged();
+        }
+        if (trash && impact.books.isNotEmpty) {
+          await DatabaseService().trashNotebooksIn(db, impact.books);
+        }
+        for (final id in ids.toSet()) {
+          if ((await db.rawQuery(
+            'SELECT 1 FROM learning_tasks t LEFT JOIN learning_task_management m ON m.task_id=t.id WHERE t.id=? AND t.scope=? AND COALESCE(m.removed,0)=0',
+            [id, scope],
+          )).isEmpty) {
+            continue;
+          }
+          await db.update(
+            'notebooks',
+            {'task_id': null, 'book_id': null},
+            where: 'task_id=? AND is_default=0',
+            whereArgs: [id],
+          );
+          await db.update(
+            'conversation_note_notebooks',
+            {'purpose': 'unlinked'},
+            where: 'scope=? AND purpose=?',
+            whereArgs: [scope, 'task:$id'],
+          );
+          await db.delete(
+            'notebook_targets',
+            where: 'scope=? AND task_id=?',
+            whereArgs: [scope, id],
+          );
+        }
+      }
       final batch = db.batch();
       for (final id in ids.toSet()) {
         batch.rawInsert(
@@ -344,6 +440,74 @@ class LearningSpaceStore {
     });
   }
 
+  Future<Map<int, String>> categories() async {
+    await checkAccount();
+    final rows = await _db.query(
+      'learning_categories',
+      where: 'scope=?',
+      whereArgs: [scope],
+      orderBy: 'id',
+    );
+    await checkAccount();
+    return {for (final row in rows) row['id'] as int: row['name'] as String};
+  }
+
+  Future<int> saveCategory(String value, {int? id}) async {
+    final name = _name(value);
+    if (name == '全部' || name == '未分类' || name.length > 32) {
+      throw ArgumentError('分类名不可用');
+    }
+    await checkAccount();
+    return _db.transaction((tx) async {
+      await checkAccount();
+      if (id == null) {
+        return tx.insert('learning_categories', {'scope': scope, 'name': name});
+      }
+      if (await tx.update(
+            'learning_categories',
+            {'name': name},
+            where: 'scope=? AND id=?',
+            whereArgs: [scope, id],
+          ) !=
+          1) {
+        throw StateError('分类不存在');
+      }
+      return id;
+    });
+  }
+
+  Future<void> deleteCategory(int id) async {
+    await checkAccount();
+    await _db.transaction((tx) async {
+      await checkAccount();
+      await tx.update(
+        _bases,
+        {'category_id': null},
+        where: 'scope=? AND category_id=?',
+        whereArgs: [scope, id],
+      );
+      await tx.delete(
+        'learning_categories',
+        where: 'scope=? AND id=?',
+        whereArgs: [scope, id],
+      );
+    });
+  }
+
+  Future<void> saveBanner(KnowledgeBase base, Framing crop) async {
+    await checkAccount();
+    if (await _db.update(
+          _bases,
+          {'artwork': base.art.framed(crop, true).encode()},
+          where:
+              "scope=? AND id=? AND COALESCE(cover_path,'')=? AND (artwork IS NULL OR artwork=?)",
+          whereArgs: [scope, base.id, base.coverPath ?? '', base.art.encode()],
+        ) !=
+        1) {
+      throw StateError('封面已变化，请重试');
+    }
+  }
+
   Future<List<KnowledgeBase>> knowledgeBases() async {
     await checkAccount();
     final rows = await _db.rawQuery(
@@ -364,13 +528,28 @@ class LearningSpaceStore {
     required String title,
     required String description,
     String? coverPath,
+    LibraryArt? art,
+    int? categoryId,
+    bool updateCategory = false,
   }) async {
     await checkAccount();
     return _db.transaction((db) async {
-      final values = {
+      await checkAccount();
+      if (categoryId != null &&
+          (await db.query(
+            'learning_categories',
+            where: 'id=? AND scope=?',
+            whereArgs: [categoryId, scope],
+          )).isEmpty) {
+        throw StateError('分类已删除');
+      }
+      final values = <String, Object?>{
+        if (updateCategory || categoryId != null) 'category_id': categoryId,
+        if (art != null || id == null)
+          'artwork': (art ?? LibraryArt.match(title)).encode(),
         'title': _name(title),
         'description': description.trim(),
-        if (coverPath != null) 'cover_path': coverPath,
+        if (coverPath != null || art != null) 'cover_path': coverPath,
       };
       if (id != null) {
         if (await db.update(
@@ -472,7 +651,7 @@ class LearningSpaceStore {
         )'''}
         ORDER BY m.id DESC
     ''',
-      [scope, if (taskId != null) taskId, if (baseId != null) baseId],
+      [scope, ?taskId, ?baseId],
     );
     final byBook = <int, LearningMaterial>{};
     final result = <LearningMaterial>[];
@@ -654,7 +833,7 @@ class LearningSpaceStore {
       where:
           'id = ? AND scope = ? AND readable_text '
           '${readableText == null ? 'IS NULL' : '= ?'}',
-      whereArgs: [material.id, scope, if (readableText != null) readableText],
+      whereArgs: [material.id, scope, ?readableText],
     );
   }
 
@@ -778,4 +957,8 @@ class LearningSpaceStore {
     if (value.isEmpty) throw const FormatException('请输入名称');
     return value;
   }
+}
+
+class TaskImpactChanged implements Exception {
+  const TaskImpactChanged();
 }

@@ -12,6 +12,7 @@ import 'package:image/image.dart' as raster;
 import 'package:image_picker/image_picker.dart';
 
 import '../services/home_chat_drawing_draft_store.dart';
+import '../widgets/media_outline.dart';
 
 part 'drawing_annotation.dart';
 
@@ -1050,7 +1051,12 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
                       _dragSelectedObjectAcrossCanvas(details, displaySize),
             onPanEnd: dragTarget == null ? null : (_) => _endObjectTransform(),
             onPanCancel: dragTarget == null ? null : _endObjectTransform,
-            child: const SizedBox.expand(),
+            // Only the interaction layer is outlined. Export uses the painter.
+            child: drawable is ImageDrawable
+                ? const DecoratedBox(
+                    decoration: BoxDecoration(border: mediaOutline),
+                  )
+                : const SizedBox.expand(),
           ),
         ),
       );

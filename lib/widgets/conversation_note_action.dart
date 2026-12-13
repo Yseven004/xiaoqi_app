@@ -38,6 +38,7 @@ Future<Map<String, dynamic>> runConversationNoteAction({
   final originalRequest = Map<String, dynamic>.from(request);
   final action = request['action'] as String;
   final service = ConversationNotesService();
+  bool pickedNotebook = false;
   final staged = <ConversationNoteMedia>[];
   var keepFiles = false;
   final explicitlyRequested = RegExp(
@@ -54,6 +55,7 @@ Future<Map<String, dynamic>> runConversationNoteAction({
       expectedAccountScope: scope,
       learningTaskId: learningTaskId,
       explicitRequest: explicitlyRequested,
+      pickedNotebook: pickedNotebook,
       confirmation: confirmation,
       attachments: staged,
       originalRequest: identical(input, request) ? originalRequest : null,
@@ -163,7 +165,12 @@ Future<Map<String, dynamic>> runConversationNoteAction({
         final notebookId = target['notebook_id'] ?? request['notebook_id'];
         final name = target['notebook_name'] ?? available['task_title'];
         if (notebookId != null) destination = notebookId.toString();
-        if (destination == null && name is String) {
+        if (target['choose_notebook'] == true && notebooks.isEmpty) {
+          notebooks['task'] = '新建任务同名笔记本';
+        }
+        if (destination == null &&
+            name is String &&
+            target['choose_notebook'] != true) {
           if (target['creates_task_notebook'] == true) {
             notebooks['task'] = '$name（将新建）';
             destination = 'task';
@@ -268,6 +275,7 @@ Future<Map<String, dynamic>> runConversationNoteAction({
       }
       if (creating) {
         request['title'] = answer!['title'];
+        pickedNotebook = answer['picked'] == true;
         final value = int.tryParse(answer['notebook']?.toString() ?? '');
         if (value != null) {
           request['notebook_id'] = value;

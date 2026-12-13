@@ -26,6 +26,7 @@ import '../models/note_editor_document.dart';
 
 part 'conversation_notes_store.dart';
 part 'note_editor_store.dart';
+part 'task_notebooks.dart';
 
 class NoteBodyVersion {
   const NoteBodyVersion({required this.id, required this.updatedAt});
@@ -43,7 +44,7 @@ class DatabaseService {
 
   static Database? _database;
   static const String _dbName = 'xiaoqi.db';
-  static const int _dbVersion = 44;
+  static const int _dbVersion = 45;
   static const int homeNotebookLimit = 7;
   static const int pinnedNotebookLimit = 10;
   static const Duration deletedNotebookRetention = Duration(days: 30);
@@ -71,7 +72,10 @@ class DatabaseService {
   }
 
   Future<Database> openAccountDatabase(String path) => openDatabase(
-    path, version: _dbVersion, onCreate: _onCreate, onUpgrade: _onUpgrade,
+    path,
+    version: _dbVersion,
+    onCreate: _onCreate,
+    onUpgrade: _onUpgrade,
     onOpen: (db) async {
       await ensureLearningTaskManagementTable(db);
       await ensureAgentMemoryTables(db);
@@ -217,6 +221,7 @@ class DatabaseService {
       )
     ''');
     await createLearningSpaceTables(db);
+    await upgradeTaskLibrary(db);
     debugPrint('[XiaoQi] DB: 创建数据库完成，已建立复合索引、ai_usage表和user表');
   }
 
@@ -776,6 +781,7 @@ class DatabaseService {
     if (oldVersion < 44 && newVersion >= 44) {
       await _createConversationNotesTables(db);
     }
+    if (oldVersion < 45 && newVersion >= 45) await upgradeTaskLibrary(db);
     if (oldVersion < 42 && newVersion >= 42) {
       final columns = await db.rawQuery('PRAGMA table_info(note_attachments)');
       if (!columns.any((column) => column['name'] == 'is_inline')) {
@@ -821,8 +827,13 @@ class DatabaseService {
     }
   }
 
+  static String activeNotebook(String alias) =>
+      "($alias.notebook_id IS NULL OR EXISTS (SELECT 1 FROM notebooks active_nb WHERE active_nb.id=$alias.notebook_id AND active_nb.is_deleted=0 AND active_nb.is_archived=0))";
+
   static String visibleNote(String alias) =>
-      "$alias.private_account_scope IN ('', ?)";
+      """COALESCE(NULLIF($alias.private_account_scope, ''),
+      (SELECT owner.scope FROM conversation_note_notebooks owner
+        WHERE owner.notebook_id=$alias.notebook_id),'') IN ('', ?)""";
 
   static Future<String> visibleNoteScope() async =>
       await currentPrivateNoteScope() ?? '-';
@@ -856,13 +867,14 @@ class DatabaseService {
     final db = await database;
     return db.transaction((txn) async {
       final existing = await txn.rawQuery(
-        '''SELECT n.id, n.is_deleted FROM companion_annotation_note_snapshots s
+        '''SELECT n.id, n.is_deleted, ${activeNotebook('n')} AS available FROM companion_annotation_note_snapshots s
         JOIN notes n ON n.id = s.note_id
         WHERE s.scope = ? AND s.annotation_id = ? AND s.revision = ?''',
         [scope, annotationId, revision],
       );
       if (existing.isNotEmpty) {
         final row = existing.single;
+        if (row['available'] != 1) throw StateError('原笔记本已归档或删除');
         final id = row['id'] as int;
         if (row['is_deleted'] == 1) {
           await txn.update(
@@ -954,7 +966,7 @@ class DatabaseService {
       '''SELECT s.note_id FROM companion_annotation_note_snapshots s
       JOIN notes n ON n.id = s.note_id
       WHERE s.scope = ? AND s.annotation_id = ? AND s.revision = ?
-      AND n.private_account_scope = s.scope AND n.is_deleted = 0''',
+      AND n.private_account_scope = s.scope AND n.is_deleted = 0 AND ${activeNotebook('n')}''',
       [scope, annotationId, revision],
     );
     return rows.singleOrNull?['note_id'] as int?;
@@ -1556,11 +1568,28 @@ class DatabaseService {
       limit: 1,
     );
     if (book.isEmpty) throw StateError('关联书籍已删除');
+    final scope = await currentPrivateNoteScope();
+    if (scope != null) {
+      final tasks = await txn.rawQuery(
+        """SELECT t.id FROM learning_tasks t
+        LEFT JOIN learning_task_management m ON m.task_id=t.id
+        WHERE t.scope=? AND t.book_id=? AND COALESCE(m.removed,0)=0""",
+        [scope, bookId],
+      );
+      if (tasks.length == 1) {
+        final taskId = tasks.single['id'] as int;
+        final id = await _ensureTaskBook(txn, scope, taskId, null);
+        await _rememberNotebook(txn, scope, taskId, id);
+        return id;
+      }
+    }
     final rows = await txn.query(
       'notebooks',
       columns: ['id'],
-      where: 'book_id = ? AND is_deleted = 0 AND is_archived = 0',
-      whereArgs: [bookId],
+      where:
+          """book_id = ? AND is_deleted = 0 AND is_archived = 0 AND task_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM conversation_note_notebooks c WHERE c.notebook_id=notebooks.id AND c.scope!=?)""",
+      whereArgs: [bookId, scope ?? '-'],
       orderBy: 'id',
       limit: 1,
     );
@@ -1588,24 +1617,21 @@ class DatabaseService {
     if (rows.isEmpty) throw StateError('目标笔记本不可用');
     final bookId = rows.first['book_id'] as int?;
     final previousBookId = map['book_id'];
+    if (previousBookId != null ||
+        bookId == null ||
+        rows.first['task_id'] != null) {
+      return;
+    }
     map['book_id'] = bookId;
-    if (bookId == null) {
-      map['book_name'] = '';
-    } else {
-      final books = await txn.query(
-        'books',
-        columns: ['title'],
-        where: 'id = ? AND is_deleted = 0',
-        whereArgs: [bookId],
-        limit: 1,
-      );
-      if (books.isEmpty) throw StateError('关联书籍已删除');
-      map['book_name'] = books.first['title'];
-    }
-    if (previousBookId != bookId) {
-      map['book_page'] = '';
-      // Capture identity is original provenance, not notebook ownership.
-    }
+    final books = await txn.query(
+      'books',
+      columns: ['title'],
+      where: 'id=? AND is_deleted=0',
+      whereArgs: [bookId],
+      limit: 1,
+    );
+    if (books.isEmpty) throw StateError('关联书籍已删除');
+    map['book_name'] = books.first['title'];
   }
 
   Future<void> _touchNotebook(
@@ -1622,12 +1648,27 @@ class DatabaseService {
     );
   }
 
+  Future<void> _requireNotebookOwner(
+    DatabaseExecutor tx,
+    Iterable<int> ids,
+  ) async {
+    final scope = await visibleNoteScope();
+    if (ids.isEmpty) return;
+    final other = await tx.rawQuery(
+      """SELECT 1 FROM conversation_note_notebooks
+      WHERE scope!=? AND notebook_id IN (${List.filled(ids.length, '?').join(',')}) LIMIT 1""",
+      [scope, ...ids],
+    );
+    if (other.isNotEmpty) throw StateError('笔记本在当前账号不可用');
+  }
+
   Future<void> _protectDefaultNotebook(
     DatabaseExecutor txn,
     Iterable<int> ids,
   ) async {
     final values = ids.toSet().toList();
     if (values.isEmpty) return;
+    await _requireNotebookOwner(txn, values);
     final placeholders = List.filled(values.length, '?').join(',');
     final rows = await txn.query(
       'notebooks',
@@ -1814,7 +1855,7 @@ class DatabaseService {
   Future<List<Map<String, dynamic>>> learningNoteTopics(String scope) async {
     final db = await database;
     return db.rawQuery(
-      'SELECT t.topic_id AS id, n.title FROM learning_note_topics t JOIN notes n ON n.id=t.note_id WHERE t.scope=? AND n.is_deleted=0 ORDER BY n.updated_at DESC LIMIT 100',
+      'SELECT t.topic_id AS id, n.title FROM learning_note_topics t JOIN notes n ON n.id=t.note_id WHERE t.scope=? AND n.is_deleted=0 AND ${activeNotebook('n')} ORDER BY n.updated_at DESC LIMIT 100',
       [scope],
     );
   }
@@ -1876,13 +1917,17 @@ class DatabaseService {
           final oldId = links.isEmpty ? null : links.single['note_id'] as int;
           final rows = oldId == null
               ? <Map<String, Object?>>[]
-              : await txn.query('notes', where: 'id=?', whereArgs: [oldId]);
+              : await txn.query(
+                  'notes',
+                  where: 'id=? AND ${activeNotebook('notes')}',
+                  whereArgs: [oldId],
+                );
           if (shouldContinue?.call() == false) return null;
           if (oldId != null &&
               (rows.isEmpty || rows.single['is_deleted'] != 0)) {
             await txn.update(
               'learning_note_queue',
-              {'status': 'deleted', 'error': '目标笔记已删除，本次未追加'},
+              {'status': 'deleted', 'error': '目标笔记已删除或归档，本次未追加'},
               where: 'scope=? AND receipt_id=?',
               whereArgs: [scope, delta.receiptId],
             );
@@ -1989,12 +2034,13 @@ class DatabaseService {
       final source =
           (jsonDecode(row['payload'] as String) as Map)['conversation_id']
               as String;
-      if (conversationId == null || source == conversationId)
+      if (conversationId == null || source == conversationId) {
         return (
           message: row['error'] as String? ?? '本次整理未完成',
           retry: row['status'] == 'error',
           conversationId: source,
         );
+      }
     }
     return null;
   }
@@ -2088,7 +2134,30 @@ class DatabaseService {
     map['notebook_id'] ??= autoNotebookBookId != null
         ? await _bookNotebookId(txn, autoNotebookBookId)
         : await _defaultNotebookId(txn);
-    if (note.id == null) await _applyNotebookBook(txn, map);
+    if (note.id == null) {
+      if (autoNotebookBookId != null && map['book_id'] == null) {
+        final source = await txn.query(
+          'books',
+          columns: ['title'],
+          where: 'id=? AND is_deleted=0',
+          whereArgs: [autoNotebookBookId],
+        );
+        if (source.isEmpty) throw StateError('关联书籍已删除');
+        map['book_id'] = autoNotebookBookId;
+        map['book_name'] = source.single['title'];
+      }
+      await _applyNotebookBook(txn, map);
+      final owners = await txn.query(
+        'conversation_note_notebooks',
+        columns: ['scope'],
+        where: 'notebook_id=?',
+        whereArgs: [map['notebook_id']],
+      );
+      if (owners.isNotEmpty) {
+        if (owners.single['scope'] != scope) throw StateError('目标笔记本不可用');
+        map['private_account_scope'] = scope;
+      }
+    }
     final int noteId;
     if (current == null) {
       noteId = await txn.insert('notes', map);
@@ -2255,7 +2324,8 @@ class DatabaseService {
   ) async {
     final rows = await db.query(
       'notes',
-      where: 'id = ? AND is_deleted = 0 AND ${visibleNote('notes')}',
+      where:
+          'id = ? AND is_deleted = 0 AND ${activeNotebook('notes')} AND ${visibleNote('notes')}',
       whereArgs: [noteId, scope ?? '-'],
     );
     if (rows.isEmpty) throw StateError('笔记在当前账号不可用');
@@ -2483,19 +2553,28 @@ class DatabaseService {
     String search = '',
     int? notebookId,
     int? bookId,
+    int? taskId,
+    bool archived = false,
   }) async {
     try {
       final db = await database;
       final where = <String>['is_deleted = 0', visibleNote('notes')];
       final scope = await visibleNoteScope();
       final args = <Object?>[scope];
-      if (notebookId == null) {
-        where.add('''NOT EXISTS (
-          SELECT 1 FROM conversation_note_notebooks cn
-          JOIN notebooks nb ON nb.id = cn.notebook_id
-          WHERE cn.notebook_id = notes.notebook_id
-            AND cn.purpose = 'merged_archive' AND nb.is_archived = 1
-        )''');
+      if (archived || taskId != null) {
+        where.add(
+          """EXISTS(SELECT 1 FROM notebooks nb
+          WHERE nb.id=notes.notebook_id AND nb.is_deleted=0 AND nb.is_archived=?
+          AND NOT EXISTS(SELECT 1 FROM conversation_note_notebooks cn WHERE cn.notebook_id=nb.id AND cn.scope!=?)
+          ${taskId == null ? '' : 'AND nb.task_id=? AND EXISTS(SELECT 1 FROM learning_tasks t LEFT JOIN learning_task_management m ON m.task_id=t.id WHERE t.id=nb.task_id AND t.scope=? AND COALESCE(m.removed,0)=0)'})""",
+        );
+        args.addAll([
+          archived ? 1 : 0,
+          scope,
+          if (taskId != null) ...[taskId, scope],
+        ]);
+      } else {
+        where.add(activeNotebook('notes'));
       }
       if (notebookId != null) {
         where.add('notebook_id = ?');
@@ -2540,12 +2619,14 @@ class DatabaseService {
     }
   }
 
-  Future<List<Note>> queryDeletedNotes() async {
+  Future<List<Note>> queryDeletedNotes({int? taskId}) async {
     final db = await database;
     final maps = await db.query(
       'notes',
-      where: 'is_deleted = 1 AND ${visibleNote('notes')}',
-      whereArgs: [await visibleNoteScope()],
+      where: """is_deleted=1 AND ${visibleNote('notes')}
+      AND (notebook_id IS NULL OR EXISTS(SELECT 1 FROM notebooks b WHERE b.id=notes.notebook_id AND b.is_deleted=0))
+      ${taskId == null ? '' : 'AND notebook_id IN (SELECT id FROM notebooks WHERE task_id=?)'}""",
+      whereArgs: [await visibleNoteScope(), ?taskId],
       orderBy: 'updated_at DESC, id DESC',
     );
     return maps.map(Note.fromMap).toList(growable: false);
@@ -2559,7 +2640,7 @@ class DatabaseService {
       FROM notes
       INNER JOIN note_relations
         ON note_relations.related_note_id = notes.id
-      WHERE note_relations.note_id = ? AND ${visibleNote('notes')}
+      WHERE note_relations.note_id = ? AND ${activeNotebook('notes')} AND ${visibleNote('notes')}
       ORDER BY notes.is_deleted ASC, notes.updated_at DESC, notes.id DESC
     ''',
       [noteId, await visibleNoteScope()],
@@ -2575,7 +2656,7 @@ class DatabaseService {
       FROM notes
       INNER JOIN note_relations
         ON note_relations.note_id = notes.id
-      WHERE note_relations.related_note_id = ? AND ${visibleNote('notes')}
+      WHERE note_relations.related_note_id = ? AND ${activeNotebook('notes')} AND ${visibleNote('notes')}
       ORDER BY notes.is_deleted ASC, notes.updated_at DESC, notes.id DESC
     ''',
       [noteId, await visibleNoteScope()],
@@ -2665,7 +2746,8 @@ class DatabaseService {
         'pinned_at': pinned ? DateTime.now().toIso8601String() : null,
         'updated_at': DateTime.now().toIso8601String(),
       },
-      where: 'id = ? AND is_deleted = 0 AND ${visibleNote('notes')}',
+      where:
+          'id = ? AND is_deleted = 0 AND ${activeNotebook('notes')} AND ${visibleNote('notes')}',
       whereArgs: [noteId, await visibleNoteScope()],
     );
   }
@@ -2728,7 +2810,8 @@ class DatabaseService {
     final db = await database;
     final maps = await db.query(
       'notes',
-      where: 'is_deleted = 0 AND ${visibleNote('notes')}',
+      where:
+          'is_deleted = 0 AND ${activeNotebook('notes')} AND ${visibleNote('notes')}',
       whereArgs: [await visibleNoteScope()],
       orderBy: 'updated_at DESC, id DESC',
       limit: limit,
@@ -2743,6 +2826,7 @@ class DatabaseService {
     final db = await database;
     final where = <String>[
       'is_deleted = 0',
+      activeNotebook('notes'),
       visibleNote('notes'),
       "type = 'text'",
       "pdf_path = ''",
@@ -2775,6 +2859,7 @@ class DatabaseService {
     String query = '',
     String category = 'all',
     String sort = 'updated',
+    int? taskId,
     int? bookId,
   }) async {
     final db = await database;
@@ -2786,6 +2871,12 @@ class DatabaseService {
       )''',
     ];
     final args = <Object?>[scope, scope];
+    if (taskId != null) {
+      where.add(
+        'b.task_id=? AND EXISTS (SELECT 1 FROM learning_tasks t LEFT JOIN learning_task_management m ON m.task_id=t.id WHERE t.id=b.task_id AND t.scope=? AND COALESCE(m.removed,0)=0)',
+      );
+      args.addAll([taskId, scope]);
+    }
     if (bookId != null) {
       where.add('''b.is_default = 0 AND (b.book_id = ? OR EXISTS (
         SELECT 1 FROM notes linked_note
@@ -2845,7 +2936,7 @@ class DatabaseService {
       SELECT b.*, COUNT(n.id) AS note_count
       FROM notebooks b
       LEFT JOIN notes n
-        ON n.notebook_id = b.id AND n.is_deleted = 0 AND ${visibleNote('n')}
+        ON n.notebook_id = b.id ${status == 'deleted' ? '' : 'AND n.is_deleted = 0'} AND ${visibleNote('n')}
       WHERE ${where.join(' AND ')}
       GROUP BY b.id
       ORDER BY $orderBy
@@ -2957,11 +3048,7 @@ class DatabaseService {
     required int notebookId,
     required Uint8List imageBytes,
     String? name,
-  }) => _saveNotebookIdentity(
-    notebookId,
-    name: name,
-    coverImage: imageBytes,
-  );
+  }) => _saveNotebookIdentity(notebookId, name: name, coverImage: imageBytes);
 
   Future<Notebook> editNotebookIdentity({
     required int notebookId,
@@ -3099,6 +3186,7 @@ class DatabaseService {
               updatedAt: DateTime.now().toIso8601String(),
             )
             .toMap()
+          ..remove('task_id')
           ..remove('book_id')
           ..remove('is_default');
     return db.update(
@@ -3252,7 +3340,7 @@ class DatabaseService {
         'home_slot': null,
         'is_pinned': 0,
         'pinned_at': null,
-        'is_archived': 0,
+
         'updated_at': now,
       },
       where: 'id = ?',
@@ -3264,17 +3352,31 @@ class DatabaseService {
     final db = await database;
     final maps = await db.query(
       'notes',
-      where: 'notebook_id = ? AND is_deleted = 0 AND ${visibleNote('notes')}',
+      where:
+          'notebook_id = ? AND is_deleted = 0 AND ${activeNotebook('notes')} AND ${visibleNote('notes')}',
       whereArgs: [notebookId, await visibleNoteScope()],
       orderBy: 'updated_at DESC, id DESC',
     );
     return maps.map(Note.fromMap).toList(growable: false);
   }
 
-  Future<Note> moveNoteToNotebook(int noteId, int notebookId) =>
-      editorTransaction(
-        (txn, scope) => _moveNoteToNotebook(txn, noteId, notebookId, scope),
-      );
+  Future<Note> moveNoteToNotebook(
+    int noteId,
+    int notebookId, {
+    int? writingTaskId,
+  }) => editorTransaction((txn, scope) async {
+    final note = await _moveNoteToNotebook(txn, noteId, notebookId, scope);
+    if (writingTaskId != null &&
+        scope != null &&
+        (await _taskBooks(
+          txn,
+          scope,
+          writingTaskId,
+        )).any((b) => b.id == notebookId)) {
+      await _rememberNotebook(txn, scope, writingTaskId, notebookId);
+    }
+    return note;
+  });
 
   Future<Note> _moveNoteToNotebook(
     Transaction txn,
@@ -3292,7 +3394,7 @@ class DatabaseService {
     if (owner.isNotEmpty) throw StateError('目标笔记本不可用');
     final existing = await txn.query(
       'notes',
-      where: 'id = ? AND is_deleted = 0',
+      where: 'id = ? AND is_deleted = 0 AND ${activeNotebook('notes')}',
       whereArgs: [noteId],
       limit: 1,
     );
@@ -3301,7 +3403,14 @@ class DatabaseService {
     final map = Map<String, dynamic>.from(existing.first)
       ..['notebook_id'] = notebookId
       ..['updated_at'] = now;
-    await _applyNotebookBook(txn, map);
+    if ((await txn.query(
+      'notebooks',
+      columns: ['id'],
+      where: 'id=? AND is_deleted=0 AND is_archived=0',
+      whereArgs: [notebookId],
+    )).isEmpty) {
+      throw StateError('目标笔记本不可用');
+    }
     final changed = await txn.update(
       'notes',
       map,
@@ -3309,7 +3418,7 @@ class DatabaseService {
       whereArgs: [noteId],
     );
     if (changed != 1) throw StateError('笔记不存在或已删除');
-    await _syncNoteRelations(txn, noteId, map);
+    // Moving a note keeps its source and all manually linked references.
     await _touchNotebook(txn, notebookId, now);
     await _touchNotebook(txn, existing.first['notebook_id'] as int?, now);
     return Note.fromMap(map);
@@ -3448,7 +3557,7 @@ class DatabaseService {
           'pinned_at': restorePin
               ? (row['deleted_pinned_at'] as String? ?? now)
               : null,
-          'is_archived': 0,
+
           'updated_at': now,
         },
         where: 'id = ?',
@@ -3468,11 +3577,12 @@ class DatabaseService {
       final rows = await txn.query(
         'notebooks',
         columns: ['cover_path'],
-        where: 'id = ?',
+        where: 'id = ? AND is_deleted=1',
         whereArgs: [notebookId],
         limit: 1,
       );
-      coverPath = rows.isEmpty ? '' : rows.first['cover_path'] as String? ?? '';
+      if (rows.isEmpty) throw StateError('只能彻底删除回收站里的笔记本');
+      coverPath = rows.first['cover_path'] as String? ?? '';
       final foreign = await txn.query(
         'notes',
         columns: ['id'],
@@ -3517,8 +3627,9 @@ class DatabaseService {
     final rows = await db.query(
       'notebooks',
       columns: ['id'],
-      where: 'is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at <= ?',
-      whereArgs: [cutoff],
+      where: """is_deleted=1 AND deleted_at IS NOT NULL AND deleted_at<=?
+      AND NOT EXISTS(SELECT 1 FROM conversation_note_notebooks c WHERE c.notebook_id=notebooks.id AND c.scope!=?)""",
+      whereArgs: [cutoff, await visibleNoteScope()],
     );
     for (final row in rows) {
       await permanentlyDeleteNotebook(row['id'] as int);
@@ -3530,6 +3641,7 @@ class DatabaseService {
     if (notebookIds.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
+      await _requireNotebookOwner(txn, notebookIds);
       final placeholders = List.filled(notebookIds.length, '?').join(',');
       final targets = await txn.query(
         'notebooks',
@@ -3620,7 +3732,11 @@ class DatabaseService {
     if (notebookIds.isEmpty) return;
     final db = await database;
     await db.transaction((txn) async {
-      if (archived) await _protectDefaultNotebook(txn, notebookIds);
+      if (archived) {
+        await _protectDefaultNotebook(txn, notebookIds);
+      } else {
+        await _requireNotebookOwner(txn, notebookIds);
+      }
       final placeholders = List.filled(notebookIds.length, '?').join(',');
       if (!archived) {
         final returningPinned =
@@ -3658,61 +3774,66 @@ class DatabaseService {
   Future<void> deleteNotebooks(List<int> notebookIds) async {
     if (notebookIds.isEmpty) return;
     final db = await database;
-    await db.transaction((txn) async {
-      await _protectDefaultNotebook(txn, notebookIds);
-      final now = DateTime.now().toIso8601String();
-      for (final notebookId in notebookIds) {
-        final rows = await txn.query(
-          'notebooks',
-          columns: ['home_slot', 'is_pinned', 'pinned_at'],
-          where: 'id = ? AND is_deleted = 0',
-          whereArgs: [notebookId],
-          limit: 1,
-        );
-        if (rows.isEmpty) continue;
-        final row = rows.first;
-        await txn.update(
-          'notebooks',
-          {
-            'is_deleted': 1,
-            'deleted_at': now,
-            'deleted_home_slot': row['home_slot'],
-            'deleted_was_pinned': row['is_pinned'],
-            'deleted_pinned_at': row['pinned_at'],
-            'home_slot': null,
-            'is_pinned': 0,
-            'pinned_at': null,
-            'updated_at': now,
-          },
-          where: 'id = ?',
-          whereArgs: [notebookId],
-        );
-      }
-      await _compactHomeSlots(txn);
-    });
+    await db.transaction((txn) => trashNotebooksIn(txn, notebookIds));
+  }
+
+  Future<void> trashNotebooksIn(Transaction txn, List<int> notebookIds) async {
+    await _protectDefaultNotebook(txn, notebookIds);
+    final now = DateTime.now().toIso8601String();
+    for (final notebookId in notebookIds) {
+      final rows = await txn.query(
+        'notebooks',
+        columns: ['home_slot', 'is_pinned', 'pinned_at'],
+        where: 'id = ? AND is_deleted = 0',
+        whereArgs: [notebookId],
+        limit: 1,
+      );
+      if (rows.isEmpty) continue;
+      final row = rows.first;
+      await txn.update(
+        'notebooks',
+        {
+          'is_deleted': 1,
+          'deleted_at': now,
+          'deleted_home_slot': row['home_slot'],
+          'deleted_was_pinned': row['is_pinned'],
+          'deleted_pinned_at': row['pinned_at'],
+          'home_slot': null,
+          'is_pinned': 0,
+          'pinned_at': null,
+          'updated_at': now,
+        },
+        where: 'id = ?',
+        whereArgs: [notebookId],
+      );
+    }
+    await _compactHomeSlots(txn);
   }
 
   Future<void> restoreNotebooks(List<int> notebookIds) async {
     if (notebookIds.isEmpty) return;
     final db = await database;
     final placeholders = List.filled(notebookIds.length, '?').join(',');
-    await db.update(
-      'notebooks',
-      {
-        'is_deleted': 0,
-        'deleted_at': null,
-        'deleted_home_slot': null,
-        'deleted_was_pinned': 0,
-        'deleted_pinned_at': null,
-        'home_slot': null,
-        'is_pinned': 0,
-        'pinned_at': null,
-        'is_archived': 0,
-        'updated_at': DateTime.now().toIso8601String(),
-      },
-      where: 'id IN ($placeholders)',
-      whereArgs: notebookIds,
-    );
+    await db.transaction((tx) async {
+      await _requireNotebookOwner(tx, notebookIds);
+      await tx.update(
+        'notebooks',
+        {
+          'is_deleted': 0,
+          'deleted_at': null,
+          'deleted_home_slot': null,
+          'deleted_was_pinned': 0,
+          'deleted_pinned_at': null,
+          'home_slot': null,
+          'is_pinned': 0,
+          'pinned_at': null,
+
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        where: 'id IN ($placeholders) AND is_deleted=1',
+        whereArgs: notebookIds,
+      );
+    });
   }
 
   Future<void> permanentlyDeleteNotebooks(List<int> notebookIds) async {
@@ -3779,7 +3900,8 @@ class DatabaseService {
       final db = await database;
       final List<Map<String, dynamic>> maps = await db.query(
         'notes',
-        where: 'id = ? AND ${visibleNote('notes')}',
+        where:
+            'id = ? AND ${activeNotebook('notes')} AND ${visibleNote('notes')}',
         whereArgs: [id, await visibleNoteScope()],
         limit: 1,
       );

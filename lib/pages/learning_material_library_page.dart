@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -24,21 +25,24 @@ import '../widgets/book_add_flow.dart';
 import '../widgets/book_editor_dialog.dart';
 import '../widgets/book_cover.dart';
 import '../widgets/book_file_cover_image.dart';
-import '../widgets/book_learning_bottom_bar.dart';
-import '../widgets/book_library_view_menu.dart';
+import '../widgets/learning_art.dart';
+import '../widgets/learning_glyph.dart';
+import '../widgets/learning_controls.dart';
+import '../models/library_art.dart';
 import '../widgets/book_pdf_import_sheet.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_text_preview.dart';
 import '../services/account_backup.dart';
 import 'book_sources_page.dart';
-import 'discover_empty_page.dart';
-import 'note_management_page.dart';
+part 'library_controls.dart';
 
 Future<T?> _showEditor<T>(
   BuildContext context, {
   required String title,
   required String action,
-  Future<T> Function(String, String, String?)? save,
+  LearningSpaceStore? store,
+  int? taskId,
+  int? categoryId,
   Future<LearningMaterial> Function(String)? preview,
   Future<T> Function(LearningMaterial)? savePreview,
   KnowledgeBase? base,
@@ -46,19 +50,31 @@ Future<T?> _showEditor<T>(
   bool url = false,
   BookEditorRoutes? routes,
 }) {
+  final body = _LearningEditor<T>(
+    routes: routes,
+    title: title,
+    action: action,
+    store: store,
+    taskId: taskId,
+    categoryId: categoryId,
+    preview: preview,
+    savePreview: savePreview,
+    base: base,
+    knowledge: knowledge,
+    url: url,
+  );
+  if (knowledge) {
+    final route = MaterialPageRoute<T>(
+      builder: (_) => LearningTheme(child: body),
+    );
+    return routes == null
+        ? Navigator.of(context).push(route)
+        : routes.push(context, route);
+  }
   Future<T?> open() => showBookEditorDialog<T>(
     context: context,
-    barrierColor: base == null ? const Color(0x66000000) : bookEditorBarrier,
-    builder: (_) => _LearningEditor<T>(
-      title: title,
-      action: action,
-      save: save,
-      preview: preview,
-      savePreview: savePreview,
-      base: base,
-      knowledge: knowledge,
-      url: url,
-    ),
+    barrierColor: bookEditorBarrier,
+    builder: (_) => LearningTheme(child: body),
   );
   return routes == null ? open() : routes.show(context, open);
 }
@@ -67,7 +83,10 @@ class _LearningEditor<T> extends StatefulWidget {
   const _LearningEditor({
     required this.title,
     required this.action,
-    required this.save,
+    this.store,
+    this.taskId,
+    this.categoryId,
+    this.routes,
     this.preview,
     this.savePreview,
     required this.knowledge,
@@ -77,7 +96,9 @@ class _LearningEditor<T> extends StatefulWidget {
 
   final String title;
   final String action;
-  final Future<T> Function(String, String, String?)? save;
+  final LearningSpaceStore? store;
+  final BookEditorRoutes? routes;
+  final int? taskId, categoryId;
   final Future<LearningMaterial> Function(String)? preview;
   final Future<T> Function(LearningMaterial)? savePreview;
   final KnowledgeBase? base;
@@ -96,7 +117,11 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
   );
   final _nameFocus = FocusNode();
   final _descriptionFocus = FocusNode();
-  String? _cover;
+  late String? _cover = widget.base?.coverPath;
+  late LibraryArt _art = widget.base?.art ?? LibraryArt.match('');
+  late int? categoryId = widget.base?.categoryId ?? widget.categoryId;
+  bool chosen = false;
+  late Future<Map<int, String>> categories = widget.store!.categories();
   LearningMaterial? _preview;
   int _previewRevision = 0;
   bool _previewing = false;
@@ -137,9 +162,28 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
     });
     final route = ModalRoute.of<T>(context);
     try {
-      final result = candidate == null
-          ? await widget.save!(name, _description.text, _cover)
-          : await widget.savePreview!(candidate);
+      final T result;
+      if (candidate != null) {
+        result = await widget.savePreview!(candidate);
+      } else {
+        final store = widget.store!;
+        final file = _cover;
+        final path = file == null || file == widget.base?.coverPath
+            ? file
+            : await store.keepFile(File(file), p.basename(file));
+        result =
+            (await store.saveKnowledgeBase(
+                  id: widget.base?.id,
+                  taskId: widget.taskId,
+                  title: name,
+                  description: _description.text,
+                  coverPath: path,
+                  art: _art,
+                  categoryId: categoryId,
+                  updateCategory: true,
+                ))
+                as T;
+      }
       if (!mounted) return;
       setState(() => _saving = false);
       final navigator = route?.navigator;
@@ -182,7 +226,12 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
   }
 
   void _handleNameChange(String _) {
-    if (!widget.url) return;
+    if (!widget.url) {
+      if (widget.base == null && !chosen) {
+        setState(() => _art = LibraryArt.match(_name.text));
+      }
+      return;
+    }
     ++_previewRevision;
     if (_preview == null && !_previewing && _error == null) return;
     setState(() {
@@ -194,18 +243,248 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
 
   Future<void> _changeCover() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    try {
-      final file = await FilePicker.pickFile(type: FileType.image);
-      if (mounted && file != null && file.xFile.path.isNotEmpty) {
-        setState(() => _cover = file.xFile.path);
-      }
-    } catch (_) {
-      if (mounted) AppToast.show(context, '封面暂时无法打开');
+    Future<_ArtChoice?> open() => _adjustArtwork(context, _art, _cover);
+    final pick = await (widget.routes?.show(context, open) ?? open());
+    if (mounted && pick != null) {
+      setState(() {
+        chosen = true;
+        _art = pick.art;
+        _cover = pick.path;
+      });
     }
+  }
+
+  Future<void> _newCategory() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    Future<int?> open() => _editCategory(context, widget.store!);
+    final id = await (widget.routes?.show(context, open) ?? open());
+    if (mounted) {
+      setState(() {
+        categories = widget.store!.categories();
+        if (id != null) categoryId = id;
+      });
+    }
+  }
+
+  Widget _categories() => FutureBuilder(
+    future: categories,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return TextButton(
+          onPressed: () =>
+              setState(() => categories = widget.store!.categories()),
+          child: const Text('重新加载分类'),
+        );
+      }
+      final tablet = isLearningTablet(context);
+      return Wrap(
+        spacing: tablet ? 14 : 10,
+        runSpacing: tablet ? 14 : 9,
+        children: [
+          for (final entry in <int?, String>{
+            null: '未分类',
+            ...?snapshot.data,
+          }.entries)
+            Semantics(
+              button: true,
+              selected: entry.key == categoryId,
+              child: InkWell(
+                onTap: _saving
+                    ? null
+                    : () => setState(() => categoryId = entry.key),
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    vertical: tablet ? 12 : 7,
+                    horizontal: tablet ? 22 : 14,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(5),
+                    color: entry.key == categoryId
+                        ? Colors.white
+                        : const Color(0xfff3f3f3),
+                    border: Border.all(
+                      color: entry.key == categoryId
+                          ? Colors.black
+                          : Colors.transparent,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (entry.key == categoryId) ...[
+                        const LearningGlyph(Mark.check),
+                        const SizedBox(width: 5),
+                      ],
+                      Flexible(
+                        child: Text(
+                          entry.value,
+                          style: TextStyle(
+                            fontSize: tablet ? 16 : 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+  Widget _baseForm(BuildContext context) {
+    final isNew = widget.base == null;
+    final tablet = isLearningTablet(context);
+    final inset = learningInset(context);
+    final size = MediaQuery.sizeOf(context);
+    final portrait = size.height >= size.width;
+    Widget field(bool intro) {
+      final focus = intro ? _descriptionFocus : _nameFocus;
+      return TextField(
+        key: intro ? null : const ValueKey('learning-editor-name'),
+        controller: intro ? _description : _name,
+        focusNode: focus,
+        enabled: !_saving,
+        onTapOutside: (_) => focus.unfocus(),
+        maxLength: intro ? 500 : 100,
+        maxLines: intro ? null : 1,
+        style: TextStyle(
+          fontWeight: intro ? FontWeight.w400 : FontWeight.w600,
+          fontSize: tablet ? 16 : 14.5,
+        ),
+        onChanged: intro ? null : _handleNameChange,
+        decoration: InputDecoration(
+          counterText: '',
+          isDense: true,
+          hintText: intro ? '添加简介' : '输入名称',
+          errorText: intro ? null : _error,
+          contentPadding: const EdgeInsets.only(top: 7, bottom: 13),
+          enabledBorder: const UnderlineInputBorder(
+            borderSide: BorderSide(color: _libraryDivider),
+          ),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: !_saving,
+      child: Scaffold(
+        backgroundColor: Colors.white,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          leading: Padding(
+            padding: EdgeInsets.only(left: tablet ? 22 : 0),
+            child: const LearningBack(),
+          ),
+          leadingWidth: tablet ? 70 : 50,
+          toolbarHeight: tablet ? 80 : 54,
+          actionsPadding: EdgeInsets.only(right: inset),
+          titleSpacing: 0,
+          title: Text(
+            widget.title,
+            style: TextStyle(
+              fontSize: tablet ? 21 : 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          actions: [
+            _InkAction(
+              _saving ? '保存中…' : widget.action,
+              _saving ? null : _save,
+            ),
+            SizedBox(width: tablet ? 12 : 18),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: tablet ? 920 : 560),
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  27 + inset,
+                  tablet && portrait ? 46 : 22,
+                  27 + inset,
+                  48,
+                ),
+                children: [
+                  Center(
+                    child: Semantics(
+                      button: true,
+                      label: '调整封面',
+                      child: InkWell(
+                        onTap: _saving ? null : _changeCover,
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              width: tablet
+                                  ? math.min(
+                                      size.shortestSide * (portrait ? .57 : .4),
+                                      520,
+                                    )
+                                  : 224,
+                              child: BoundCover(_art, path: _cover),
+                            ),
+                            const SizedBox(height: 18),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const LearningGlyph(Mark.image),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '更换封面',
+                                  style: TextStyle(
+                                    fontSize: tablet ? 16 : 14,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: tablet && portrait ? 42 : 26),
+                  const _EditorLabel('名称'),
+                  field(false),
+                  SizedBox(height: tablet ? 26 : 18),
+                  _EditorLabel(isNew ? '简介（选填）' : '简介'),
+                  field(true),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '分类',
+                          style: TextStyle(fontSize: tablet ? 16 : 14),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _saving ? null : _newCategory,
+                        icon: LearningGlyph(Mark.plus, size: tablet ? 16 : 13),
+                        label: Text(
+                          '新建分类',
+                          style: TextStyle(fontSize: tablet ? 16 : 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                  _categories(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.knowledge) return _baseForm(context);
     final close = _saving
         ? null
         : () {
@@ -261,25 +540,6 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
               ],
             ),
           ),
-        if (widget.knowledge) ...[
-          const SizedBox(height: 12),
-          _EditorLabel(widget.base == null ? '简介（选填）' : '简介'),
-          TextField(
-            controller: _description,
-            focusNode: _descriptionFocus,
-            enabled: !_saving,
-            maxLines: 3,
-            maxLength: 500,
-            onTapOutside: (_) => _descriptionFocus.unfocus(),
-            decoration: bookEditorInput(
-              radius: 8,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-            ),
-            buildCounter:
-                (_, {required currentLength, required isFocused, maxLength}) =>
-                    null,
-          ),
-        ],
       ],
     );
     return PopScope(
@@ -288,61 +548,11 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
         if (didPop) ++_previewRevision;
       },
       child: BookEditorDialog(
-        width: widget.base != null
-            ? 520
-            : widget.knowledge
-            ? 492
-            : widget.url
-            ? 480
-            : 360,
+        width: widget.url ? 480 : 360,
         title: widget.title,
         alignment: Alignment.center,
         onClose: close,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!widget.url) const Divider(height: 20, color: _libraryDivider),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                if (widget.base == null) return fields;
-                final cover = Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 92,
-                      child: _Cover(
-                        path: _cover ?? widget.base?.coverPath,
-                        empty: widget.base?.materialCount == 0,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _saving ? null : _changeCover,
-                      child: const Text('更换封面'),
-                    ),
-                  ],
-                );
-                if (constraints.maxWidth < 330)
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [cover, fields],
-                  );
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    cover,
-                    const SizedBox(width: 14),
-                    const SizedBox(
-                      height: 156,
-                      child: VerticalDivider(width: 16, color: _libraryDivider),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(child: fields),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
+
         footer: Padding(
           padding: const EdgeInsets.only(top: 12),
           child: _EditorActions(
@@ -358,19 +568,16 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
                 : widget.action,
           ),
         ),
+        child: fields,
       ),
     );
   }
 }
 
 const _libraryDivider = Color(0xFFE9E9E9);
-final _libraryMenuShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.circular(10),
-  side: const BorderSide(color: _libraryDivider),
-);
 const _materialTitle = TextStyle(
   color: BookFlowTheme.ink,
-  fontSize: 15,
+  fontSize: 14,
   fontWeight: FontWeight.w700,
 );
 
@@ -384,54 +591,6 @@ String _fileImportLabel(PlatformFile file) {
   return extension.isEmpty ? size : '$extension · $size';
 }
 
-class _LibrarySearch extends StatelessWidget {
-  const _LibrarySearch({
-    required this.controller,
-    required this.focusNode,
-    required this.onChanged,
-    required this.hint,
-    this.large = false,
-  });
-
-  final TextEditingController controller;
-  final FocusNode focusNode;
-  final ValueChanged<String> onChanged;
-  final String hint;
-  final bool large;
-
-  @override
-  Widget build(BuildContext context) => TextField(
-    controller: controller,
-    focusNode: focusNode,
-    onTapOutside: (_) => focusNode.unfocus(),
-    onChanged: onChanged,
-    style: TextStyle(color: BookFlowTheme.ink, fontSize: large ? 19 : 14),
-    decoration:
-        bookEditorInput(
-          hint: hint,
-          radius: 14,
-          outline: const Color(0xFFD8D9DB),
-          padding: EdgeInsets.symmetric(
-            horizontal: 10,
-            vertical: large ? 10 : 12,
-          ),
-        ).copyWith(
-          hintStyle: large
-              ? const TextStyle(color: BookFlowTheme.inkSecondary, fontSize: 19)
-              : null,
-          prefixIcon: const Icon(
-            Icons.search_rounded,
-            color: BookFlowTheme.inkSecondary,
-            size: 20,
-          ),
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 42,
-            minHeight: 44,
-          ),
-        ),
-  );
-}
-
 class _KnowledgeCount extends StatelessWidget {
   const _KnowledgeCount(this.count);
 
@@ -441,10 +600,15 @@ class _KnowledgeCount extends StatelessWidget {
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      bookEditorIcon('file-text', size: 12),
-      const SizedBox(width: 4),
       Flexible(
-        child: Text('$count 份资料', maxLines: 1, style: BookFlowTheme.caption),
+        child: Text(
+          '$count 份资料',
+          maxLines: 1,
+          style: BookFlowTheme.caption.copyWith(
+            fontSize: isLearningTablet(context) ? 15 : null,
+            color: BookFlowTheme.inkSecondary,
+          ),
+        ),
       ),
     ],
   );
@@ -458,7 +622,13 @@ class _EditorLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 5),
-    child: Text(text, style: const TextStyle(color: BookFlowTheme.ink)),
+    child: Text(
+      text,
+      style: TextStyle(
+        color: BookFlowTheme.ink,
+        fontSize: isLearningTablet(context) ? 16 : null,
+      ),
+    ),
   );
 }
 
@@ -484,11 +654,7 @@ class _EditorActions extends StatelessWidget {
       Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: BookFlowTheme.ink),
-            onPressed: onCancel,
-            child: const Text('取消'),
-          ),
+          TextButton(onPressed: onCancel, child: const Text('取消')),
           const SizedBox(width: 8),
           FilledButton(
             style: bookEditorActionStyle(context, width: 76),
@@ -535,12 +701,15 @@ class _LearningMaterialLibraryPageState
   final _focus = FocusNode();
   final _bookPreferences = BookLearningPreferences();
   late Future<List<KnowledgeBase>> _data = _load();
-  bool _grid = false;
+  bool _grid = true;
+  bool _searching = false;
+  int? _category;
+  Map<int, String> _categories = {};
   bool _viewWasChosen = false;
   bool _ascending = false;
   bool _nonempty = false;
   bool _selecting = false;
-  BookLearningDestination _destination = BookLearningDestination.books;
+
   final _selected = <int>{};
 
   bool get _isGenericLibrary =>
@@ -568,7 +737,18 @@ class _LearningMaterialLibraryPageState
     return store;
   }
 
-  Future<List<KnowledgeBase>> _load() async => (await _store).knowledgeBases();
+  Future<List<KnowledgeBase>> _load() async {
+    final store = await _store;
+    final data = await store.knowledgeBases();
+    final categories = await store.categories();
+    if (_ownerScope == store.scope) {
+      _categories = categories;
+      if (_category != 0 && !categories.containsKey(_category)) {
+        _category = null;
+      }
+    }
+    return data;
+  }
 
   @override
   Iterable<(FocusNode, TextEditingController)> get editorInputs => [
@@ -591,7 +771,7 @@ class _LearningMaterialLibraryPageState
   Future<void> _restoreViewMode() async {
     try {
       final saved = await _bookPreferences.load(
-        defaultViewMode: BookLibraryViewMode.learningList,
+        defaultViewMode: BookLibraryViewMode.grid,
       );
       if (!mounted || _viewWasChosen) return;
       final grid = saved.viewMode == BookLibraryViewMode.grid;
@@ -683,7 +863,12 @@ class _LearningMaterialLibraryPageState
     _selecting = false;
     _ascending = false;
     _nonempty = false;
-    _destination = BookLearningDestination.books;
+    _category = null;
+    _categories = {};
+    _searching = false;
+    _grid = true;
+    _viewWasChosen = false;
+    if (widget.task == null) unawaited(_restoreViewMode());
     _scopeInvalid = false;
     _reload();
   }
@@ -751,11 +936,9 @@ class _LearningMaterialLibraryPageState
         title: '新建知识库',
         action: '创建',
         knowledge: true,
-        save: (name, description, _) => store.saveKnowledgeBase(
-          title: name,
-          description: description,
-          taskId: widget.task?.id,
-        ),
+        store: store,
+        taskId: widget.task?.id,
+        categoryId: _category == 0 ? null : _category,
       );
       if (mounted && _canUseScope() && id != null) {
         if (ModalRoute.isCurrentOf(context) == true) {
@@ -770,7 +953,11 @@ class _LearningMaterialLibraryPageState
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      LearningTheme(child: Builder(builder: _library));
+  Widget _library(BuildContext context) {
+    final tablet = isLearningTablet(context);
+    final inset = learningInset(context);
     if (_scopeInvalid) {
       return Scaffold(
         backgroundColor: BookFlowTheme.canvas,
@@ -784,358 +971,448 @@ class _LearningMaterialLibraryPageState
         ),
       );
     }
-    final browsing = _destination == BookLearningDestination.books;
-    return PopScope(
-      canPop: browsing,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !browsing) _showLibrary();
-      },
-      child: browsing
-          ? _buildLibrary(context)
-          : Scaffold(
-              backgroundColor: BookFlowTheme.canvas,
-              body: switch (_destination) {
-                BookLearningDestination.notes => NoteManagementPage(
-                  onClose: _showLibrary,
-                ),
-                BookLearningDestination.discover => DiscoverEmptyPage(
-                  onBackToBooks: _showLibrary,
-                ),
-                _ => const SafeArea(child: Center(child: Text('暂无内容'))),
-              },
-              bottomNavigationBar: _bottomBar(),
-            ),
-    );
-  }
-
-  void _showLibrary() =>
-      setState(() => _destination = BookLearningDestination.books);
-
-  Widget? _bottomBar() => widget.task == null
-      ? BookLearningBottomBar(
-          selected: _destination,
-          libraryLabel: '知识库',
-          onDestinationSelected: (item) {
-            _focus.unfocus();
-            setState(() => _destination = item);
-          },
-        )
-      : null;
-
-  Widget _buildLibrary(BuildContext context) => Scaffold(
-    backgroundColor: BookFlowTheme.canvas,
-    bottomNavigationBar: _bottomBar(),
-    appBar: AppBar(
-      backgroundColor: BookFlowTheme.canvas,
-      surfaceTintColor: Colors.transparent,
-      foregroundColor: BookFlowTheme.ink,
-      toolbarHeight: _wideLibrary(context) ? 84 : null,
-      leadingWidth: _wideLibrary(context) ? 58 : _libraryGutter(context) + 42,
-      leading: Padding(
-        padding: EdgeInsets.only(left: _libraryGutter(context) - 8),
-        child: const BackButton(),
-      ),
-      titleSpacing: 0,
-      title: Text(
-        widget.task?.knowledgeBaseId != null
-            ? '切换知识库'
-            : widget.task == null
-            ? '知识库'
-            : '关联知识库',
-        style: BookFlowTheme.pageTitle.copyWith(
-          fontSize: _wideLibrary(context) ? 26 : 21,
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      actions: [
-        Padding(
-          padding: EdgeInsets.only(right: _libraryGutter(context), left: 4),
-          child: FilledButton.icon(
-            style: _libraryActionStyle(
-              context,
-              width: _wideLibrary(context) ? 172 : 92,
-              height: _wideLibrary(context) ? 47 : 42,
-            ),
-            onPressed: _create,
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('新建知识库'),
-          ),
-        ),
-      ],
-    ),
-    body: FutureBuilder(
+    return FutureBuilder(
       future: _data,
       builder: (context, snapshot) {
-        if (snapshot.hasError) return _Retry(onRetry: _reload);
+        final all = snapshot.data ?? const <KnowledgeBase>[];
         final query = _query.text.trim().toLowerCase();
-        final bases = (snapshot.data ?? const <KnowledgeBase>[])
+        final bases = all
             .where(
-              (base) =>
-                  (!_nonempty || base.materialCount > 0) &&
-                  '${base.title} ${base.description}'.toLowerCase().contains(
-                    query,
-                  ),
+              (b) =>
+                  (_category == null || (b.categoryId ?? 0) == _category) &&
+                  (!_nonempty || b.materialCount > 0) &&
+                  ('${b.title} ${b.description}').toLowerCase().contains(query),
             )
             .toList();
         if (_ascending) bases.sort((a, b) => a.title.compareTo(b.title));
-        return CustomScrollView(
-          slivers: [
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(
-                _libraryGutter(context),
-                8,
-                _libraryGutter(context),
-                8,
-              ),
-              sliver: SliverToBoxAdapter(child: _libraryTools()),
-            ),
-            if (widget.task == null)
-              const SliverToBoxAdapter(
-                child: UiExtensionSlot(slot: 'workspace.panel'),
-              ),
-            if (snapshot.hasData && bases.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 28),
-                  child: Center(
-                    child: Text(
-                      query.isEmpty && !_nonempty ? '还没有知识库' : '没有找到知识库',
-                      style: BookFlowTheme.body,
+        return Scaffold(
+          backgroundColor: Colors.white,
+          appBar: AppBar(
+            backgroundColor: BookFlowTheme.canvas,
+            surfaceTintColor: Colors.transparent,
+            foregroundColor: BookFlowTheme.ink,
+            toolbarHeight: tablet ? 80 : 54,
+            actionsPadding: EdgeInsets.only(right: inset),
+            automaticallyImplyLeading: false,
+            leadingWidth: _searching ? 0 : (tablet ? 70 : 48),
+            leading: _searching
+                ? null
+                : Padding(
+                    padding: EdgeInsets.only(left: tablet ? 22 : 0),
+                    child: const LearningBack(),
+                  ),
+            titleSpacing: _searching ? 18 + inset : 0,
+            title: _searching
+                ? LearningSearch(
+                    controller: _query,
+                    focusNode: _focus,
+                    onChanged: (_) => setState(() {}),
+                    hint: '搜索知识库',
+                  )
+                : _selecting
+                ? Text('已选 ${_selected.length} 项')
+                : Text(
+                    widget.task?.knowledgeBaseId != null
+                        ? '切换知识库'
+                        : widget.task == null
+                        ? '知识库'
+                        : '关联知识库',
+                    style: BookFlowTheme.pageTitle.copyWith(
+                      fontSize: tablet ? 21 : 18,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+            actions: [
+              if (_selecting) ...[
+                IconButton(
+                  tooltip: '删除所选',
+                  onPressed: _selected.isEmpty
+                      ? null
+                      : () => _deleteSelection(all),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    _selecting = false;
+                    _selected.clear();
+                  }),
+                  child: const Text('取消'),
+                ),
+              ] else if (all.isNotEmpty) ...[
+                IconButton(
+                  tooltip: _searching ? '结束搜索' : '搜索知识库',
+                  onPressed: () {
+                    setState(() {
+                      _searching = !_searching;
+                      _query.clear();
+                    });
+                    if (_searching) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && _searching) _focus.requestFocus();
+                      });
+                    }
+                  },
+                  icon: LearningGlyph(_searching ? Mark.close : Mark.search),
+                ),
+                if (!_searching)
+                  IconButton(
+                    tooltip: '新建知识库',
+                    onPressed: _create,
+                    icon: const LearningGlyph(Mark.plus),
+                  ),
+                const SizedBox(width: 9),
+              ],
+            ],
+          ),
+          body: snapshot.hasError
+              ? _Retry(onRetry: _reload)
+              : !snapshot.hasData
+              ? const SizedBox.expand()
+              : all.isEmpty
+              ? _LibraryEmpty(_create)
+              : SafeArea(
+                  top: false,
+                  child: LearningInset(
+                    child: CustomScrollView(
+                      slivers: [
+                        if (!_selecting)
+                          SliverToBoxAdapter(child: _libraryTools(all)),
+                        if (widget.task == null)
+                          const SliverToBoxAdapter(
+                            child: UiExtensionSlot(slot: 'workspace.panel'),
+                          ),
+                        if (bases.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('没有找到知识库'),
+                                  TextButton(
+                                    onPressed: () => setState(() {
+                                      _query.clear();
+                                      _nonempty = false;
+                                      _category = null;
+                                    }),
+                                    child: const Text('清除筛选'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            21,
+                            _grid ? (tablet ? 24 : 13) : (tablet ? 18 : 8),
+                            21,
+                            24,
+                          ),
+                          sliver: _grid
+                              ? SliverLayoutBuilder(
+                                  builder: (context, size) =>
+                                      SliverGrid.builder(
+                                        gridDelegate: _shelfGridDelegate(
+                                          context,
+                                          size.crossAxisExtent,
+                                        ),
+                                        itemCount: bases.length,
+                                        itemBuilder: (_, i) =>
+                                            _gridCard(bases[i]),
+                                      ),
+                                )
+                              : SliverList.builder(
+                                  itemCount: bases.length,
+                                  itemBuilder: (_, i) => _listRow(bases[i]),
+                                ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-              ),
-            if (bases.isNotEmpty)
-              SliverPadding(
-                padding: _grid
-                    ? const EdgeInsets.fromLTRB(20, 8, 20, 6)
-                    : EdgeInsets.symmetric(horizontal: _libraryGutter(context)),
-                sliver: _grid
-                    ? SliverLayoutBuilder(
-                        builder: (context, size) => SliverGrid.builder(
-                          gridDelegate: _shelfGridDelegate(
-                            context,
-                            size.crossAxisExtent,
-                          ),
-                          itemCount: bases.length,
-                          itemBuilder: (_, index) => _gridCard(bases[index]),
-                        ),
-                      )
-                    : SliverList.builder(
-                        itemCount: bases.length,
-                        itemBuilder: (_, index) => _listRow(bases[index]),
-                      ),
-              ),
-            if (_selecting)
-              SliverToBoxAdapter(
-                child: TextButton(
-                  onPressed: _selected.isEmpty
-                      ? null
-                      : () => _deleteSelection(snapshot.data ?? const []),
-                  child: Text('删除 ${_selected.length} 个知识库'),
-                ),
-              ),
-            const SliverToBoxAdapter(child: SizedBox(height: 24)),
-          ],
         );
       },
-    ),
-  );
+    );
+  }
 
-  Widget _libraryTools() => Row(
-    children: [
-      Expanded(
-        child: _LibrarySearch(
-          controller: _query,
-          focusNode: _focus,
-          hint: '搜索知识库',
-          large: _wideLibrary(context),
-          onChanged: (_) => setState(() {}),
-        ),
-      ),
-      const SizedBox(width: 7),
-      _outlinedTool(
-        BookLibraryViewMenu(
-          mode: _grid
-              ? BookLibraryViewMode.grid
-              : BookLibraryViewMode.learningList,
-          onOpened: _focus.unfocus,
-          onSelected: _changeViewMode,
-        ),
-      ),
-      const SizedBox(width: 7),
-      _outlinedTool(
-        PopupMenuButton<String>(
-          tooltip: '知识库操作',
-          position: PopupMenuPosition.under,
-          shape: _libraryMenuShape,
-          color: Colors.white,
-          surfaceTintColor: Colors.transparent,
-          onOpened: _focus.unfocus,
-          onSelected: (option) {
-            setState(() {
-              switch (option) {
-                case 'sort':
-                  _ascending = !_ascending;
-                case 'filter':
-                  _nonempty = !_nonempty;
-                case 'select':
-                  _selecting = !_selecting;
-                  _selected.clear();
-              }
-            });
-          },
-          itemBuilder: (_) => [
-            PopupMenuItem(
-              value: 'filter',
-              child: Text(_nonempty ? '显示所有知识库' : '只显示有资料的知识库'),
-            ),
-            PopupMenuItem(
-              value: 'sort',
-              child: Text(_ascending ? '按创建时间排序' : '按名称排序'),
-            ),
-            PopupMenuItem(
-              value: 'select',
-              child: Text(_selecting ? '退出多选' : '多选编辑'),
-            ),
-          ],
-          child: const SizedBox.square(
-            dimension: 48,
-            child: Icon(
-              Icons.more_horiz_rounded,
-              color: BookFlowTheme.inkSecondary,
+  Widget _libraryTools(List<KnowledgeBase> all) {
+    final tablet = isLearningTablet(context);
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: tablet ? 6 : 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final item in <int?, String>{
+                    null: '全部',
+                    ..._categories,
+                    0: '未分类',
+                  }.entries)
+                    Semantics(
+                      selected: item.key == _category,
+                      button: true,
+                      child: InkWell(
+                        onTap: () => setState(() => _category = item.key),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            vertical: tablet ? 12 : 6,
+                          ),
+                          margin: EdgeInsets.symmetric(
+                            horizontal: tablet ? 15 : 9,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              bottom: BorderSide(
+                                width: 2,
+                                color: _category == item.key
+                                    ? BookFlowTheme.ink
+                                    : Colors.transparent,
+                              ),
+                            ),
+                          ),
+                          child: Text(
+                            item.value,
+                            style: TextStyle(
+                              fontSize: tablet ? 19 : 13,
+                              fontWeight: _category == item.key
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                              color: _category == item.key
+                                  ? BookFlowTheme.ink
+                                  : BookFlowTheme.inkSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
-      ),
-    ],
-  );
+          PopupMenuButton<String>(
+            tooltip: '筛选',
+            constraints: BoxConstraints(
+              minWidth: tablet ? 248 : 224,
+              maxWidth: 300,
+            ),
+            color: Colors.white,
 
-  Widget _outlinedTool(Widget child) => SizedBox.square(
-    dimension: _wideLibrary(context) ? 54 : 48,
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.all(color: const Color(0xFFD8D9DB)),
-        borderRadius: BorderRadius.circular(10),
+            onOpened: _focus.unfocus,
+            onSelected: (option) async {
+              switch (option) {
+                case 'grid':
+                  await _changeViewMode(BookLibraryViewMode.grid);
+                case 'list':
+                  await _changeViewMode(BookLibraryViewMode.learningList);
+                case 'sort':
+                  setState(() => _ascending = !_ascending);
+                case 'filter':
+                  setState(() => _nonempty = !_nonempty);
+                case 'select':
+                  setState(() {
+                    _searching = false;
+                    _selecting = true;
+                    _selected.clear();
+                  });
+                case 'categories':
+                  final store = await _store;
+                  if (!mounted || !_canUseScope()) return;
+                  await _routes.show(
+                    context,
+                    () => showLearningDialog<void>(
+                      context: context,
+                      builder: (_) => _CategoryManager(store, _categories, all),
+                    ),
+                  );
+                  if (mounted) _reload();
+              }
+            },
+            itemBuilder: (_) => [
+              for (final (value, label, checked) in [
+                ('grid', '封面网格', _grid),
+                ('list', '紧凑列表', !_grid),
+                ('filter', '只显示有资料的知识库', _nonempty),
+              ]) ...[
+                if (value == 'filter') const PopupMenuDivider(height: 9),
+                learningMenuChoice(
+                  value: value,
+                  checked: checked,
+                  child: Text(label),
+                ),
+              ],
+              const PopupMenuDivider(height: 9),
+              for (final (value, label, icon) in [
+                (
+                  'sort',
+                  _ascending ? '按创建时间排序' : '按名称排序',
+                  const LearningGlyph(Mark.order),
+                ),
+                ('categories', '管理分类', const LearningGlyph(Mark.tag, size: 17)),
+                (
+                  'select',
+                  '多选编辑',
+                  const Icon(Icons.checklist_rounded, size: 19),
+                ),
+              ])
+                PopupMenuItem(
+                  value: value,
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: SizedBox.square(
+                      dimension: 24,
+                      child: Center(child: icon),
+                    ),
+                    title: Text(
+                      label,
+                      style: PopupMenuTheme.of(context).textStyle,
+                    ),
+                  ),
+                ),
+            ],
+            child: SizedBox(
+              height: 48,
+              child: Row(
+                children: [
+                  LearningGlyph(Mark.filter, color: BookFlowTheme.inkSecondary),
+                  SizedBox(width: 6),
+                  Text(
+                    '筛选',
+                    style: TextStyle(
+                      fontSize: tablet ? 16 : 13,
+                      color: BookFlowTheme.inkSecondary,
+                    ),
+                  ),
+                  SizedBox(width: 6),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
-      child: child,
-    ),
-  );
+    );
+  }
 
   Widget _listRow(KnowledgeBase base) {
-    final wide = _wideLibrary(context);
+    final tablet = isLearningTablet(context);
     return Column(
       children: [
         InkWell(
           onTap: () => _selecting ? _toggle(base.id) : _openBase(base.id),
           child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: wide ? 10 : 6,
-              vertical: wide ? 17 : 10,
-            ),
+            padding: EdgeInsets.symmetric(vertical: tablet ? 10 : 5),
             child: Row(
               children: [
                 SizedBox(
-                  width: wide ? 101 : 58,
-                  height: wide ? 111 : 64,
-                  child: _Cover(
+                  width: tablet ? 132 : 69,
+                  height: tablet ? 82 : 43,
+                  child: BoundCover(
+                    base.art,
                     path: base.coverPath,
-                    empty: base.materialCount == 0,
+                    compact: true,
                   ),
                 ),
-                SizedBox(width: wide ? 22 : 14),
+                SizedBox(width: tablet ? 16 : 10),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        base.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: _materialTitle.copyWith(
-                          fontSize: wide ? 24 : 15,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${base.materialCount} 份资料',
-                        style: BookFlowTheme.body.copyWith(
-                          fontSize: wide ? 17 : 14,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    base.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: tablet
+                        ? _materialTitle.copyWith(fontSize: 18, height: 1.35)
+                        : _materialTitle,
                   ),
                 ),
+                const SizedBox(width: 4),
+                Text(
+                  '${base.materialCount} 份资料',
+                  style: TextStyle(
+                    fontSize: tablet ? 15 : 12,
+                    color: BookFlowTheme.inkSecondary,
+                  ),
+                ),
+                const SizedBox(width: 10),
                 if (_selecting)
                   Checkbox(
-                    activeColor: BookFlowTheme.ink,
                     value: _selected.contains(base.id),
                     onChanged: (_) => _toggle(base.id),
                   )
                 else
-                  const Icon(
-                    Icons.chevron_right_rounded,
+                  LearningGlyph(
+                    Mark.right,
+                    size: tablet ? 17 : 12,
                     color: BookFlowTheme.inkSecondary,
                   ),
               ],
             ),
           ),
         ),
-        const Divider(height: 1, color: _libraryDivider),
+        const Divider(height: .5, thickness: .5, color: _libraryDivider),
       ],
     );
   }
 
-  Widget _gridCard(KnowledgeBase base) => InkWell(
-    borderRadius: BorderRadius.circular(9),
-    onTap: () => _selecting ? _toggle(base.id) : _openBase(base.id),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Stack(
-          children: [
-            _Cover(path: base.coverPath, empty: base.materialCount == 0),
-            if (_selecting)
-              Positioned(
-                top: 4,
-                right: 4,
-                child: Checkbox(
-                  activeColor: BookFlowTheme.ink,
-                  value: _selected.contains(base.id),
-                  onChanged: (_) => _toggle(base.id),
+  Widget _gridCard(KnowledgeBase base) {
+    final tablet = isLearningTablet(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: () => _selecting ? _toggle(base.id) : _openBase(base.id),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Stack(
+            children: [
+              BoundCover(base.art, path: base.coverPath),
+              if (_selecting)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Checkbox(
+                    activeColor: BookFlowTheme.ink,
+                    value: _selected.contains(base.id),
+                    onChanged: (_) => _toggle(base.id),
+                  ),
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          base.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: _materialTitle,
-        ),
-        const SizedBox(height: 2),
-        _KnowledgeCount(base.materialCount),
-      ],
-    ),
-  );
+            ],
+          ),
+          SizedBox(height: tablet ? 10 : 6),
+          Text(
+            base.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: tablet
+                ? _materialTitle.copyWith(fontSize: 18, height: 1.35)
+                : _materialTitle,
+          ),
+          SizedBox(height: tablet ? 4 : 2),
+          _KnowledgeCount(base.materialCount),
+        ],
+      ),
+    );
+  }
+
+  int _shelfColumns(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.shortestSide >= 600 && size.width > size.height ? 3 : 2;
+  }
 
   SliverGridDelegate _shelfGridDelegate(BuildContext context, double width) {
-    final columns = width >= 660
-        ? 4
-        : width >= 500
-        ? 3
-        : 2;
-    const gap = 20.0;
+    final columns = _shelfColumns(context);
+    final tablet = isLearningTablet(context);
+    final gap = tablet ? (columns == 3 ? 28.0 : 36.0) : 20.0;
     final coverWidth = (width - (columns - 1) * gap) / columns;
     final textScaler = MediaQuery.textScalerOf(context);
-    final caption = (textScaler.scale(15) + textScaler.scale(13)) * 1.45;
+    final caption = tablet
+        ? (textScaler.scale(18) + textScaler.scale(15)) * 1.45
+        : (textScaler.scale(15) + textScaler.scale(13)) * 1.45;
     return SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: columns,
       crossAxisSpacing: gap,
-      mainAxisSpacing: 16,
-      mainAxisExtent: coverWidth * 194 / 144 + caption + 12,
+      mainAxisSpacing: tablet ? 27 : 9,
+      mainAxisExtent: coverWidth / 1.42 + caption + (tablet ? 16 : 10),
     );
   }
 
@@ -1154,18 +1431,20 @@ class _LearningMaterialLibraryPageState
           _routes,
           selected.map((base) => base.title),
         ) ||
-        !_canUseScope())
+        !_canUseScope()) {
       return;
+    }
     try {
       final store = await _store;
       for (final base in selected) {
         await store.deleteKnowledgeBase(base.id);
       }
-      if (mounted)
+      if (mounted) {
         setState(() {
           _selecting = false;
           _selected.clear();
         });
+      }
     } catch (_) {
       if (mounted) AppToast.show(context, '部分知识库未能删除');
     }
@@ -1259,61 +1538,63 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
           () => showBookEditorDialog<bool>(
             context: context,
             barrierColor: bookEditorBarrier,
-            builder: (dialog) => BookEditorDialog(
-              width: 370,
-              title: '导入新资料',
-              alignment: Alignment.center,
-              onClose: () => Navigator.pop(dialog),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('添加到「${base.title}」', style: BookFlowTheme.body),
-                  const SizedBox(height: 14),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF4F4F4),
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(9),
-                      child: Row(
-                        children: [
-                          _MaterialIcon(
-                            item: LearningMaterial(
-                              id: 0,
-                              kind: 'file',
-                              title: picked.name,
-                              location: picked.xFile.path,
+            builder: (dialog) => LearningTheme(
+              child: BookEditorDialog(
+                width: 370,
+                title: '导入新资料',
+                alignment: Alignment.center,
+                onClose: () => Navigator.pop(dialog),
+                footer: Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _EditorActions(
+                    onCancel: () => Navigator.pop(dialog),
+                    onConfirm: () => Navigator.pop(dialog, true),
+                    label: '导入',
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('添加到「${base.title}」', style: BookFlowTheme.body),
+                    const SizedBox(height: 14),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF4F4F4),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(9),
+                        child: Row(
+                          children: [
+                            _MaterialIcon(
+                              item: LearningMaterial(
+                                id: 0,
+                                kind: 'file',
+                                title: picked.name,
+                                location: picked.xFile.path,
+                              ),
+                              width: 44,
+                              height: 46,
                             ),
-                            width: 44,
-                            height: 46,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(picked.name, style: _materialTitle),
-                                const SizedBox(height: 3),
-                                Text(
-                                  _fileImportLabel(picked),
-                                  style: BookFlowTheme.caption,
-                                ),
-                              ],
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(picked.name, style: _materialTitle),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    _fileImportLabel(picked),
+                                    style: BookFlowTheme.caption,
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              footer: Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _EditorActions(
-                  onCancel: () => Navigator.pop(dialog),
-                  onConfirm: () => Navigator.pop(dialog, true),
-                  label: '导入',
+                  ],
                 ),
               ),
             ),
@@ -1331,8 +1612,9 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
             base.id,
             File(file.xFile.path),
             file.name,
-          ))
+          )) {
             added++;
+          }
         } catch (_) {
           failed++;
         }
@@ -1433,10 +1715,12 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
     final selected = await _routes.push<Set<int>>(
       context,
       MaterialPageRoute(
-        builder: (_) => _MaterialChooser(
-          store: widget.store,
-          base: base,
-          linked: materials.map((item) => item.id).toSet(),
+        builder: (_) => LearningTheme(
+          child: _MaterialChooser(
+            store: widget.store,
+            base: base,
+            linked: materials.map((item) => item.id).toSet(),
+          ),
         ),
       ),
     );
@@ -1458,14 +1742,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
       action: '保存',
       knowledge: true,
       base: base,
-      save: (title, description, cover) async => widget.store.saveKnowledgeBase(
-        id: base.id,
-        title: title,
-        description: description,
-        coverPath: cover == null
-            ? null
-            : await widget.store.keepFile(File(cover), p.basename(cover)),
-      ),
+      store: widget.store,
     );
     if (saved != null) _reload();
   }
@@ -1529,127 +1806,131 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
     }
   }
 
-  Widget _addMaterials(KnowledgeBase base, List<LearningMaterial> materials) =>
-      MenuAnchor(
-        alignmentOffset: const Offset(0, 2),
-        consumeOutsideTap: true,
-        style: MenuStyle(
-          backgroundColor: const WidgetStatePropertyAll(Colors.white),
-          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
-          elevation: const WidgetStatePropertyAll(5),
-          shape: WidgetStatePropertyAll(_libraryMenuShape),
-        ),
-        menuChildren: [
-          MenuItemButton(
-            leadingIcon: bookEditorIcon('book', size: 19),
-            onPressed: () => _addBook(base),
-            child: const Text('添加书籍'),
-          ),
-          MenuItemButton(
-            leadingIcon: _menuImage('home_attachment_file'),
-            onPressed: () => _importFile(base, wechat: false),
-            child: const Text('本地文件'),
-          ),
-          MenuItemButton(
-            leadingIcon: _menuImage('home_attachment_wechat'),
-            onPressed: () => _importFile(base, wechat: true),
-            child: const Text('微信文件'),
-          ),
-          MenuItemButton(
-            leadingIcon: bookEditorIcon('link', size: 19),
-            onPressed: () => _importLink(base),
-            child: const Text('网页/视频链接'),
-          ),
-          MenuItemButton(
-            leadingIcon: bookEditorIcon('file-text', size: 19),
-            onPressed: () => _associate(base, materials),
-            child: const Text('关联已有资料'),
-          ),
-        ],
-        builder: (context, controller, _) => FilledButton.icon(
-          style: _libraryActionStyle(context, width: 108, height: 42),
-          onPressed: _busy
-              ? null
-              : () {
-                  if (controller.isOpen) {
-                    controller.close();
-                  } else {
-                    controller.open();
-                  }
-                },
-          icon: const Icon(Icons.add_rounded, size: 18),
-          label: Text(_importing ? '正在导入…' : '添加资料'),
-        ),
-      );
+  String _type = '';
+  Future<void> _add(
+    KnowledgeBase base,
+    List<LearningMaterial> materials,
+  ) async {
+    final pick = await _routes.show<int?>(
+      context,
+      () => _pickMaterialSource(context),
+    );
+    if (!_canUseScope || pick == null || _busy) return;
+    setState(() => _type = '');
+    switch (pick) {
+      case 0:
+        await _addBook(base);
+      case 1:
+        await _importFile(base, wechat: false);
+      case 2:
+        await _importFile(base, wechat: true);
+      case 3:
+        await _importLink(base);
+      case 4:
+        await _associate(base, materials);
+    }
+  }
 
-  Widget _menuImage(String asset) => SvgPicture.asset(
-    'assets/images/$asset.svg',
-    width: 22,
-    height: 22,
-    excludeFromSemantics: true,
+  Future<void> _adjustBanner(KnowledgeBase base) async {
+    final result = await _routes.show<_ArtChoice?>(
+      context,
+      () => _adjustArtwork(context, base.art, base.coverPath, banner: true),
+    );
+    if (!_canUseScope || result == null) return;
+    try {
+      await widget.store.saveBanner(base, result.art.banner);
+      _reload();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '横幅保存失败，请重试');
+    }
+  }
+
+  Widget _detailIntro(KnowledgeBase base, {required bool wide}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        button: true,
+        label: '调整横幅',
+        child: GestureDetector(
+          onTap: _busy ? null : () => _adjustBanner(base),
+          child: BoundCover(base.art, path: base.coverPath, banner: true),
+        ),
+      ),
+      Padding(
+        padding: EdgeInsets.fromLTRB(9, wide ? 16 : 8, 8, 0),
+        child: Text(
+          base.title,
+          style: BookFlowTheme.heading.copyWith(fontSize: 21),
+        ),
+      ),
+      if (base.description.trim().isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(9, 4, 8, 0),
+          child: Text(
+            base.description,
+            style: BookFlowTheme.body.copyWith(fontSize: wide ? 16 : 12),
+          ),
+        ),
+    ],
   );
-
-  Widget _detailIntro(KnowledgeBase base, {required bool wide}) {
-    final coverWidth = wide ? 122.0 : 70.0;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _types(List<LearningMaterial> all) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(
       children: [
-        SizedBox(
-          width: coverWidth,
-          height: coverWidth * 1.15,
-          child: _Cover(path: base.coverPath, empty: base.materialCount == 0),
-        ),
-        SizedBox(width: wide ? 21 : 13),
-        Expanded(
-          child: Padding(
-            padding: EdgeInsets.only(top: wide ? 10 : 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    base.title,
-                    style: BookFlowTheme.heading.copyWith(
-                      fontSize: wide ? 26 : 19,
-                      height: 1.24,
+        for (final item in const {
+          '': '全部',
+          'book': '书籍',
+          'file': '文件',
+          'link': '链接',
+        }.entries)
+          Semantics(
+            selected: item.key == _type,
+            child: InkWell(
+              onTap: () => setState(() => _type = item.key),
+              child: Container(
+                margin: EdgeInsets.only(
+                  right: isLearningTablet(context) ? 28 : 18,
+                ),
+                padding: EdgeInsets.symmetric(
+                  vertical: isLearningTablet(context) ? 12 : 5,
+                ),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      width: 2,
+                      color: _type == item.key
+                          ? BookFlowTheme.ink
+                          : Colors.transparent,
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  '${base.materialCount} 份资料',
-                  style: BookFlowTheme.body.copyWith(fontSize: wide ? 17 : 14),
-                ),
-                if (base.description.isNotEmpty) ...[
-                  SizedBox(height: wide ? 9 : 5),
-                  Text(
-                    base.description,
-                    style: BookFlowTheme.body.copyWith(
-                      fontSize: wide ? 18 : 14,
-                    ),
+                child: Text(
+                  '${item.value} ${item.key.isEmpty ? all.length : all.where((m) => m.kind == item.key).length}',
+                  style: TextStyle(
+                    fontSize: isLearningTablet(context) ? 19 : 13,
+                    color: _type == item.key
+                        ? BookFlowTheme.ink
+                        : BookFlowTheme.inkSecondary,
+                    fontWeight: _type == item.key
+                        ? FontWeight.bold
+                        : FontWeight.normal,
                   ),
-                ],
-              ],
+                ),
+              ),
             ),
           ),
-        ),
       ],
-    );
-  }
+    ),
+  );
 
   Widget _materialMenu(KnowledgeBase base, LearningMaterial item) =>
       PopupMenuButton<_MaterialAction>(
         enabled: !_busy,
         tooltip: '${item.title}的操作',
-        icon: const Icon(Icons.more_horiz_rounded, color: BookFlowTheme.ink),
+        padding: EdgeInsets.zero,
         color: Colors.white,
         surfaceTintColor: Colors.transparent,
-        shape: _libraryMenuShape,
-        position: PopupMenuPosition.under,
-        constraints: BoxConstraints(
-          minWidth: _wideLibrary(context) ? 208 : 154,
-        ),
+        constraints: learningMenuBounds,
         onSelected: (action) {
           switch (action) {
             case _MaterialAction.readingTask:
@@ -1664,27 +1945,21 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
           if (item.bookId != null && !item.unavailable)
             PopupMenuItem(
               value: _MaterialAction.readingTask,
-              child: _materialMenuLabel('设为阅读任务'),
+              child: Text('设为阅读任务'),
             ),
           if (_retryableMaterial(item))
-            PopupMenuItem(
-              value: _MaterialAction.retry,
-              child: _materialMenuLabel('重试正文读取'),
-            ),
+            PopupMenuItem(value: _MaterialAction.retry, child: Text('重试正文读取')),
           if ((item.bookId != null && !item.unavailable) ||
               _retryableMaterial(item))
             const PopupMenuDivider(height: 1),
-          PopupMenuItem(
-            value: _MaterialAction.remove,
-            child: _materialMenuLabel('从知识库移除'),
-          ),
+          PopupMenuItem(value: _MaterialAction.remove, child: Text('从知识库移除')),
         ],
+        child: const SizedBox(
+          width: 44,
+          height: 48,
+          child: Center(child: LearningGlyph(Mark.more)),
+        ),
       );
-
-  Widget _materialMenuLabel(String text) => Text(
-    text,
-    style: _wideLibrary(context) ? const TextStyle(fontSize: 18) : null,
-  );
 
   Future<void> _setReadingTask(int bookId) async {
     try {
@@ -1707,16 +1982,19 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder(
+  Widget build(BuildContext context) =>
+      LearningTheme(child: Builder(builder: _detail));
+  Widget _detail(BuildContext context) => FutureBuilder(
     future: _data,
     builder: (context, snapshot) {
       final base = snapshot.data?.$1;
       final materials = snapshot.data?.$2 ?? const <LearningMaterial>[];
-      final width = MediaQuery.sizeOf(context).width;
-      final wide = width >= 600;
-      final gutter = wide
-          ? ((width - 664) / 2).clamp(22.0, double.infinity).toDouble()
-          : 14.0;
+      final filtered = _type.isEmpty
+          ? materials
+          : materials.where((item) => item.kind == _type).toList();
+      final wide = isLearningTablet(context);
+      final inset = learningInset(context);
+      final gutter = wide ? inset + 10 : 10.0;
       return PopScope(
         canPop: !_busy,
         child: Scaffold(
@@ -1725,28 +2003,22 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
             backgroundColor: BookFlowTheme.canvas,
             surfaceTintColor: Colors.transparent,
             foregroundColor: BookFlowTheme.ink,
-            toolbarHeight: wide ? 76 : null,
-            leadingWidth: gutter + 42,
-            leading: Padding(
-              padding: EdgeInsets.only(left: gutter - 8),
-              child: const BackButton(),
-            ),
+            toolbarHeight: wide ? 74 : 54,
+            leadingWidth: 52 + inset * 2,
+            leading: const LearningBack(),
             titleSpacing: 0,
-            title: Text(
-              '知识库',
-              style: BookFlowTheme.pageTitle.copyWith(fontSize: wide ? 26 : 21),
-            ),
-            actionsPadding: EdgeInsets.only(right: gutter - 8),
+
+            actionsPadding: EdgeInsets.only(right: 10 + inset),
             actions: [
               if (base != null)
                 PopupMenuButton<String>(
                   enabled: !_busy,
                   tooltip: '知识库操作',
-                  icon: const Icon(Icons.more_horiz_rounded),
-                  position: PopupMenuPosition.under,
+                  constraints: learningMenuBounds,
+                  padding: EdgeInsets.zero,
+                  icon: const LearningGlyph(Mark.more),
                   color: Colors.white,
                   surfaceTintColor: Colors.transparent,
-                  shape: _libraryMenuShape,
                   onSelected: (action) =>
                       action == 'edit' ? _edit(base) : _delete(base),
                   itemBuilder: (_) => const [
@@ -1768,64 +2040,89 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
               ? (snapshot.hasData
                     ? const Center(child: Text('知识库已删除'))
                     : const SizedBox.expand())
-              : ListView.builder(
-                  padding: EdgeInsets.fromLTRB(
-                    gutter,
-                    wide ? 27 : 16,
-                    gutter,
-                    28,
-                  ),
-                  itemCount: materials.isEmpty ? 2 : materials.length + 1,
-                  itemBuilder: (_, index) {
-                    if (index == 0) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _detailIntro(base, wide: wide),
-                          SizedBox(height: wide ? 26 : 16),
-                          const Divider(height: 1, color: _libraryDivider),
-                          SizedBox(height: wide ? 16 : 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '资料',
-                                  style: BookFlowTheme.heading.copyWith(
-                                    fontSize: wide ? 24 : 18,
-                                  ),
+              : Padding(
+                  padding: EdgeInsets.symmetric(horizontal: gutter),
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _detailIntro(base, wide: wide),
+                            SizedBox(height: wide ? 18 : 11),
+                            const Divider(
+                              height: .5,
+                              indent: 9,
+                              endIndent: 9,
+                              color: _libraryDivider,
+                            ),
+                            if (materials.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 9,
+                                  right: 4,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(child: _types(materials)),
+                                    const SizedBox(width: 5),
+                                    _InkAction(
+                                      _importing ? '正在导入…' : '添加资料',
+                                      _busy
+                                          ? null
+                                          : () => _add(base, materials),
+                                      plus: true,
+                                    ),
+                                  ],
                                 ),
                               ),
-                              _addMaterials(base, materials),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                        ],
-                      );
-                    }
-                    if (materials.isEmpty) {
-                      return const Padding(
-                        padding: EdgeInsets.only(top: 56, bottom: 20),
-                        child: Center(
-                          child: Text('还没有资料', style: BookFlowTheme.body),
+                          ],
                         ),
-                      );
-                    }
-                    final item = materials[index - 1];
-                    return _MaterialRow(
-                      item: item,
-                      onTap: _busy
-                          ? null
-                          : () => _openMaterial(
-                              context,
-                              item,
-                              widget.store,
-                              _routes,
-                              widget.canUseScope,
-                              widget.onReadBook,
+                      ),
+                      if (materials.isEmpty)
+                        SliverLayoutBuilder(
+                          builder: (context, constraints) => SliverToBoxAdapter(
+                            child: _LibraryEmpty(
+                              _busy ? null : () => _add(base, materials),
+                              materials: true,
+                              availableHeight:
+                                  constraints.viewportMainAxisExtent -
+                                  constraints.precedingScrollExtent,
                             ),
-                      trailing: _materialMenu(base, item),
-                    );
-                  },
+                          ),
+                        )
+                      else
+                        SliverList.builder(
+                          itemCount: filtered.isEmpty ? 1 : filtered.length,
+                          itemBuilder: (_, index) {
+                            if (filtered.isEmpty) {
+                              return Center(
+                                child: TextButton(
+                                  onPressed: () => setState(() => _type = ''),
+                                  child: const Text('暂无此类资料，查看全部'),
+                                ),
+                              );
+                            }
+                            final item = filtered[index];
+                            return _MaterialRow(
+                              item: item,
+                              onTap: _busy
+                                  ? null
+                                  : () => _openMaterial(
+                                      context,
+                                      item,
+                                      widget.store,
+                                      _routes,
+                                      widget.canUseScope,
+                                      widget.onReadBook,
+                                    ),
+                              trailing: _materialMenu(base, item),
+                            );
+                          },
+                        ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 28)),
+                    ],
+                  ),
                 ),
         ),
       );
@@ -1834,28 +2131,6 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
 }
 
 enum _MaterialAction { readingTask, retry, remove }
-
-bool _wideLibrary(BuildContext context) =>
-    MediaQuery.sizeOf(context).width >= 600;
-
-ButtonStyle _libraryActionStyle(
-  BuildContext context, {
-  required double width,
-  required double height,
-}) {
-  final style = bookEditorActionStyle(context, width: width, height: height);
-  if (!_wideLibrary(context)) return style;
-  return style.copyWith(
-    textStyle: WidgetStatePropertyAll(
-      Theme.of(context).textTheme.labelLarge?.copyWith(
-        fontSize: 18,
-        fontWeight: FontWeight.w500,
-      ),
-    ),
-  );
-}
-
-double _libraryGutter(BuildContext context) => _wideLibrary(context) ? 23 : 14;
 
 bool _retryableMaterial(LearningMaterial item) =>
     item.preparationError != null && item.preparationError != '此格式暂不支持正文检索';
@@ -1923,7 +2198,7 @@ class _MaterialChooserState extends State<_MaterialChooser>
     body: FutureBuilder(
       future: _data,
       builder: (context, snapshot) {
-        if (snapshot.hasError)
+        if (snapshot.hasError) {
           return _Retry(
             onRetry: () {
               final next = widget.store.materials();
@@ -1932,46 +2207,49 @@ class _MaterialChooserState extends State<_MaterialChooser>
               });
             },
           );
+        }
         final term = _query.text.trim().toLowerCase();
         final items = snapshot.data
             ?.where((item) => item.title.toLowerCase().contains(term))
             .toList();
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            _LibrarySearch(
-              controller: _query,
-              focusNode: _focus,
-              onChanged: (_) => setState(() {}),
-              hint: '搜索已保存的资料',
-            ),
-            const SizedBox(height: 12),
-            if (items?.isEmpty == true) const ListTile(title: Text('没有找到资料')),
-            for (final item in items ?? const <LearningMaterial>[])
-              _MaterialRow(
-                item: item,
-                compact: true,
-                onTap: widget.linked.contains(item.id)
-                    ? null
-                    : () => _select(item.id),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (widget.linked.contains(item.id))
-                      const Text('已关联', style: BookFlowTheme.body),
-                    Checkbox(
-                      value:
-                          widget.linked.contains(item.id) ||
-                          _selected.contains(item.id),
-                      activeColor: BookFlowTheme.ink,
-                      onChanged: widget.linked.contains(item.id)
-                          ? null
-                          : (_) => _select(item.id),
-                    ),
-                  ],
-                ),
+        return LearningInset(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              LearningSearch(
+                controller: _query,
+                focusNode: _focus,
+                onChanged: (_) => setState(() {}),
+                hint: '搜索已保存的资料',
               ),
-          ],
+              const SizedBox(height: 12),
+              if (items?.isEmpty == true) const ListTile(title: Text('没有找到资料')),
+              for (final item in items ?? const <LearningMaterial>[])
+                _MaterialRow(
+                  item: item,
+                  compact: true,
+                  onTap: widget.linked.contains(item.id)
+                      ? null
+                      : () => _select(item.id),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.linked.contains(item.id))
+                        const Text('已关联', style: BookFlowTheme.body),
+                      Checkbox(
+                        value:
+                            widget.linked.contains(item.id) ||
+                            _selected.contains(item.id),
+                        activeColor: BookFlowTheme.ink,
+                        onChanged: widget.linked.contains(item.id)
+                            ? null
+                            : (_) => _select(item.id),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         );
       },
     ),
@@ -2004,7 +2282,7 @@ Future<bool> _confirmDeletion(
 ) async =>
     await routes.show<bool?>(
       context,
-      () => showDialog<bool>(
+      () => showLearningDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
           title: const Text('删除知识库'),
@@ -2090,6 +2368,9 @@ Future<void> _openMaterial(
 }
 
 String _materialLabel(LearningMaterial item) {
+  if (item.kind == 'book' && !item.unavailable && item.bookAuthors.isNotEmpty) {
+    return item.bookAuthors.join('、');
+  }
   final extension = p.extension(item.title).replaceFirst('.', '').toUpperCase();
   return [
     switch (item.kind) {
@@ -2097,11 +2378,11 @@ String _materialLabel(LearningMaterial item) {
       'link' => '网页',
       _ => '文件',
     },
-    if (item.unavailable)
-      '原书已删除'
-    else if (item.kind == 'book' && item.bookAuthors.isNotEmpty)
-      item.bookAuthors.join('、'),
+    if (item.unavailable) '原书已删除',
     if (item.kind == 'file' && extension.isNotEmpty) extension,
+    if (item.kind == 'link' &&
+        (item.siteName ?? Uri.tryParse(item.location)?.host ?? '').isNotEmpty)
+      item.siteName ?? Uri.parse(item.location).host,
     if (item.kind == 'link' && item.readableText == null) '仅链接',
     if (_retryableMaterial(item)) item.preparationError!,
   ].join(' · ');
@@ -2121,24 +2402,34 @@ class _MaterialRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final wide = !compact && _wideLibrary(context);
+    final wide = !compact && isLearningTablet(context);
     return Column(
       children: [
         InkWell(
           onTap: onTap,
           child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: wide ? 7 : 4,
-              vertical: wide ? 16 : 10,
+            padding: EdgeInsets.only(
+              left: 9,
+              top: wide ? 12 : 4,
+              bottom: wide ? 12 : 4,
             ),
             child: Row(
               children: [
-                _MaterialIcon(
-                  item: item,
-                  width: wide ? 90 : 52,
-                  height: wide ? 100 : 59,
+                SizedBox(
+                  width: wide ? 100 : 60,
+                  child: Center(
+                    child: _MaterialIcon(
+                      item: item,
+                      width: item.kind == 'book'
+                          ? (wide ? 72 : 42)
+                          : (wide ? 100 : 60),
+                      height: item.kind == 'book'
+                          ? (wide ? 101 : 54)
+                          : (wide ? 76 : 46),
+                    ),
+                  ),
                 ),
-                SizedBox(width: wide ? 19 : 12),
+                SizedBox(width: wide ? 16 : 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -2146,7 +2437,7 @@ class _MaterialRow extends StatelessWidget {
                       Text(
                         item.title,
                         style: _materialTitle.copyWith(
-                          fontSize: wide ? 22 : 15,
+                          fontSize: wide ? 18 : 14,
                         ),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
@@ -2155,7 +2446,7 @@ class _MaterialRow extends StatelessWidget {
                       Text(
                         _materialLabel(item),
                         style: BookFlowTheme.body.copyWith(
-                          fontSize: wide ? 18 : 14,
+                          fontSize: wide ? 15 : 11.5,
                         ),
                       ),
                     ],
@@ -2166,7 +2457,12 @@ class _MaterialRow extends StatelessWidget {
             ),
           ),
         ),
-        const Divider(height: 1, color: _libraryDivider),
+        Divider(
+          indent: wide ? 125 : 79,
+          height: .5,
+          thickness: .5,
+          color: _libraryDivider,
+        ),
       ],
     );
   }
@@ -2189,6 +2485,26 @@ class _MaterialIcon extends StatelessWidget {
         .extension(item.kind == 'file' ? item.title : path ?? '')
         .toLowerCase();
     Widget child = fallback;
+    if (item.kind == 'link' &&
+        item.coverUrl != null &&
+        Uri.tryParse(item.coverUrl!)?.scheme == 'https') {
+      child = Image.network(
+        item.coverUrl!,
+        fit: BoxFit.cover,
+        cacheWidth: 270,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    } else if (item.kind == 'file' &&
+        const {'.png', '.jpg', '.jpeg', '.webp', '.gif'}.contains(extension)) {
+      child = Image.file(
+        File(item.location),
+        fit: BoxFit.cover,
+        cacheWidth: 270,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
     if (!item.unavailable &&
         path != null &&
         path.isNotEmpty &&
@@ -2199,6 +2515,23 @@ class _MaterialIcon extends StatelessWidget {
         excludeFromSemantics: true,
         frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
         errorBuilder: (_, _, _) => fallback,
+      );
+    }
+    if (item.kind == 'book') {
+      return Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(4),
+          boxShadow: const [
+            BoxShadow(
+              blurRadius: 6,
+              offset: Offset(0, 3),
+              color: Color(0x24000000),
+            ),
+          ],
+        ),
+        child: ClipRRect(borderRadius: BorderRadius.circular(4), child: child),
       );
     }
     return SizedBox(
@@ -2246,34 +2579,6 @@ class _MaterialIcon extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Cover extends StatelessWidget {
-  const _Cover({this.path, this.empty = false});
-  final String? path;
-  final bool empty;
-
-  @override
-  Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: 144 / 194,
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: path == null
-          ? _defaultCover()
-          : Image.file(
-              File(path!),
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _defaultCover(),
-            ),
-    ),
-  );
-
-  Widget _defaultCover() => SvgPicture.asset(
-    empty
-        ? 'assets/images/learning_knowledge_cover_empty.svg'
-        : 'assets/images/learning_knowledge_cover.svg',
-    fit: BoxFit.cover,
-  );
 }
 
 class _Retry extends StatelessWidget {

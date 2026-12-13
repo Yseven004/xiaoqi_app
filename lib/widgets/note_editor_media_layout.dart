@@ -11,6 +11,7 @@ import 'package:flutter_quill/quill_delta.dart';
 import '../models/note_editor_document.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
+import 'media_outline.dart';
 import 'note_editor_host.dart';
 import 'note_editor_selection.dart';
 
@@ -974,7 +975,9 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                         decoration: BoxDecoration(
                           border: active
                               ? Border.all(color: noteEditorSelection)
-                              : null,
+                              : widget.placeholder || widget.separateArtworkCrop
+                              ? null
+                              : mediaOutline,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: ClipRRect(

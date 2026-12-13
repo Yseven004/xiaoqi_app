@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:image/image.dart' as image;
 // The platform picker is replaced in this test to keep the native album closed.
 // ignore: depend_on_referenced_packages
@@ -44,6 +45,7 @@ void main() {
   late int id;
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     root = await Directory.systemTemp.createTemp('pi_notebook_cover_test_');
     messages.setMockMethodCallHandler(pathChannel, (_) async => root.path);
     db = await databaseFactoryFfi.openDatabase(p.join(root.path, 'cover.db'));

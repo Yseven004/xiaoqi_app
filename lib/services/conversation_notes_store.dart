@@ -68,6 +68,7 @@ class ConversationNotesService {
     required String expectedAccountScope,
     int? learningTaskId,
     bool explicitRequest = false,
+    bool pickedNotebook = false,
     ConversationNoteConfirmation? confirmation,
     Map<String, dynamic>? originalRequest,
     List<ConversationNoteMedia> attachments = const [],
@@ -84,13 +85,14 @@ class ConversationNotesService {
       case 'search':
         return _search(tx, scope, input);
       case 'notebooks':
-        final notebooks = await _notebooks(tx, scope);
+        final notebooks = await _notebooks(tx, scope, learningTaskId);
         if (learningTaskId != null) {
           final destination = await _destination(
             tx,
             scope,
             null,
             learningTaskId,
+            conversationId,
           );
           notebooks['task_notebook_id'] = destination.id;
           notebooks['task_title'] = destination.name;
@@ -157,6 +159,7 @@ class ConversationNotesService {
       input,
       learningTaskId,
       explicitRequest,
+      pickedNotebook || (originalRequest ?? request)['notebook_id'] != null,
       confirmation,
       attachments,
     );
@@ -217,7 +220,20 @@ class ConversationNotesService {
     };
   }
 
-  Future<Map<String, dynamic>> _notebooks(Transaction tx, String scope) async {
+  Future<Map<String, dynamic>> _notebooks(
+    Transaction tx,
+    String scope,
+    int? taskId,
+  ) async {
+    if (taskId != null) {
+      await _taskName(tx, scope, taskId);
+      return {
+        'notebooks': [
+          for (final book in await _taskBooks(tx, scope, taskId))
+            {'id': book.id, 'name': book.name, 'is_default': false},
+        ],
+      };
+    }
     final rows = await tx.rawQuery(
       '''
       SELECT b.id, b.name, b.is_default FROM notebooks b
@@ -245,6 +261,7 @@ class ConversationNotesService {
     _ConversationNoteInput input,
     int? learningTaskId,
     bool explicitRequest,
+    bool rememberChoice,
     ConversationNoteConfirmation? confirmation,
     List<ConversationNoteMedia> attachments,
   ) async {
@@ -255,6 +272,8 @@ class ConversationNotesService {
         scope,
         input.optionalId('notebook_id'),
         learningTaskId,
+        conversationId,
+        resetChoice: rememberChoice && input.optionalId('notebook_id') == null,
       );
       final isMerge = action == 'merge';
       final sources = isMerge
@@ -276,7 +295,10 @@ class ConversationNotesService {
             'title': title,
             'notebook_id': destination.id,
             'notebook_name': destination.name,
-            if (destination.id == null && destination.purpose != null)
+            if (destination.purpose == 'choose') 'choose_notebook': true,
+            if (destination.id == null &&
+                destination.purpose != null &&
+                destination.purpose != 'choose')
               'creates_task_notebook': true,
             if (isMerge) 'sources': sources.map(_describe).toList(),
           });
@@ -292,16 +314,22 @@ class ConversationNotesService {
       if (!const {'keep', 'archive'}.contains(sourceDisposition)) {
         throw const FormatException('请选择合并后原笔记的去向');
       }
-      final notebookId =
-          destination.id ??
-          (destination.purpose == null
-              ? await _db._defaultNotebookId(tx)
-              : await _managedNotebook(
-                  tx,
-                  scope,
-                  destination.purpose!,
-                  destination.name,
-                ));
+      if (destination.purpose == 'choose') throw StateError('请重新选择笔记本');
+      final notebookId = learningTaskId != null
+          ? await _ensureTaskBook(tx, scope, learningTaskId, destination.id)
+          : destination.id ?? await _db._defaultNotebookId(tx);
+      if (learningTaskId != null) {
+        await _rememberNotebook(tx, scope, learningTaskId, notebookId);
+      }
+      if (rememberChoice) {
+        await _rememberNotebook(
+          tx,
+          scope,
+          learningTaskId ?? 0,
+          notebookId,
+          conversation: conversationId,
+        );
+      }
       final content = input.body(required: isMerge, includeTable: false);
       final retainedMedia = <NoteAttachment>[];
       if (isMerge) {
@@ -500,7 +528,42 @@ class ConversationNotesService {
     String scope,
     int? notebookId,
     int? taskId,
-  ) async {
+    String conversation, {
+    bool resetChoice = false,
+  }) async {
+    final key = taskId ?? 0;
+    final pinned = await tx.query(
+      'notebook_targets',
+      where: 'scope=? AND task_id=? AND conversation=?',
+      whereArgs: [scope, key, conversation],
+    );
+    final explicit = notebookId != null;
+    if (!resetChoice) notebookId ??= pinned.firstOrNull?['notebook_id'] as int?;
+    if (taskId != null) {
+      final title = await _taskName(tx, scope, taskId);
+      final options = await _taskBooks(tx, scope, taskId);
+      if (notebookId != null) {
+        final found = options.where((b) => b.id == notebookId).firstOrNull;
+        if (found != null) {
+          return (id: found.id, name: found.name, purpose: null);
+        }
+        if (explicit) throw StateError('目标笔记本不在当前任务中，请重新选择');
+        return (id: null, name: '原笔记本已不可用，请重新选择', purpose: 'choose');
+      }
+      if (options.isEmpty) {
+        return (id: null, name: title, purpose: 'task:$taskId');
+      }
+      if (resetChoice) throw StateError('笔记本已变化，请重新选择');
+      final last = await tx.query(
+        'notebook_targets',
+        where: "scope=? AND task_id=? AND conversation='' AND notebook_id=?",
+        whereArgs: [scope, taskId, options.first.id],
+      );
+      if (options.length > 1 && last.isEmpty) {
+        return (id: null, name: '请选择笔记本', purpose: 'choose');
+      }
+      return (id: options.first.id, name: options.first.name, purpose: null);
+    }
     if (notebookId != null) {
       final rows = await tx.rawQuery(
         '''
@@ -513,32 +576,14 @@ class ConversationNotesService {
       ''',
         [notebookId, scope],
       );
+      if (rows.isEmpty && !explicit) {
+        return (id: null, name: '原笔记本已不可用，请重新选择', purpose: 'choose');
+      }
       if (rows.isEmpty) throw StateError('目标笔记本不可用');
       return (
         id: notebookId,
         name: rows.single['name'] as String,
         purpose: null,
-      );
-    }
-    if (taskId != null) {
-      final tasks = await tx.rawQuery(
-        '''
-        SELECT t.title FROM learning_tasks t
-        LEFT JOIN learning_task_management m ON m.task_id = t.id
-        WHERE t.id = ? AND t.scope = ? AND COALESCE(m.removed, 0) = 0
-      ''',
-        [taskId, scope],
-      );
-      if (tasks.isEmpty) throw StateError('关联任务已移除或账号已切换');
-      final purpose = 'task:$taskId';
-      final existing = await _findManagedNotebook(tx, scope, purpose);
-      if (existing != null) {
-        return (id: existing.id, name: existing.name, purpose: purpose);
-      }
-      return (
-        id: null,
-        name: tasks.single['title'] as String,
-        purpose: purpose,
       );
     }
     final rows = await tx.query(

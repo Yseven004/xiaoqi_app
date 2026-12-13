@@ -237,6 +237,7 @@ void main() {
       expect(
         (await database.queryAllNotes(
           notebookId: archives.single.id,
+          archived: true,
         )).map((note) => note.id),
         unorderedEquals([first, second]),
       );

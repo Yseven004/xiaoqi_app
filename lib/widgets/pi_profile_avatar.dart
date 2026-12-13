@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/pi_profile_store.dart';
+import 'media_outline.dart';
 
 class PiProfileAvatar extends StatelessWidget {
   const PiProfileAvatar({super.key, required this.profile, required this.size});
@@ -31,10 +32,7 @@ class PiProfileAvatar extends StatelessWidget {
         dimension: size,
         child: DecoratedBox(
           position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            border: Border.all(color: const Color(0xFFA0A9B2)),
-          ),
+          decoration: BoxDecoration(borderRadius: radius, border: mediaOutline),
           child: avatar,
         ),
       ),

@@ -307,6 +307,7 @@ extension NoteEditorStore on DatabaseService {
     required String title,
     required String delta,
     int? bookId,
+    int? taskId,
     List<NoteAttachment> attachments = const [],
     List<NoteAnnotationEdit> annotationEdits = const [],
   }) {
@@ -427,7 +428,14 @@ extension NoteEditorStore on DatabaseService {
       if (unchanged) {
         saved = current;
       } else {
+        int? target = base.notebookId;
+        if (current == null && taskId != null) {
+          if (scope == null) throw StateError('账号不可用');
+          target = await _ensureTaskBook(tx, scope, taskId, target);
+          await _rememberNotebook(tx, scope, taskId, target);
+        }
         final note = (current ?? base).copyWith(
+          notebookId: current?.notebookId ?? target,
           title: title,
           content: noteSummaryText(ops),
           contentDelta: jsonEncode(ops),
@@ -552,6 +560,7 @@ extension NoteEditorStore on DatabaseService {
     String? newDraftKey,
     int? notebookId,
     int? bookId,
+    int? taskId,
     int ackSeq = 0,
     required String baseRevision,
     required int offset,
@@ -569,6 +578,11 @@ extension NoteEditorStore on DatabaseService {
         whereArgs: [newDraftKey],
       )).isNotEmpty) {
         throw StateError('父草稿已保存，请重新打开');
+      }
+      if (taskId != null) {
+        if (scope == null) throw StateError('账号不可用');
+        notebookId = await _ensureTaskBook(tx, scope, taskId, notebookId);
+        await _rememberNotebook(tx, scope, taskId, notebookId!);
       }
       if (notebookId != null &&
           (await tx.query(

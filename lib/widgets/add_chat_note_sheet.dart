@@ -1,803 +1,941 @@
-import 'dart:async';
-
+import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
-
+import 'learning_glyph.dart';
+import 'learning_controls.dart';
+import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';
 import '../models/note_editor_document.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
+import '../services/learning_space_store.dart';
 import '../utils/date_formatter.dart';
+import 'app_toast.dart';
+import 'book_editor_dialog.dart';
+import 'companion_annotation_sheet.dart';
+import 'learning_art.dart';
+import 'media_outline.dart';
+import 'notebook_cover.dart';
 import 'notebook_editor_overlay.dart';
 
-const _sheetInk = Color(0xFF20242A);
-const _sheetMuted = Color(0xFF9296A0);
-const _sheetDivider = Color(0xFFE9EBEF);
-const _sheetChip = Color(0xFFE9ECF1);
+import '../services/note_editor_backend.dart' show editorResourceFile;
+
+part 'notebook_manager.dart';
+
+const _heading = TextStyle(
+  fontWeight: FontWeight.w700,
+  fontSize: 16,
+  color: Color(0xff191919),
+);
+const _muted = TextStyle(color: Color(0xff666666), fontSize: 12);
+const _summary = TextStyle(color: Color(0xff262626), fontSize: 12);
 
 class AddChatNoteSheet extends StatefulWidget {
   const AddChatNoteSheet({
     super.key,
-    required this.notebooks,
-    required this.onOpenNote,
+    this.taskId,
     this.bookId,
     this.bookName = '',
     this.initialNotebookId,
+    required this.onOpenNote,
+    required this.onNoteActions,
+    required this.onCreateNote,
     this.active = true,
     this.expanded = false,
     this.scrollController,
     this.reloadToken = 0,
     this.onToggleExpanded,
     this.onClose,
-    this.onOpenTrash,
-    this.onNoteActions,
-    this.onCreateNote,
     this.onHeaderDragStart,
     this.onHeaderDragUpdate,
     this.onHeaderDragEnd,
   });
-
-  final List<Notebook> notebooks;
-  final Future<void> Function(Note) onOpenNote;
-  final int? bookId;
+  final int? taskId, bookId, initialNotebookId;
   final String bookName;
-  final int? initialNotebookId;
-  final bool active;
-  final bool expanded;
-  final ScrollController? scrollController;
+  final bool active, expanded;
   final int reloadToken;
-  final VoidCallback? onToggleExpanded;
-  final VoidCallback? onClose;
-  final Future<void> Function()? onOpenTrash;
-  final Future<void> Function(Note)? onNoteActions;
-  final Future<void> Function({int? notebookId, int? bookId})? onCreateNote;
+  final ScrollController? scrollController;
+  final VoidCallback? onClose, onToggleExpanded;
   final GestureDragStartCallback? onHeaderDragStart;
   final GestureDragUpdateCallback? onHeaderDragUpdate;
   final GestureDragEndCallback? onHeaderDragEnd;
-
+  final Future<void> Function(Note) onOpenNote;
+  final Future<void> Function(Note, VoidCallback) onNoteActions;
+  final Future<void> Function({int? notebookId, int? taskId, int? bookId})
+  onCreateNote;
   @override
-  State<AddChatNoteSheet> createState() => _AddChatNoteSheetState();
+  State<AddChatNoteSheet> createState() => _SheetState();
 }
 
-class _AddChatNoteSheetState extends State<AddChatNoteSheet> {
-  final _db = DatabaseService();
-  final _searchController = TextEditingController();
-  final _ownedListScrollController = ScrollController();
-
-  ScrollController get _listScrollController =>
-      widget.scrollController ?? _ownedListScrollController;
-
-  late List<Notebook> _notebooks = List.of(widget.notebooks);
-  List<Note> _notes = const [];
-  int? _filteredNotebookId;
-  int _loadRevision = 0;
-  bool _loading = true;
-  bool _failed = false;
-  bool _openingNotebookEditor = false;
-  bool _openingNoteAction = false;
-  bool _searchOpen = false;
-  bool _filterAutomaticNotebook = false;
-
+class _SheetState extends State<AddChatNoteSheet>
+    with WidgetsBindingObserver, BookEditorInputFocus {
+  final db = DatabaseService();
+  final search = TextEditingController();
+  final focus = FocusNode();
+  @override
+  Iterable<(FocusNode, TextEditingController)> get editorInputs => [
+    (focus, search),
+  ];
+  final selected = <int>{};
+  List<Notebook> books = [];
+  List<Note> notes = [];
+  Map<int, ({String path, bool video})> previews = {};
+  LearningTask? task;
+  late int? filter = widget.initialNotebookId;
+  bool searching = false,
+      loading = true,
+      error = false,
+      busy = false,
+      selecting = false;
+  int generation = 0;
+  String order = '最近编辑';
   @override
   void initState() {
     super.initState();
-    _filteredNotebookId = widget.initialNotebookId;
-    if (_filteredNotebookId == null && widget.bookId != null) {
-      final linked = _notebooks.where((item) => item.bookId == widget.bookId);
-      if (linked.isNotEmpty) {
-        _filteredNotebookId = linked.first.id;
-        _filterAutomaticNotebook = linked.first.id == null;
-      }
-    }
-    _loadNotes();
+    _load();
   }
 
   @override
-  void didUpdateWidget(covariant AddChatNoteSheet oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final notebooksChanged = oldWidget.notebooks != widget.notebooks;
-    if (notebooksChanged) {
-      _notebooks = List.of(widget.notebooks);
-      if (_filterAutomaticNotebook) {
-        final linked = _notebooks.where((item) => item.bookId == widget.bookId);
-        if (linked.isNotEmpty && linked.first.id != null) {
-          _filteredNotebookId = linked.first.id;
-          _filterAutomaticNotebook = false;
-        }
-      }
-      if (!_notebooks.any((item) => item.id == _filteredNotebookId)) {
-        _filteredNotebookId = null;
-      }
-    }
-    if (notebooksChanged || oldWidget.reloadToken != widget.reloadToken) {
-      _loadNotes(showLoading: false);
-    }
+  void didUpdateWidget(AddChatNoteSheet old) {
+    super.didUpdateWidget(old);
+    if (old.reloadToken != widget.reloadToken) _load();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
-    _ownedListScrollController.dispose();
+    focus.dispose();
+    search.dispose();
     super.dispose();
   }
 
-  Future<void> _loadNotes({bool showLoading = true}) async {
-    final revision = ++_loadRevision;
-    if (showLoading) {
-      setState(() {
-        _loading = true;
-        _failed = false;
-      });
-    }
+  Future<void> _load() async {
+    final ticket = ++generation;
     try {
-      final notebooks = await _db.queryNotebooks();
-      final notes = await _db.queryAllNotes(notebookId: _filteredNotebookId);
-      if (!mounted || revision != _loadRevision) return;
+      LearningTask? current;
+      if (widget.taskId != null || widget.bookId != null) {
+        final store = await LearningSpaceStore.open();
+        current = (await store.tasks())
+            .where(
+              (t) => widget.taskId != null
+                  ? t.id == widget.taskId
+                  : t.bookId == widget.bookId,
+            )
+            .firstOrNull;
+        if (current == null && widget.taskId != null) throw StateError('任务已移除');
+      }
+      final loaded = await (
+        db.queryNotebooks(taskId: current?.id),
+        db.queryAllNotes(taskId: current?.id),
+      ).wait;
+      if (!mounted || ticket != generation) return;
+      final images = await db.notePreviewMedia(
+        loaded.$2.where((n) => n.photoPath.isEmpty).map((n) => n.id!),
+      );
+      if (!mounted || ticket != generation) return;
       setState(() {
-        _notebooks = [
-          ..._notebooks.where(
-            (item) =>
-                item.id == null &&
-                !notebooks.any((saved) => saved.bookId == item.bookId),
-          ),
-          ...notebooks,
-        ];
-        if (_filterAutomaticNotebook) {
-          final linked = notebooks.where(
-            (item) => item.bookId == widget.bookId,
-          );
-          if (linked.isNotEmpty) {
-            _filteredNotebookId = linked.first.id;
-            _filterAutomaticNotebook = false;
-          }
-        }
-        _notes = notes;
-        _loading = false;
-        _failed = false;
+        task = current;
+        books = loaded.$1;
+        notes = loaded.$2;
+        previews = images;
+        if (!books.any((b) => b.id == filter)) filter = null;
+        selected.retainAll(notes.map((n) => n.id).whereType<int>());
+        loading = error = false;
       });
     } catch (_) {
-      if (!mounted || revision != _loadRevision) return;
-      setState(() {
-        _failed = true;
-        _loading = false;
-      });
+      if (mounted && ticket == generation) setState(() => error = true);
     }
   }
 
-  Future<void> _openNotebookEditor([Notebook? notebook]) async {
-    if (_openingNoteAction ||
-        _openingNotebookEditor ||
-        notebook?.isDefault == true) {
-      return;
-    }
-    FocusManager.instance.primaryFocus?.unfocus();
-    _openingNotebookEditor = true;
-    try {
-      final result = await showNotebookEditor(
-        context: context,
-        notebook: notebook,
-        bookId: widget.bookId,
-        bookName: widget.bookName,
-      );
-      if (mounted && result != null) _finishNotebookEdit(result);
-    } finally {
-      _openingNotebookEditor = false;
-    }
-  }
-
-  void _finishNotebookEdit(Notebook notebook) {
-    setState(() {
-      if (notebook.isDeleted) {
-        _notebooks = _notebooks
-            .where((item) => item.id != notebook.id)
-            .toList();
-        if (_filteredNotebookId == notebook.id) {
-          _filteredNotebookId = null;
-          _filterAutomaticNotebook = false;
-        }
-      } else {
-        _notebooks = [
-          notebook,
-          ..._notebooks.where(
-            (item) =>
-                item.id != notebook.id &&
-                !(item.id == null && item.bookId == notebook.bookId),
-          ),
-        ];
-        _filteredNotebookId = notebook.id;
-        _filterAutomaticNotebook = false;
-      }
-    });
-    _loadNotes();
-  }
-
-  void _selectNotebook(Notebook notebook) {
-    setState(() {
-      _filterAutomaticNotebook = notebook.id == null;
-      _filteredNotebookId = _filteredNotebookId == notebook.id
-          ? null
-          : notebook.id;
-      if (_filteredNotebookId != null && _listScrollController.hasClients) {
-        _listScrollController.jumpTo(0);
-      }
-    });
-    _loadNotes();
-  }
-
-  Future<void> _runNoteAction(Future<void> Function() action) async {
-    if (_openingNoteAction) return;
-    setState(() => _openingNoteAction = true);
+  Future<void> _perform(Future<void> Function() action) async {
+    if (busy) return;
+    setState(() => busy = true);
+    focus.unfocus();
     try {
       await action();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '操作未完成，请重试');
     } finally {
-      if (mounted) {
-        setState(() => _openingNoteAction = false);
-        unawaited(_loadNotes(showLoading: false));
-      }
+      if (mounted) await _load();
+      if (mounted) setState(() => busy = false);
     }
   }
 
-  void _showNoteActions(Note note) {
-    final action = widget.onNoteActions;
-    if (action != null) unawaited(_runNoteAction(() => action(note)));
+  void _clear() {
+    setState(() {
+      search.clear();
+      searching = false;
+      focus.unfocus();
+    });
   }
 
-  Future<void> _openTrash() async {
-    if (_openingNoteAction) return;
-    setState(() => _openingNoteAction = true);
-    try {
-      await widget.onOpenTrash?.call();
-    } finally {
-      if (mounted) setState(() => _openingNoteAction = false);
+  void _select(int? id) {
+    setState(() {
+      filter = id;
+      selected.clear();
+      selecting = false;
+    });
+    if (widget.scrollController?.hasClients == true) {
+      widget.scrollController!.jumpTo(0);
     }
   }
 
-  String _noteDate(Note note) {
-    final date = DateTime.tryParse(note.updatedAt);
-    return date == null ? '' : DateFormatter.formatRelativeTime(date);
-  }
-
-  List<Note> get _visibleNotes {
-    if (_filterAutomaticNotebook) return const [];
-    final query = _searchController.text.trim().toLowerCase();
-    return _notes
-        .where((note) {
-          if (_filteredNotebookId != null &&
-              note.notebookId != _filteredNotebookId)
-            return false;
-          if (query.isEmpty || note.content.toLowerCase().contains(query)) {
-            return true;
-          }
-          final display = noteListText(note);
-          return display.title.toLowerCase().contains(query) ||
-              display.preview.toLowerCase().contains(query);
-        })
-        .toList(growable: false);
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope<void>(
-    canPop:
-        !widget.active || widget.onToggleExpanded == null || !widget.expanded,
-    onPopInvokedWithResult: (didPop, _) {
-      if (didPop || !widget.active) return;
-      if (widget.expanded) {
-        widget.onToggleExpanded?.call();
-      }
-    },
-    child: SafeArea(
-      top: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragStart: widget.onHeaderDragStart,
-            onVerticalDragUpdate: widget.onHeaderDragUpdate,
-            onVerticalDragEnd: widget.onHeaderDragEnd,
-            child: Column(
-              children: [
-                if (widget.onToggleExpanded != null) _buildDragHandle(),
-                _buildHeader(),
-              ],
-            ),
-          ),
-          _buildNotebookRail(),
-          Expanded(child: _buildNoteList()),
-        ],
-      ),
-    ),
-  );
-
-  Widget _buildDragHandle() => SizedBox(
-    height: 28,
-    child: Center(
-      child: Container(
-        width: 72,
-        height: 6,
-        decoration: BoxDecoration(
-          color: const Color(0xFFD0D2D6),
-          borderRadius: BorderRadius.circular(8),
-        ),
-      ),
-    ),
-  );
-
-  Widget _buildHeader() => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 48),
-      child: Row(
-        children: [
-          if (widget.onClose != null)
-            IconButton(
-              tooltip: '返回',
-              onPressed: widget.onClose,
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: SvgPicture.asset(
-                'assets/icons/extensions/market_back.svg',
-                width: 24,
-                height: 24,
-                colorFilter: const ColorFilter.mode(_sheetInk, BlendMode.srcIn),
-              ),
-            ),
-          Expanded(
-            child: const Text(
-              '笔记',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: _sheetInk,
-                fontSize: 22,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          if (widget.onOpenTrash != null)
-            IconButton(
-              tooltip: '回收站',
-              onPressed: _openingNoteAction ? null : _openTrash,
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: SvgPicture.asset(
-                'assets/icons/chat_note_editor/trash.svg',
-                width: 24,
-                height: 24,
-                colorFilter: const ColorFilter.mode(_sheetInk, BlendMode.srcIn),
-              ),
-            ),
-          if (widget.onToggleExpanded != null)
-            if (widget.expanded)
-              TextButton(
-                onPressed: widget.onToggleExpanded,
-                style: TextButton.styleFrom(
-                  foregroundColor: Colors.black,
-                  minimumSize: const Size(56, 48),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                child: const Text('收起'),
-              )
-            else
-              IconButton(
-                tooltip: '展开笔记面板',
-                onPressed: widget.onToggleExpanded,
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                icon: SvgPicture.asset(
-                  'assets/images/home_composer_expand.svg',
-                  width: 20,
-                  height: 20,
-                  excludeFromSemantics: true,
-                ),
-              ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _buildNotebookRail() => SizedBox(
-    height: 66,
-    child: Row(
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 20, right: 8),
-          child: Material(
-            color: Colors.white,
-            elevation: 1.5,
-            shadowColor: const Color(0x18000000),
-            borderRadius: BorderRadius.circular(16),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: _openNotebookEditor,
-              child: SizedBox(
-                width: 48,
-                height: 48,
-                child: Tooltip(
-                  message: '新增笔记本',
-                  child: Center(
-                    child: SvgPicture.asset(
-                      'assets/images/material_dock_to_right.svg',
-                      width: 24,
-                      height: 24,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.only(right: 20),
-            child: Row(
-              children: [
-                for (final notebook in _notebooks)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _notebookChip(notebook),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-
-  Widget _notebookChip(Notebook notebook) {
-    final selected = notebook.id == null
-        ? _filterAutomaticNotebook
-        : !_filterAutomaticNotebook && _filteredNotebookId == notebook.id;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: notebook.name,
-      hint: notebook.isDefault ? '全局默认笔记本，不关联书籍' : '长按编辑笔记本',
-      onLongPress: notebook.isDefault
-          ? null
-          : () => _openNotebookEditor(notebook),
-      child: Material(
-        color: selected ? _sheetChip : Colors.white,
-        elevation: selected ? 2 : 1,
-        shadowColor: const Color(0x18000000),
-        surfaceTintColor: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => _selectNotebook(notebook),
-          onLongPress: notebook.isDefault
-              ? null
-              : () => _openNotebookEditor(notebook),
-          child: SizedBox(
-            height: 48,
-            child: Container(
-              constraints: const BoxConstraints(minWidth: 48),
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              alignment: Alignment.center,
-              child: Text(
-                notebook.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: _sheetInk,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
+  Future<void> _manager({int? select}) => _perform(() async {
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+    final id = await Navigator.of(context).push<int>(
+      MaterialPageRoute(
+        builder: (_) => guardPrivateAnnotationContent(
+          revision,
+          _NotebookManager(task: task, select: select),
         ),
       ),
     );
+    if (mounted && id != null) _select(id);
+  });
+  Future<void> _create() => _perform(() async {
+    int? id = filter;
+    if (task != null && id == null && books.isNotEmpty) {
+      final last = await db.lastTaskNotebook(task!.id);
+      if (!mounted) return;
+      id = books.length == 1
+          ? books.single.id
+          : books.any((b) => b.id == last)
+          ? last
+          : await _chooseBook(context, books, '保存到笔记本');
+      if (id == null || !mounted) return;
+    }
+    await widget.onCreateNote(
+      notebookId: id,
+      taskId: task?.id,
+      bookId: task == null && id == null ? widget.bookId : null,
+    );
+  });
+  Future<void> _move() => _perform(() async {
+    final targets = await db.queryNotebooks();
+    if (!mounted) return;
+    final target = await _chooseBook(context, targets, '移动到笔记本');
+    if (!mounted || target == null) return;
+    await db.moveNotes(selected, target);
+    if (mounted) {
+      setState(() {
+        selecting = false;
+        selected.clear();
+      });
+    }
+  });
+  Future<void> _bookMenu(Notebook b) => _perform(() async {
+    final action = await _bookOptions(context, b);
+    if (!mounted || action == null) return;
+    if (action == '选择') {
+      final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+      final selectedId = await Navigator.push<int>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => guardPrivateAnnotationContent(
+            revision,
+            _NotebookManager(task: task, select: b.id),
+          ),
+        ),
+      );
+      if (mounted && selectedId != null) _select(selectedId);
+    } else {
+      await _bookAction(context, action, [b]);
+    }
+  });
+  void _act(Note n) => _perform(
+    () => widget.onNoteActions(n, () {
+      if (mounted) {
+        setState(() {
+          selecting = true;
+          selected.add(n.id!);
+        });
+      }
+    }),
+  );
+  List<Note> get visible {
+    final term = search.text.trim().toLowerCase();
+    final items = notes
+        .where(
+          (n) =>
+              (filter == null || filter == n.notebookId) &&
+              (term.isEmpty ||
+                  '${n.title} ${n.content} ${n.bookName}'
+                      .toLowerCase()
+                      .contains(term)),
+        )
+        .toList();
+    if (order != '最近编辑') {
+      items.sort(
+        (a, b) => a.isPinned != b.isPinned
+            ? (a.isPinned ? -1 : 1)
+            : order == '按标题'
+            ? a.title.compareTo(b.title)
+            : b.createdAt.compareTo(a.createdAt),
+      );
+    }
+    return items;
   }
 
-  Widget _buildNoteListBody() {
-    final slivers = <Widget>[];
-    if (_loading) {
-      slivers.add(
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
-          sliver: SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (context, index) => Container(
-                height: 94,
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: _sheetChip,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              childCount: 3,
-            ),
-          ),
-        ),
-      );
-    } else if (_failed) {
-      slivers.add(
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Center(
-            child: TextButton.icon(
-              onPressed: _loadNotes,
-              icon: const Icon(Icons.refresh),
-              label: const Text('笔记加载失败，点此重试'),
-            ),
-          ),
-        ),
-      );
-    } else {
-      final visibleNotes = _visibleNotes;
-      if (visibleNotes.isEmpty) {
-        slivers.add(
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28),
-                child: Text(
-                  _searchController.text.trim().isNotEmpty
-                      ? '没有找到相关笔记'
-                      : _filteredNotebookId == null
-                      ? '还没有笔记'
-                      : '这个笔记本还没有笔记',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: _sheetMuted, fontSize: 15),
-                ),
-              ),
-            ),
-          ),
-        );
-      } else {
-        final pinnedNotes = visibleNotes
-            .where((note) => note.isPinned)
-            .toList();
-        final otherNotes = visibleNotes
-            .where((note) => !note.isPinned)
-            .toList();
-        pinnedNotes.sort(
-          (a, b) => (b.pinnedAt ?? '').compareTo(a.pinnedAt ?? ''),
-        );
-
-        if (pinnedNotes.isNotEmpty) {
-          slivers.add(
-            SliverToBoxAdapter(child: _sectionTitle('置顶', inCard: true)),
-          );
-          slivers.add(_noteRows(pinnedNotes, pinned: true));
+  @override
+  Widget build(BuildContext context) =>
+      LearningTheme(child: Builder(builder: _panel));
+  bool get _tablet => isLearningTablet(context);
+  TextStyle get _sectionTitle =>
+      _tablet ? _heading.copyWith(fontSize: 19) : _heading;
+  Widget _panel(BuildContext context) {
+    final items = visible;
+    final shelf = widget.expanded && books.isNotEmpty;
+    return PopScope<void>(
+      canPop:
+          !widget.active ||
+          (!selecting &&
+              !searching &&
+              (!widget.expanded || widget.onToggleExpanded == null)),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (selecting) {
+          setState(() {
+            selecting = false;
+            selected.clear();
+          });
+        } else if (searching) {
+          _clear();
+        } else {
+          widget.onToggleExpanded?.call();
         }
-        if (otherNotes.isNotEmpty) {
-          if (pinnedNotes.isNotEmpty) {
-            slivers.add(
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 20),
-                  child: Divider(height: 1, thickness: 1, color: _sheetDivider),
-                ),
-              ),
-            );
-          }
-          slivers.add(_noteRows(otherNotes));
-        }
-        slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 150)));
-      }
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+      },
+      child: SafeArea(
+        top: false,
+        child: Column(
           children: [
-            Expanded(child: _sectionTitle('所有笔记')),
-            Padding(
-              padding: const EdgeInsets.only(right: 22),
-              child: IconButton(
-                tooltip: _searchOpen ? '关闭搜索' : '搜索笔记',
-                onPressed: () => setState(() {
-                  _searchOpen = !_searchOpen;
-                  if (!_searchOpen) _searchController.clear();
-                }),
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                icon: SvgPicture.asset(
-                  _searchOpen
-                      ? 'assets/icons/chat_note_editor/x.svg'
-                      : 'assets/images/reading_sidebar_search.svg',
-                  width: 20,
-                  height: 20,
-                  colorFilter: const ColorFilter.mode(
-                    _sheetInk,
-                    BlendMode.srcIn,
-                  ),
-                ),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragStart: widget.onHeaderDragStart,
+              onVerticalDragUpdate: widget.onHeaderDragUpdate,
+              onVerticalDragEnd: widget.onHeaderDragEnd,
+              child: Column(
+                children: [
+                  if (widget.onToggleExpanded != null)
+                    Center(
+                      child: Container(
+                        width: _tablet ? 92 : 54,
+                        height: 4,
+                        margin: const EdgeInsets.only(top: 10, bottom: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0xffd6d6d6),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ),
+                  if (selecting)
+                    _selectionBar(
+                      selected,
+                      items.map((n) => n.id!).toSet(),
+                      (fn) => setState(fn),
+                      () {
+                        setState(() {
+                          selected.clear();
+                          selecting = false;
+                        });
+                      },
+                      [
+                        TextButton(
+                          onPressed: selected.isEmpty ? null : _move,
+                          child: const Text('移动'),
+                        ),
+                      ],
+                    )
+                  else
+                    _header(),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  if (error)
+                    Center(
+                      child: TextButton(
+                        onPressed: _load,
+                        child: const Text('笔记加载失败，点此重试'),
+                      ),
+                    )
+                  else if (!loading)
+                    LearningInset(
+                      child: CustomScrollView(
+                        controller: widget.scrollController,
+                        slivers: [
+                          if (!selecting)
+                            SliverToBoxAdapter(
+                              child: Column(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 18,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        if (shelf)
+                                          Expanded(
+                                            child: Text(
+                                              '笔记本',
+                                              style: _sectionTitle,
+                                            ),
+                                          )
+                                        else
+                                          Expanded(child: _filter()),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            padding: EdgeInsets.zero,
+                                            minimumSize: _tablet
+                                                ? const Size(48, 48)
+                                                : const Size(0, 38),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
+                                          onPressed: _manager,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (!shelf)
+                                                const LearningGlyph(
+                                                  Mark.notebook,
+                                                ),
+                                              Text(
+                                                shelf ? '全部' : ' 笔记本',
+                                                style: TextStyle(
+                                                  fontSize: _tablet ? 16 : 13,
+                                                ),
+                                              ),
+                                              if (shelf) ...[
+                                                const SizedBox(width: 4),
+                                                LearningGlyph(
+                                                  Mark.right,
+                                                  size: _tablet ? 14 : 10,
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (shelf) ...[
+                                    SizedBox(height: _tablet ? 12 : 2),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 18,
+                                      ),
+                                      child: _rail(context),
+                                    ),
+                                    if (_tablet) const SizedBox(height: 16),
+                                  ],
+                                  if (shelf && notes.isNotEmpty)
+                                    // Center the 22 dp glyph on the row menu (10 gutter + 1 padding + 17 / 2).
+                                    Padding(
+                                      padding: EdgeInsets.only(
+                                        left: 18,
+                                        right: _tablet ? 8.5 : 18,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              order,
+                                              style: _sectionTitle,
+                                            ),
+                                          ),
+                                          PopupMenuButton<String>(
+                                            tooltip: '笔记排序',
+                                            constraints: learningMenuBounds,
+                                            padding: EdgeInsets.zero,
+                                            child: SizedBox(
+                                              width: 48,
+                                              height: 48,
+                                              child: Align(
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: LearningGlyph(
+                                                  Mark.sort,
+                                                  size: _tablet ? 22 : null,
+                                                ),
+                                              ),
+                                            ),
+                                            onSelected: (s) =>
+                                                setState(() => order = s),
+                                            itemBuilder: (_) => [
+                                              for (final s in [
+                                                '最近编辑',
+                                                '创建时间',
+                                                '按标题',
+                                              ])
+                                                learningMenuChoice(
+                                                  checked: order == s,
+                                                  value: s,
+                                                  child: Text(s),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  const Divider(
+                                    indent: 18,
+                                    endIndent: 18,
+                                    height: .5,
+                                    thickness: .5,
+                                    color: Color(0xffe9e9e9),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          if (items.isEmpty)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: _empty(shelf),
+                            )
+                          else
+                            SliverPadding(
+                              padding: const EdgeInsets.fromLTRB(18, 0, 10, 94),
+                              sliver: SliverList.builder(
+                                itemCount: items.length,
+                                itemBuilder: (_, i) => _row(items[i]),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (!selecting && !loading && !error && !busy && !searching)
+                    Positioned(
+                      bottom: _tablet ? 32 : 18,
+                      right: 18 + learningInset(context),
+                      child: SizedBox.square(
+                        dimension: _tablet ? 52 : 48,
+                        child: FloatingActionButton(
+                          heroTag: null,
+                          tooltip: '写笔记',
+                          onPressed: _create,
+                          backgroundColor: const Color(0xff202020),
+                          foregroundColor: Colors.white,
+                          shape: const CircleBorder(),
+                          elevation: 0,
+                          highlightElevation: 0,
+                          hoverElevation: 0,
+                          focusElevation: 0,
+                          splashColor: Colors.transparent,
+                          child: const LearningGlyph(
+                            Mark.write,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
         ),
-        if (_searchOpen)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
-            child: TextField(
-              controller: _searchController,
+      ),
+    );
+  }
+
+  Widget _header() => Padding(
+    padding: EdgeInsets.symmetric(
+      horizontal: _tablet ? 2 + learningInset(context) : 6,
+      vertical: _tablet ? 9 : 0,
+    ),
+    child: Row(
+      children: [
+        if (searching) ...[
+          const SizedBox(width: 12),
+          Expanded(
+            child: LearningSearch(
+              controller: search,
+              focusNode: focus,
+              hint: '搜索笔记',
               onChanged: (_) => setState(() {}),
-              textInputAction: TextInputAction.search,
-              decoration: const InputDecoration(
-                hintText: '搜索标题或正文',
-                isDense: true,
-              ),
             ),
           ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 24),
-            child: Material(
-              color: Colors.white,
-              elevation: 2.5,
-              shadowColor: const Color(0x1A000000),
-              surfaceTintColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: const BorderSide(color: Color(0xFFEFF0F3)),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: CustomScrollView(
-                controller: _listScrollController,
-                slivers: slivers,
-              ),
+          IconButton(
+            onPressed: _clear,
+            tooltip: '关闭搜索',
+            icon: const LearningGlyph(Mark.close),
+          ),
+        ] else ...[
+          LearningBack(onPressed: widget.onClose),
+          Text(
+            '笔记',
+            style: TextStyle(
+              fontSize: _tablet ? 21 : 18,
+              fontWeight: FontWeight.bold,
             ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildNoteList() => Stack(
-    children: [
-      _buildNoteListBody(),
-      if (widget.onCreateNote != null)
-        Positioned(
-          right: 22,
-          bottom: 28 + MediaQuery.paddingOf(context).bottom,
-          child: _buildCreateButton(),
-        ),
-    ],
-  );
-
-  Widget _buildCreateButton() => Semantics(
-    button: true,
-    label: '新建笔记',
-    child: Material(
-      color: _sheetInk,
-      elevation: 3,
-      shadowColor: const Color(0x33000000),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: _openingNoteAction ? null : _createNote,
-        child: const SizedBox(
-          width: 56,
-          height: 56,
-          child: Icon(Icons.add, size: 26, color: Colors.white),
-        ),
-      ),
-    ),
-  );
-
-  void _createNote() {
-    final callback = widget.onCreateNote;
-    if (callback == null) return;
-    unawaited(
-      _runNoteAction(
-        () => callback(
-          notebookId: _filterAutomaticNotebook ? null : _filteredNotebookId,
-          bookId: _filterAutomaticNotebook ? widget.bookId : null,
-        ),
-      ),
-    );
-  }
-
-  Widget _sectionTitle(String title, {bool inCard = false}) => Padding(
-    padding: EdgeInsets.fromLTRB(inCard ? 8 : 30, 10, 22, 12),
-    child: Text(
-      title,
-      style: const TextStyle(
-        color: _sheetInk,
-        fontSize: 17,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
-  );
-
-  Widget _noteRows(List<Note> notes, {bool pinned = false}) => SliverList(
-    delegate: SliverChildBuilderDelegate((context, index) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (index > 0)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20),
-              child: Divider(height: 1, thickness: 1, color: _sheetDivider),
-            ),
-          _noteTile(notes[index], pinned: pinned),
-        ],
-      );
-    }, childCount: notes.length),
-  );
-
-  Widget _noteTile(Note note, {bool pinned = false}) {
-    final display = noteListText(note);
-    return InkWell(
-      onTap: _openingNoteAction
-          ? null
-          : () => _runNoteAction(() => widget.onOpenNote(note)),
-      onLongPress: widget.onNoteActions == null || _openingNoteAction
-          ? null
-          : () => _showNoteActions(note),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                if (pinned) ...[
-                  const Icon(
-                    Icons.push_pin_outlined,
-                    size: 20,
-                    color: _sheetInk,
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Text(
-                    display.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: _sheetInk,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  _noteDate(note),
-                  style: const TextStyle(color: _sheetMuted, fontSize: 12),
-                ),
-                if (widget.onNoteActions != null)
-                  IconButton(
-                    tooltip: '笔记操作',
-                    onPressed: _openingNoteAction
-                        ? null
-                        : () => _showNoteActions(note),
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    icon: SvgPicture.asset(
-                      'assets/icons/chat_note_editor/dots-three-vertical.svg',
-                      width: 20,
-                      height: 20,
-                      colorFilter: const ColorFilter.mode(
-                        _sheetInk,
-                        BlendMode.srcIn,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            if (display.preview.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                display.preview,
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: Text(
+                task == null ? '' : '# ${task!.title}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: _sheetMuted,
-                  fontSize: 14,
-                  height: 1.4,
+                style: _tablet ? _muted.copyWith(fontSize: 16) : _muted,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '搜索笔记',
+            onPressed: () {
+              setState(() => searching = true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && searching) focus.requestFocus();
+              });
+            },
+            icon: LearningGlyph(Mark.search, size: _tablet ? 19 : 16),
+          ),
+          if (widget.onToggleExpanded != null)
+            IconButton(
+              tooltip: widget.expanded ? '收起' : '展开',
+              onPressed: widget.onToggleExpanded,
+              icon: const LearningGlyph(Mark.expand),
+            ),
+        ],
+      ],
+    ),
+  );
+  Widget _filter() {
+    final title =
+        books.where((b) => b.id == filter).firstOrNull?.name ?? '全部笔记';
+    return PopupMenuButton<int>(
+      enabled: books.isNotEmpty,
+      constraints: learningMenuBounds,
+      position: PopupMenuPosition.under,
+      onSelected: (i) => _select(i == 0 ? null : i),
+      itemBuilder: (_) => [
+        learningMenuChoice(
+          value: 0,
+          checked: filter == null,
+          child: const Text('全部笔记'),
+        ),
+        for (final book in books)
+          learningMenuChoice(
+            value: book.id,
+            checked: filter == book.id,
+            child: Text(book.name),
+          ),
+      ],
+      child: Row(
+        children: [
+          Flexible(
+            child: Text(
+              title,
+              style: _sectionTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (books.isNotEmpty)
+            const Padding(
+              padding: EdgeInsets.only(left: 6),
+              child: LearningGlyph(Mark.down),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rail(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final width = _tablet
+        ? (size.shortestSide * (size.width > size.height ? .165 : .22)).clamp(
+            120.0,
+            196.0,
+          )
+        : 89.0;
+    return SizedBox(
+      height:
+          width * 1.43 +
+          MediaQuery.textScalerOf(context).scale(_tablet ? 16 : 14) * 1.6 +
+          (_tablet ? 16 : 5),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: books.length,
+        separatorBuilder: (_, _) => SizedBox(width: _tablet ? 16 : 9),
+        itemBuilder: (_, i) {
+          final b = books[i], active = b.id == filter;
+          return Semantics(
+            button: true,
+            selected: active,
+            label: b.name,
+            onTap: () => _select(active ? null : b.id),
+            onLongPress: () => _bookMenu(b),
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: () => _select(active ? null : b.id),
+              onLongPress: () => _bookMenu(b),
+              child: SizedBox(
+                width: width,
+                child: Column(
+                  children: [
+                    SizedBox(
+                      width: width,
+                      height: width * 1.42,
+                      child: NotebookCover(notebook: b, showTitle: false),
+                    ),
+                    Container(
+                      padding: EdgeInsets.only(top: _tablet ? 6 : 0, bottom: 5),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            width: 2,
+                            color: active ? Colors.black : Colors.transparent,
+                          ),
+                        ),
+                      ),
+                      child: Text(
+                        b.name,
+                        style: TextStyle(
+                          fontSize: _tablet ? 16 : 13,
+                          fontWeight: active
+                              ? FontWeight.bold
+                              : FontWeight.w500,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
               ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _empty(bool shelf) {
+    final large = widget.expanded && !shelf;
+    return Center(
+      child: Padding(
+        padding: EdgeInsets.only(top: 10, bottom: large ? 66 : 38),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (search.text.trim().isNotEmpty) ...[
+              const Text('没有找到笔记'),
+              TextButton(onPressed: _clear, child: const Text('清除搜索')),
+            ] else ...[
+              SizedBox.square(
+                dimension: large
+                    ? (_tablet ? 320 : 181)
+                    : shelf
+                    ? (_tablet ? 200 : 124)
+                    : (_tablet ? 190 : 109),
+                child: ArtTile.empty(2),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '还没有笔记',
+                style: _tablet
+                    ? _heading.copyWith(fontSize: large ? 24 : 21)
+                    : large
+                    ? _heading
+                    : const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 17,
+                      ),
+              ),
+              if (large)
+                Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    '用右下角的铅笔，写下第一篇笔记',
+                    style: _tablet ? _muted.copyWith(fontSize: 18) : _muted,
+                  ),
+                ),
             ],
           ],
         ),
       ),
+    );
+  }
+
+  Widget _preview(File? file) {
+    const radius = BorderRadius.all(Radius.circular(6));
+    return SizedBox(
+      width: _tablet ? 172 : 88,
+      height: _tablet ? 112 : 59,
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: const BoxDecoration(
+          borderRadius: radius,
+          border: mediaOutline,
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: file == null
+              ? const ColoredBox(
+                  color: Color(0xfff4f5f6),
+                  child: Center(
+                    child: Icon(
+                      Icons.play_circle_outline,
+                      semanticLabel: '视频',
+                      color: Color(0xff51565e),
+                    ),
+                  ),
+                )
+              : Image.file(
+                  file,
+                  cacheWidth: _tablet ? 344 : 240,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const Center(
+                    child: Icon(
+                      Icons.broken_image_outlined,
+                      semanticLabel: '图片无法显示',
+                    ),
+                  ),
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(Note n) {
+    final text = noteListText(n);
+    final b = books.where((b) => b.id == n.notebookId).firstOrNull;
+    final date = DateTime.tryParse(n.updatedAt);
+    final time = date == null ? '' : DateFormatter.formatRelativeTime(date);
+    void toggle() => setState(() {
+      if (!selected.add(n.id!)) selected.remove(n.id);
+    });
+    return Column(
+      children: [
+        InkWell(
+          onTap: selecting
+              ? toggle
+              : () => _perform(() => widget.onOpenNote(n)),
+          onLongPress: selecting ? toggle : () => _act(n),
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: _tablet ? 16 : 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (selecting)
+                  Checkbox(
+                    value: selected.contains(n.id),
+                    onChanged: (_) => toggle(),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        text.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: _tablet ? 18 : 16,
+                        ),
+                      ),
+                      if (text.preview.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            text.preview,
+                            style: _tablet
+                                ? _summary.copyWith(fontSize: 16)
+                                : _summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      SizedBox(height: _tablet ? 8 : 4),
+                      Row(
+                        children: [
+                          if (n.isPinned)
+                            const Icon(Icons.push_pin_outlined, size: 15)
+                          else
+                            LearningGlyph(
+                              Mark.book,
+                              color: const [
+                                Color(0xffc65720),
+                                Color(0xff233856),
+                                Color(0xff53643b),
+                                Color(0xff346993),
+                                Color(0xff974d59),
+                                Color(0xff827051),
+                              ][(b?.coverIndex ?? 0).abs() % 6],
+                            ),
+                          const SizedBox(width: 5),
+                          if (!_tablet)
+                            Expanded(
+                              child: Text(
+                                [if (b != null) b.name, time].join(' · '),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xff333333),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )
+                          else
+                            Flexible(
+                              child: DefaultTextStyle.merge(
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  color: Color(0xff616161),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (b != null)
+                                      Flexible(
+                                        child: Text(
+                                          '${b.name} ·',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    Text(b == null ? time : ' $time'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (!selecting && n.photoPath.isNotEmpty)
+                  _preview(File(n.photoPath))
+                else if (!selecting && previews[n.id]?.video == true)
+                  _preview(null)
+                else if (!selecting && previews.containsKey(n.id))
+                  FutureBuilder(
+                    future: editorResourceFile(previews[n.id]!.path),
+                    builder: (_, snapshot) => snapshot.data == null
+                        ? const SizedBox.shrink()
+                        : _preview(snapshot.data!),
+                  ),
+                if (!selecting)
+                  IconButton(
+                    tooltip: '笔记操作',
+                    alignment: Alignment.topRight,
+                    padding: const EdgeInsets.only(top: 2, right: 1),
+                    style: IconButton.styleFrom(
+                      minimumSize: _tablet
+                          ? const Size(52, 48)
+                          : const Size(36, 44),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _act(n),
+                    icon: LearningGlyph(Mark.more, size: _tablet ? 17 : 15),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const Divider(height: .5, thickness: .5, color: Color(0xffe9e9e9)),
+      ],
     );
   }
 }

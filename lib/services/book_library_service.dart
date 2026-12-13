@@ -392,7 +392,7 @@ class BookLibraryService {
            ORDER BY s.is_primary DESC, s.updated_at DESC LIMIT 1)
         END AS cover_source_path,
         (SELECT COUNT(*) FROM notes n
-         WHERE n.is_deleted = 0 AND ${DatabaseService.visibleNote('n')}
+         WHERE n.is_deleted = 0 AND ${DatabaseService.activeNotebook('n')} AND ${DatabaseService.visibleNote('n')}
          AND (n.book_id = b.id OR EXISTS (
            SELECT 1 FROM note_book_references nref
            WHERE nref.note_id = n.id AND nref.book_id = b.id
@@ -441,7 +441,7 @@ class BookLibraryService {
     final rows = await db.rawQuery(
       '''SELECT b.*,
           (SELECT COUNT(*) FROM notes n
-           WHERE n.is_deleted = 0 AND ${DatabaseService.visibleNote('n')}
+           WHERE n.is_deleted = 0 AND ${DatabaseService.activeNotebook('n')} AND ${DatabaseService.visibleNote('n')}
            AND (n.book_id = b.id OR EXISTS (
              SELECT 1 FROM note_book_references nref
              WHERE nref.note_id = n.id AND nref.book_id = b.id
@@ -474,7 +474,8 @@ class BookLibraryService {
     final db = await _databaseService.database;
     final rows = await db.query(
       'notes',
-      where: '''is_deleted = 0 AND ${DatabaseService.visibleNote('notes')}
+      where:
+          '''is_deleted = 0 AND ${DatabaseService.activeNotebook('notes')} AND ${DatabaseService.visibleNote('notes')}
         AND (book_id = ? OR id IN (
         SELECT note_id FROM note_book_references WHERE book_id = ?
       ))''',
