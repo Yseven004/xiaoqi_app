@@ -5,18 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_models.dart';
-import '../features/capabilities/data/capability_store.dart';
-import '../features/capabilities/data/note_visualization_selection.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
-import '../features/capabilities/presentation/composer_quick_action.dart';
-import '../features/capabilities/presentation/skill_presentation.dart';
+import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_model_preferences.dart';
-import 'app_toast.dart';
-import 'home_chat_attachment_controls.dart';
+import 'home_composer_attachment_tray.dart';
 import 'home_chat_model_selector.dart';
 import 'reading_sidebar_host.dart';
 
@@ -37,9 +33,14 @@ class ReadingCompanionComposer extends StatefulWidget {
     required this.onAddAttachment,
     required this.onDrawingSelected,
     required this.onCapabilitySelected,
-    required this.onInstallSkills,
-    required this.onInstallPlugins,
-    required this.onManageMcp,
+    required this.onOpenMarket,
+    required this.onSaveReviewDraft,
+    required this.onReviseReviewDraft,
+    required this.onDismissReviewDraft,
+    required this.onDeleteReviewDraft,
+    this.reviewDraft,
+    this.draftHeader,
+    this.onSearchFocusChanged,
     required this.signedIn,
     this.requestLogin,
     this.content,
@@ -52,7 +53,6 @@ class ReadingCompanionComposer extends StatefulWidget {
     this.attachmentPreparationStates,
     this.onRemoveAttachment,
     this.onRetryAttachment,
-    this.onEditDrawing,
     this.onPreviewAttachment,
     this.onVoiceLongPressStart,
     this.onVoiceLongPressMove,
@@ -76,9 +76,14 @@ class ReadingCompanionComposer extends StatefulWidget {
   final ValueChanged<int> onAddAttachment;
   final VoidCallback onDrawingSelected;
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
-  final VoidCallback onInstallSkills;
-  final VoidCallback onInstallPlugins;
-  final VoidCallback onManageMcp;
+  final VoidCallback onOpenMarket;
+  final CapabilityDraft? reviewDraft;
+  final Future<void> Function(CapabilityDraft) onSaveReviewDraft;
+  final Future<void> Function(CapabilityDraft) onReviseReviewDraft;
+  final VoidCallback onDismissReviewDraft;
+  final Future<void> Function(CapabilityDraft) onDeleteReviewDraft;
+  final Widget? draftHeader;
+  final ValueChanged<bool>? onSearchFocusChanged;
   final bool signedIn;
   final Future<bool> Function()? requestLogin;
   final Widget? content;
@@ -92,7 +97,6 @@ class ReadingCompanionComposer extends StatefulWidget {
   attachmentPreparationStates;
   final ValueChanged<HomeChatAttachment>? onRemoveAttachment;
   final ValueChanged<HomeChatAttachment>? onRetryAttachment;
-  final ValueChanged<HomeChatAttachment>? onEditDrawing;
   final ValueChanged<HomeChatAttachment>? onPreviewAttachment;
   final VoidCallback? onVoiceLongPressStart;
   final ValueChanged<double>? onVoiceLongPressMove;
@@ -114,62 +118,19 @@ const _bodyInk = Color(0xFF262626);
 const _subtleInk = Color(0xFF686868);
 const _controlHeight = 48.0;
 
-enum _CompanionMenu { root, files, imageSource, skills, mcp, reasoning }
+enum _CompanionMenu { root, files, imageSource, reasoning }
 
 class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   final _menuTapGroup = Object();
-  final _cloud = CapabilityCloudSync.instance;
-  final _capabilityStore = CapabilityStore.instance;
-  late final StreamSubscription<void> _capabilityChanges;
+  final _controls = GlobalKey<SkillsPluginsComposerControlsState>();
   _CompanionMenu? _menu;
-  List<CapabilityRecord> _capabilities = const [];
-  List<McpConnectionRecord> _connections = const [];
-  bool _loadingCapabilities = false;
-  bool _loadingConnections = false;
-  bool _capabilityLoadFailed = false;
-  bool _mcpLoadFailed = false;
-  bool _loggingIn = false;
-  int _capabilityRequest = 0;
-  int _connectionRequest = 0;
+  bool _sharedOpen = false;
   double _keyboardInset = 0;
 
   String get _draftText => switch (widget.controller) {
     CapabilityTagTextController controller => controller.messageText,
     final controller => controller.text,
   };
-
-  @override
-  void initState() {
-    super.initState();
-    _cloud.emailSessionRevision.addListener(_onCapabilitySessionChanged);
-    _capabilityChanges = _capabilityStore.recordsChanges.listen((_) {
-      if (!mounted) return;
-      if (_menu == _CompanionMenu.skills) {
-        unawaited(_loadCapabilities(showLoading: false));
-      } else {
-        _clearCapabilities();
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _cloud.emailSessionRevision.removeListener(_onCapabilitySessionChanged);
-    unawaited(_capabilityChanges.cancel());
-    super.dispose();
-  }
-
-  void _clearCapabilities() {
-    _capabilityRequest++;
-    _capabilities = const [];
-    _loadingCapabilities = false;
-    _capabilityLoadFailed = false;
-  }
-
-  void _onCapabilitySessionChanged() {
-    setState(_clearCapabilities);
-    if (_menu == _CompanionMenu.skills) unawaited(_loadCapabilities());
-  }
 
   @override
   void didChangeDependencies() {
@@ -198,112 +159,35 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
         }
       });
     }
-    if (oldWidget.signedIn != widget.signedIn) {
-      _clearCapabilities();
-      if (widget.signedIn && _menu == _CompanionMenu.skills) {
-        unawaited(_loadCapabilities());
-      }
-      _connectionRequest++;
-      _connections = const [];
-      _loadingConnections = false;
-      _mcpLoadFailed = false;
-      if (widget.signedIn && _menu == _CompanionMenu.mcp) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _menu == _CompanionMenu.mcp) {
-            unawaited(_loadConnections());
-          }
-        });
-      }
+    if (widget.covered && !oldWidget.covered && _menu != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.covered) _showMenu(null);
+      });
     }
   }
 
+  void _setSharedOpen(bool open) {
+    final wasOpen = _menu != null || _sharedOpen;
+    if (open) widget.focusNode.unfocus();
+    setState(() {
+      _sharedOpen = open;
+      if (open) _menu = null;
+    });
+    if (wasOpen != open) widget.onMenuOpenChanged?.call(open);
+  }
+
   void _showMenu(_CompanionMenu? menu) {
+    if (_sharedOpen) _controls.currentState?.dismiss();
     if (_menu == menu) return;
     final wasOpen = _menu != null;
     if (menu != null) widget.focusNode.unfocus();
     setState(() => _menu = menu);
     if (wasOpen != (menu != null)) widget.onMenuOpenChanged?.call(menu != null);
-    if (menu == _CompanionMenu.skills) unawaited(_loadCapabilities());
-    if (menu == _CompanionMenu.mcp && widget.signedIn) {
-      unawaited(_loadConnections());
-    }
   }
 
   void _activate(VoidCallback callback) {
     _showMenu(null);
     callback();
-  }
-
-  Future<void> _loadCapabilities({bool showLoading = true}) async {
-    if (!widget.signedIn) return;
-    final request = ++_capabilityRequest;
-    final session = _cloud.emailSessionRevision.value;
-    bool isCurrent() =>
-        mounted &&
-        request == _capabilityRequest &&
-        session == _cloud.emailSessionRevision.value &&
-        widget.signedIn;
-    if (showLoading) {
-      setState(() {
-        _loadingCapabilities = true;
-        _capabilityLoadFailed = false;
-      });
-    }
-    try {
-      final owner = await _cloud.capabilityOwnerEmail;
-      final records = owner == null
-          ? const <CapabilityRecord>[]
-          : await _capabilityStore.listForOwner(owner);
-      if (!isCurrent()) return;
-      setState(() {
-        _capabilities = records;
-        _capabilityLoadFailed = false;
-      });
-    } catch (_) {
-      if (isCurrent()) setState(() => _capabilityLoadFailed = true);
-    } finally {
-      if (isCurrent() && _loadingCapabilities) {
-        setState(() => _loadingCapabilities = false);
-      }
-    }
-  }
-
-  Future<void> _loadConnections() async {
-    if (!widget.signedIn || _loadingConnections) return;
-    final request = ++_connectionRequest;
-    setState(() {
-      _loadingConnections = true;
-      _mcpLoadFailed = false;
-    });
-    try {
-      final records = await CapabilityCloudSync.instance.listMcpConnections();
-      if (!mounted || request != _connectionRequest) return;
-      setState(() => _connections = records);
-    } catch (_) {
-      if (mounted && request == _connectionRequest) {
-        setState(() => _mcpLoadFailed = true);
-      }
-    } finally {
-      if (mounted && request == _connectionRequest) {
-        setState(() => _loadingConnections = false);
-      }
-    }
-  }
-
-  Future<void> _signInForConnectors() async {
-    final requestLogin = widget.requestLogin;
-    if (requestLogin == null || _loggingIn) return;
-    setState(() => _loggingIn = true);
-    try {
-      final signedIn = await requestLogin();
-      if (mounted && signedIn && _menu == _CompanionMenu.mcp) {
-        await _loadConnections();
-      }
-    } catch (_) {
-      if (mounted) AppToast.show(context, '无法打开登录，请重试');
-    } finally {
-      if (mounted) setState(() => _loggingIn = false);
-    }
   }
 
   @override
@@ -312,7 +196,13 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
     return PopScope<Object?>(
       canPop: menu == null,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _menu != null) _showMenu(null);
+        if (!didPop && menu != null) {
+          _showMenu(switch (menu) {
+            _CompanionMenu.imageSource => _CompanionMenu.files,
+            _CompanionMenu.files => _CompanionMenu.root,
+            _ => null,
+          });
+        }
       },
       child: CustomMultiChildLayout(
         delegate: _CompanionComposerLayout(menu),
@@ -326,7 +216,10 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               id: _ComposerSlot.mascot,
               child: LayoutBuilder(
                 builder: (context, constraints) =>
-                    constraints.maxHeight == 0 || menu != null || widget.covered
+                    constraints.maxHeight == 0 ||
+                        menu != null ||
+                        _sharedOpen ||
+                        widget.covered
                     ? const SizedBox.shrink()
                     : widget.mascot!,
               ),
@@ -338,7 +231,26 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               maintainSize: true,
               maintainAnimation: true,
               maintainState: true,
-              child: _composer(),
+              child: SkillsPluginsComposerControls(
+                key: _controls,
+                isReadingSpace: true,
+                isSignedIn: widget.signedIn,
+                onRequestLogin: widget.requestLogin,
+                onOpenMenu: () => _setSharedOpen(true),
+                onCloseMenu: () => _setSharedOpen(false),
+                onReturnToAddMenu: () => _showMenu(_CompanionMenu.root),
+                onSearchFocusChanged: widget.onSearchFocusChanged,
+                dismissMenu: widget.covered || widget.voiceRecording,
+                onOpenMarket: widget.onOpenMarket,
+                onCapabilitySelected: widget.onCapabilitySelected,
+                onDrawingSelected: widget.onDrawingSelected,
+                reviewDraft: widget.reviewDraft,
+                onSaveReviewDraft: widget.onSaveReviewDraft,
+                onReviseReviewDraft: widget.onReviseReviewDraft,
+                onDismissReviewDraft: widget.onDismissReviewDraft,
+                onDeleteReviewDraft: widget.onDeleteReviewDraft,
+                composer: _composer(),
+              ),
             ),
           ),
           if (menu != null)
@@ -393,16 +305,8 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               constraints.maxWidth - controlWidth - 2 * horizontalPadding;
           final textSize = MediaQuery.textScalerOf(context).scale(15);
           final stacked = inputWidth < textSize * 6 + 12;
-          final trayHeight = widget.attachmentPreparationStates == null
-              ? 80.0
-              : 124.0;
-          final showTray =
-              widget.attachments.isNotEmpty &&
-              constraints.maxHeight >=
-                  _controlHeight +
-                      4 +
-                      (stacked ? textSize * 1.5 + 16 : 0) +
-                      trayHeight;
+          final showTray = widget.attachments.isNotEmpty;
+          final trayHeight = showTray ? 115.0 : 0.0;
           final inputPadding = stacked ? 4.0 : 12.0;
           final textLineHeight = textSize * 1.5;
           final availableTextHeight =
@@ -453,7 +357,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
           );
           return SingleChildScrollView(
             primary: false,
-            physics: const NeverScrollableScrollPhysics(),
+            reverse: true,
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: horizontalPadding,
@@ -463,14 +367,16 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  ?widget.draftHeader,
                   if (showTray)
-                    HomeChatAttachmentTray(
+                    HomeComposerAttachmentTray(
                       attachments: widget.attachments,
                       onRemove: widget.onRemoveAttachment ?? (_) {},
                       onPreviewImage: widget.onPreviewAttachment,
-                      onEditDrawing: widget.onEditDrawing,
-                      preparationStates: widget.attachmentPreparationStates,
-                      onRetry: widget.onRetryAttachment,
+                      preparationStates:
+                          widget.attachmentPreparationStates ??
+                          const AlwaysStoppedAnimation({}),
+                      onRetry: widget.onRetryAttachment ?? (_) {},
                     ),
                   if (stacked)
                     Padding(
@@ -714,11 +620,7 @@ class _CompanionComposerLayout extends MultiChildLayoutDelegate {
       _CompanionMenu.reasoning => math.min(320.0, size.width),
       _ => size.width,
     };
-    final panelLimit = switch (menu) {
-      _CompanionMenu.skills => 360.0,
-      _CompanionMenu.mcp => 280.0,
-      _ => 240.0,
-    };
+    const panelLimit = 240.0;
     final panelSize = layoutChild(
       _ComposerSlot.menu,
       BoxConstraints(

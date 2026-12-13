@@ -137,6 +137,7 @@ class AiConversationMessage implements AgentReplyMetadata {
       hasAgentProcess ||
       bookSearchId != null ||
       agentResultCards.isNotEmpty ||
+      outputArtifacts.isNotEmpty ||
       hasA2uiReadingSources;
 
   bool get hasA2uiReadingSources =>

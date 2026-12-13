@@ -122,6 +122,7 @@ Message turn(
   bool creator = false,
   bool deviceNoteTools = false,
   bool deviceFiles = false,
+  bool reading = false,
 }) => Message(
   role: Role.user,
   content: [TextPart(text: text)],
@@ -133,9 +134,14 @@ Message turn(
       'current_turn_text': text,
       'model_id': 'deepseek-flash',
       'network_mode': 'off',
-      if (creator) 'capability': {'type': 'action', 'id': 'create-skill'},
+      if (creator)
+        'capability': {
+          'type': reading ? 'builtin_skill' : 'action',
+          'id': 'create-skill',
+        },
       if (deviceNoteTools) 'device_note_tools': true,
       if (deviceFiles) 'device_file_lookup': true,
+      if (reading) 'reading_companion_book': 'a' * 64,
     },
   },
 );
@@ -370,55 +376,80 @@ Future<void> main(List<String> args) async {
           },
         ],
       }, null);
-      final files = alice.chat();
-      final list = await finish(
-        files.sendStream(
-          message: turn('file-task', filesChat, deviceFiles: true),
-        ),
+      final reader = remoteAgent<Map<String, dynamic>>(
+        url: agentUrl.replaceFirst('/agent/chat', '/agent/reading-discussion'),
+        headers: () => headers(owner),
       );
-      expectThat(
-        details(list)['action'] == 'library' &&
-            list.interrupts.single.name == 'list_task_files',
-        'library lookup expected',
-      );
-      final read = await finish(
-        files.resumeStream(
-          respond: [
-            list.interrupts.single.respond(
-              jsonEncode({
-                'ok': true,
-                'files': [
-                  {'name': 'visualization.json', 'material_id': lookupId},
-                ],
-              }),
+      for (final reading in [false, true]) {
+        final files = (reading ? reader : alice).chat();
+        final list = await finish(
+          files.sendStream(
+            message: turn(
+              reading ? 'reading-file-task' : 'file-task',
+              filesChat,
+              deviceFiles: true,
+              reading: reading,
             ),
-          ],
+          ),
+        );
+        expectThat(
+          details(list)['action'] == 'library' &&
+              list.interrupts.single.name == 'list_task_files',
+          'library lookup expected',
+        );
+        final read = await finish(
+          files.resumeStream(
+            respond: [
+              list.interrupts.single.respond(
+                jsonEncode({
+                  'ok': true,
+                  'files': [
+                    {'name': 'visualization.json', 'material_id': lookupId},
+                  ],
+                }),
+              ),
+            ],
+          ),
+        );
+        expectThat(
+          details(read)['material_id'] == lookupId &&
+              read.interrupts.single.name == 'read_task_material',
+          'exact file selection expected',
+        );
+        final done = await finish(
+          files.resumeStream(
+            restart: [
+              read.interrupts.single.restart({
+                'ok': true,
+                'material_id': lookupId,
+                'name': 'visualization.json',
+                'artifact_id': 'previous/graph',
+              }),
+            ],
+          ),
+        );
+        expectThat(
+          done.sessionId == list.sessionId &&
+              done.text.contains('320×180') &&
+              done.finishReason == AgentFinishReason.stop,
+          'expected verified content',
+          done.text,
+        );
+      }
+      final created = await finish(
+        reader.chat().sendStream(
+          message: turn('reading-create', create, creator: true, reading: true),
         ),
       );
       expectThat(
-        details(read)['material_id'] == lookupId &&
-            read.interrupts.single.name == 'read_task_material',
-        'exact file selection expected',
+        created.text == '已加入我的技能。' &&
+            AgentSkillAuthoring(
+                  store,
+                ).receiptForTask(owner, 'reading-create')?['status'] ==
+                'enabled',
+        'reading quick action must persist an authorized skill',
       );
-      final done = await finish(
-        files.resumeStream(
-          restart: [
-            read.interrupts.single.restart({
-              'ok': true,
-              'material_id': lookupId,
-              'name': 'visualization.json',
-              'artifact_id': 'previous/graph',
-            }),
-          ],
-        ),
-      );
-      expectThat(
-        done.sessionId == list.sessionId &&
-            done.text.contains('320×180') &&
-            done.finishReason == AgentFinishReason.stop,
-        'expected verified content',
-        done.text,
-      );
+      await reader.close();
       print('CHAT_CAPABILITY_OK');
       return;
     }

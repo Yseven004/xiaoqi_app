@@ -114,6 +114,7 @@ import '../widgets/reading_space_sidebar.dart';
 import '../widgets/reading_task_switcher.dart';
 import '../widgets/reading_companion.dart';
 import '../widgets/reading_companion_composer.dart';
+import '../widgets/reading_companion_sources.dart';
 import '../widgets/home_chat_attachment_action_panel.dart';
 import '../widgets/home_chat_attachment_controls.dart';
 import '../widgets/home_composer_attachment_tray.dart';
@@ -527,42 +528,45 @@ const _homeAssistantMarkdownStyle = GptMarkdownStyleSheet(
 );
 
 ThemeData _buildHomeAssistantMarkdownTheme(ThemeData parentTheme) {
+  final ink = parentTheme.brightness == Brightness.dark
+      ? parentTheme.colorScheme.onSurface
+      : const Color(0xFF303134);
   return parentTheme.copyWith(
     extensions: [
       GptMarkdownThemeData(
         brightness: parentTheme.brightness,
-        h1: const TextStyle(
-          color: Color(0xFF303134),
+        h1: TextStyle(
+          color: ink,
           fontSize: 21,
           fontWeight: FontWeight.w600,
           height: 1.35,
         ),
-        h2: const TextStyle(
-          color: Color(0xFF303134),
+        h2: TextStyle(
+          color: ink,
           fontSize: 19,
           fontWeight: FontWeight.w600,
           height: 1.35,
         ),
-        h3: const TextStyle(
-          color: Color(0xFF303134),
+        h3: TextStyle(
+          color: ink,
           fontSize: 17,
           fontWeight: FontWeight.w600,
           height: 1.4,
         ),
-        h4: const TextStyle(
-          color: Color(0xFF303134),
+        h4: TextStyle(
+          color: ink,
           fontSize: 16,
           fontWeight: FontWeight.w600,
           height: 1.4,
         ),
-        h5: const TextStyle(
-          color: Color(0xFF303134),
+        h5: TextStyle(
+          color: ink,
           fontSize: 15,
           fontWeight: FontWeight.w600,
           height: 1.4,
         ),
-        h6: const TextStyle(
-          color: Color(0xFF303134),
+        h6: TextStyle(
+          color: ink,
           fontSize: 14,
           fontWeight: FontWeight.w600,
           height: 1.4,
@@ -3019,6 +3023,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  FocusNode get _activeComposerFocus =>
+      _readingCompanionOpen ? _companionFocusNode : _composerFocusNode;
+
   void _beginMessageEdit(AiConversationMessage question) {
     final current = _conversation;
     if (current == null ||
@@ -3038,7 +3045,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _annotationsBeforeMessageEdit = List<ChatAnnotation>.of(_annotations);
     final presentation = presentChatMessage(_conversation!, question);
     _composerWasExpandedBeforeMessageEdit = _composerExpanded;
-    _composerWasFocusedBeforeMessageEdit = _composerFocusNode.hasFocus;
+    _composerWasFocusedBeforeMessageEdit = _activeComposerFocus.hasFocus;
     setState(() {
       _editingQuestion = question;
       _attachments = List<HomeChatAttachment>.of(question.attachments);
@@ -3053,7 +3060,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _editingQuestion?.id != question.id) return;
-      _composerFocusNode.requestFocus();
+      _activeComposerFocus.requestFocus();
+      if (_readingCompanionOpen) return;
       // Let the focus change establish the platform input connection first.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _editingQuestion?.id != question.id) return;
@@ -3104,9 +3112,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (mounted) setState(() {});
     if (restoreFocus) {
-      _composerFocusNode.requestFocus();
+      _activeComposerFocus.requestFocus();
     } else {
-      _composerFocusNode.unfocus();
+      _activeComposerFocus.unfocus();
     }
     _finishAnsweredAnnotationBatch();
   }
@@ -4573,6 +4581,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ...material,
                 'id': 'learning-${source.id}-${material['id']}',
                 'knowledge_reference': true,
+                if (selected != null) 'selected_reference': true,
               },
             ));
           }
@@ -4890,7 +4899,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final labels = CapabilityTagTextController.sources(
       presentChatMessage(conversation, question).capability,
     );
-    if (labels.isNotEmpty && !readingDiscussion && isCurrent() && resumeTaskId == null) {
+    if (labels.isNotEmpty && isCurrent() && resumeTaskId == null) {
       try {
         final store = await LearningSpaceStore.open();
         references = await ComposerReferences.resolve(store, labels, isCurrent);
@@ -5062,7 +5071,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final nativeNotesEnabled = await notesService.selected(capability);
     if (nativeNotesEnabled) notesService.processing(conversationId);
     final turnMetadata = <String, dynamic>{
-      if (notesScope != null && !readingDiscussion) 'device_file_lookup': true,
+      if (notesScope != null) 'device_file_lookup': true,
       'visual_preview': 'image_gallery',
       if (notesScope != null) 'device_note_tools': true,
       if (nativeNotesEnabled)
@@ -5760,7 +5769,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         if (input['type'] == 'file_lookup' &&
             notesScope != null &&
-            !readingDiscussion &&
             (interrupt.name == 'list_task_files' &&
                     const {'device', 'library'}.contains(input['action']) ||
                 interrupt.name == 'read_task_material' &&
@@ -7004,7 +7012,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'name': '修改技能：${draft.name}',
       });
     });
-    _composerFocusNode.requestFocus();
+    _activeComposerFocus.requestFocus();
   }
 
   bool _isCurrentRequest(int generation, String conversationId) =>
@@ -8651,6 +8659,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             !hasProcess &&
             searchId == null &&
             resultCards.isEmpty &&
+            outputArtifacts.isEmpty &&
             !readingEvidence.any((source) => source.showsAsA2ui)) ||
         current == null) {
       _clearStreamingReply();
@@ -8860,6 +8869,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             searchId == null &&
             resultCards.isEmpty &&
             answer.agentResultCards.isEmpty &&
+            (outputArtifacts ?? answer.outputArtifacts).isEmpty &&
             !(readingEvidence ?? answer.readingEvidence).any(
               (source) => source.showsAsA2ui,
             ))) {
@@ -11476,6 +11486,105 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     });
   }
 
+  // The chat stays attached to one viewport, including during the reader slide.
+  Widget _conversationBody({
+    Future<void> Function(ReadingCompanionEvidence)? revealInBook,
+    String? messageId,
+    String? seed,
+  }) {
+    if (_messages.isEmpty && seed == null && !_isGenerating) {
+      return const SizedBox.expand();
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _ConversationMessages(
+          revealInBook: revealInBook,
+          readingEvidence: _streamingReadingEvidence,
+          seed: seed,
+          key: ValueKey(_conversation?.id),
+          onSendMcpAppMessage: _sendMcpAppMessage,
+          annotations: _annotations,
+          annotationEditorVisible: _textAnnotationEditorVisible,
+          onAnnotate: _annotateText,
+          onAnnotationNavigation: () {
+            _latestScrollEpoch++;
+            _latestScrollAnimating = false;
+            _scrollToBottomAnimating = false;
+            _followLatestMessage = false;
+          },
+          onPreviewImages: _openImageGallery,
+          record:
+              _conversation ??
+              AiConversationRecord.empty(enableAutoTitle: true),
+          presentationRevision: _conversationPresentationRevision,
+          targetMessageId: revealInBook != null
+              ? messageId
+              : _conversationFocusMessageId,
+          messages: _messages,
+          scrollController: _messagesScrollController,
+          isGenerating: _isGenerating,
+          isContinuingReply: _isContinuingReply,
+          continuingReplyId: _continuingReplyId,
+          liveQuestionSubmissions: _activeQuestionSubmissions,
+          stoppedEmptyReplyParentId:
+              _stoppedEmptyReplyConversationId == _conversation?.id
+              ? _stoppedEmptyReplyParentId
+              : null,
+          isPreparingToSend: _isPreparingToSend,
+          isSelectingVersion:
+              _isSelectingAnswerVersion || _isSelectingQuestionVersion,
+          isUserScrollingMessages: _userScrollingMessages,
+          streamingReply: _streamingReply,
+          agentClarification: _agentClarification,
+          attachmentPreparationStates: _attachmentPreparer.states,
+          onRetryAttachment: _retryAttachment,
+          agentStreamPresentation: _agentStreamPresentation,
+          imageGenerationInProgress: _imageGenerationInProgress,
+          onScrollNotification: _onMessagesScrollNotification,
+          onScrollMetricsChanged: _onMessagesMetricsChanged,
+          onReplyBodyOverflowChanged: _onReplyBodyOverflowChanged,
+          onResultSeen: (record, answer) => _markSidebarResultSeen(
+            record,
+            answer,
+            fromCompanion: revealInBook != null,
+          ),
+          onCopy: _copyReply,
+          onCopySelectedText: _copySelectedMessageText,
+          onEditMessage: _beginMessageEdit,
+          onFeedback: _showReplyFeedbackForm,
+          onShare: _shareReply,
+          onDelete: _confirmDeleteReply,
+          onRegenerate: _regenerateReply,
+          onContinueIncompleteReply: _continueIncompleteReply,
+          onContinueEmptyReply: (parentId) =>
+              _continueStoppedReply(parentMessageId: parentId),
+          onSelectVersion: _selectAnswerVersion,
+          onSelectQuestionVersion: _selectQuestionVersion,
+          onOpenDraftReview: _openSkillDraftReview,
+          onUseCreatedSkill: _useCreatedSkill,
+        ),
+        if (_showScrollToBottom && !_composerExpanded)
+          Positioned(
+            right: 16,
+            bottom: 12,
+            child: _ScrollToBottomButton(
+              isGenerating: _isGenerating,
+              onPressed: _jumpToLatestMessage,
+            ),
+          ),
+      ],
+    );
+  }
+
+  void _insertComposerSelection(Map<String, Object?> capability) {
+    if (capability['type'] != 'source') _activeSkillWorkflow = null;
+    if (!_composerController.insertCapability(capability)) {
+      _showReplyError('选择数量已达上限，请先移除一个标签');
+    }
+    _dismissComposerFocus();
+  }
+
   Widget _buildReadingCompanion() {
     final target = _companionTarget;
     final bookId = target?.source.bookId ?? _selectedReadingTaskBookId;
@@ -11494,32 +11603,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       originalUnavailable: target == null && _companionHistoryNotice != null,
       onSourceChanged: _changeCompanionSource,
       library: _bookLibrary,
-      messages: chat == null ? const [] : _messages,
-      conversation: chat,
+      onOpenNotes: () => unawaited(_openNotesPanel()),
       savedPassageExcerpt: chat?.companionPassageExcerpt,
       savedPassageOrigin: chat?.companionPassageOrigin,
       savedPassageMarkdown:
           _companionHistoryNotice == null && chat?.bookId == bookId
           ? chat?.companionPassage
           : null,
-      streamingReply: _streamingReply,
-      streamingEvidence: _streamingReadingEvidence,
-      liveReplyMetadata: _agentStreamPresentation,
-      liveQuestionSubmissions: chat == null
-          ? const []
-          : _activeQuestionSubmissions,
-      onResultSeen: (record, answer) =>
-          _markSidebarResultSeen(record, answer, fromCompanion: true),
-      liveAgentProcess: chat != null && _isGenerating
-          ? _liveAgentProcess(
-              presentation: _agentStreamPresentation,
-              showWaitingStatus: _continuingReplyId == null,
-            )
-          : null,
-      continuingReplyId: chat != null && _isGenerating
-          ? _continuingReplyId
-          : null,
-      savedAgentProcessBuilder: savedAgentProcessSummary,
       onPassageOpened: _openReadingPassage,
       onExplainPassage: _explainReadingPassage,
       onContinueExplanation: _continueReadingExplanation,
@@ -11560,68 +11650,110 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
         }
       },
-      composerBuilder: (history) => _companionHistoryNotice != null
-          ? Column(
-              children: [
-                Expanded(child: history),
-                Text(_companionHistoryNotice!),
-              ],
-            )
-          : ReadingCompanionComposer(
-              content: history,
-              mascot: _pi(reading: true),
-              covered: _agentClarification.value?.questionPanel == true,
-              hintText: hasPassage ? '继续问这段…' : '问问这本书…',
-              controller: _composerController,
-              focusNode: _companionFocusNode,
-              reasoningSelection: _selectedModel,
-              reasoningEnabled: _canChangeModelSelection,
-              onReasoningChanged: (level) =>
-                  _setSelectedModel(_selectedModel.withReasoning(level)),
-              onSend: () => unawaited(_sendMessage()),
-              onStop: _stopReply,
-              sendingEnabled: !_isPreparingToSend && !_preparingAttachments,
-              generating: _isGenerating,
-              signedIn: _emailSignedIn,
-              requestLogin: _ensureEmailSessionForChat,
-              onAddAttachment: (action) => unawaited(_addAttachments(action)),
-              onDrawingSelected: () => unawaited(_openDrawingBoard()),
-              onCapabilitySelected: (selection) {
-                _activeSkillWorkflow = null;
-                _composerController.insertCapability(selection);
-                _dismissComposerFocus();
-              },
-              onInstallSkills: () => _openCompanionMarket(ExtensionKind.skill),
-              onInstallPlugins: () =>
-                  _openCompanionMarket(ExtensionKind.plugin),
-              onManageMcp: () => _openCompanionMarket(ExtensionKind.mcp),
-              attachments: _attachments
-                  .where((item) => !item.isAnnotationExplanation)
-                  .toList(),
-              attachmentPreparationStates: _attachmentPreparer.states,
-              onRemoveAttachment: _removeAttachment,
-              onRetryAttachment: _retryAttachment,
-              onEditDrawing: (attachment) =>
-                  unawaited(_openDrawingBoard(editing: attachment)),
-              onPreviewAttachment: (attachment) =>
-                  unawaited(_openPendingImage(attachment)),
-              voiceRecording: _voicePanelVisible,
-              voiceCancelArmed: _voiceCancelArmed,
-              voiceStarting: _voiceStarting,
-              voiceTranscribing: _voiceTranscribing,
-              voiceSoundLevel: _voiceSoundLevel,
-              onVoiceLongPressStart: _startVoiceInput,
-              onVoiceLongPressMove: _updateVoiceCancelGesture,
-              onVoiceLongPressEnd: _finishVoiceInput,
-              onVoiceLongPressCancel: () => unawaited(_cancelVoiceInput()),
-              onMenuOpenChanged: (open) {
-                if (open != _companionMenuOpen &&
-                    mounted &&
-                    _readingCompanionOpen) {
-                  setState(() => _companionMenuOpen = open);
-                }
-              },
-            ),
+      discussionBuilder: (reveal, messageId, seed) {
+        final history = chat == null
+            ? const SizedBox.expand()
+            : _conversationBody(
+                revealInBook: reveal,
+                messageId: messageId,
+                seed: seed,
+              );
+        return _companionHistoryNotice != null
+            ? Column(
+                children: [
+                  Expanded(child: history),
+                  Text(_companionHistoryNotice!),
+                ],
+              )
+            : ReadingCompanionComposer(
+                key: ValueKey(chat?.id),
+                content: Column(
+                  children: [
+                    Expanded(child: history),
+                    LearningNotesStatusBar(conversationId: chat?.id),
+                  ],
+                ),
+                draftHeader: _editingQuestion != null
+                    ? Row(
+                        children: [
+                          Text(_savingMessageEdit ? '正在保存…' : '修改消息'),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: '取消修改',
+                            onPressed: _savingMessageEdit
+                                ? null
+                                : _cancelMessageEdit,
+                            icon: const Icon(Icons.close, size: 20),
+                          ),
+                        ],
+                      )
+                    : _annotations.isNotEmpty
+                    ? ChatAnnotationTray(
+                        annotations: _annotations,
+                        onTap: _reviewAnnotations,
+                        onRemove: () => _applyAnnotations(const []),
+                      )
+                    : null,
+                mascot: _pi(reading: true),
+                covered: _agentClarification.value?.questionPanel == true,
+                hintText: hasPassage ? '继续问这段…' : '问问这本书…',
+                controller: _composerController,
+                focusNode: _companionFocusNode,
+                reasoningSelection: _selectedModel,
+                reasoningEnabled: _canChangeModelSelection,
+                onReasoningChanged: (level) =>
+                    _setSelectedModel(_selectedModel.withReasoning(level)),
+                onSend: () => unawaited(
+                  _editingQuestion == null
+                      ? _sendMessage()
+                      : _saveMessageEdit(),
+                ),
+                onStop: _stopReply,
+                sendingEnabled:
+                    !_isPreparingToSend &&
+                    !_preparingAttachments &&
+                    !_savingMessageEdit,
+                generating: _isGenerating,
+                signedIn: _emailSignedIn,
+                requestLogin: _ensureEmailSessionForChat,
+                onAddAttachment: (action) => unawaited(_addAttachments(action)),
+                onDrawingSelected: () => unawaited(_openDrawingBoard()),
+                onCapabilitySelected: _insertComposerSelection,
+                onOpenMarket: () =>
+                    unawaited(_openCompanionMarket(ExtensionKind.skill)),
+                onSaveReviewDraft: _saveSkillDraft,
+                onReviseReviewDraft: _requestSkillDraftRevision,
+                onDismissReviewDraft: _dismissSkillDraftReview,
+                onDeleteReviewDraft: _deleteSkillDraft,
+                reviewDraft: _pendingSkillDraftReview,
+                onSearchFocusChanged: _onReadingTaskSearchFocusChanged,
+                attachments: _attachments
+                    .where((item) => !item.isAnnotationExplanation)
+                    .toList(),
+                attachmentPreparationStates: _attachmentPreparer.states,
+                onRemoveAttachment: _removeAttachment,
+                onRetryAttachment: _retryAttachment,
+                onPreviewAttachment: (attachment) => unawaited(
+                  _openPendingImage(attachment, fullScreenPreview: true),
+                ),
+                voiceRecording: _voicePanelVisible,
+                voiceCancelArmed: _voiceCancelArmed,
+                voiceStarting: _voiceStarting,
+                voiceTranscribing: _voiceTranscribing,
+                voiceSoundLevel: _voiceSoundLevel,
+                onVoiceLongPressStart: _startVoiceInput,
+                onVoiceLongPressMove: _updateVoiceCancelGesture,
+                onVoiceLongPressEnd: _finishVoiceInput,
+                onVoiceLongPressCancel: () => unawaited(_cancelVoiceInput()),
+                onMenuOpenChanged: (open) {
+                  if (open != _companionMenuOpen &&
+                      mounted &&
+                      _readingCompanionOpen) {
+                    setState(() => _companionMenuOpen = open);
+                  }
+                },
+              );
+      },
     );
   }
 
@@ -11841,6 +11973,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         () => _selectSidebarConversation(record, messageId: messageId),
       ),
       onConversationChanged: (record) {
+        _rememberReadingTask(record.bookId, record);
         if (_conversation?.id == record.id) {
           setState(() {
             _conversation = record;
@@ -11989,13 +12122,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _clearDeletedConversation(AiConversationRecord record) {
+    if (_conversationBeforeCompanion?.id == record.id) {
+      _conversationBeforeCompanion = AiConversationRecord.empty(
+        bookId: record.bookId,
+        bookName: record.bookName,
+        learningTaskId: record.learningTaskId,
+        enableAutoTitle: true,
+      );
+    }
     if (_conversation?.id != record.id) return;
     final task = _conversationBeforeCompanion;
     final target = _companionTarget;
-    if (_readingCompanionOpen &&
-        task != null &&
-        target != null &&
-        record.isReadingCompanion) {
+    if (_readingCompanionOpen && task != null && target != null) {
       _showCompanionTask(task, target);
       return;
     }
@@ -12109,7 +12247,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         target.source.bookId == item.book.id) {
       return;
     }
-    await _openLearningBook(item);
+    final revision = CapabilityCloudSync.instance.emailSessionRevision;
+    final account = revision.value;
+    final generation = ++_readingTaskGeneration;
+    try {
+      final tasks = await (await LearningSpaceStore.open()).tasks();
+      if (!mounted || !_readingCompanionOpen || generation != _readingTaskGeneration ||
+          account != revision.value) {
+        return;
+      }
+      final task = tasks.where((task) => task.bookId == item.book.id).firstOrNull;
+      await _openLearningBook(item, fromTaskId: task?.id);
+    } catch (_) {
+      if (mounted && account == revision.value && generation == _readingTaskGeneration) {
+        _showReplyError('暂时无法确认阅读任务，请重试');
+      }
+    }
   }
 
   void _showCompanionTask(
@@ -12147,14 +12300,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final revision = CapabilityCloudSync.instance.emailSessionRevision;
     final account = revision.value;
     bool sameAccount() => mounted && revision.value == account;
+    final fromReader = _readingCompanionOpen;
     if (!record.isReadingCompanion) {
-      if (_readingCompanionOpen) return;
       _flushAgentQuestionDraft();
       await _agentQuestionDraftWrite.catchError((Object _) {});
       if (!sameAccount()) return;
       final latest = await _historyService.get(record.id);
       if (!sameAccount()) return;
-      record = latest ?? record;
+      if (latest == null || fromReader != _readingCompanionOpen) return;
+      record = latest;
     }
     int? activeTaskId;
     if (record.learningTaskId case final taskId?) {
@@ -12162,22 +12316,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final store = await LearningSpaceStore.open();
         final membership = await store.taskMembership(taskId);
         if (!sameAccount()) return;
+        if (fromReader != _readingCompanionOpen) return;
         if (membership == LearningTaskMembership.absent) {
           _showReplyError('这条会话不在当前账号的学习任务中');
           return;
         }
-        if (membership == LearningTaskMembership.active) activeTaskId = taskId;
+        if (membership == LearningTaskMembership.active) {
+          activeTaskId = taskId;
+          if (_readingCompanionOpen && !record.isReadingCompanion) {
+            final task = (await store.tasks())
+                .where((t) => t.id == taskId)
+                .firstOrNull;
+            if (!sameAccount() ||
+                !_readingCompanionOpen ||
+                task?.bookId != record.bookId) {
+              return;
+            }
+          }
+        }
       } catch (_) {
         if (sameAccount()) _showReplyError('无法确认会话归属，请重试');
         return;
       }
     }
-    if (!record.isReadingCompanion) {
+    if (!record.isReadingCompanion && !_readingCompanionOpen) {
       _openConversationFromSidebar(record, messageId: messageId);
       return;
     }
     final bookId = record.bookId;
-    if (bookId == null) return;
+    if (bookId == null || (!record.isReadingCompanion && activeTaskId == null)) {
+      return;
+    }
     if (!_companionPreferences.enabled.value) {
       _showReplyError('请在技能·插件中启用伴读');
       return;
@@ -12191,7 +12360,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         preferredSourceId: record.companionSourceId,
       );
       if (!sameAccount() || generation != _readingTaskGeneration) return;
-      if (record.companionSourceId == null && target?.sources.length != 1) {
+      if (record.isReadingCompanion &&
+          record.companionSourceId == null &&
+          target?.sources.length != 1) {
         target = null;
       }
       _enterLearningReader(
@@ -12202,7 +12373,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         taskId: activeTaskId,
       );
       _showCompanionChatAfterBuild(messageId: messageId);
-      await _markCompanionOpened(record.id);
+      if (record.isReadingCompanion) await _markCompanionOpened(record.id);
     } catch (_) {
       if (sameAccount() && generation == _readingTaskGeneration) {
         _showReplyError('打开伴读记录失败，请重试');
@@ -12419,117 +12590,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             return Column(
                               children: [
                                 Expanded(
-                                  child: _messages.isEmpty
+                                  child: _readingCompanionOpen
                                       ? const SizedBox.expand()
-                                      : Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            _ConversationMessages(
-                                              key: ValueKey(_conversation?.id),
-                                              onSendMcpAppMessage:
-                                                  _sendMcpAppMessage,
-                                              annotations: _annotations,
-                                              annotationEditorVisible:
-                                                  _textAnnotationEditorVisible,
-                                              onAnnotate: _annotateText,
-                                              onAnnotationNavigation: () {
-                                                _latestScrollEpoch++;
-                                                _latestScrollAnimating = false;
-                                                _scrollToBottomAnimating =
-                                                    false;
-                                                _followLatestMessage = false;
-                                              },
-                                              onPreviewImages:
-                                                  _openImageGallery,
-                                              record:
-                                                  _conversation ??
-                                                  AiConversationRecord.empty(
-                                                    enableAutoTitle: true,
-                                                  ),
-                                              presentationRevision:
-                                                  _conversationPresentationRevision,
-                                              targetMessageId:
-                                                  _conversationFocusMessageId,
-                                              messages: _messages,
-                                              scrollController:
-                                                  _messagesScrollController,
-                                              isGenerating: _isGenerating,
-                                              isContinuingReply:
-                                                  _isContinuingReply,
-                                              continuingReplyId:
-                                                  _continuingReplyId,
-                                              liveQuestionSubmissions:
-                                                  _activeQuestionSubmissions,
-                                              stoppedEmptyReplyParentId:
-                                                  _stoppedEmptyReplyConversationId ==
-                                                      _conversation?.id
-                                                  ? _stoppedEmptyReplyParentId
-                                                  : null,
-                                              isPreparingToSend:
-                                                  _isPreparingToSend,
-                                              isSelectingVersion:
-                                                  _isSelectingAnswerVersion ||
-                                                  _isSelectingQuestionVersion,
-                                              isUserScrollingMessages:
-                                                  _userScrollingMessages,
-                                              streamingReply: _streamingReply,
-                                              agentClarification:
-                                                  _agentClarification,
-                                              attachmentPreparationStates:
-                                                  _attachmentPreparer.states,
-                                              onRetryAttachment:
-                                                  _retryAttachment,
-                                              agentStreamPresentation:
-                                                  _agentStreamPresentation,
-                                              imageGenerationInProgress:
-                                                  _imageGenerationInProgress,
-                                              onScrollNotification:
-                                                  _onMessagesScrollNotification,
-                                              onScrollMetricsChanged:
-                                                  _onMessagesMetricsChanged,
-                                              onReplyBodyOverflowChanged:
-                                                  _onReplyBodyOverflowChanged,
-                                              onResultSeen:
-                                                  _markSidebarResultSeen,
-                                              onCopy: _copyReply,
-                                              onCopySelectedText:
-                                                  _copySelectedMessageText,
-                                              onEditMessage: _beginMessageEdit,
-                                              onFeedback:
-                                                  _showReplyFeedbackForm,
-                                              onShare: _shareReply,
-                                              onDelete: _confirmDeleteReply,
-                                              onRegenerate: _regenerateReply,
-                                              onContinueIncompleteReply:
-                                                  _continueIncompleteReply,
-                                              onContinueEmptyReply:
-                                                  (parentId) =>
-                                                      _continueStoppedReply(
-                                                        parentMessageId:
-                                                            parentId,
-                                                      ),
-                                              onSelectVersion:
-                                                  _selectAnswerVersion,
-                                              onSelectQuestionVersion:
-                                                  _selectQuestionVersion,
-                                              onOpenDraftReview:
-                                                  _openSkillDraftReview,
-                                              onUseCreatedSkill:
-                                                  _useCreatedSkill,
-                                            ),
-                                            if (_showScrollToBottom &&
-                                                !_composerExpanded)
-                                              Positioned(
-                                                right: 16,
-                                                bottom: 12,
-                                                child: _ScrollToBottomButton(
-                                                  isGenerating: _isGenerating,
-                                                  onPressed:
-                                                      _jumpToLatestMessage,
-                                                ),
-                                              ),
-                                          ],
-                                        ),
+                                      : _conversationBody(),
                                 ),
                                 LearningNotesStatusBar(
                                   conversationId: _conversation?.id,
@@ -12646,19 +12709,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                       _openDrawingBoard(),
                                                     ),
                                                 onCapabilitySelected:
-                                                    (capability) {
-                                                      if (capability['type'] != 'source') {
-                                                        _activeSkillWorkflow = null;
-                                                      }
-                                                      if (!_composerController
-                                                          .insertCapability(
-                                                            capability,
-                                                          )) {
-                                                        _showReplyError('选择数量已达上限，请先移除一个标签');
-                                                      }
-                                                      _composerFocusNode
-                                                          .unfocus();
-                                                    },
+                                                    _insertComposerSelection,
                                                 pendingSkillDraftReview:
                                                     _pendingSkillDraftReview,
                                                 onSaveSkillDraft:
@@ -12781,6 +12832,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         companion: MediaQuery(
                           data:
                               (_agentQuestionOwnsLayoutLock ||
+                                      _taskSearchKeepsComposerFixed ||
                                       _unlockKeyboardOverlayLayoutAfterImeHides) &&
                                   _companionChatOpen
                               ? MediaQuery.of(
@@ -15564,6 +15616,9 @@ class _ScrollToBottomRingPainter extends CustomPainter {
 
 class _ConversationMessages extends StatefulWidget {
   const _ConversationMessages({
+    this.revealInBook,
+    required this.readingEvidence,
+    this.seed,
     super.key,
     required this.onSendMcpAppMessage,
     required this.attachmentPreparationStates,
@@ -15610,6 +15665,9 @@ class _ConversationMessages extends StatefulWidget {
   });
 
   final AiConversationRecord record;
+  final Future<void> Function(ReadingCompanionEvidence)? revealInBook;
+  final ValueListenable<List<ReadingCompanionEvidence>> readingEvidence;
+  final String? seed;
   final void Function(AiConversationRecord, AiConversationMessage) onResultSeen;
   final List<Map<String, Object?>> liveQuestionSubmissions;
   final Future<bool> Function(String, String) onSendMcpAppMessage;
@@ -15995,6 +16053,27 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     return false;
   }
 
+  Widget _readingSources(
+    BuildContext context,
+    String text,
+    AgentReplyMetadata? metadata,
+    List<ReadingCompanionEvidence> evidence,
+  ) {
+    final citations = companionReplyCitations(
+      text,
+      metadata?.materialEvidence ?? const [],
+      evidence,
+    );
+    if (citations.readingTargets.isEmpty) return const SizedBox.shrink();
+    return _assistantMarkdown(
+      context,
+      citations.markdown.substring(text.trimRight().length).trimLeft(),
+      isStreaming: false,
+      readingSources: citations.materials,
+      readingTargets: citations.readingTargets,
+    );
+  }
+
   Widget _assistantBodyWithQuestions(
     BuildContext context,
     String text,
@@ -16073,6 +16152,16 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                 liveWebSources: metadata?.agentWebSources ?? const [],
               ),
             },
+          ),
+        if (streaming && widget.revealInBook != null)
+          ValueListenableBuilder<List<ReadingCompanionEvidence>>(
+            valueListenable: widget.readingEvidence,
+            builder: (context, live, _) => _readingSources(
+              context,
+              text,
+              metadata,
+              [...?answer?.readingEvidence, ...live],
+            ),
           ),
       ],
     );
@@ -17036,6 +17125,16 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                           (context, reverseIndex) {
                             final index = itemKeys.length - 1 - reverseIndex;
                             if (index == 0) {
+                              if (widget.revealInBook != null) {
+                                return KeyedSubtree(
+                                  key: itemKeys.first,
+                                  child:
+                                      _messageRows.isEmpty &&
+                                          widget.seed != null
+                                      ? _assistantText(context, widget.seed!)
+                                      : const SizedBox(height: 12),
+                                );
+                              }
                               return const KeyedSubtree(
                                 key: ValueKey<String>('ai-disclaimer'),
                                 child: Padding(
@@ -17087,6 +17186,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                                     .liveQuestionSubmissions;
                                                 if (reply.isNotEmpty ||
                                                     answers.isNotEmpty ||
+                                                    widget.revealInBook !=
+                                                        null ||
                                                     imageInProgress ||
                                                     hasProcess ||
                                                     process.bookSearchId !=
@@ -17105,6 +17206,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                                         ),
                                                       if (reply.isNotEmpty ||
                                                           answers.isNotEmpty ||
+                                                          widget.revealInBook !=
+                                                              null ||
                                                           clarification !=
                                                               null ||
                                                           process
@@ -17350,7 +17453,18 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                             ? _measureLatestReplyBody(replyBody)
                                             : replyBody,
                                       ),
-                                      const UiExtensionSlot(slot: 'chat.message'),
+                                      if (!isContinuing &&
+                                          widget.revealInBook != null &&
+                                          row.message.hasA2uiReadingSources)
+                                        _readingSources(
+                                          context,
+                                          row.text!,
+                                          row.message,
+                                          row.message.readingEvidence,
+                                        ),
+                                      const UiExtensionSlot(
+                                        slot: 'chat.message',
+                                      ),
                                       if (isContinuing)
                                         ValueListenableBuilder<
                                           _AgentStreamPresentation
@@ -17521,7 +17635,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                   const SizedBox(height: 8),
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF7F7F8),
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Theme.of(context).colorScheme.surfaceContainerHighest
+                        : const Color(0xFFF7F7F8),
                     borderRadius: BorderRadius.circular(22),
                   ),
                   child: Padding(
@@ -17535,8 +17651,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                       CapabilityMessageText(
                         message: presentation.text,
                         metadata: presentation.capability,
-                        textStyle: const TextStyle(
-                          color: Color(0xFF24272C),
+                        textStyle: TextStyle(
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Theme.of(context).colorScheme.onSurface
+                              : const Color(0xFF24272C),
                           fontSize: 16,
                           height: 1.5,
                         ),
@@ -17790,10 +17908,15 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     bool showStreamingDots = false,
     AgentReplyMetadata? metadata,
     AiConversationMessage? question,
+    List<AgentMaterialEvidence>? readingSources,
+    Map<String, ReadingCompanionEvidence> readingTargets = const {},
   }) {
     final sources = metadata?.agentWebSources ?? const <AiChatWebSource>[];
+    final dark = Theme.of(context).brightness == Brightness.dark;
     final materials =
-        metadata?.materialEvidence ?? const <AgentMaterialEvidence>[];
+        readingSources ??
+        metadata?.materialEvidence ??
+        const <AgentMaterialEvidence>[];
     final annotations = question == null
         ? const <ChatAnnotation>[]
         : _presentation(question).annotations;
@@ -17817,13 +17940,17 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         child: ChatAnnotatedMarkdown(
           markdown: GptMarkdown(
             markdownText,
-            style: const TextStyle(
-              color: Color(0xFF303134),
+            style: TextStyle(
+              color: dark
+                  ? Theme.of(context).colorScheme.onSurface
+                  : const Color(0xFF303134),
               fontFamily: 'NotoSerifCJKSC',
               fontSize: 16,
               height: 1.65,
             ),
-            styleSheet: _homeAssistantMarkdownStyle,
+            styleSheet: dark
+                ? const GptMarkdownStyleSheet()
+                : _homeAssistantMarkdownStyle,
             inlineLinkBuilder: (link) => agentSourceSpan(
               link,
               sources,
@@ -17854,6 +17981,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
             onLinkTap: (url, _) {
               final uri = Uri.tryParse(url);
               if (uri?.scheme == 'pi-source') {
+                if (readingTargets[url] case final target?) {
+                  unawaited(widget.revealInBook!(target));
+                  return;
+                }
                 final source = materials.where((m) => m.url == url).firstOrNull;
                 if (source != null)
                   unawaited(
@@ -17861,6 +17992,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                       context,
                       source,
                       widget.record,
+                      revealInBook: widget.revealInBook,
                       question: question,
                     ),
                   );

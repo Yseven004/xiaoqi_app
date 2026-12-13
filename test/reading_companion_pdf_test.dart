@@ -89,9 +89,6 @@ void main() {
             home: ReadingCompanion(
               bookId: 1,
               library: _PdfLibrary(file.path),
-              messages: const [],
-              streamingReply: reply,
-              composerBuilder: (history) => history,
               onPassageOpened: (_) {},
               loadPreferredSourceId: (_) async => 2,
             ),
@@ -180,9 +177,6 @@ void main() {
         home: ReadingCompanion(
           bookId: 1,
           library: _PdfLibrary(file.path),
-          messages: const [],
-          streamingReply: reply,
-          composerBuilder: (history) => history,
           onPassageOpened: (_) {},
           loadPreferredSourceId: (bookId) async {
             expect(bookId, 1);

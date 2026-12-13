@@ -10,11 +10,13 @@ class ComposerMenuHost {
     required this.close,
     this.onSearchFocus,
     this.editorGroup,
+    this.back,
   });
   final OverlayChildLayoutInfo layout;
   final VoidCallback close;
   final ValueChanged<bool>? onSearchFocus;
   final Object? editorGroup;
+  final VoidCallback? back;
 }
 
 class ComposerMenuGroup {
@@ -216,7 +218,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
       setState(() {});
       _jump(page.offset);
     } else {
-      widget.host.close();
+      (widget.host.back ?? widget.host.close)();
     }
   }
 
@@ -308,7 +310,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
               widget.title;
     return Row(
       children: [
-        if (_pages.isNotEmpty)
+        if (_pages.isNotEmpty || widget.host.back != null)
           IconButton(
             tooltip: '返回上一级',
             onPressed: _back,

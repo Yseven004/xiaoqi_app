@@ -850,6 +850,19 @@ void main() {
       expect((await send('invalid-task-hint', learningTask: '3')).ids, [
         'active-book',
       ]);
+      final selected = await send(
+        'selected-reference',
+        workflow: 'direct-book',
+        parent: direct.snapshot,
+        turnMaterials: [
+          materials.first,
+          for (final m in materials.skip(2)) {...m, 'selected_reference': true},
+        ],
+      );
+      expect(selected.ids, [
+        'active-book',
+        'learning-7-reading-book-$reference',
+      ]);
       final inTask = await send(
         'task-book',
         workflow: 'direct-book',
@@ -899,6 +912,7 @@ void main() {
       }
 
       expect(await select(direct.snapshot), [direct.snapshot]);
+      expect(await select(selected.snapshot), [direct.snapshot]);
       expect(await select(inTask.snapshot), [direct.snapshot]);
       expect(await select(followUp.snapshot), [direct.snapshot]);
       expect(await select(cleanBranch.snapshot), [

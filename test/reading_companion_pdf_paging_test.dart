@@ -52,9 +52,6 @@ void main() {
             home: ReadingCompanion(
               bookId: 1,
               library: _PagingLibrary(file.path, hasAlternate: vertical),
-              messages: const [],
-              streamingReply: reply,
-              composerBuilder: (history) => history,
               onPassageOpened: (_) {},
             ),
           ),

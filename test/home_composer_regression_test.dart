@@ -15,6 +15,8 @@ import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
 import 'package:xiaoqi_app/widgets/media_outline.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
+import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
+import 'package:xiaoqi_app/widgets/reading_companion_composer.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
@@ -336,6 +338,132 @@ void main() {
     expect(controller.messageText, longDraft);
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
+  });
+
+  testWidgets('两个侧栏共用阅读任务对话，伴读可打开主界面历史且不混入独立会话', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1280);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final history = AiConversationHistoryService.instance;
+    await tester.runAsync(() async {
+      final book = await BookLibraryService().saveBook(
+        const BookRecord(title: '共享测试书'),
+      );
+      final file = await File(
+        '${root.path}/source.html',
+      ).writeAsString('<p>正文</p>');
+      final source = await db.insert('book_sources', {
+        'book_id': book,
+        'format': 'html',
+        'is_primary': 1,
+        'file_path': file.path,
+        'status': 'ready',
+        'display_name': 'source.html',
+        'content_hash': 'test',
+        'created_at': '2026-12-13',
+        'updated_at': '2026-12-13',
+      });
+      final store = await LearningSpaceStore.open();
+      await store.setReadingTask(book);
+      final task = (await store.tasks()).singleWhere((t) => t.bookId == book);
+      final now = DateTime(2026, 12, 13);
+      final photo = File('assets/images/book_cover_healing.png').absolute;
+      for (final name in ['主界面记录', '伴读记录', '未关联记录']) {
+        final reading = name == '伴读记录';
+        await history.save(
+          AiConversationRecord(
+            id: name,
+            title: name,
+            bookId: book,
+            bookName: '共享测试书',
+            learningTaskId: name == '未关联记录' ? null : task.id,
+            readingCompanion: reading,
+            usesDedicatedCompanion: reading,
+            companionSourceId: reading ? source : null,
+            createdAt: now,
+            updatedAt: now,
+            messages: [
+              AiConversationMessage(
+                text: '来自${name}的问题',
+                attachments: [
+                  HomeChatAttachment(
+                    id: 'illustration',
+                    name: '示例图.png',
+                    path: photo.path,
+                    mimeType: 'image/png',
+                    byteLength: photo.lengthSync(),
+                    source: 'image',
+                  ),
+                ],
+                isUser: true,
+                createdAt: now,
+              ),
+              AiConversationMessage(
+                text: '来自${name}的回答',
+                isUser: false,
+                createdAt: now,
+                agentProcessSummary: '已完成阅读',
+              ),
+            ],
+          ),
+        );
+      }
+    });
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+    await _settle(tester);
+    final caret = find.bySemanticsLabel('展开共享测试书');
+    await tester.ensureVisible(caret);
+    await _settle(tester);
+    await tester.tap(caret);
+    await _settle(tester);
+    expect(find.text('主界面记录'), findsOneWidget);
+    await tester.ensureVisible(find.text('伴读记录'));
+    await _settle(tester);
+    await tester.tap(find.text('伴读记录'));
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.text('来自伴读记录的问题'), findsOneWidget);
+    expect(find.byType(HomeChatMessageAttachments), findsOneWidget);
+    expect(find.text('示例图.png'), findsNothing);
+    final field = find.descendant(
+      of: find.byType(ReadingCompanionComposer),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(field, '这条草稿留在伴读');
+    await _settle(tester);
+    await tester.tap(find.byTooltip('打开侧边栏').hitTestable());
+    await _settle(tester);
+    expect(find.text('未关联记录'), findsNothing);
+    expect(find.text('伴读记录'), findsOneWidget);
+    await tester.tap(find.text('主界面记录'));
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.text('来自主界面记录的问题'), findsOneWidget);
+    expect(find.text('这条草稿留在伴读'), findsNothing);
+    expect(find.byType(HomeChatMessageAttachments), findsOneWidget);
+    expect(find.text('来自伴读记录的问题'), findsNothing);
+    expect(find.byType(ReadingCompanionComposer), findsOneWidget);
+    await tester.tap(find.byTooltip('添加内容'));
+    await _settle(tester);
+    await tester.tap(find.text('资料').hitTestable());
+    await _settle(tester);
+    expect(find.text('工作手记'), findsOneWidget);
+    await tester.tap(find.text('工作手记'));
+    await _settle(tester);
+    expect(find.byType(CapabilityInlineTag), findsOneWidget);
+    await tester.tap(find.byTooltip('打开侧边栏').hitTestable());
+    await _settle(tester);
+    await tester.tap(find.text('伴读记录'));
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.text('这条草稿留在伴读'), findsOneWidget);
+    expect(find.byType(CapabilityInlineTag), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+    await tester.runAsync(() => history.delete({'主界面记录', '伴读记录', '未关联记录'}));
   });
 
   test('单本查询与任务列表都能取到 PDF 和 EPUB 的封面来源', () async {

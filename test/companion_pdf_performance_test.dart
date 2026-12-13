@@ -181,9 +181,6 @@ Future<int> _readerTime(
       home: ReadingCompanion(
         bookId: 1,
         library: _Library(source),
-        messages: const [],
-        streamingReply: reply,
-        composerBuilder: (history) => history,
         onPassageOpened: (_) {},
       ),
     ),

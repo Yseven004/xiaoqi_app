@@ -207,9 +207,6 @@ Future<void> _openReader(WidgetTester tester, BookSourceRecord source) async {
         child: ReadingCompanion(
           bookId: 1,
           library: BookLibraryService(),
-          messages: const [],
-          streamingReply: reply,
-          composerBuilder: (history) => history,
           onPassageOpened: (_) {},
           target: ReadingCompanionTarget(
             title: '测试目录',

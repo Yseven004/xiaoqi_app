@@ -40,6 +40,8 @@ class SkillsPluginsComposerControls extends StatefulWidget {
     this.taskMenuBuilder,
     this.onSearchFocusChanged,
     this.trailingControl,
+    this.onReturnToAddMenu,
+    this.onCloseMenu,
     super.key,
   });
 
@@ -64,12 +66,19 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final ValueChanged<bool>? onSearchFocusChanged;
   final Widget? trailingControl;
 
+  /// With a parent add menu, keep the same portal but omit the home toolbar.
+  final VoidCallback? onReturnToAddMenu;
+  final VoidCallback? onCloseMenu;
+
   @override
   State<SkillsPluginsComposerControls> createState() =>
       _SkillsPluginsComposerControlsState();
 }
 
 enum _ComposerMenu { task, tools, sources }
+
+// Keep existing menu instances alive across a Flutter hot reload.
+typedef SkillsPluginsComposerControlsState = _SkillsPluginsComposerControlsState;
 
 class _SkillsPluginsComposerControlsState
     extends State<SkillsPluginsComposerControls> {
@@ -140,6 +149,7 @@ class _SkillsPluginsComposerControlsState
         if (mounted && _menu == null && _menuPortal.isShowing) {
           _searchFocus(false);
           _menuPortal.hide();
+          widget.onCloseMenu?.call();
         }
       });
     }
@@ -284,11 +294,16 @@ class _SkillsPluginsComposerControlsState
     }
   }
 
+  void showTools() => _openMenu(_ComposerMenu.tools);
+  void showSources() => _openMenu(_ComposerMenu.sources);
+  void dismiss() => _closeMenu();
+
   void _closeMenu() {
     if (_menu == null) return;
     _searchFocus(false);
     _menuPortal.hide();
     setState(() => _menu = null);
+    widget.onCloseMenu?.call();
   }
 
   void _openMenu(_ComposerMenu menu) {
@@ -421,6 +436,12 @@ class _SkillsPluginsComposerControlsState
       close: _closeMenu,
       onSearchFocus: _searchFocus,
       editorGroup: widget.editorTapRegionGroup,
+      back: widget.onReturnToAddMenu == null
+          ? null
+          : () {
+              _closeMenu();
+              widget.onReturnToAddMenu!();
+            },
     );
     switch (_menu) {
       case null:
@@ -641,6 +662,25 @@ class _SkillsPluginsComposerControlsState
 
   @override
   Widget build(BuildContext context) {
+    final portal = OverlayPortal.overlayChildLayoutBuilder(
+      controller: _menuPortal,
+      overlayChildBuilder: _buildMenuOverlay,
+      child: widget.composer,
+    );
+    if (widget.onReturnToAddMenu != null) {
+      if (widget.reviewDraft == null) return portal;
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: _draftReviewPanel(widget.reviewDraft!),
+            ),
+          ),
+          portal,
+        ],
+      );
+    }
     final split = Container(
       width: 1,
       height: 16,
@@ -724,11 +764,7 @@ class _SkillsPluginsComposerControlsState
             },
           ),
         ),
-        OverlayPortal.overlayChildLayoutBuilder(
-          controller: _menuPortal,
-          overlayChildBuilder: _buildMenuOverlay,
-          child: widget.composer,
-        ),
+        portal,
       ],
     );
   }

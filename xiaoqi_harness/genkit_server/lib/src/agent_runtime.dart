@@ -2085,7 +2085,6 @@ class GenkitXiaoqiAgentRuntime
         request['device_file_lookup'] == true &&
         request['remote_agent'] == true &&
         annotationAccount != null &&
-        !readingDiscussion &&
         appInvocation == null;
     final recentFiles = validateArtifactReferences(
       store,
@@ -2105,8 +2104,11 @@ class GenkitXiaoqiAgentRuntime
         !builtinPreferences.enabled(selectedBuiltin)) {
       throw StateError('所选内置技能已停用，请重新启用或移除技能标签');
     }
+    bool builtinEnabled(String id) =>
+        (!readingDiscussion || id == selectedBuiltin) &&
+        builtinPreferences.enabled(id);
     bool builtinToolEnabled(String tool) =>
-        builtinPreferences.enabled(AgentCapabilityTools.skillByTool[tool]!);
+        builtinEnabled(AgentCapabilityTools.skillByTool[tool]!);
     var legacyMessages = _legacyMessagesFor(messages);
     final taskMaterials = _materials(request['materials']);
     final materialSources = MaterialSourceContext(
@@ -3170,10 +3172,9 @@ class GenkitXiaoqiAgentRuntime
     }
     final stagedSkills = await _stageSkills(selectedSkills);
     final enabledBuiltins = builtinCapabilitySkills.keys
-        .where(builtinPreferences.enabled)
+        .where(builtinEnabled)
         .toList(growable: false);
     final builtinSkillsAllowed =
-        !readingDiscussion &&
         modalBookSearchId == null &&
         appInvocation == null &&
         turnContract.permitsWorkspace &&

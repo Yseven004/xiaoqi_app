@@ -2467,7 +2467,7 @@ class XiaoqiApi {
       final privateDeviceTools =
           annotationAccount != null &&
           (config['device_note_tools'] == true ||
-              (!readingDiscussion && config['device_file_lookup'] == true));
+              config['device_file_lookup'] == true);
       final rawReadingVersion = config['reading_companion_version'];
       final readingVersion =
           rawReadingVersion is String &&
@@ -2565,7 +2565,8 @@ class XiaoqiApi {
             // These are one-request transport controls, never conversation data.
             ..remove('_continue_aborted_turn');
       final learningTask = cleanConfig['learning_task_id'];
-      final hasReadingTaskContext =
+      final materials = cleanConfig['materials'];
+      var hasReadingTaskContext =
           readingDiscussion &&
           (learningTask is int && learningTask > 0 ||
               (session.lastSnapshot?.state?.messages?.any((message) {
@@ -2577,13 +2578,9 @@ class XiaoqiApi {
                   false));
       // Task sources stay in their conversation. Later answers can still use
       // that history, so the selected branch remains scoped on follow-up turns.
-      if (hasReadingTaskContext) {
-        cleanConfig[_readingDiscussionTaskContextKey] = true;
-      }
       final readingSourceVersions = <String>{
         if (readingDiscussion && readingVersion != null) readingVersion,
       };
-      final materials = cleanConfig['materials'];
       SkillMarket(store).applyRetirement(
         tenantId,
         cleanConfig,
@@ -2625,8 +2622,8 @@ class XiaoqiApi {
                   : null;
               // The task and alias come from Flutter's local knowledge base.
               // They never substitute for the authenticated book lookup above.
-              if (learningTask is! int ||
-                  learningTask <= 0 ||
+              if ((material['selected_reference'] != true &&
+                      (learningTask is! int || learningTask <= 0)) ||
                   material['kind'] != 'document' ||
                   referenceId != id) {
                 continue;
@@ -2643,6 +2640,20 @@ class XiaoqiApi {
           scoped.add(material);
         }
         cleanConfig['materials'] = scoped;
+      }
+      // Only accepted references can change the scope of a book discussion.
+      final accepted = cleanConfig['materials'];
+      if (readingDiscussion &&
+          accepted is List &&
+          accepted.whereType<Map>().any((item) {
+            final id = item['id'];
+            return id is String &&
+                (id.startsWith('notes-') || id.startsWith('learning-'));
+          })) {
+        hasReadingTaskContext = true;
+      }
+      if (hasReadingTaskContext) {
+        cleanConfig[_readingDiscussionTaskContextKey] = true;
       }
       if (annotationAccount != null &&
           (isAnnotationBatch ||
@@ -3494,6 +3505,9 @@ class XiaoqiApi {
             store.get('task/$tenantId/$taskId')?.value ?? const {};
         final interruptData = _interruptData(result.messages);
         final interruptType = interruptData?['type']?.toString();
+        if (readingDiscussion && interruptType == 'file_lookup') {
+          cleanConfig[_readingDiscussionTaskContextKey] = true;
+        }
         final pendingQuestion =
             result.pendingQuestion ?? _interruptQuestion(interruptData);
         final resolvedScope = taskValue['turn_scope'];

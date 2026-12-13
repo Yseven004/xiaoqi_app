@@ -7,15 +7,58 @@ import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
+import 'package:xiaoqi_app/features/ai_study_annotation/domain/chat_message_presentation.dart';
+import 'package:xiaoqi_app/features/ai_study_annotation/domain/ai_chat_process.dart';
 import 'package:xiaoqi_app/services/home_chat_model_preferences.dart';
 import 'package:xiaoqi_app/widgets/home_chat_model_selector.dart';
+import 'package:xiaoqi_app/models/agent_material_evidence.dart';
+import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
+import 'package:xiaoqi_app/widgets/reading_companion_sources.dart';
 import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_composer.dart';
 
 void main() {
+  test('书内出处按版本和页码去重，其他资料同页码不影响原文定位', () {
+    final evidence = ReadingCompanionEvidence.fromJson({
+      'source_version': 'a' * 64,
+      'page': 12,
+      'presentation': 'a2ui',
+    })!;
+    AgentMaterialEvidence material(String version) => AgentMaterialEvidence(
+      id: 'excerpt',
+      materialId: 'book',
+      title: '书籍',
+      version: version,
+      page: 12,
+    );
+    const reply = '参考[第 12 页](pi-source:excerpt)';
+    final repeated = companionReplyCitations(
+      reply,
+      [material('a' * 64)],
+      [evidence],
+    );
+    expect(repeated.markdown, reply);
+    expect(repeated.readingTargets, isEmpty);
+    final mixed = companionReplyCitations(
+      reply,
+      [material('b' * 64)],
+      [evidence, evidence],
+    );
+    expect(mixed.readingTargets.values.single, same(evidence));
+    expect(mixed.markdown, startsWith(reply));
+    expect(mixed.markdown, contains(mixed.readingTargets.keys.single));
+    expect(mixed.materials.length, 2);
+    final alone = companionReplyCitations('', const [], [evidence]);
+    expect(alone.markdown, startsWith('出处 '));
+  });
+
   testWidgets('open companion menu refreshes only the signed-in account', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1280);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     const owner = 'reader@example.com';
     const importedIcon = 'assets/icons/extension_market/catalog/notes.png';
     SharedPreferences.setMockInitialValues({});
@@ -62,18 +105,24 @@ void main() {
             onAddAttachment: (_) {},
             onDrawingSelected: () {},
             onCapabilitySelected: (_) {},
-            onInstallSkills: () {},
-            onInstallPlugins: () {},
-            onManageMcp: () {},
+            onOpenMarket: () {},
+            onSaveReviewDraft: (_) async {},
+            onReviseReviewDraft: (_) async {},
+            onDismissReviewDraft: () {},
+            onDeleteReviewDraft: (_) async {},
             signedIn: true,
           ),
         ),
       ),
     );
+    expect(find.text('工具'), findsNothing);
+    expect(find.text('资料'), findsNothing);
     await tester.tap(find.byTooltip('添加内容'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('技能 / 插件'));
+    expect(find.text('资料'), findsOneWidget);
+    await tester.tap(find.text('工具'));
     await tester.pumpAndSettle();
+    expect(find.text('快捷操作'), findsOneWidget);
     expect(find.text('我的已同步技能'), findsOneWidget);
     expect(find.image(const AssetImage(importedIcon)), findsOneWidget);
     expect(find.text('我的新技能'), findsNothing);
@@ -85,6 +134,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('我的新技能'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pumpAndSettle();
+    expect(find.text('资料'), findsOneWidget);
     expect(find.text('其他账号技能'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -115,9 +167,11 @@ void main() {
               onAddAttachment: (_) {},
               onDrawingSelected: () {},
               onCapabilitySelected: controller.insertCapability,
-              onInstallSkills: () {},
-              onInstallPlugins: () {},
-              onManageMcp: () {},
+              onOpenMarket: () {},
+              onSaveReviewDraft: (_) async {},
+              onReviseReviewDraft: (_) async {},
+              onDismissReviewDraft: () {},
+              onDeleteReviewDraft: (_) async {},
               signedIn: true,
               sendingEnabled: enabled,
             ),
@@ -180,9 +234,11 @@ void main() {
               onAddAttachment: (_) {},
               onDrawingSelected: () {},
               onCapabilitySelected: (_) {},
-              onInstallSkills: () {},
-              onInstallPlugins: () {},
-              onManageMcp: () {},
+              onOpenMarket: () {},
+              onSaveReviewDraft: (_) async {},
+              onReviseReviewDraft: (_) async {},
+              onDismissReviewDraft: () {},
+              onDeleteReviewDraft: (_) async {},
               signedIn: true,
             ),
           ),
@@ -266,10 +322,21 @@ void main() {
           key: companion,
           bookId: null,
           library: BookLibraryService(),
-          messages: conversation.messages,
-          conversation: conversation,
-          streamingReply: const AlwaysStoppedAnimation(''),
-          composerBuilder: (history) => history,
+          discussionBuilder: (_, _, _) => Column(
+            children: [
+              for (final message in conversation.messages)
+                Builder(
+                  builder: (_) {
+                    final item = presentChatMessage(conversation, message);
+                    return CapabilityMessageText(
+                      message: item.text,
+                      metadata: item.capability,
+                      textStyle: const TextStyle(),
+                    );
+                  },
+                ),
+            ],
+          ),
           onPassageOpened: (_) {},
         ),
       ),
@@ -300,62 +367,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('companion places live and saved processes with their answers', (
-    tester,
-  ) async {
-    final library = BookLibraryService();
-    final companion = GlobalKey<ReadingCompanionState>();
-    final streamingReply = ValueNotifier('');
-    addTearDown(streamingReply.dispose);
-    final question = AiConversationMessage(
-      text: '读到哪里了？',
-      isUser: true,
-      createdAt: DateTime(2026),
+  testWidgets('伴读问答保留历史定位，笔记在侧栏左侧，返回原文关闭问答', (tester) async {
+    final key = GlobalKey<ReadingCompanionState>();
+    var notes = 0;
+    var sidebar = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingCompanion(
+          key: key,
+          bookId: null,
+          library: BookLibraryService(),
+          onPassageOpened: (_) {},
+          onOpenNotes: () => notes++,
+          onOpenSidebar: () => sidebar++,
+          discussionBuilder: (_, messageId, _) => Text(messageId ?? '未定位'),
+        ),
+      ),
+    );
+    key.currentState!.openHistoryChat(messageId: 'target');
+    await tester.pumpAndSettle();
+    expect(find.text('target'), findsOneWidget);
+    final note = find.byTooltip('笔记');
+    final history = find.byTooltip('打开侧边栏');
+    expect(tester.getCenter(note).dx, lessThan(tester.getCenter(history).dx));
+    await tester.tap(note);
+    await tester.tap(history);
+    expect((notes, sidebar), (1, 1));
+    await tester.tap(find.text('原文'));
+    await tester.pumpAndSettle();
+    expect(find.text('target'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('继续回答去掉已显示的重叠文字，纯文件回复可以写入历史', () {
+    expect(
+      mergeChatAssistantContinuation('读到第三章', '第三章，接着是第四章。'),
+      '读到第三章，接着是第四章。',
     );
     final answer = AiConversationMessage(
-      text: '读到第三章',
+      text: '',
       isUser: false,
       createdAt: DateTime(2026),
-      isIncomplete: true,
-      agentProcessSummary: '上次阅读已停止',
+      outputArtifacts: const [
+        {'id': 'chart', 'task_id': 'test', 'name': 'chart.png'},
+      ],
     );
-
-    Future<void> showDiscussion({bool active = false, String? continuingId}) =>
-        tester.pumpWidget(
-          MaterialApp(
-            home: ReadingCompanion(
-              key: companion,
-              bookId: null,
-              library: library,
-              messages: [question, answer],
-              streamingReply: streamingReply,
-              liveAgentProcess: active ? const Text('正在阅读') : null,
-              continuingReplyId: continuingId,
-              savedAgentProcessBuilder: (message) =>
-                  Text(message.agentProcessSummary!),
-              composerBuilder: (history) => history,
-              onPassageOpened: (_) {},
-            ),
-          ),
-        );
-
-    await showDiscussion();
-    companion.currentState!.openHistoryChat();
-    await tester.pumpAndSettle();
-    expect(find.text('上次阅读已停止'), findsOneWidget);
-
-    await showDiscussion(active: true);
-    expect(find.text('正在阅读'), findsOneWidget);
-    expect(find.text('上次阅读已停止'), findsOneWidget);
-
-    await showDiscussion(active: true, continuingId: answer.id);
-    expect(find.text('正在阅读'), findsOneWidget);
-    expect(find.text('上次阅读已停止'), findsNothing);
-    streamingReply.value = '第三章，接着是第四章。';
-    await tester.pump();
-    expect(find.text('读到第三章，接着是第四章。', findRichText: true), findsOneWidget);
-    expect(find.text('第三章，接着是第四章。', findRichText: true), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
+    expect(answer.hasAssistantContent, isTrue);
   });
 
   testWidgets(

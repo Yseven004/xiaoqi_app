@@ -167,7 +167,17 @@ void main() {
         'size': bytes.length,
       });
     }
-    store.put('task/personal/$task', {'artifacts': artifacts}, null);
+    final unowned = store.put('task/personal/$task', {
+      'artifacts': artifacts,
+    }, null);
+    expect(
+      (await call('GET', '/v1/agent/tasks/$task/artifacts/ascii')).statusCode,
+      HttpStatus.notFound,
+    );
+    store.put('task/personal/$task', {
+      'device_id': 'device-test',
+      'artifacts': artifacts,
+    }, unowned.revision);
 
     final server = await shelf_io.serve(
       api.handler,

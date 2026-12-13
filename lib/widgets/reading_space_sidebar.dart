@@ -152,7 +152,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   List<LearningTask> _learningTasks = const [];
   Set<int> _removedTaskIds = const {};
   LearningSpaceStore? _taskStore;
-  final _expandedTopics = <int>{};
+  final _expandedTasks = <int>{};
   final _taskScrollController = ScrollController();
   final _selectedTaskIds = <int>{};
   bool _selectingTasks = false;
@@ -201,7 +201,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         _library.listBooks(),
         _history.list(
           allBooks: true,
-          companionMode: _learningMode ? null : widget.companionMode,
+          companionMode: _scopedTasks ? null : widget.companionMode,
         ),
         store?.taskDirectory() ??
             Future.value((
@@ -214,13 +214,18 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       final tasks = directory.tasks;
       final taskIds = tasks.map((task) => task.id).toSet();
       final removedIds = directory.removedIds;
+      final taskBooks = {for (final task in tasks) task.id: task.bookId};
       final records = <AiConversationRecord>[
         for (final record in history)
-          if (!_scopedTasks ||
-              record.learningTaskId == null ||
-              taskIds.contains(record.learningTaskId) ||
-              removedIds.contains(record.learningTaskId))
-            record,
+          if (!widget.companionMode ||
+              record.isReadingCompanion ||
+              (record.bookId != null &&
+                  taskBooks[record.learningTaskId] == record.bookId))
+            if (!_scopedTasks ||
+                record.learningTaskId == null ||
+                taskIds.contains(record.learningTaskId) ||
+                removedIds.contains(record.learningTaskId))
+              record,
       ];
       final byId = <int, List<AiConversationRecord>>{};
       final byTitle = <String, int>{
@@ -257,7 +262,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         _learningTasks = tasks;
         _removedTaskIds = removedIds;
         _selectedTaskIds.retainAll(taskIds);
-        _expandedTopics.retainAll(taskIds);
+        _expandedTasks.retainAll(taskIds);
         _learningSearchRecords = _learningMode ? records : const [];
         _bookNamesById = {
           for (final item in allBooks)
@@ -922,13 +927,13 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                   children: [
                     if (topics.isNotEmpty) ...[
                       _taskGroupLabel('主题任务'),
-                      for (final task in topics) _buildTopicTask(task),
+                      for (final task in topics) _buildExpandableTask(task),
                     ],
                     if (_books.isNotEmpty) ...[
                       if (topics.isNotEmpty) const SizedBox(height: 5),
                       _taskGroupLabel('阅读任务'),
                       for (final item in _books)
-                        _buildLearningTaskRow(
+                        _buildExpandableTask(
                           reading[item.book.id]!,
                           item: item,
                         ),
@@ -1046,19 +1051,24 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     );
   }
 
-  Widget _buildTopicTask(LearningTask task) {
-    final expanded = _expandedTopics.contains(task.id);
+  Widget _buildExpandableTask(LearningTask task, {BookLibraryItem? item}) {
+    final expanded = _expandedTasks.contains(task.id);
     void toggle() => setState(() {
-      if (!_expandedTopics.add(task.id)) _expandedTopics.remove(task.id);
+      if (!_expandedTasks.add(task.id)) _expandedTasks.remove(task.id);
     });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildLearningTaskRow(task, expanded: expanded, onToggle: toggle),
+        _buildLearningTaskRow(
+          task,
+          item: item,
+          expanded: expanded,
+          onToggle: toggle,
+        ),
         if (expanded && !_selectingTasks)
           Padding(
             padding: const EdgeInsets.only(left: 30),
-            child: Column(children: _buildTopicConversations(task)),
+            child: Column(children: _buildTaskConversations(task)),
           ),
       ],
     );
@@ -1067,8 +1077,8 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Widget _buildLearningTaskRow(
     LearningTask task, {
     BookLibraryItem? item,
-    bool expanded = false,
-    VoidCallback? onToggle,
+    required bool expanded,
+    required VoidCallback onToggle,
   }) {
     final selected = _selectedTaskIds.contains(task.id);
     void toggleSelection() {
@@ -1087,11 +1097,13 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           : ReadingTaskCover.book(item),
       pinned: task.isPinned,
       expanded: expanded,
-      showCaret: !_selectingTasks && item == null,
+      showCaret: !_selectingTasks,
       caretWidth: _taskControlSize,
       onOpen: _selectingTasks
           ? toggleSelection
-          : onToggle ?? () => widget.onOpenBook(item!),
+          : item == null
+          ? onToggle
+          : () => widget.onOpenBook(item),
       onToggle: _selectingTasks ? null : onToggle,
       selected: _selectingTasks ? selected : null,
       action: _selectingTasks
@@ -1240,9 +1252,13 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     }
   }
 
-  List<Widget> _buildTopicConversations(LearningTask task) {
+  List<Widget> _buildTaskConversations(LearningTask task) {
     final records = _learningSearchRecords
-        .where((record) => record.learningTaskId == task.id)
+        .where(
+          (record) =>
+              record.learningTaskId == task.id &&
+              (task.bookId == null || record.bookId == task.bookId),
+        )
         .toList();
     if (records.isEmpty) return [const _ChildTextRow(text: '暂无对话记录')];
     final selecting = _isSelectingConversationGroup(null, taskId: task.id);
