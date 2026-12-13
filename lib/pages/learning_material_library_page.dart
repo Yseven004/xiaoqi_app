@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -16,7 +15,6 @@ import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../models/book_library_query.dart';
 import '../services/book_library_service.dart';
 import '../services/book_learning_preferences.dart';
-import '../services/book_source_metadata.dart';
 import '../services/database_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/learning_material_preparation.dart';
@@ -25,6 +23,7 @@ import '../widgets/app_toast.dart';
 import '../widgets/book_add_flow.dart';
 import '../widgets/book_editor_dialog.dart';
 import '../widgets/book_cover.dart';
+import '../widgets/book_file_cover_image.dart';
 import '../widgets/book_learning_bottom_bar.dart';
 import '../widgets/book_library_view_menu.dart';
 import '../widgets/book_pdf_import_sheet.dart';
@@ -2195,12 +2194,7 @@ class _MaterialIcon extends StatelessWidget {
         path.isNotEmpty &&
         (extension == '.pdf' || extension == '.epub')) {
       child = Image(
-        image: ResizeImage(
-          _FileCoverImage(path, extension.substring(1)),
-          width: 270,
-          height: 300,
-          policy: ResizeImagePolicy.fit,
-        ),
+        image: bookFileCoverImage(path, extension.substring(1)),
         fit: BoxFit.contain,
         excludeFromSemantics: true,
         frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
@@ -2251,50 +2245,6 @@ class _MaterialIcon extends StatelessWidget {
         child: bookEditorIcon(item.kind == 'link' ? 'link' : 'book', size: 20),
       ),
     );
-  }
-}
-
-typedef _FileCoverKey = ({
-  String path,
-  String format,
-  DateTime modified,
-  int size,
-});
-
-/// Use Flutter's image cache for both the import preview and saved files.
-/// A picker can reuse its temporary file name for a different document.
-class _FileCoverImage extends ImageProvider<_FileCoverKey> {
-  const _FileCoverImage(this.path, this.format);
-
-  final String path;
-  final String format;
-
-  @override
-  Future<_FileCoverKey> obtainKey(ImageConfiguration configuration) async {
-    final stat = await File(path).stat();
-    return (
-      path: path,
-      format: format,
-      modified: stat.modified,
-      size: stat.size,
-    );
-  }
-
-  // A long list can contain many large EPUB archives. Open one at a time.
-  static Future<void> _pending = Future.value();
-
-  @override
-  ImageStreamCompleter loadImage(
-    _FileCoverKey key,
-    ImageDecoderCallback decode,
-  ) {
-    final codec = _pending.then((_) async {
-      final cover = await readBookFileCover(key.path, key.format, maxEdge: 360);
-      if (cover == null) throw const FormatException('文件没有可用封面');
-      return decode(await ui.ImmutableBuffer.fromUint8List(cover.bytes));
-    });
-    _pending = codec.then<void>((_) {}, onError: (Object _) {});
-    return MultiFrameImageStreamCompleter(codec: codec, scale: 1);
   }
 }
 

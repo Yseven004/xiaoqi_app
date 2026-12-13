@@ -18,6 +18,7 @@ import '../services/home_chat_model_preferences.dart';
 import 'app_toast.dart';
 import 'home_chat_attachment_controls.dart';
 import 'home_chat_model_selector.dart';
+import 'reading_sidebar_host.dart';
 
 part 'reading_companion_composer_menus.dart';
 
@@ -425,7 +426,8 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
                     cursorColor: ink,
                     style: TextStyle(color: ink, fontSize: 15, height: 1.5),
                     onTap: () => _showMenu(null),
-                    onTapOutside: (_) => widget.focusNode.unfocus(),
+                    onTapOutside: (event) =>
+                        dismissComposerOnOutsideTap(event, widget.focusNode),
                     decoration: InputDecoration(
                       isDense: true,
                       contentPadding: EdgeInsets.symmetric(

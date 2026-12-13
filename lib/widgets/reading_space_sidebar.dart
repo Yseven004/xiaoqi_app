@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:path/path.dart' as p;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../config/colors.dart';
+import '../models/book_cover_design.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
@@ -15,6 +18,8 @@ import '../services/learning_space_store.dart';
 import '../services/conversation_sidebar_status.dart';
 import '../services/pi_profile_store.dart';
 import 'app_toast.dart';
+import 'book_cover.dart';
+import 'book_file_cover_image.dart';
 import 'book_source_import.dart';
 import 'learning_task_actions.dart';
 import 'login_input_focus.dart';
@@ -42,9 +47,12 @@ String? _singleLineExcerpt(AiConversationRecord record) =>
 
 /// Shows learning tasks on the homepage and book history inside companion.
 class ReadingSpaceSidebar extends StatefulWidget {
+  static const background = Color(0xFFF8F7F5);
+
   const ReadingSpaceSidebar({
     super.key,
     required this.onNewConversation,
+    this.onDismiss,
     required this.onOpenBook,
     required this.onOpenConversation,
     this.onOpenConversationMatch,
@@ -74,6 +82,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
   });
 
   final VoidCallback onNewConversation;
+  final VoidCallback? onDismiss;
   final ValueChanged<BookLibraryItem> onOpenBook;
   final ValueChanged<AiConversationRecord> onOpenConversation;
   final void Function(AiConversationRecord record, String? messageId)?
@@ -105,14 +114,15 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final ValueChanged<Set<int>>? onTasksRemoved;
 
   @override
-  State<ReadingSpaceSidebar> createState() => _ReadingSpaceSidebarState();
+  ReadingSpaceSidebarState createState() => ReadingSpaceSidebarState();
 }
 
-class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
-  static const _ink = Color(0xFF252932);
-  static const _mutedInk = Color(0xFF646A73);
+class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
+  static const _ink = Color(0xFF131312);
+  static const _mutedInk = Color(0xFF686B6A);
   static const _line = Color(0xFFE9EBEE);
   static const _selected = Color(0xFFF1F3F5);
+  static const _accountBarHeight = 66.0;
   static const _taskControlSize = 48.0;
   static const _taskFooterHeight = 38.0;
   static final _accountPressOverlay = WidgetStateProperty.resolveWith<Color?>(
@@ -624,6 +634,19 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     }
   }
 
+  bool get hasInnerPage =>
+      _infoTitle != null || _selectionMode || _selectingTasks;
+
+  void exitInnerPage() {
+    if (_infoTitle != null) {
+      setState(() => _infoTitle = null);
+    } else if (_selectingTasks) {
+      _exitTaskSelection();
+    } else if (_selectionMode) {
+      _exitSelection();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final infoTitle = _infoTitle;
@@ -633,34 +656,28 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             children: [
               _buildHeader(),
               Expanded(child: _buildBody()),
-              LayoutBuilder(
-                builder: (_, constraints) {
-                  final inset = (constraints.maxWidth * .05).clamp(12.0, 20.0);
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(inset, 0, inset, 18),
-                    child: _buildAccountBar(),
-                  );
-                },
-              ),
             ],
           );
     return PopScope<void>(
-      canPop: infoTitle == null && !_selectionMode && !_selectingTasks,
+      canPop: widget.onDismiss == null && !hasInnerPage,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_infoTitle != null) {
-          setState(() => _infoTitle = null);
+        if (hasInnerPage) {
+          exitInnerPage();
         } else {
-          if (_selectingTasks) _exitTaskSelection();
-          if (_selectionMode) _exitSelection();
+          widget.onDismiss?.call();
         }
       },
       child: Listener(
         behavior: HitTestBehavior.opaque,
         child: Material(
           key: _sidebarKey,
-          color: Colors.white,
-          child: SafeArea(right: false, child: child),
+          color: ReadingSpaceSidebar.background,
+          child: SafeArea(
+            right: false,
+            bottom: infoTitle != null,
+            child: child,
+          ),
         ),
       ),
     );
@@ -693,7 +710,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             Expanded(
               child: Center(
                 child: Text(
-                  '${_selectionTitle} · 已选 ($selectedCount)',
+                  '$_selectionTitle · 已选 ($selectedCount)',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -717,22 +734,25 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildHeader() {
     return SizedBox(
-      height: 78,
+      height: 72,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 10, 10, 6),
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                _learningMode ? '学习空间' : '伴读',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: _ink,
-                  fontFamily: 'NotoSansCJKSC',
-                  fontSize: 24,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: .2,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _learningMode ? '学习空间' : '伴读',
+                  maxLines: 1,
+                  style: const TextStyle(
+                    color: _ink,
+                    fontFamily: 'NotoSerifCJKSC',
+                    fontSize: 30,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: .6,
+                  ),
                 ),
               ),
             ),
@@ -748,8 +768,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                   child: Center(
                     child: SvgPicture.asset(
                       'assets/images/reading_sidebar_search.svg',
-                      width: 30,
-                      height: 30,
+                      width: 26,
+                      height: 26,
                     ),
                   ),
                 ),
@@ -763,24 +783,41 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildBody() {
     return LayoutBuilder(
-      builder: (context, constraints) => ListView(
-        padding: const EdgeInsets.fromLTRB(11, 0, 11, 16),
-        children: [
-          _buildQuickActions(),
-          const Divider(height: 1, color: _line),
-          if (_loading)
-            _buildLoadingSkeleton()
-          else if (_error != null)
-            _buildErrorState()
-          else if (_learningMode) ...[
-            _buildLearningTasks(constraints.maxHeight),
-            _buildCurrentConversationSection(),
-          ] else ...[
-            _buildCompanionHistory(),
-            _buildCurrentConversationSection(),
+      builder: (context, constraints) {
+        final inset = (constraints.maxWidth * .05).clamp(12.0, 20.0);
+        final bottom = math.max(18.0, MediaQuery.paddingOf(context).bottom);
+        final clearance = _accountBarHeight + bottom;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            ListView(
+              primary: false,
+              // The list scrolls behind the capsule. Only the last row needs clearance.
+              padding: EdgeInsets.fromLTRB(11, 0, 11, clearance + 12),
+              children: [
+                _buildQuickActions(),
+                if (_loading)
+                  _buildLoadingSkeleton()
+                else if (_error != null)
+                  _buildErrorState()
+                else if (_learningMode) ...[
+                  _buildLearningTasks(constraints.maxHeight - clearance),
+                  _buildCurrentConversationSection(),
+                ] else ...[
+                  _buildCompanionHistory(),
+                  _buildCurrentConversationSection(),
+                ],
+              ],
+            ),
+            Positioned(
+              left: inset,
+              right: inset,
+              bottom: bottom,
+              child: _buildAccountBar(),
+            ),
           ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -798,7 +835,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           label: '市场',
           icon: const Icon(
             PhosphorIconsRegular.puzzlePiece,
-            size: 27,
+            size: 24,
             color: _ink,
           ),
           onTap: widget.onOpenExtensionMarket,
@@ -807,17 +844,17 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           label: '知识库',
           icon: const Icon(
             PhosphorIconsRegular.folderOpen,
-            size: 27,
+            size: 24,
             color: _ink,
           ),
           onTap: widget.onOpenLibrary,
         ),
         _QuickAction(
           label: '社区',
-          icon: const Icon(PhosphorIconsRegular.users, size: 27, color: _ink),
+          icon: const Icon(PhosphorIconsRegular.users, size: 24, color: _ink),
           onTap: () => _showInfo('社区'),
         ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 6),
       ],
     );
   }
@@ -832,7 +869,10 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     return _buildSection(
       title: '学习任务',
       headerHeight: _taskControlSize,
-      bottomPadding: _selectingTasks ? 0 : 5,
+      // Give short windows more room for the first independent conversation.
+      bottomPadding: _selectingTasks
+          ? 0
+          : (availableHeight - 620).clamp(0.0, 14.0),
       trailing: _selectingTasks
           ? TextButton(
               onPressed: _taskActionPending ? null : _exitTaskSelection,
@@ -860,7 +900,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               ],
             ),
       children: [
-        const Divider(height: 9, color: _line),
         ConstrainedBox(
           constraints: BoxConstraints(maxHeight: listHeight),
           // Ink in the rows paints on this surface, within the task viewport.
@@ -873,9 +912,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               ).copyWith(scrollbars: false),
               child: Scrollbar(
                 controller: _taskScrollController,
-                thumbVisibility: true,
-                trackVisibility: true,
-                thickness: 4,
+                thickness: 3,
                 radius: const Radius.circular(3),
                 child: ListView(
                   key: const ValueKey('sidebar-learning-tasks'),
@@ -889,8 +926,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                       for (final task in topics) _buildTopicTask(task),
                     ],
                     if (_books.isNotEmpty) ...[
-                      if (topics.isNotEmpty)
-                        const Divider(height: 13, color: _line),
+                      if (topics.isNotEmpty) const SizedBox(height: 5),
                       _taskGroupLabel('阅读任务'),
                       for (final item in _books)
                         _buildLearningTaskRow(
@@ -915,7 +951,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }
 
   Widget _taskGroupLabel(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(9, 4, 9, 4),
+    padding: const EdgeInsets.fromLTRB(9, 2, 9, 2),
     child: Text(title, style: const TextStyle(color: _mutedInk, fontSize: 14)),
   );
 
@@ -977,7 +1013,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final enabled = selected.isNotEmpty && !_taskActionPending;
     return Material(
       key: const ValueKey('sidebar-task-selection-actions'),
-      color: Colors.white,
+      color: ReadingSpaceSidebar.background,
       child: DecoratedBox(
         decoration: const BoxDecoration(
           border: Border(top: BorderSide(color: _line)),
@@ -1016,19 +1052,16 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     void toggle() => setState(() {
       if (!_expandedTopics.add(task.id)) _expandedTopics.remove(task.id);
     });
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildLearningTaskRow(task, expanded: expanded, onToggle: toggle),
-          if (expanded && !_selectingTasks)
-            Padding(
-              padding: const EdgeInsets.only(left: 30),
-              child: Column(children: _buildTopicConversations(task)),
-            ),
-        ],
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildLearningTaskRow(task, expanded: expanded, onToggle: toggle),
+        if (expanded && !_selectingTasks)
+          Padding(
+            padding: const EdgeInsets.only(left: 30),
+            child: Column(children: _buildTopicConversations(task)),
+          ),
+      ],
     );
   }
 
@@ -1047,12 +1080,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     }
 
     final title = item == null ? task.title : _bookTitle(item.book);
-    final row = _SidebarTaskRow(
+    return _SidebarTaskRow(
       key: ValueKey(task.id),
       title: title,
       cover: item == null
-          ? const _SidebarCover(title: '课')
-          : _SidebarCover.book(item.book),
+          ? _SidebarCover.topic(task.id)
+          : _SidebarCover.book(item),
       pinned: task.isPinned,
       expanded: expanded,
       showCaret: !_selectingTasks && item == null,
@@ -1084,9 +1117,6 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               ),
             ),
     );
-    return item == null
-        ? row
-        : Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
   }
 
   Future<void> _showLearningTaskMenu(
@@ -1256,8 +1286,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final selecting = _isSelectingConversationGroup(bookId);
     return _buildSection(
       title: title,
-      dividerBefore: true,
-      dividerGap: !_learningMode ? 13 : (_selectingTasks ? 0 : 9),
+      topGap: _learningMode ? 0 : 13,
       children: [
         if (selecting) _buildSelectionHeader(),
         if (records.isEmpty)
@@ -1312,19 +1341,12 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     required String title,
     required List<Widget> children,
     Widget? trailing,
-    bool dividerBefore = false,
-    double dividerGap = 13,
+    double topGap = 0,
     double headerHeight = 44,
     double bottomPadding = 5,
   }) {
-    return Container(
-      margin: EdgeInsets.only(top: dividerBefore ? dividerGap : 0),
-      padding: EdgeInsets.only(top: 13, bottom: bottomPadding),
-      decoration: BoxDecoration(
-        border: dividerBefore
-            ? const Border(top: BorderSide(color: _line))
-            : null,
-      ),
+    return Padding(
+      padding: EdgeInsets.only(top: 9 + topGap, bottom: bottomPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1342,13 +1364,13 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                       style: const TextStyle(
                         color: _mutedInk,
                         fontFamily: 'NotoSansCJKSC',
-                        fontSize: 18,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 16,
+                        letterSpacing: .5,
                       ),
                     ),
                   ),
                 ),
-                if (trailing != null) trailing,
+                ?trailing,
               ],
             ),
           ),
@@ -1368,7 +1390,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         children: [
           _SidebarTaskRow(
             title: _bookTitle(item.book),
-            cover: _SidebarCover.book(item.book),
+            cover: _SidebarCover.book(item),
             expanded: expanded,
             onOpen: () => widget.onOpenBook(item),
             onToggle: () => _toggleBook(item),
@@ -1424,6 +1446,9 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     bool compact = false,
   }) {
     final children = <Widget>[];
+    final reserveMarker =
+        !_selectionMode &&
+        source.any((record) => record.id == widget.activeConversationId);
     String? previousDate;
     for (final record in source) {
       final date = _conversationDateLabel(_historyDate(record));
@@ -1431,7 +1456,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         previousDate = date;
         children.add(
           Padding(
-            padding: const EdgeInsets.fromLTRB(9, 10, 8, 3),
+            padding: const EdgeInsets.fromLTRB(9, 5, 8, 1),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 22),
               child: Align(
@@ -1439,7 +1464,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                 child: Text(
                   date,
                   style: const TextStyle(
-                    color: Color(0xFF969CA4),
+                    color: _mutedInk,
                     fontFamily: 'NotoSansCJKSC',
                     fontSize: 12,
                   ),
@@ -1454,6 +1479,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           record,
           bookId: bookId,
           groupTitle: groupTitle,
+          reserveMarker: reserveMarker,
           compact: compact,
         ),
       );
@@ -1472,6 +1498,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     required int? bookId,
     required String groupTitle,
     bool compact = false,
+    bool reserveMarker = false,
   }) {
     final selecting = _isSelectingConversationGroup(
       bookId,
@@ -1480,6 +1507,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final selected = _selectedConversationIds.contains(record.id);
     final active = !_selectionMode && record.id == widget.activeConversationId;
     final excerpt = _singleLineExcerpt(record);
+    final fontSize = selecting || compact ? 14.0 : 16.0;
     return Builder(
       builder: (anchorContext) => Semantics(
         button: true,
@@ -1508,21 +1536,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             constraints: const BoxConstraints(minHeight: 48),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: selecting && selected
-                    ? _selected
-                    : active
-                    ? _selected
-                    : Colors.transparent,
+                color: selecting && selected ? _selected : Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
-                boxShadow: active
-                    ? const [
-                        BoxShadow(
-                          color: Color(0x14000000),
-                          blurRadius: 5,
-                          offset: Offset(0, 1),
-                        ),
-                      ]
-                    : null,
               ),
               child: Padding(
                 padding: EdgeInsets.symmetric(
@@ -1539,14 +1554,27 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                           child: _SidebarCheck(selected: selected),
                         ),
                       )
-                    else if (!compact || bookId == null) ...[
-                      Icon(
-                        PhosphorIconsRegular.chatCircle,
-                        size: 19,
-                        color: _mutedInk,
+                    else if (active || reserveMarker)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          right: 12,
+                          bottom: excerpt == null
+                              ? 0
+                              : 2 +
+                                    MediaQuery.textScalerOf(context).scale(13) *
+                                        1.35,
+                        ),
+                        child: active
+                            ? const DecoratedBox(
+                                key: ValueKey('sidebar-active-dot'),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: _ink,
+                                ),
+                                child: SizedBox.square(dimension: 6),
+                              )
+                            : const SizedBox.square(dimension: 6),
                       ),
-                      const SizedBox(width: 12),
-                    ],
                     Expanded(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1562,11 +1590,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                                   style: TextStyle(
                                     color: _ink,
                                     fontFamily: 'NotoSansCJKSC',
-                                    fontSize: selecting
-                                        ? 14
-                                        : compact
-                                        ? 13
-                                        : 15,
+                                    fontSize: fontSize,
                                     height: 1.35,
                                     fontWeight: active
                                         ? FontWeight.w600
@@ -1675,8 +1699,8 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               child: Row(
                 children: [
                   Container(
-                    width: 38,
-                    height: 48,
+                    width: 36,
+                    height: 46,
                     decoration: BoxDecoration(
                       color: const Color(0xFFF0F1F2),
                       borderRadius: BorderRadius.circular(4),
@@ -1772,17 +1796,16 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final unreadCount = widget.unreadProductMessageCount;
     return SizedBox(
       key: const ValueKey('reading-space-account-bar'),
-      height: 66,
+      height: _accountBarHeight,
       child: DecoratedBox(
-        decoration: const BoxDecoration(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.all(Radius.circular(11)),
-          border: Border.fromBorderSide(BorderSide(color: Color(0xFFAEB7C5))),
-          boxShadow: [
+        decoration: const ShapeDecoration(
+          color: Colors.white,
+          shape: StadiumBorder(side: BorderSide(color: Color(0xFFE1E0DE))),
+          shadows: [
             BoxShadow(
-              color: Color(0x2218202B),
-              blurRadius: 7,
-              blurStyle: BlurStyle.outer,
+              color: Color(0x16000000),
+              blurRadius: 14,
+              offset: Offset(0, 3),
             ),
           ],
         ),
@@ -1839,7 +1862,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             builder: (_, constraints) => Row(
               children: [
                 if (constraints.maxWidth >= 64) ...[
-                  PiProfileAvatar(profile: profile, size: 47),
+                  PiProfileAvatar(profile: profile, size: 43),
                   const SizedBox(width: 10),
                 ],
                 Expanded(
@@ -1851,7 +1874,7 @@ class _ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                       color: _ink,
                       fontFamily: 'NotoSansCJKSC',
                       fontSize: 18,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
@@ -2406,12 +2429,12 @@ class _QuickAction extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: SizedBox(
-          height: 60,
+          height: 50,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 9),
             child: Row(
               children: [
-                SizedBox(width: 27, height: 27, child: icon),
+                SizedBox(width: 24, height: 24, child: icon),
                 const SizedBox(width: 17),
                 Expanded(
                   child: Text(
@@ -2419,9 +2442,9 @@ class _QuickAction extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: Color(0xFF303238),
+                      color: ReadingSpaceSidebarState._ink,
                       fontFamily: 'NotoSansCJKSC',
-                      fontSize: 19,
+                      fontSize: 18,
                       height: 1.3,
                     ),
                   ),
@@ -2481,11 +2504,11 @@ class _SidebarTaskRow extends StatelessWidget {
     return Ink(
       decoration: selected == true
           ? BoxDecoration(
-              color: _ReadingSpaceSidebarState._selected,
+              color: ReadingSpaceSidebarState._selected,
               borderRadius: BorderRadius.circular(10),
             )
           : null,
-      height: 60,
+      height: 54,
       child: Row(
         children: [
           Expanded(
@@ -2512,9 +2535,9 @@ class _SidebarTaskRow extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: Color(0xFF303238),
+                            color: ReadingSpaceSidebarState._ink,
                             fontFamily: 'NotoSansCJKSC',
-                            fontSize: 15,
+                            fontSize: 16,
                             height: 1.35,
                           ),
                         ),
@@ -2523,7 +2546,7 @@ class _SidebarTaskRow extends StatelessWidget {
                         const SizedBox(width: 6),
                         Icon(
                           PhosphorIconsRegular.pushPin,
-                          color: _ReadingSpaceSidebarState._mutedInk,
+                          color: ReadingSpaceSidebarState._mutedInk,
                           size: 14,
                         ),
                       ],
@@ -2534,7 +2557,7 @@ class _SidebarTaskRow extends StatelessWidget {
               ),
             ),
           ),
-          if (action case final button?) button,
+          ?action,
           if (showCaret && toggle != null)
             Semantics(
               button: true,
@@ -2560,11 +2583,11 @@ class _SidebarCheck extends StatelessWidget {
       height: 20,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: selected ? _ReadingSpaceSidebarState._ink : Colors.white,
+        color: selected ? ReadingSpaceSidebarState._ink : Colors.white,
         borderRadius: BorderRadius.circular(4),
         border: Border.all(
           color: selected
-              ? _ReadingSpaceSidebarState._ink
+              ? ReadingSpaceSidebarState._ink
               : const Color(0xFFB8BDC4),
           width: 1.3,
         ),
@@ -2708,67 +2731,92 @@ class _EmptyRow extends StatelessWidget {
 }
 
 class _SidebarCover extends StatelessWidget {
-  const _SidebarCover({required this.title}) : path = '', url = '';
+  const _SidebarCover.book(this.item) : topicId = null;
+  const _SidebarCover.topic(this.topicId) : item = null;
 
-  _SidebarCover.book(BookRecord book)
-    : title = book.title,
-      path = book.coverPath,
-      url = book.coverUrl;
-
-  final String title;
-  final String path;
-  final String url;
-  static const size = Size(38, 52);
+  final BookLibraryItem? item;
+  final int? topicId;
 
   @override
   Widget build(BuildContext context) {
-    final localPath = path.trim();
-    final remoteUrl = url.trim();
-    final fallback = _fallback();
-    final image = localPath.isNotEmpty
-        ? Image.file(
-            File(localPath),
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => fallback,
-          )
-        : remoteUrl.isNotEmpty
-        ? Image.network(
-            remoteUrl,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => fallback,
-          )
-        : fallback;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(3),
-      child: SizedBox(width: size.width, height: size.height, child: image),
+    final pixels = (36 * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final book = item;
+    return ExcludeSemantics(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(3),
+        child: SizedBox(
+          width: 36,
+          height: 46,
+          child: book == null ? _artwork(pixels) : _bookCover(book, pixels),
+        ),
+      ),
     );
   }
 
-  Widget _fallback() {
-    final name = title.trim();
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xFFE6E8EA), Color(0xFFD4D9DE)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+  Widget _artwork(int pixels) {
+    // Stable per task across scrolling, reordering and reopening the sidebar.
+    const covers = BookCoverTemplateDefinition.values;
+    final index = math.Random(topicId).nextInt(covers.length);
+    return Image.asset(
+      covers[index].assetPath,
+      fit: BoxFit.cover,
+      cacheWidth: pixels,
+    );
+  }
+
+  Widget _bookCover(BookLibraryItem item, int pixels) {
+    final book = item.book;
+    if (book.coverType == 'template') {
+      return BookCover(book: book, borderRadius: 3, builtInSpineShading: false);
+    }
+    const missing = ColoredBox(
+      color: Color(0xFFEAE9E5),
+      child: Icon(
+        PhosphorIconsRegular.bookOpen,
+        size: 22,
+        color: ReadingSpaceSidebarState._mutedInk,
       ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(3),
-          child: Text(
-            name.isEmpty ? '书' : name.characters.first,
-            maxLines: 1,
-            overflow: TextOverflow.clip,
-            style: const TextStyle(
-              color: Color(0xFF48525D),
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
+    );
+    Widget showWhenReady(
+      BuildContext context,
+      Widget image,
+      int? frame,
+      bool sync,
+    ) => frame == null ? missing : image;
+
+    Widget fromDocument() {
+      final path = item.coverSourcePath;
+      if (path == null) return missing;
+      final ext = p.extension(path).toLowerCase();
+      if (ext != '.pdf' && ext != '.epub') return missing;
+      return Image(
+        image: bookFileCoverImage(path, ext.substring(1)),
+        fit: BoxFit.contain,
+        frameBuilder: showWhenReady,
+        errorBuilder: (_, _, _) => missing,
+      );
+    }
+
+    Widget fromCatalogue() {
+      final url = book.coverUrl.trim();
+      if (url.isEmpty || book.coverType == 'uploaded') return fromDocument();
+      return Image.network(
+        url,
+        fit: BoxFit.contain,
+        frameBuilder: showWhenReady,
+        cacheWidth: pixels,
+        errorBuilder: (_, _, _) => fromDocument(),
+      );
+    }
+
+    final local = book.coverPath.trim();
+    if (local.isEmpty) return fromCatalogue();
+    return Image.file(
+      File(local),
+      fit: BoxFit.contain,
+      frameBuilder: showWhenReady,
+      cacheWidth: pixels,
+      errorBuilder: (_, _, _) => fromCatalogue(),
     );
   }
 }

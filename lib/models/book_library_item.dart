@@ -13,6 +13,7 @@ class BookLibraryItem {
     this.firstPage = '',
     this.lastPage = '',
     this.lastStudiedAt = '',
+    this.coverSourcePath,
   });
 
   final BookRecord book;
@@ -25,4 +26,7 @@ class BookLibraryItem {
   final String firstPage;
   final String lastPage;
   final String lastStudiedAt;
+
+  /// Primary document for previewing older books without a stored cover.
+  final String? coverSourcePath;
 }

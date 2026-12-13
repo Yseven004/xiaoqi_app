@@ -210,7 +210,7 @@ void main() {
       }
     });
     expect(colors?.row, 0xF1F3F5FF);
-    expect(colors?.footer, 0xFFFFFFFF);
+    expect(colors?.footer, 0xF8F7F5FF);
     await tester.tap(pinButton);
     await _waitFor(tester, more);
     final pinned = (await tester.runAsync(setup.store.tasks))!;

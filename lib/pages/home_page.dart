@@ -107,6 +107,7 @@ import '../services/offline_speech_plugin.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_task_dialog.dart';
 import '../widgets/online_book_search_dialog.dart';
+import '../widgets/reading_sidebar_host.dart';
 import '../widgets/reading_space_sidebar.dart';
 import '../widgets/reading_task_switcher.dart';
 import '../widgets/reading_companion.dart';
@@ -663,6 +664,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _latestScrollRequiresFollow = false;
   bool _userScrollingMessages = false;
   AiConversationRecord? _conversation;
+  final _sidebarHostKey = GlobalKey<ReadingSidebarHostState>();
   final _readingCompanionKey = GlobalKey<ReadingCompanionState>();
   final _companionPreferences = ReadingCompanionPreferences.instance;
   bool _readingCompanionOpen = false;
@@ -11465,7 +11467,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       },
       onFreeChat: () => unawaited(_openCurrentCompanionChat()),
-      onOpenSidebar: () => unawaited(_openReadingSidebar()),
+      onOpenSidebar: _openReadingSidebar,
       onChatVisibilityChanged: (visible) {
         if (!_readingCompanionOpen) return;
         final keyboardClosing = !visible && _currentKeyboardInset > 0;
@@ -11605,26 +11607,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _openExtensionMarket({
     ExtensionKind kind = ExtensionKind.plugin,
     bool initialOfficial = false,
-    NavigatorState? replacingSidebarOn,
+    bool fromSidebar = false,
   }) async {
     final market = ExtensionMarketPage(
       initialKind: kind,
       initialOfficial: initialOfficial,
     );
-    final route = replacingSidebarOn == null
-        ? MaterialPageRoute<ExtensionChatRequest>(
-            builder: (_) => market,
-          )
+    final route = !fromSidebar
+        ? MaterialPageRoute<ExtensionChatRequest>(builder: (_) => market)
         : PageRouteBuilder<ExtensionChatRequest>(
             transitionDuration: Duration.zero,
             reverseTransitionDuration: Duration.zero,
             pageBuilder: (_, _, _) => market,
           );
-    final request = replacingSidebarOn == null
-        ? await Navigator.of(context).push(route)
-        : await replacingSidebarOn.pushReplacement<ExtensionChatRequest, void>(
-            route,
-          );
+    final request = await Navigator.of(context).push(route);
     if (request == null || !mounted) return;
     if (request.nativeAction == ExtensionNativeAction.voiceInput ||
         request.nativeAction == ExtensionNativeAction.notes ||
@@ -11703,151 +11699,100 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(_sidebarStatus.markSeen(record, answer));
   }
 
-  Future<void> _openReadingSidebar() async {
+  void _openReadingSidebar() {
     if (_readingCompanionOpen &&
         _readingCompanionKey.currentState?.finishInkForBack() == true) {
       return;
     }
+    _sidebarHostKey.currentState?.open();
+  }
+
+  void _commitSidebarOpen() {
     ++_readingTaskGeneration;
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
-    Future<void> Function()? actionAfterClose;
-    final sidebarRoute = RawDialogRoute<void>(
-      barrierDismissible: true,
-      barrierLabel: '关闭学习空间侧边栏',
-      barrierColor: const Color(0x3832363C),
-      transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (dialogContext, animation, secondaryAnimation) {
-        void openAfterClose(Future<void> Function() action) {
-          if (ModalRoute.isCurrentOf(dialogContext) != true) return;
-          actionAfterClose = action;
-          Navigator.of(dialogContext).pop();
-        }
+  }
 
-        Future<void> openPage(String route, Widget page) =>
-            Navigator.of(context).push<void>(
-              MaterialPageRoute<void>(
-                settings: RouteSettings(name: route),
-                builder: (_) => page,
-              ),
-            );
-
-        final screenWidth = MediaQuery.sizeOf(dialogContext).width;
-        final drawerWidth = screenWidth <= 340
-            ? screenWidth * .9
-            : min(screenWidth * .82, 390.0);
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: SizedBox(
-            width: drawerWidth,
-            child: ReadingSpaceSidebar(
-              activeConversationId: _readingCompanionOpen
-                  ? (_companionChatOpen ? _companionConversationId : null)
-                  : _conversation?.id,
-              statusForConversation: _sidebarStatusFor,
-              statusChanges: Listenable.merge([
-                _sidebarStatus,
-                _agentClarification,
-                _agentStreamPresentation,
-              ]),
-              onStatusRecordsChanged: (records) =>
-                  unawaited(_sidebarStatus.refresh(records)),
-              companionMode: _readingCompanionOpen,
-              currentBookId: _readingCompanionOpen
-                  ? _companionTarget?.source.bookId ??
-                        _selectedReadingTaskBookId
-                  : _selectedReadingTaskBookId ?? _conversation?.bookId,
-              currentBookTitle: _selectedReadingTaskBookName.isNotEmpty
-                  ? _selectedReadingTaskBookName
-                  : _conversation?.bookName ?? '',
-              onNewConversation: () {
-                _startNewConversationFromTopBar();
-                Navigator.of(dialogContext).pop();
-              },
-              onCreateLearningTask: () {
-                actionAfterClose = () async {
-                  if (await _createLearningTask() && mounted) {
-                    await _openReadingSidebar();
-                  }
-                };
-                Navigator.of(dialogContext).pop();
-              },
-              onOpenTaskKnowledge: (task) {
-                actionAfterClose = () =>
-                    _openBookLibraryFromSidebar(task: task);
-                Navigator.of(dialogContext).pop();
-              },
-              onTasksRemoved: _onLearningTasksRemoved,
-              onOpenBook: (item) {
-                actionAfterClose = _readingCompanionOpen
-                    ? () => _openBookFromSidebar(item)
-                    : () => _selectReadingTaskFromSidebar(item);
-                Navigator.of(dialogContext).pop();
-              },
-              onOpenConversation: (record) {
-                actionAfterClose = () => _selectSidebarConversation(record);
-                Navigator.of(dialogContext).pop();
-              },
-              onOpenConversationMatch: (record, messageId) {
-                actionAfterClose = () =>
-                    _selectSidebarConversation(record, messageId: messageId);
-                Navigator.of(dialogContext).pop();
-              },
-              onConversationChanged: (record) {
-                if (_conversation?.id == record.id) {
-                  setState(() {
-                    _conversation = record;
-                    if (!_readingCompanionOpen) {
-                      _selectedReadingTaskBookId = record.bookId;
-                      _selectedReadingTaskBookName = record.bookName;
-                    }
-                  });
-                }
-              },
-              onBeforeConversationDeleted: _cancelReplyBeforeConversationDelete,
-              onConversationDeleted: _clearDeletedConversation,
-              onOpenLibrary: () {
-                actionAfterClose = _openBookLibraryFromSidebar;
-                Navigator.of(dialogContext).pop();
-              },
-              onOpenAccount: widget.onOpenAccount == null
-                  ? null
-                  : () => openAfterClose(() async => widget.onOpenAccount!()),
-              accountProfile: widget.accountProfile,
-              onOpenSettings: () => openAfterClose(
-                () =>
-                    openPage(PiSettingsPage.routeName, const PiSettingsPage()),
-              ),
-              onOpenExtensionMarket: () {
-                if (ModalRoute.isCurrentOf(dialogContext) != true) return;
-                // Keep a single transition from the sidebar into the market.
-                unawaited(
-                  _openExtensionMarket(
-                    replacingSidebarOn: Navigator.of(dialogContext),
-                  ),
-                );
-              },
-            ),
-          ),
-        );
-      },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final position =
-            Tween<Offset>(begin: const Offset(-1, 0), end: Offset.zero).animate(
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-            );
-        return SlideTransition(position: position, child: child);
-      },
-    );
-    await Navigator.of(context, rootNavigator: true).push(sidebarRoute);
-    await sidebarRoute.completed;
-    if (!mounted) return;
-    final action = actionAfterClose;
-    if (action != null) {
-      await action();
-    } else {
-      setState(() {});
+  ReadingSpaceSidebar _buildReadingSidebar(Key key, VoidCallback onDismiss) {
+    void openAfterClose(VoidCallback action, {bool immediate = false}) {
+      _sidebarHostKey.currentState?.close(
+        afterClose: action,
+        immediate: immediate,
+      );
     }
+
+    return ReadingSpaceSidebar(
+      key: key,
+      onDismiss: onDismiss,
+      activeConversationId: _readingCompanionOpen
+          ? (_companionChatOpen ? _companionConversationId : null)
+          : _conversation?.id,
+      statusForConversation: _sidebarStatusFor,
+      statusChanges: Listenable.merge([
+        _sidebarStatus,
+        _agentClarification,
+        _agentStreamPresentation,
+      ]),
+      onStatusRecordsChanged: (records) =>
+          unawaited(_sidebarStatus.refresh(records)),
+      companionMode: _readingCompanionOpen,
+      currentBookId: _readingCompanionOpen
+          ? _companionTarget?.source.bookId ?? _selectedReadingTaskBookId
+          : _selectedReadingTaskBookId ?? _conversation?.bookId,
+      currentBookTitle: _selectedReadingTaskBookName.isNotEmpty
+          ? _selectedReadingTaskBookName
+          : _conversation?.bookName ?? '',
+      onNewConversation: () => openAfterClose(_startNewConversationFromTopBar),
+      onCreateLearningTask: () => openAfterClose(() async {
+        if (await _createLearningTask() && mounted) {
+          _openReadingSidebar();
+        }
+      }),
+      onOpenTaskKnowledge: (task) =>
+          openAfterClose(() => _openBookLibraryFromSidebar(task: task)),
+      onTasksRemoved: _onLearningTasksRemoved,
+      onOpenBook: (item) => openAfterClose(
+        _readingCompanionOpen
+            ? () => _openBookFromSidebar(item)
+            : () => _selectReadingTaskFromSidebar(item),
+      ),
+      onOpenConversation: (record) =>
+          openAfterClose(() => _selectSidebarConversation(record)),
+      onOpenConversationMatch: (record, messageId) => openAfterClose(
+        () => _selectSidebarConversation(record, messageId: messageId),
+      ),
+      onConversationChanged: (record) {
+        if (_conversation?.id == record.id) {
+          setState(() {
+            _conversation = record;
+            if (!_readingCompanionOpen) {
+              _selectedReadingTaskBookId = record.bookId;
+              _selectedReadingTaskBookName = record.bookName;
+            }
+          });
+        }
+      },
+      onBeforeConversationDeleted: _cancelReplyBeforeConversationDelete,
+      onConversationDeleted: _clearDeletedConversation,
+      onOpenLibrary: () => openAfterClose(_openBookLibraryFromSidebar),
+      onOpenAccount: widget.onOpenAccount == null
+          ? null
+          : () => openAfterClose(widget.onOpenAccount!),
+      accountProfile: widget.accountProfile,
+      onOpenSettings: () => openAfterClose(
+        () => Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(
+            settings: const RouteSettings(name: PiSettingsPage.routeName),
+            builder: (_) => const PiSettingsPage(),
+          ),
+        ),
+      ),
+      // The market already supplies a single, immediate transition.
+      onOpenExtensionMarket: () => openAfterClose(
+        () => _openExtensionMarket(fromSidebar: true),
+        immediate: true,
+      ),
+    );
   }
 
   void _openConversationFromSidebar(
@@ -12227,6 +12172,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return ReadingSidebarHost(
+      key: _sidebarHostKey,
+      dragEnabled:
+          (!_readingCompanionOpen || _companionChatOpen) &&
+          !_voicePanelVisible &&
+          !_composerExpanded &&
+          !_attachmentPanelOpen &&
+          !_attachmentPanelPending &&
+          !_spaceMenuOpen &&
+          !_textAnnotationEditorVisible &&
+          !_showsAgentQuestion(_agentClarification.value),
+      onOpen: _commitSidebarOpen,
+      sidebarBuilder: _buildReadingSidebar,
+      child: _buildHomeCanvas(context),
+    );
+  }
+
+  Widget _buildHomeCanvas(BuildContext context) {
     final windowContext = context;
     final companionMenuWasOpen = _companionMenuOpen;
     final bottomSafeArea = MediaQuery.viewPaddingOf(context).bottom;
@@ -12266,6 +12229,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 !_spaceMenuOpen &&
                 !_showsAgentQuestion(_agentClarification.value)),
         onPopInvokedWithResult: (didPop, _) {
+          if (_sidebarHostKey.currentState?.active == true) return;
           if (didPop) {
             if (_allowAgentQuestionPop) _allowAgentQuestionPop = false;
             return;
@@ -12906,7 +12870,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     void openSidebar() {
       _readingCompanionKey.currentState?.closeReaderPanelForBack();
-      unawaited(_openReadingSidebar());
+      _openReadingSidebar();
     }
 
     final sidebar = ReadingCompanionSidebarButton(
@@ -13919,9 +13883,11 @@ class _HomeComposerState extends State<_HomeComposer> {
                                                   child: TextField(
                                                     groupId:
                                                         _composerTapRegionGroup,
-                                                    onTapOutside: (_) => widget
-                                                        .focusNode
-                                                        .unfocus(),
+                                                    onTapOutside: (event) =>
+                                                        dismissComposerOnOutsideTap(
+                                                          event,
+                                                          widget.focusNode,
+                                                        ),
                                                     controller:
                                                         widget.controller,
                                                     focusNode: widget.focusNode,

@@ -387,6 +387,10 @@ class BookLibraryService {
     final sql =
         '''
       SELECT b.*,
+        CASE WHEN b.cover_type != 'template' THEN
+          (SELECT s.file_path FROM book_sources s WHERE s.book_id = b.id
+           ORDER BY s.is_primary DESC, s.updated_at DESC LIMIT 1)
+        END AS cover_source_path,
         (SELECT COUNT(*) FROM notes n
          WHERE n.is_deleted = 0 AND ${DatabaseService.visibleNote('n')}
          AND (n.book_id = b.id OR EXISTS (
@@ -416,6 +420,7 @@ class BookLibraryService {
         .map(
           (row) => BookLibraryItem(
             book: BookRecord.fromMap(row),
+            coverSourcePath: row['cover_source_path'] as String?,
             noteCount: (row['note_count'] as int? ?? 0),
             recognizedPageCount: (row['recognized_page_count'] as int? ?? 0),
             activeDaysInLast30Days: (row['active_days'] as int? ?? 0),

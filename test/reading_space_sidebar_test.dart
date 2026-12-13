@@ -131,7 +131,9 @@ void main() {
     });
   }
 
-  testWidgets('tablet account bar matches the approved insets', (tester) async {
+  testWidgets('account capsule floats over a full-height sidebar list', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(800, 1280));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -179,8 +181,8 @@ void main() {
     final x = tester.getRect(footer).center.dx.floor();
     final bottom = tester.getRect(footer).bottom.floor();
     int redAt(int y) => pixels.getUint8((y * image.width + x) * 4);
-    expect(redAt(bottom), lessThan(redAt(bottom + 4)));
-    expect(redAt(bottom + 16), 255);
+    expect(redAt(bottom - 10), 255);
+    expect(redAt(bottom + 2), lessThan(redAt(bottom + 16)));
     expect(tester.takeException(), isNull);
   });
 
@@ -315,25 +317,19 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(loaded, {'book', 'free'});
-      Finder rowShadow(String title) => find.descendant(
+      Finder activeDot(String title) => find.descendant(
         of: find
             .ancestor(of: find.text(title), matching: find.byType(InkWell))
             .first,
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is DecoratedBox &&
-              widget.decoration is BoxDecoration &&
-              ((widget.decoration as BoxDecoration).boxShadow?.isNotEmpty ??
-                  false),
-        ),
+        matching: find.byKey(const ValueKey('sidebar-active-dot')),
       );
       const independentTitle = '一段很长的独立会话标题需要为状态留出位置';
-      expect(rowShadow('书中的问题'), findsOneWidget);
-      expect(rowShadow(independentTitle), findsNothing);
+      expect(activeDot('书中的问题'), findsOneWidget);
+      expect(activeDot(independentTitle), findsNothing);
       activeConversation.value = 'free';
       await tester.pump();
-      expect(rowShadow('书中的问题'), findsNothing);
-      expect(rowShadow(independentTitle), findsOneWidget);
+      expect(activeDot('书中的问题'), findsNothing);
+      expect(activeDot(independentTitle), findsOneWidget);
       Finder pillAround(String label) => find.ancestor(
         of: find.text(label),
         matching: find.byWidgetPredicate(
@@ -367,10 +363,10 @@ void main() {
       statuses.value = {};
       await tester.pump();
       expect(find.text('已完成'), findsNothing);
-      expect(rowShadow(independentTitle), findsOneWidget);
+      expect(activeDot(independentTitle), findsOneWidget);
       activeConversation.value = null;
       await tester.pump();
-      expect(rowShadow(independentTitle), findsNothing);
+      expect(activeDot(independentTitle), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
