@@ -589,7 +589,9 @@ _DetailRow _nestedSkillRow(
   final source = data['skill_content'];
   return _DetailRow(
     name: title,
-    description: _detailText(data['description']),
+    description: knownSkill == noteVisualizationSkillId
+        ? noteVisualizationSummary
+        : _detailText(data['description']),
     icon: 'skill',
     presentation: presentation,
     onTap: () =>

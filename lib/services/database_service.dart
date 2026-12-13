@@ -2346,6 +2346,27 @@ class DatabaseService {
     });
   }
 
+  Future<Map<int, List<NoteAttachment>>> referenceAttachments(Iterable<int> ids) async {
+    final db = await database;
+    final scope = await visibleNoteScope();
+    final selected = ids.toList();
+    final result = <int, List<NoteAttachment>>{};
+    for (var i = 0; i < selected.length; i += 400) {
+      final batch = selected.skip(i).take(400);
+      final rows = await db.rawQuery('''
+        SELECT a.* FROM note_attachments a JOIN notes n ON n.id=a.note_id
+        WHERE n.id IN (${batch.map((_) => '?').join(',')}) AND n.is_deleted=0
+        AND ${activeNotebook('n')} AND ${visibleNote('n')}
+        ORDER BY a.position, a.id
+      ''', [...batch, scope]);
+      for (final row in rows) {
+        final item = NoteAttachment.fromMap(row);
+        (result[item.noteId!] ??= []).add(item);
+      }
+    }
+    return result;
+  }
+
   Future<List<NoteAttachment>> queryNoteAttachments(int noteId) async {
     final db = await database;
     final rows = await db.rawQuery(
@@ -2547,6 +2568,33 @@ class DatabaseService {
       }
     }
     return empty;
+  }
+
+  /// Opening the reference picker should not load rich bodies or attachments.
+  Future<List<({int notebook, int id, String title})>> noteDirectory() async {
+    final db = await database;
+    final scope = await visibleNoteScope();
+    return db.transaction((txn) async {
+      final blank = await _blankStandaloneNotes(txn, scope);
+      final rows = await txn.rawQuery('''
+        SELECT n.id, n.notebook_id, n.title, substr(n.content, 1, 64) AS excerpt
+        FROM notes n WHERE n.is_deleted=0 AND n.notebook_id IS NOT NULL
+        AND ${activeNotebook('n')} AND ${visibleNote('n')}
+        ORDER BY n.is_pinned DESC, n.pinned_at DESC, n.updated_at DESC, n.id DESC
+      ''', [scope]);
+      return [
+        for (final row in rows)
+          if (!blank.containsKey(row['id']))
+            (notebook: row['notebook_id'] as int, id: row['id'] as int,
+             title: referenceNoteTitle(row['title'] as String? ?? '', row['excerpt'] as String? ?? '')),
+      ];
+    });
+  }
+
+  static String referenceNoteTitle(String title, String content) {
+    if (title.trim().isNotEmpty) return title.trim();
+    final first = content.replaceAll('\uFFFC', '').trim().split('\n').first;
+    return first.isEmpty ? '未命名笔记' : String.fromCharCodes(first.runes.take(32));
   }
 
   Future<List<Note>> queryAllNotes({

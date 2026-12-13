@@ -67,6 +67,7 @@ import 'message_selection_action_card.dart';
 import 'pdf_page_canvas.dart'
     show horizontalPdfPageTarget, verticalPdfPageTarget, viewportPdfPageLayout;
 import 'reflow_document_pager.dart';
+import 'media_outline.dart';
 import 'reading_companion_explanation.dart';
 import 'reading_companion_sources.dart';
 import 'reader_annotation_plan.dart';
@@ -9473,8 +9474,8 @@ class _CompanionImageArtifactState extends State<_CompanionImageArtifact> {
             child: ColoredBox(color: Color(0xFFF1F1F1)),
           );
         }
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(12),
+        return OutlinedMedia(
+          radius: 12,
           child: Image.memory(
             bytes,
             semanticLabel: widget.name,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../data/capability_models.dart';
 import 'capability_inline_label.dart';
@@ -75,8 +76,8 @@ class CapabilityTagTextController extends TextEditingController {
     );
   }
 
-  void insertCapability(Map<String, Object?> metadata) {
-    _insertCapability(metadata, selection: value.selection);
+  bool insertCapability(Map<String, Object?> metadata) {
+    return _insertCapability(metadata, selection: value.selection);
   }
 
   /// Adds a skill and its editable example without replacing selected text.
@@ -136,8 +137,10 @@ class CapabilityTagTextController extends TextEditingController {
       final samePackage =
           previous['id'] == metadata['id'] &&
           previous['type'] == metadata['type'];
-      if (isAction(previous['type']) ||
-          isAction(metadata['type']) ||
+      final involvesSource =
+          previous['type'] == 'source' || metadata['type'] == 'source';
+      if ((!involvesSource &&
+              (isAction(previous['type']) || isAction(metadata['type']))) ||
           (samePackage &&
               (previous['version_id'] != metadata['version_id'] ||
                   previous['component_id'] == null ||
@@ -150,7 +153,12 @@ class CapabilityTagTextController extends TextEditingController {
     }
     final connector = metadata['type'] == 'mcp';
     final count = tags
-        .where((tag) => (tag.data['type'] == 'mcp') == connector)
+        .where(
+          (tag) =>
+              (tag.data['type'] == 'source') ==
+                  (metadata['type'] == 'source') &&
+              (tag.data['type'] == 'mcp') == connector,
+        )
         .length;
     if (count >= (connector ? 8 : 16)) return false;
     final insertion = '$prefix$objectMarker$suffix';
@@ -217,7 +225,11 @@ class CapabilityTagTextController extends TextEditingController {
         value is int ? value.clamp(0, message.length) : 0;
     final origin = bounded(metadata[_offset]);
     final items = [
-      for (final key in ['selected_capabilities', 'selected_mcp_connections'])
+      for (final key in [
+        'selected_capabilities',
+        'selected_mcp_connections',
+        'selected_sources',
+      ])
         if (metadata[key] case final List values)
           for (final item in values.whereType<Map>())
             Map<String, Object?>.from(item),
@@ -260,8 +272,9 @@ class CapabilityTagTextController extends TextEditingController {
       }
     }
     // A stable tie-break matters for multiple adjacent tags.
-    if (forComposer)
+    if (forComposer) {
       ordered.removeWhere((tag) => isRetiredCapabilityTag(tag.data));
+    }
     final sorted = ordered.indexed.toList()
       ..sort(
         (a, b) => a.$2.offset == b.$2.offset
@@ -294,19 +307,61 @@ class CapabilityTagTextController extends TextEditingController {
     Map<String, Object?>? metadata,
   ) => _metadataForTags(_restoreTags(message, metadata, forComposer: true));
 
+  /// References are local message annotations. Never hand them to the
+  /// capability selector, or inherit them when another turn continues work.
+  static Map<String, Object?>? toolsOnly(
+    String message,
+    Map<String, Object?>? metadata,
+  ) {
+    if (metadata == null || metadata['type'] == 'source') return null;
+    if (!metadata.containsKey('selected_sources')) return metadata;
+    final tools = <CapabilityTextTag>[];
+    var skipped = 0;
+    for (final tag in _restoreTags(message, metadata)) {
+      if (tag.data['type'] == 'source') {
+        skipped++;
+        continue;
+      }
+      tools.add(tag.copyAt(tag.offset - skipped));
+    }
+    return _metadataForTags(tools);
+  }
+
+  static List<Map<String, Object?>> sources(Map<String, Object?>? metadata) {
+    if (metadata == null) return const [];
+    if (metadata['selected_sources'] case final List entries) {
+      return [
+        for (final e in entries.whereType<Map>())
+          if (e['type'] == 'source') Map<String, Object?>.from(e),
+      ];
+    }
+    return metadata['type'] == 'source' ? [metadata] : const [];
+  }
+
   static Map<String, Object?>? _metadataForTags(List<CapabilityTextTag> tags) {
     if (tags.isEmpty) return null;
     if (tags.length == 1) {
       return {...tags.first.data, _offset: tags.first.offset};
     }
     final capabilities = tags
-        .where((tag) => tag.data['type'] != 'mcp')
+        .where(
+          (tag) => tag.data['type'] != 'mcp' && tag.data['type'] != 'source',
+        )
         .toList();
     final connectors = tags.where((tag) => tag.data['type'] == 'mcp').toList();
-    final grouped = [...capabilities, ...connectors];
+    final references = tags
+        .where((tag) => tag.data['type'] == 'source')
+        .toList();
+    final grouped = [...capabilities, ...connectors, ...references];
+    final primary = tags.lastWhere(
+      (tag) => tag.data['type'] != 'source',
+      orElse: () => tags.last,
+    );
     return {
-      ...tags.last.data,
+      ...primary.data,
       'name': grouped.map((tag) => tag.data['name']).join('、'),
+      if (references.isNotEmpty)
+        'selected_sources': [for (final tag in references) tag.data],
       if (capabilities.isNotEmpty)
         'selected_capabilities': [for (final tag in capabilities) tag.data],
       if (connectors.isNotEmpty)
@@ -338,7 +393,7 @@ class CapabilityTagTextController extends TextEditingController {
   }
 
   static Map<String, Object?> executionMetadata(Map<String, Object?> data) {
-    final result = Map.of(data)
+    final result = Map<String, Object?>.of(toolsOnly('', data) ?? const {})
       ..remove(_positions)
       ..remove(_offset)
       ..remove('display_name');
@@ -540,6 +595,26 @@ class CapabilityInlineTag extends StatelessWidget {
     final name = data['name']?.toString() ?? '能力';
     final inheritedStyle = textStyle ?? DefaultTextStyle.of(context).style;
     final creator = isBuiltinSkillCreator(data);
+    if (data['type'] == 'source') {
+      final (role, icon) = switch (data['source_kind']) {
+        'base' => ('知识库', PhosphorIconsRegular.folderOpen),
+        'notebook' => ('笔记本', PhosphorIconsRegular.notebook),
+        'note' => ('笔记', PhosphorIconsRegular.notePencil),
+        _ => ('资料', PhosphorIconsRegular.fileText),
+      };
+      final ink = Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xff91baff)
+          : const Color(0xff155fc2);
+      return CapabilityInlineLabel(
+        name: name,
+        role: role,
+        style: inheritedStyle,
+        color: ink,
+        iconBuilder: (size) => Icon(icon, size: size, color: ink),
+        inTextSpan: inTextSpan,
+        onTap: onTap,
+      );
+    }
     if (!creator &&
         const {
           'skill',
@@ -559,6 +634,10 @@ class CapabilityInlineTag extends StatelessWidget {
         ? ComposerQuickAction.createSkill
         : switch ((data['type'], data['id'])) {
             ('action', 'create-image') => ComposerQuickAction.createImage,
+            ('action', 'drawing' || 'drawing-board') =>
+              ComposerQuickAction.drawing,
+            ('action', noteVisualizationSkillId) =>
+              ComposerQuickAction.visualize,
             _ => null,
           };
     final builtIn = switch ((data['type'], data['id'])) {

@@ -4,6 +4,7 @@ import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/services/home_chat_attachment_preparer.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
 import 'package:xiaoqi_app/widgets/home_composer_attachment_tray.dart';
+import 'package:xiaoqi_app/widgets/media_outline.dart';
 
 const first = HomeChatAttachment(
   id: 'first',
@@ -33,6 +34,48 @@ Finder get _rotatingProgressRing => find.ancestor(
 );
 
 void main() {
+  testWidgets('每张发送的图片独立描边，文件无图片框，点击仍预览对应图片', (tester) async {
+    final items = [
+      for (final id in ['one', 'two'])
+        HomeChatAttachment(
+          id: id,
+          name: '$id.png',
+          path: '/private/$id.png',
+          mimeType: 'image/png',
+          byteLength: 80,
+          source: 'image',
+        ),
+      first,
+    ];
+    String? preview;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeChatMessageAttachments(
+            attachments: items,
+            onPreviewImage: (item) => preview = item.id,
+          ),
+        ),
+      ),
+    );
+    final frames = find.byType(OutlinedMedia);
+    expect(frames, findsNWidgets(2));
+    expect(tester.getSize(frames.first), const Size(124, 104));
+    final borders = find.descendant(
+      of: frames,
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is DecoratedBox &&
+            w.position == DecorationPosition.foreground &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).border == mediaOutline,
+      ),
+    );
+    expect(borders, findsNWidgets(2));
+    await tester.tap(frames.last);
+    expect(preview, 'two');
+  });
+
   testWidgets('home thumbnail center previews while its upper corner removes', (
     tester,
   ) async {

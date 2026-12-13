@@ -366,11 +366,7 @@ class _MarketEntry {
     return _MarketEntry(
       id: record.id,
       name: record.displayName,
-      description: _marketIntro(
-        record.description,
-        shortDescription: display['short_description'],
-        curatedId: record.source['curated_capability_id'],
-      ),
+      description: marketRecordIntro(record),
       kind: record.kind == CapabilityKind.skill
           ? ExtensionKind.skill
           : ExtensionKind.plugin,
@@ -468,7 +464,7 @@ class _MarketEntry {
               (_marketField(record.presentation['short_description']) != null ||
                   _marketField(record.description) != null)
           ? installed!.description
-          : _marketIntro(
+          : marketIntro(
               publication['description']?.toString() ?? '',
               shortDescription: presentation['short_description'],
               curatedId: publication['curated_capability_id'],
@@ -515,7 +511,7 @@ class _MarketEntry {
     return _MarketEntry(
       id: connection?.id ?? catalog!.id,
       name: publicListing ? catalog!.name : connection?.name ?? catalog!.name,
-      description: _marketIntro(
+      description: marketIntro(
         isGithub ? '搜索仓库，读取文件、分支和提交。' : catalog?.description ?? '',
         shortDescription: data['short_description'],
       ),
@@ -551,27 +547,6 @@ class _MarketEntry {
 String? _marketField(Object? value) {
   final text = value is String ? value.trim() : '';
   return text.isEmpty ? null : text;
-}
-
-String _marketIntro(
-  String source, {
-  Object? curatedId,
-  Object? shortDescription,
-}) {
-  final supplied = normalizeMarketSummary(_marketField(shortDescription) ?? '');
-  if (supplied.isNotEmpty && supplied.characters.length <= marketSummaryLimit)
-    return supplied;
-  if (curatedId == 'conversation-notes') return '在对话中整理和续写笔记。';
-  final text = normalizeMarketSummary(source);
-  if (text.isEmpty) return '暂未提供简介';
-  if (text.characters.length <= marketSummaryLimit) return text;
-  final end = RegExp(r'[。！？；，]|[.!?,;](?=\s|$)').firstMatch(text)?.start;
-  if (end != null && end > 0) {
-    final firstPhrase = text.substring(0, end).trimRight();
-    if (firstPhrase.characters.length < marketSummaryLimit)
-      return '$firstPhrase。';
-  }
-  return '查看详情了解用途';
 }
 
 List<String> _marketExamples(Object? value) => value is List

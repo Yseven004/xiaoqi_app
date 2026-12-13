@@ -22,7 +22,9 @@ String composerCapabilityScope(
   required bool explicit,
   required String whenUnselected,
 }) {
-  if (!explicit || selection == null) return whenUnselected;
+  if (!explicit || selection == null || selection['type'] == 'source') {
+    return whenUnselected;
+  }
   return isInheritableCapability(selection) || isBuiltinSkillCreator(selection)
       ? 'replace'
       : 'clear';

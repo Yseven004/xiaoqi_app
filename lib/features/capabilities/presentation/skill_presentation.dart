@@ -29,20 +29,25 @@ Widget skillDataImage(String data, {BoxFit fit = BoxFit.contain}) {
 
 const _catalogIconDirectory = 'assets/icons/extension_market/catalog/';
 
+const createSkillSummary = '把常用的学习方法做成技能，随时使用或分享';
+const noteVisualizationSummary = '用图解读懂复杂文字';
+const drawingSummary = '把说不清的想法画给 AI 看';
+const drawingDisplayName = '绘图';
+
 String? marketCatalogIconPath(String? id) => switch (id) {
+  'create-skill' => 'assets/icons/composer-create.svg',
+  noteVisualizationSkillId => 'assets/icons/composer-visual.svg',
+  'drawing-board' => 'assets/icons/composer-draw.svg',
   'reading-companion' ||
   'online-book-search' ||
   'isbn-scanner' ||
-  'drawing-board' ||
   'notes' ||
   'conversation-notes' ||
   'find-skills' ||
   'skill-installer' ||
   'online-book-search-workflow' ||
-  'conversation-notes-skill' ||
-  'note-visualize' => '$_catalogIconDirectory$id.png',
+  'conversation-notes-skill' => '$_catalogIconDirectory$id.png',
   'markitdown' ||
-  'create-skill' ||
   'github-repositories-readonly' => '$_catalogIconDirectory$id.svg',
   'offline-speech-input' => 'assets/icons/extensions/sherpa_onnx.webp',
   _ => null,

@@ -1,0 +1,428 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/models/note.dart';
+import 'package:xiaoqi_app/models/book_recognition.dart';
+import 'package:xiaoqi_app/models/home_chat_attachment.dart';
+import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
+import 'package:xiaoqi_app/widgets/media_outline.dart';
+import 'package:xiaoqi_app/pages/home_page.dart';
+import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/services/learning_space_store.dart';
+import 'package:xiaoqi_app/services/book_library_service.dart';
+import 'package:xiaoqi_app/widgets/learning_task_dialog.dart';
+import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
+import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
+
+const _canvas = ValueKey('image-border-regression');
+
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 16)),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
+  }
+  expect(tester.takeException(), isNull);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  final service = DatabaseService();
+  late Database db;
+  late Directory root;
+  const provider = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    root = await Directory.systemTemp.createTemp('pi-menu-regression-');
+    messenger.setMockMethodCallHandler(provider, (_) async => root.path);
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.app_links/events'),
+      (_) async => null,
+    );
+    db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    service.useDatabaseForTesting(db);
+    await service.createForTesting(db);
+    final store = await LearningSpaceStore.open();
+    for (final title in ['植物观察', '写作练习', '航天动态', '每周复盘']) {
+      await store.createTask(
+        title,
+        description: title == '每周复盘' ? '  整理进展和下周计划  ' : '',
+      );
+    }
+    final id = await store.saveKnowledgeBase(
+      title: '表达与写作',
+      description: '写作方法与优秀范文',
+    );
+    await store.importMaterial(
+      id,
+      'fixture',
+      const LearningMaterial(
+        id: 0,
+        kind: 'link',
+        title: '如何写好摘要',
+        location: 'https://example.test/summary',
+      ),
+    );
+    final book = await service.createNotebook(
+      name: '工作手记',
+      description: '日常周报与项目复盘',
+    );
+    await service.insertNote(
+      Note(
+        type: 'text',
+        notebookId: book,
+        title: '周报怎么开头',
+        content: '先写结论',
+        createdAt: '2026-12-13',
+        updatedAt: '2026-12-13',
+      ),
+    );
+  });
+  tearDown(() async {
+    service.useDatabaseForTesting(null);
+    await db.close();
+    messenger.setMockMethodCallHandler(provider, null);
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.app_links/events'),
+      null,
+    );
+    await root.delete(recursive: true);
+  });
+
+  testWidgets('七种主题任务插画在不同位置保持一致', (tester) async {
+    const titles = ['每周复盘', '航天动态', '写作练习', '植物观察', '科学实验', '地理', '期末考试'];
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final title in titles)
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: ReadingTaskCover.topic(
+                      LearningTask(1, title, null, null),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    final icons = tester.widgetList<SvgPicture>(find.byType(SvgPicture));
+    expect(icons.map((svg) => (svg.bytesLoader as SvgAssetLoader).assetName), [
+      for (var i = 0; i < 7; i++) 'assets/icons/composer-task-$i.svg',
+    ]);
+  });
+
+  test('旧任务表首次写入简介时升级，原有任务保留且简介为空', () async {
+    await db.execute('ALTER TABLE learning_tasks DROP COLUMN description');
+    final store = await LearningSpaceStore.open();
+    await store.createTask('空简介');
+    expect((await store.tasks()).every((t) => t.description.isEmpty), isTrue);
+    await store.createTask('新任务', description: '  保存练习  ');
+    await store.createTask('第二次', description: '学习计划');
+    final topics = await store.tasks();
+    expect(topics, hasLength(7));
+    expect(topics.where((t) => t.description.isEmpty), hasLength(5));
+    expect(topics.singleWhere((t) => t.title == '新任务').description, '保存练习');
+  });
+
+  testWidgets('新建主题填写简介，切页保留，取消不写入，提交后重新读取', (tester) async {
+    final store = (await tester.runAsync(LearningSpaceStore.open))!;
+    final library = BookLibraryService();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showLearningTaskDialog(context, store, library),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final submit in [false, true]) {
+      await tester.tap(find.text('打开'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField).first, '科学实验');
+      await tester.enterText(find.byType(TextField).last, '记录实验材料和结果');
+      await tester.tap(find.text('阅读任务'));
+      await _settle(tester);
+      expect(find.text('简介（选填）'), findsNothing);
+      await tester.tap(find.text('主题任务'));
+      await _settle(tester);
+      expect(find.text('记录实验材料和结果'), findsOneWidget);
+      await tester.tap(find.text(submit ? '创建' : '取消'));
+      await _settle(tester);
+      final saved = (await tester.runAsync(store.tasks))!;
+      expect(saved.length, submit ? 5 : 4);
+      if (submit) {
+        expect(
+          saved.singleWhere((t) => t.title == '科学实验').description,
+          '记录实验材料和结果',
+        );
+      }
+    }
+  });
+
+  testWidgets('主界面三菜单各自覆盖工具栏，搜索、展开和追加标签保留草稿', (tester) async {
+    await tester.runAsync(() async {
+      final id = await BookLibraryService().saveBook(
+        const BookRecord(title: '地理图册', coverType: 'template'),
+      );
+      await (await LearningSpaceStore.open()).setReadingTask(id);
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1280);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          scaffoldBackgroundColor: Colors.white,
+          fontFamily: 'NotoSansCJKSC',
+        ),
+        home: const HomePage(),
+      ),
+    );
+    await _settle(tester);
+    final triggers = find.byType(ComposerActionCapsule);
+    expect(triggers.hitTestable(), findsNWidgets(3));
+    tester.view.physicalSize = const Size(360, 740);
+    await _settle(tester);
+    expect(triggers.hitTestable(), findsNWidgets(3));
+    await tester.tap(find.text('工具'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('关闭菜单'));
+    tester.view.physicalSize = const Size(800, 1280);
+    await _settle(tester);
+    final panel = find.byKey(const ValueKey('home-composer-capability-panel'));
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller is CapabilityTagTextController,
+    );
+    await tester.enterText(field, '请参考');
+    for (final (label, expected) in [
+      ('学习任务', '每周复盘'),
+      ('工具', '创建技能'),
+      ('资料', '表达与写作'),
+    ]) {
+      await tester.tap(find.text(label));
+      await _settle(tester);
+      expect(panel, findsOneWidget);
+      expect(triggers.hitTestable(), findsNothing);
+      expect(tester.getTopLeft(panel).dy, greaterThanOrEqualTo(640));
+      expect(find.text(expected), findsOneWidget);
+      if (label == '学习任务') {
+        expect(find.text('整理进展和下周计划'), findsOneWidget);
+      }
+      if (label == '工具') {
+        for (final summary in [
+          '把你的学习方法变成技能，方便自己重复使用，也能分享给别人',
+          '把难以用文字表达的想法画给 AI 看',
+          '把复杂的文字变成直观的图解，帮你轻松理解',
+        ]) {
+          expect(find.text(summary), findsOneWidget);
+        }
+      }
+      if (label != '资料') {
+        await tester.tap(find.byTooltip('关闭菜单'));
+        await _settle(tester);
+      }
+    }
+    await tester.tap(find.byTooltip('展开表达与写作'));
+    await _settle(tester);
+    expect(find.byTooltip('收起表达与写作'), findsOneWidget);
+    await tester.tap(find.text('如何写好摘要'));
+    await _settle(tester);
+    expect(panel, findsNothing);
+    await tester.tap(find.text('资料'));
+    await _settle(tester);
+    await tester.tap(find.text('工作手记'));
+    await _settle(tester);
+    final controller =
+        tester.widget<TextField>(field).controller!
+            as CapabilityTagTextController;
+    expect(controller.messageText, '请参考');
+    expect(
+      CapabilityTagTextController.sources(
+        controller.messageMetadata(),
+      ).map((s) => s['source_kind']),
+      ['material', 'notebook'],
+    );
+    await tester.tap(find.text('资料'));
+    await _settle(tester);
+    await tester.tap(find.byTooltip('搜索资料'));
+    await _settle(tester);
+    final search = find.byKey(const ValueKey('composer-menu-search'));
+    await tester.enterText(
+      find.descendant(of: search, matching: find.byType(TextField)),
+      '周报怎么',
+    );
+    await _settle(tester);
+    await tester.tap(find.text('周报怎么开头'));
+    await _settle(tester);
+    expect(
+      CapabilityTagTextController.sources(controller.messageMetadata()),
+      hasLength(3),
+    );
+    expect(panel, findsNothing);
+    await tester.tap(find.text('学习任务'));
+    await _settle(tester);
+    await tester.tap(find.text('每周复盘'));
+    await _settle(tester);
+    final chosenCover = find.descendant(
+      of: triggers,
+      matching: find.byType(ReadingTaskCover),
+    );
+    expect(tester.widget<ReadingTaskCover>(chosenCover).topic?.title, '每周复盘');
+    expect(find.text('每周复盘'), findsWidgets);
+    expect(panel, findsNothing);
+    await tester.tap(
+      find.descendant(of: triggers, matching: find.text('每周复盘')),
+    );
+    await _settle(tester);
+    expect(find.text('直接聊天'), findsOneWidget);
+    await tester.tap(find.text('直接聊天'));
+    await _settle(tester);
+    expect(find.text('学习任务'), findsOneWidget);
+    expect(chosenCover, findsNothing);
+    await tester.tap(find.text('学习任务'));
+    await _settle(tester);
+    final readingRow = find.descendant(
+      of: panel,
+      matching: find.byWidgetPredicate(
+        (w) => w is ReadingTaskCover && w.item?.book.title == '地理图册',
+      ),
+    );
+    await tester.ensureVisible(readingRow);
+    await _settle(tester);
+    await tester.tap(readingRow);
+    await _settle(tester);
+    expect(
+      tester.widget<ReadingTaskCover>(chosenCover).item?.book.title,
+      '地理图册',
+    );
+    final longDraft = List.filled(12, '测试长草稿').join('\n');
+    await tester.enterText(field, longDraft);
+    await _settle(tester);
+    await tester.tap(find.byTooltip('展开输入框'));
+    await _settle(tester);
+    expect(triggers.hitTestable(), findsNothing);
+    await tester.tap(find.text('收起'));
+    await _settle(tester);
+    expect(triggers.hitTestable(), findsNWidgets(3));
+    expect(controller.messageText, longDraft);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  test('单本查询与任务列表都能取到 PDF 和 EPUB 的封面来源', () async {
+    final library = BookLibraryService();
+    for (final ext in ['pdf', 'epub']) {
+      final id = await library.saveBook(BookRecord(title: '阅读任务 $ext'));
+      final path = '/fixture/book.$ext';
+      await db.insert('book_sources', {
+        'book_id': id,
+        'format': ext,
+        'is_primary': 1,
+        'file_path': path,
+        'display_name': 'book.$ext',
+        'content_hash': ext,
+        'created_at': '2026-12-13',
+        'updated_at': '2026-12-13',
+      });
+      final list = await library.listBooks();
+      expect(list.singleWhere((b) => b.book.id == id).coverSourcePath, path);
+      expect((await library.getBookLibraryItem(id))?.coverSourcePath, path);
+    }
+  });
+
+  testWidgets('白底缩略图的描边实际绘制在图片上层，原图保持白色', (tester) async {
+    final file = File('${root.path}/white.png');
+    await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder).drawColor(Colors.white, BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(124, 104);
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      await file.writeAsBytes(png!.buffer.asUint8List());
+      image.dispose();
+      picture.dispose();
+    });
+    tester.view.physicalSize = const Size(460, 170);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          backgroundColor: Colors.white,
+          body: RepaintBoundary(
+            key: _canvas,
+            child: ColoredBox(
+              color: Colors.white,
+              child: Center(
+                child: HomeChatMessageAttachments(
+                  attachments: [
+                    for (var i = 0; i < 3; i++)
+                      HomeChatAttachment(
+                        id: 'shot-$i',
+                        name: 'shot-$i.png',
+                        path: file.path,
+                        mimeType: 'image/png',
+                        byteLength: file.lengthSync(),
+                        source: 'image',
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    final frames = find.byType(OutlinedMedia);
+    expect(frames, findsNWidgets(3));
+    final origins = [
+      for (var i = 0; i < 3; i++) tester.getTopLeft(frames.at(i)),
+    ];
+    final render = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(_canvas),
+    );
+    await tester.runAsync(() async {
+      final image = await render.toImage();
+      final bytes = (await image.toByteData())!;
+      for (final origin in origins) {
+        final offset =
+            ((origin.dy.toInt() + 52) * image.width + origin.dx.toInt()) * 4;
+        expect(bytes.getUint32(offset), 0xA0A9B2FF);
+        expect(bytes.getUint32(offset + 4), 0xFFFFFFFF);
+      }
+      image.dispose();
+    });
+  });
+}

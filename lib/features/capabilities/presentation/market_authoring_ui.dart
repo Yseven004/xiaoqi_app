@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/capability_models.dart';
 import 'market_ui.dart';
 import 'skill_presentation.dart';
 
@@ -9,6 +10,38 @@ const marketSummaryLimit = 24;
 const _marketIntroductionLimit = 20000;
 String normalizeMarketSummary(String value) =>
     value.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+String marketRecordIntro(CapabilityRecord record) => marketIntro(
+  record.description,
+  shortDescription: record.presentation['short_description'],
+  curatedId: record.source['curated_capability_id'],
+);
+
+String marketIntro(
+  String source, {
+  Object? curatedId,
+  Object? shortDescription,
+}) {
+  final supplied = normalizeMarketSummary(
+    shortDescription is String ? shortDescription : '',
+  );
+  if (supplied.isNotEmpty && supplied.characters.length <= marketSummaryLimit) {
+    return supplied;
+  }
+  if (curatedId == 'conversation-notes') return '在对话中整理和续写笔记。';
+  final text = normalizeMarketSummary(source);
+  if (text.isEmpty) return '暂未提供简介';
+  if (text.characters.length <= marketSummaryLimit) return text;
+  final end = RegExp(r'[。！？；，]|[.!?,;](?=\s|$)').firstMatch(text)?.start;
+  if (end != null && end > 0) {
+    final firstPhrase = text.substring(0, end).trimRight();
+    if (firstPhrase.characters.length < marketSummaryLimit) {
+      return '$firstPhrase。';
+    }
+  }
+  return '查看详情了解用途';
+}
+
 const _inputFill = Color(0xFFEDF0F3);
 const _inputLine = Color(0xFFD8DFE8);
 const _sectionInk = Color(0xFF0E0E10);

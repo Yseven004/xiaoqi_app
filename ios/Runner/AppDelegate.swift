@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import ImageIO
 import UIKit
@@ -20,6 +21,27 @@ import Vision
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
     offlineSpeech.bind(to: messenger)
+    FlutterMethodChannel(name: "pi/note_video_frames", binaryMessenger: messenger)
+      .setMethodCallHandler { call, result in
+        guard call.method == "duration" || call.method == "frame" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let args = call.arguments as? [String: Any]
+        let path = args?["path"] as? String ?? ""
+        let time = (args?["ms"] as? NSNumber)?.int64Value
+        let durationOnly = call.method == "duration"
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            let response = try noteVideoFrame(path: path, durationOnly: durationOnly, time: time)
+            DispatchQueue.main.async { result(response) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "video_unavailable", message: "无法读取本机视频画面", details: nil))
+            }
+          }
+        }
+      }
     FlutterMethodChannel(name: "xiaoqi_app/fast_ocr", binaryMessenger: messenger)
       .setMethodCallHandler { [deviceOcr] call, result in
         deviceOcr.handle(call, result: result)
@@ -36,6 +58,29 @@ import Vision
         result(nil)
       }
   }
+}
+
+private func noteVideoFrame(path: String, durationOnly: Bool, time: Int64?) throws -> Any {
+  let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+  guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        file.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"),
+        file.deletingLastPathComponent().pathComponents.contains("note_attachments")
+  else { throw CocoaError(.fileReadNoPermission) }
+  let asset = AVURLAsset(url: file)
+  let seconds = asset.duration.seconds
+  guard seconds.isFinite, seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
+  let duration = Int64(seconds * 1000)
+  if durationOnly { return duration }
+  guard let ms = time, ms >= 0, ms < duration else { throw CocoaError(.fileReadCorruptFile) }
+  let generator = AVAssetImageGenerator(asset: asset)
+  generator.appliesPreferredTrackTransform = true
+  generator.maximumSize = CGSize(width: 1200, height: 1200)
+  generator.requestedTimeToleranceBefore = CMTime(value: 100, timescale: 1000)
+  generator.requestedTimeToleranceAfter = CMTime(value: 100, timescale: 1000)
+  let image = try generator.copyCGImage(at: CMTime(value: ms, timescale: 1000), actualTime: nil)
+  guard let bytes = UIImage(cgImage: image).jpegData(compressionQuality: 0.85)
+  else { throw CocoaError(.fileReadCorruptFile) }
+  return FlutterStandardTypedData(bytes: bytes)
 }
 
 private final class CompanionBrightness: NSObject {

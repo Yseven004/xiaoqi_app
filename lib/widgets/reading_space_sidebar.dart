@@ -10,7 +10,6 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../config/colors.dart';
-import '../models/book_cover_design.dart';
 import '../models/book_library_item.dart';
 import '../models/book_recognition.dart';
 import '../services/book_library_service.dart';
@@ -1084,8 +1083,8 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       key: ValueKey(task.id),
       title: title,
       cover: item == null
-          ? _SidebarCover.topic(task.id)
-          : _SidebarCover.book(item),
+          ? ReadingTaskCover.topic(task)
+          : ReadingTaskCover.book(item),
       pinned: task.isPinned,
       expanded: expanded,
       showCaret: !_selectingTasks && item == null,
@@ -1390,7 +1389,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         children: [
           _SidebarTaskRow(
             title: _bookTitle(item.book),
-            cover: _SidebarCover.book(item),
+            cover: ReadingTaskCover.book(item),
             expanded: expanded,
             onOpen: () => widget.onOpenBook(item),
             onToggle: () => _toggleBook(item),
@@ -2730,37 +2729,49 @@ class _EmptyRow extends StatelessWidget {
   }
 }
 
-class _SidebarCover extends StatelessWidget {
-  const _SidebarCover.book(this.item) : topicId = null;
-  const _SidebarCover.topic(this.topicId) : item = null;
+class ReadingTaskCover extends StatelessWidget {
+  const ReadingTaskCover.book(BookLibraryItem this.item, {super.key})
+    : topic = null;
+  const ReadingTaskCover.topic(LearningTask this.topic, {super.key})
+    : item = null;
 
   final BookLibraryItem? item;
-  final int? topicId;
+  final LearningTask? topic;
+
+  static final _themes = [
+    RegExp('复盘|计划|清单|周报'),
+    RegExp('太空|火箭|航天|宇宙'),
+    RegExp('写|读|笔记'),
+    RegExp('植物|自然|树|观察'),
+    RegExp('实验|物理|化学|生物|科学'),
+    RegExp('地理|地球|旅行|世界|历史'),
+    RegExp('考试|备考|复习|目标|练习'),
+  ];
 
   @override
   Widget build(BuildContext context) {
+    if (topic case final task?) {
+      final match = _themes.indexWhere(
+        (pattern) => pattern.hasMatch(task.title),
+      );
+      final index = match < 0 ? task.id % _themes.length : match;
+      return SvgPicture.asset(
+        'assets/icons/composer-task-$index.svg',
+        width: 36,
+        height: 36,
+        excludeFromSemantics: true,
+      );
+    }
     final pixels = (36 * MediaQuery.devicePixelRatioOf(context)).ceil();
-    final book = item;
     return ExcludeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(3),
         child: SizedBox(
           width: 36,
           height: 46,
-          child: book == null ? _artwork(pixels) : _bookCover(book, pixels),
+          child: _bookCover(item!, pixels),
         ),
       ),
-    );
-  }
-
-  Widget _artwork(int pixels) {
-    // Stable per task across scrolling, reordering and reopening the sidebar.
-    const covers = BookCoverTemplateDefinition.values;
-    final index = math.Random(topicId).nextInt(covers.length);
-    return Image.asset(
-      covers[index].assetPath,
-      fit: BoxFit.cover,
-      cacheWidth: pixels,
     );
   }
 

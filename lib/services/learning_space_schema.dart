@@ -17,6 +17,7 @@ Future<void> createLearningSpaceTables(DatabaseExecutor db) async {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       scope TEXT NOT NULL,
       title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
       book_id INTEGER,
       knowledge_base_id INTEGER,
       UNIQUE(scope, book_id)
@@ -47,6 +48,16 @@ Future<void> createLearningSpaceTables(DatabaseExecutor db) async {
     )
   ''');
   await ensureLearningTaskManagementTable(db);
+}
+
+// Keep older databases readable by clients that do not display the summary.
+Future<void> ensureLearningTaskDescription(DatabaseExecutor db) async {
+  final columns = await db.rawQuery('PRAGMA table_info(learning_tasks)');
+  if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'description')) {
+    await db.execute(
+      "ALTER TABLE learning_tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+    );
+  }
 }
 
 Future<void> ensureLearningTaskManagementTable(DatabaseExecutor db) =>

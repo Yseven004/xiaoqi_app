@@ -8,6 +8,7 @@ import '../features/capabilities/presentation/capability_inline_label.dart';
 import '../features/capabilities/presentation/composer_quick_action.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
+import 'media_outline.dart';
 
 class HomeComposerAttachmentTray extends StatelessWidget {
   const HomeComposerAttachmentTray({
@@ -174,7 +175,7 @@ class _AttachmentCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
             ),
             foregroundDecoration: BoxDecoration(
-              border: Border.all(color: const Color(0xFF87919C), width: 1.5),
+              border: mediaOutline,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Stack(

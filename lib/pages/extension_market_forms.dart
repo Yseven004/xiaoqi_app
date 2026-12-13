@@ -79,7 +79,7 @@ class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
       name: info['title']?.toString().trim().isNotEmpty == true
           ? info['title'].toString()
           : draft.name,
-      description: _marketIntro(
+      description: marketIntro(
         _marketField(info['short_description']) ?? draft.description,
       ),
       kind: isPlugin ? ExtensionKind.plugin : ExtensionKind.skill,

@@ -9,6 +9,7 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../services/note_editor_visual_artifact.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
+import 'media_outline.dart';
 
 bool isChatVisualization(Map<String, Object?> artifact) =>
     (artifact['workspace_path'] ?? artifact['name'])
@@ -110,12 +111,15 @@ class ConversationNoteVisual extends StatelessWidget {
         label: onPreview == null ? artifact.title : '预览图片：${artifact.title}',
         child: InkWell(
           onTap: onPreview,
-          child: SvgPicture.string(
-            artifact.previewSvg,
-            width: double.infinity,
-            height: 230,
-            fit: BoxFit.contain,
-            excludeFromSemantics: true,
+          child: OutlinedMedia(
+            radius: 14,
+            child: SvgPicture.string(
+              artifact.previewSvg,
+              width: double.infinity,
+              height: 230,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+            ),
           ),
         ),
       ),

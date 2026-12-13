@@ -87,11 +87,10 @@ void main() {
         find.byType(CapabilityInlineLabel),
       );
       expect((skill.name, skill.role), ('创建可视化', '技能'));
-      final art = tester.widget<Image>(find.byType(Image));
-      expect(
-        (art.image as AssetImage).assetName,
-        endsWith('/note-visualize.png'),
-      );
+      final art = tester.widget<SvgPicture>(find.byType(SvgPicture));
+      final path = (art.bytesLoader as SvgAssetLoader).assetName;
+      expect(path, marketCatalogIconPath(noteVisualizationSkillId));
+      expect(path, 'assets/icons/composer-visual.svg');
     },
   );
 
@@ -595,6 +594,10 @@ void main() {
       ('create-skill', '创建技能', null),
       ('create-image', '创建图像', const Color(0xFF19498D)),
     ]) {
+      final sample = fixedColor == null
+          ? await tester.runAsync(() => catalogIconTint(id))
+          : null;
+      if (fixedColor == null) expect(sample, isNotNull);
       controller.clearCapabilities();
       controller.insertCapability({'type': 'action', 'id': id, 'name': name});
       await tester.pumpWidget(
@@ -619,7 +622,7 @@ void main() {
       final color =
           fixedColor ??
           readableCapabilityInk(
-            null,
+            sample,
             Theme.of(
               tester.element(find.byType(CapabilityInlineLabel).first),
             ).scaffoldBackgroundColor,

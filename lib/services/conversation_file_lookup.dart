@@ -8,11 +8,14 @@ import 'package:path/path.dart' as p;
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/home_chat_attachment.dart';
+import '../models/note_attachment.dart';
 import 'account_paths.dart';
 import 'book_library_service.dart';
+import 'composer_references.dart';
 import 'home_chat_attachment_preparer.dart';
 import 'learning_material_preparation.dart';
 import 'learning_space_store.dart';
+import 'note_video_frames.dart';
 import 'reading_task_materials.dart';
 
 String _reference(List<Object?> identity) =>
@@ -30,6 +33,10 @@ class ConversationFile {
     this.material,
     this.date,
     this.selectedFile,
+    this.note,
+    this.resource,
+    this.frameMs,
+    this.notePart,
   });
 
   final String id, name, source;
@@ -38,6 +45,10 @@ class ConversationFile {
   final Map<String, Object?>? artifact;
   final LearningMaterial? material;
   final PlatformFile? selectedFile;
+  final ReferencedNote? note;
+  final NoteAttachment? resource;
+  final int? frameMs;
+  final String? notePart;
 
   factory ConversationFile.selected(String taskId, PlatformFile file) =>
       ConversationFile._(
@@ -146,9 +157,14 @@ class ConversationFileLookup {
     required this.isCurrent,
     required this.pick,
     required this.authorization,
-  });
+    this.notes = const [],
+    CapabilityCloudSync? cloud,
+  }) : _cloud = cloud ?? CapabilityCloudSync.instance;
 
   final String currentId, taskId, authorization;
+  final List<ReferencedNote> notes;
+  final _listedNotes = <String, ConversationFile>{};
+  final _durations = <String, int>{};
   final AiConversationHistoryService history;
   final BookLibraryService books;
   final ReadingTaskMaterials reading;
@@ -158,10 +174,126 @@ class ConversationFileLookup {
   final _selected = <String, ConversationFile>{};
   final _preparedIds = <String, String>{};
   bool _declined = false;
-  final _cloud = CapabilityCloudSync.instance;
+  final CapabilityCloudSync _cloud;
 
   void _check() {
     if (!isCurrent()) throw const FormatException('当前操作已取消');
+  }
+
+  // The server retains only file_<32 hex> across a snapshot. An optional
+  // timestamp suffix lets this client reconstruct a frame without persisting
+  // a second file index. The hash binds the time, task and exact note version.
+  String _noteId(
+    ReferencedNote item,
+    String part,
+    NoteAttachment? file,
+    int? ms,
+  ) {
+    final id = _reference([
+      'note',
+      taskId,
+      item.store.scope,
+      item.note.notebookId,
+      item.note.id,
+      item.note.updatedAt,
+      part,
+      file?.id,
+      file?.relativePath,
+      ms,
+    ]);
+    if (ms == null) return id;
+    return id.substring(0, id.length - 8) +
+        (ms ~/ 1000).toRadixString(16).padLeft(8, '0');
+  }
+
+  Future<ConversationFile?> _recoverNoteFile(Object? id) async {
+    if (notes.isEmpty ||
+        id is! String ||
+        !RegExp(r'^file_[0-9a-f]{32}$').hasMatch(id)) {
+      return null;
+    }
+    final ms = int.parse(id.substring(id.length - 8), radix: 16) * 1000;
+    await for (final file in _notebookFiles('', recovering: id, time: ms)) {
+      if (file.id == id) return file;
+    }
+    return null;
+  }
+
+  Stream<ConversationFile> _notebookFiles(
+    String query, {
+    String? recovering,
+    int? time,
+  }) async* {
+    final q = query.trim().toLowerCase();
+    final videoQuery = NoteVideoFrames.parseQuery(q);
+    for (final item in notes) {
+      _check();
+      final source = '${item.book} · ${item.title}';
+      bool matches(String name, String needle) =>
+          '$source $name'.toLowerCase().contains(needle);
+      ConversationFile entry(
+        String part,
+        String name, {
+        NoteAttachment? file,
+        int? ms,
+      }) => ConversationFile._(
+        _noteId(item, part, file, ms),
+        name,
+        source,
+        note: item,
+        notePart: part,
+        resource: file,
+        frameMs: ms,
+      );
+      if (item.text.isNotEmpty &&
+          (matches('${item.title}.txt', q) ||
+              item.text.toLowerCase().contains(q))) {
+        yield entry('text', '${item.title}.txt');
+      }
+      if (item.note.photoPath.isNotEmpty && matches('照片', q)) {
+        yield entry(
+          'photo',
+          '${item.title}${p.extension(item.note.photoPath)}',
+        );
+      }
+      if (item.note.pdfPath.isNotEmpty && matches('PDF', q)) {
+        yield entry('pdf', '${item.title}.pdf');
+      }
+      for (final resource in item.attachments) {
+        final name = p.basename(resource.name.replaceAll(r'\', '/'));
+        if (resource.kind == 'video') {
+          if (!matches('视频 $name', videoQuery.name)) continue;
+          if (recovering != null &&
+              _noteId(item, 'frame', resource, time) != recovering) {
+            continue;
+          }
+          try {
+            final duration = _durations[resource.relativePath] ??=
+                await NoteVideoFrames.duration(await item.mediaFile(resource));
+            _check();
+            for (final ms in NoteVideoFrames.times(
+              duration,
+              time ?? videoQuery.time,
+            )) {
+              yield entry(
+                'frame',
+                '$name · 约${NoteVideoFrames.label(ms)}.jpg',
+                file: resource,
+                ms: ms,
+              );
+            }
+          } on Object {
+            _check();
+            yield entry('unavailable', '$name（画面暂不可用）', file: resource);
+          }
+        } else if (matches(
+          '${resource.kind == 'image' ? '图片' : '附件'} $name',
+          q,
+        )) {
+          yield entry('file', name, file: resource);
+        }
+      }
+    }
   }
 
   Future<Iterable<ConversationFile>> _directory(String query) async {
@@ -191,10 +323,26 @@ class ConversationFileLookup {
       switch (request['action']) {
         case 'library':
           final offset = request['offset'] as int? ?? 0;
-          final candidates = await _directory(
-            request['query'] as String? ?? '',
-          );
-          final page = candidates.skip(offset).take(13).toList();
+          final query = request['query'] as String? ?? '';
+          final page = <ConversationFile>[];
+          var skip = offset;
+          await for (final file in _notebookFiles(query)) {
+            if (skip > 0) {
+              skip--;
+              continue;
+            }
+            page.add(file);
+            if (page.length == 13) break;
+          }
+          if (page.length < 13) {
+            page.addAll(
+              (await _directory(query)).skip(skip).take(13 - page.length),
+            );
+          }
+          for (final file in page.take(12)) {
+            if (file.note != null) _listedNotes[file.id] = file;
+          }
+          _check();
           return {
             'ok': true,
             'scope': 'library',
@@ -220,11 +368,17 @@ class ConversationFileLookup {
         case 'read':
           final file =
               _selected[id] ??
+              _listedNotes[id] ??
+              await _recoverNoteFile(id) ??
               (await _directory('')).where((f) => f.id == id).firstOrNull;
           if (file == null) throw const FormatException('文件已移除、分支已切换或本次选择已失效');
+          await file.note?.verify(file.resource);
+          _check();
           final result = await _resolve(file);
           _check();
-          if (!_selected.containsKey(id) &&
+          await file.note?.verify(file.resource);
+          if (file.note == null &&
+              !_selected.containsKey(id) &&
               !(await _directory('')).any((f) => f.id == id)) {
             throw const FormatException('文件已移除或已切换版本');
           }
@@ -244,6 +398,54 @@ class ConversationFileLookup {
     // A second page of the same upload must not reopen a one-shot picker URI.
     if (_preparedIds[file.id] case final attachmentId?) {
       return {'attachment_id': attachmentId};
+    }
+    if (file.note case final note?) {
+      final part = file.notePart;
+      if (part == 'unavailable') {
+        throw const FormatException('本机暂时无法提取视频画面，原片未上传');
+      }
+      final ext = p.extension(file.name).toLowerCase();
+      final format = ext.isEmpty ? null : mime(ext.substring(1));
+      if (format == null || part != 'frame' && file.resource?.kind == 'video') {
+        throw const FormatException('此笔记附件格式暂不支持');
+      }
+      final temp = await (await getTemporaryDirectory()).createTemp('pi-note-');
+      try {
+        final local = File(p.join(temp.path, 'source$ext'));
+        if (part == 'text') {
+          await local.writeAsString(note.text);
+        } else {
+          final original = await note.mediaFile(
+            file.resource,
+            pdf: part == 'pdf',
+          );
+          _check();
+          if (part == 'frame') {
+            await local.writeAsBytes(
+              await NoteVideoFrames.jpeg(original, file.frameMs!),
+            );
+          } else {
+            if (await original.length() > 50 * 1024 * 1024) {
+              throw const FormatException('笔记附件超过 50 MB');
+            }
+            await original.copy(local.path);
+          }
+        }
+        await note.verify(file.resource);
+        return await _prepare(
+          file.id,
+          HomeChatAttachment(
+            id: file.id,
+            name: file.name,
+            path: local.path,
+            mimeType: format,
+            byteLength: await local.length(),
+            source: 'file',
+          ),
+        );
+      } finally {
+        await temp.delete(recursive: true);
+      }
     }
     if (file.material case final item?) {
       final store = await LearningSpaceStore.open();
@@ -354,7 +556,7 @@ class ConversationFileLookup {
     HomeChatAttachment attachment,
   ) async {
     _check();
-    final preparer = HomeChatAttachmentPreparer();
+    final preparer = HomeChatAttachmentPreparer(cloud: _cloud);
     try {
       final ready = await preparer.prepare(
         attachment,

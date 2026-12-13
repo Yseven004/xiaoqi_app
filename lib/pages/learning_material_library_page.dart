@@ -36,6 +36,9 @@ import '../services/account_backup.dart';
 import 'book_sources_page.dart';
 part 'library_controls.dart';
 
+Future<int?> showNewKnowledgeBase(BuildContext context, LearningSpaceStore store) =>
+    _showEditor<int>(context, title: '新建知识库', action: '创建', knowledge: true, store: store);
+
 Future<T?> _showEditor<T>(
   BuildContext context, {
   required String title,

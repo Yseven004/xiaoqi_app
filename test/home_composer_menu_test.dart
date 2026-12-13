@@ -3,6 +3,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skills_plugins_composer_controls.dart';
 import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
+import 'package:xiaoqi_app/widgets/home_composer_menu.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_action_panel.dart';
 
 void main() {
@@ -39,7 +40,13 @@ void main() {
                 onReviseReviewDraft: (_) async {},
                 onDismissReviewDraft: () {},
                 onDeleteReviewDraft: (_) async {},
-                leadingControl: const SizedBox(width: 120),
+                taskMenuBuilder: (host, _) => ComposerMenuPanel(
+                  host: host,
+                  title: '学习任务',
+                  groups: const [],
+                  emptyArt: 'read',
+                ),
+                onRequestLogin: () async => false,
                 editorTapRegionGroup: editorGroup,
                 composer: SizedBox(
                   key: composerKey,
@@ -82,15 +89,16 @@ void main() {
       expect(bounds.bottom, closeTo(composerBounds.top - 8, .1));
     }
 
-    final skills = trigger('技能 / 插件');
-    final mcp = trigger('MCP 连接器');
+    final skills = trigger('工具');
+    final sources = trigger('资料');
     await tester.ensureVisible(skills);
     await tester.tap(skills);
     await tester.pumpAndSettle();
     expectPanelAboveComposer();
     expect(skills.hitTestable(), findsNothing);
-    expect(mcp.hitTestable(), findsNothing);
-    expect(find.text('还没有安装技能或插件'), findsOneWidget);
+    expect(sources.hitTestable(), findsNothing);
+    expect(find.text('快捷操作'), findsOneWidget);
+    expect(tester.getTopLeft(panel).dy, greaterThanOrEqualTo(360));
     await tester.tap(find.text('创建技能'));
     await tester.pumpAndSettle();
     expect(selected, {
@@ -113,9 +121,9 @@ void main() {
     await tester.ensureVisible(skills);
     await tester.tap(skills);
     await tester.pumpAndSettle();
-    tester.view.physicalSize = const Size(320, 350);
+    tester.view.physicalSize = const Size(320, 530);
     await tester.pumpAndSettle();
-    final addCapabilities = find.text('添加技能 / 插件');
+    final addCapabilities = find.text('添加工具');
     final initialAddBounds = tester.getRect(addCapabilities);
     final initialCloseBounds = tester.getRect(close);
     final scroll = find.descendant(
@@ -136,22 +144,21 @@ void main() {
 
     tester.view.physicalSize = const Size(320, 720);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(mcp);
-    await tester.tap(mcp);
+    await tester.tap(trigger('学习任务'));
     await tester.pumpAndSettle();
     expectPanelAboveComposer();
-    expect(find.text('登录后可使用 MCP 连接器'), findsOneWidget);
-    await tester.tap(find.text('添加连接器'));
+    expect(find.text('还没有学习任务'), findsOneWidget);
+    expect(find.image(const AssetImage('assets/pi/read.png')), findsOneWidget);
+    await tester.tap(close);
     await tester.pumpAndSettle();
-    expect(marketOpens, 1);
-    expect(panel, findsNothing);
-
-    await tester.ensureVisible(skills);
     await tester.tap(skills);
     await tester.pumpAndSettle();
+    await tester.drag(scroll, const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(find.text('登录后可使用连接器').hitTestable(), findsOneWidget);
     await tester.tap(addCapabilities);
     await tester.pumpAndSettle();
-    expect(marketOpens, 2);
+    expect(marketOpens, 1);
     expect(panel, findsNothing);
     expect(tester.takeException(), isNull);
   });

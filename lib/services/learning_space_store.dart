@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/book_recognition.dart';
 import 'database_service.dart';
+import 'learning_space_schema.dart';
 import '../models/library_art.dart';
 
 enum LearningTaskMembership { active, removed, absent }
@@ -20,6 +21,7 @@ class LearningTask {
     this.bookId,
     this.knowledgeBaseId, {
     this.isPinned = false,
+    this.description = '',
   });
 
   final int id;
@@ -27,6 +29,7 @@ class LearningTask {
   final int? bookId;
   final int? knowledgeBaseId;
   final bool isPinned;
+  final String description;
 
   factory LearningTask.fromRow(Map<String, Object?> row) => LearningTask(
     row['id'] as int,
@@ -34,6 +37,7 @@ class LearningTask {
     row['book_id'] as int?,
     row['knowledge_base_id'] as int?,
     isPinned: row['pinned_at'] != null,
+    description: row['description'] as String? ?? '',
   );
 }
 
@@ -399,12 +403,26 @@ class LearningSpaceStore {
     });
   }
 
-  Future<LearningTask> createTask(String title) async {
+  Future<LearningTask> createTask(
+    String title, {
+    String description = '',
+  }) async {
     await checkAccount();
     final name = _name(title);
-    final id = await _db.insert(_tasks, {'scope': scope, 'title': name});
+    final summary = description.trim();
+    final id = await _db.transaction((db) async {
+      // Older databases can stay open across an app update. Add the optional
+      // column only when needed and commit it together with the new task.
+      if (summary.isNotEmpty) await ensureLearningTaskDescription(db);
+      await checkAccount();
+      return db.insert(_tasks, {
+        'scope': scope,
+        'title': name,
+        if (summary.isNotEmpty) 'description': summary,
+      });
+    });
     await checkAccount();
-    return LearningTask(id, name, null, null);
+    return LearningTask(id, name, null, null, description: summary);
   }
 
   Future<bool> setReadingTask(int bookId) async {
@@ -624,6 +642,32 @@ class LearningSpaceStore {
         whereArgs: [id, scope],
       );
     });
+  }
+
+  Future<List<({int base, int id, String kind, String title})>>
+  materialDirectory() async {
+    await checkAccount();
+    final rows = await _db.rawQuery(
+      '''
+      SELECT b.id AS parent, m.id, m.kind, COALESCE(k.title, m.title) AS title
+      FROM $_links l JOIN $_bases b ON b.id = l.knowledge_base_id
+      JOIN $_materials m ON m.id = l.material_id AND m.scope = b.scope
+      LEFT JOIN books k ON m.kind = 'book' AND k.id = m.location AND k.is_deleted = 0
+      WHERE b.scope = ? AND (m.kind != 'book' OR k.id IS NOT NULL)
+      ORDER BY m.id DESC
+    ''',
+      [scope],
+    );
+    await checkAccount();
+    return [
+      for (final r in rows)
+        (
+          base: r['parent'] as int,
+          id: r['id'] as int,
+          kind: r['kind'] as String,
+          title: r['title'] as String,
+        ),
+    ];
   }
 
   Future<List<LearningMaterial>> materials({

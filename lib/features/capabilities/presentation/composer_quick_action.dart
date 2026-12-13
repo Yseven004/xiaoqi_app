@@ -5,13 +5,29 @@ import 'capability_inline_label.dart';
 import 'skill_presentation.dart';
 
 enum ComposerQuickAction {
-  createSkill('create-skill', createSkillDisplayName, '技能'),
+  createSkill(
+    'create-skill',
+    createSkillDisplayName,
+    '技能',
+    '把你的学习方法变成技能，方便自己重复使用，也能分享给别人',
+  ),
   createImage('create-image', '创建图像', '图像工具'),
-  visualize(noteVisualizationSkillId, noteVisualizationDisplayName, '技能'),
-  drawing('drawing', '绘图', '绘图');
+  visualize(
+    noteVisualizationSkillId,
+    noteVisualizationDisplayName,
+    '技能',
+    '把复杂的文字变成直观的图解，帮你轻松理解',
+  ),
+  drawing('drawing', drawingDisplayName, '绘图', '把难以用文字表达的想法画给 AI 看');
 
-  const ComposerQuickAction(this.id, this.label, this.role);
+  const ComposerQuickAction(
+    this.id,
+    this.label,
+    this.role, [
+    this.summary = '',
+  ]);
 
+  final String summary;
   final String id;
   final String label;
   final String role;

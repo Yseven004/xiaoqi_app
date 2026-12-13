@@ -52,6 +52,7 @@ class _BuiltinCapability {
     keywords: [category, ...chatExamples],
     aliases: switch (id) {
       'reading-companion' => const ['AI 伴读'],
+      'drawing-board' => const ['绘图画板', '画板', '标注图片'],
       'create-skill' => const ['Create Skill', '生成技能'],
       'find-skills' => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
       'skill-installer' => const ['安装技能', '安装插件', '管理技能', '管理插件'],
@@ -108,8 +109,8 @@ const _builtinPlugins = <_BuiltinCapability>[
   ),
   _BuiltinCapability(
     'drawing-board',
-    '绘图画板',
-    '画草图或标注图片。',
+    drawingDisplayName,
+    drawingSummary,
     '绘图和标注',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.draw,
@@ -143,7 +144,7 @@ const _builtinSkills = <_BuiltinCapability>[
   _BuiltinCapability(
     'create-skill',
     createSkillDisplayName,
-    '把对话里的做法整理成可复用技能。',
+    createSkillSummary,
     '技能创作',
     examples: ['把刚才整理讲义的方法做成技能', '把这套批改笔记的规则做成私人技能', '先给我一份读书周报技能草稿'],
     website:

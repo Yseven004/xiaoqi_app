@@ -224,7 +224,10 @@ void main() {
       );
       await tester.tap(find.text('打开新建弹窗'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), '主题名称草稿');
+      final nameField = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.hintText == '输入名称',
+      );
+      await tester.enterText(nameField, '主题名称草稿');
       await tester.tap(find.text('阅读任务'));
       await tester.pumpAndSettle();
       final existingLabel = find.text('选择已有书籍');
@@ -288,7 +291,7 @@ void main() {
       await tester.tap(find.text('主题任务'));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        tester.widget<TextField>(nameField).controller!.text,
         '主题名称草稿',
       );
       await tester.tap(find.text('阅读任务'));

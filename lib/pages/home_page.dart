@@ -92,6 +92,7 @@ import '../services/conversation_sidebar_status.dart'
 import '../services/pi_profile_store.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/conversation_file_lookup.dart';
+import '../services/composer_references.dart';
 import '../services/home_chat_drawing_draft_store.dart';
 import '../models/chat_annotation.dart';
 import '../widgets/chat_annotation_controls.dart';
@@ -106,6 +107,7 @@ import '../services/speech_recognition_service.dart';
 import '../services/offline_speech_plugin.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/learning_task_dialog.dart';
+import '../widgets/media_outline.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_sidebar_host.dart';
 import '../widgets/reading_space_sidebar.dart';
@@ -3717,7 +3719,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         (continuesWork
             ? CapabilityTagTextController.availableMetadata(
                 rawText,
-                _activeSkillWorkflow ?? current.activeCapabilityMetadata,
+                CapabilityTagTextController.toolsOnly(
+                  rawText,
+                  _activeSkillWorkflow ?? current.activeCapabilityMetadata,
+                ),
               )
             : null);
     final capabilityScopeOperation = composerCapabilityScope(
@@ -3861,7 +3866,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (isBuiltinSkillCreator(selectedCapability) ||
         (selectedCapability?['type'] == 'action' &&
             selectedCapability?['id'] == 'revise-skill')) {
-      _activeSkillWorkflow = Map<String, Object?>.from(selectedCapability!)
+      _activeSkillWorkflow = Map<String, Object?>.from(
+        CapabilityTagTextController.toolsOnly(rawText, selectedCapability)!,
+      )
         ..remove('composer_text_offset');
     } else if (capabilityScopeOperation != 'inherit') {
       _activeSkillWorkflow = null;
@@ -4539,15 +4546,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<List<Map<String, Object?>>> _learningKnowledgeMaterials(
     LearningSpaceStore store,
-    int taskId, {
+    int? taskId, {
+    List<LearningMaterial>? selected,
     required String query,
     required bool Function() isCurrent,
     required List<Map<String, String>> issues,
   }) async {
-    final sources = await store.materials(taskId: taskId);
+    final sources = selected ?? await store.materials(taskId: taskId);
     if (sources.isEmpty || !isCurrent()) return const [];
     final ready = <(int, Map<String, Object?>)>[];
-    for (final source in sources) {
+    for (var source in sources) {
       if (!isCurrent()) return const [];
       if (source.bookId case final bookId?) {
         if (store.scope == 'local') continue;
@@ -4581,6 +4589,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         continue;
       }
+      if (selected != null && !source.hasReadyAttachment) {
+        await LearningMaterialPreparation.instance.ensurePrepared(store, source);
+        if (!isCurrent()) return const [];
+        final refreshed = await store.material(source.id);
+        if (refreshed == null || refreshed.location != source.location) {
+          throw const FormatException('所选资料已变更，请重新选择');
+        }
+        source = refreshed;
+        if (source.kind == 'link' && source.readableText == null) {
+          issues.add({'source_name': source.title, 'message': '链接正文尚未就绪，请在知识库中重新读取'});
+          continue;
+        }
+      }
       if (source.hasReadyAttachment) {
         ready.add((
           source.id,
@@ -4610,12 +4631,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     AiConversationMessage question, {
     bool resume = false,
   }) async {
-    final metadata = resume
-        ? question.capabilityMetadata
-        : CapabilityTagTextController.availableMetadata(
-            question.text,
-            question.capabilityMetadata,
-          );
+    final metadata = CapabilityTagTextController.toolsOnly(
+      question.text,
+      resume
+          ? question.capabilityMetadata
+          : CapabilityTagTextController.availableMetadata(
+              question.text,
+              question.capabilityMetadata,
+            ),
+    );
+    if (question.capabilityMetadata?['type'] == 'source') return null;
     if (metadata?['type'] == 'action' && metadata?['id'] == 'create-image') {
       return {'type': 'action', 'id': 'create-image'};
     }
@@ -4861,6 +4886,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (isCurrent()) _showReplyError('暂时无法读取任务知识库');
       }
     }
+    var references = ComposerReferences.empty;
+    final labels = CapabilityTagTextController.sources(
+      presentChatMessage(conversation, question).capability,
+    );
+    if (labels.isNotEmpty && !readingDiscussion && isCurrent() && resumeTaskId == null) {
+      try {
+        final store = await LearningSpaceStore.open();
+        references = await ComposerReferences.resolve(store, labels, isCurrent);
+        if (!isCurrent()) return null;
+        final selected = await _learningKnowledgeMaterials(
+          store,
+          null,
+          selected: references.knowledge,
+          query: question.text,
+          isCurrent: isCurrent,
+          issues: readingMaterialIssues,
+        );
+        if (!isCurrent()) return null;
+        if (selected.isEmpty && references.notes.isEmpty) {
+          throw const AiException('所选资料的正文暂不可读，请在知识库检查后重试');
+        }
+        final known = materials.map((m) => m['id']).toSet();
+        materials.addAll(selected.where((m) => known.add(m['id'])));
+        materials.addAll(references.noteMaterials);
+        await store.checkAccount();
+      } on FormatException catch (error) {
+        throw AiException(error.message);
+      } on StateError {
+        throw const AiException('当前账号无法读取所选资料，请重新选择');
+      }
+    }
     if (bookId != null && resumeTaskId == null && isCurrent()) {
       _agentStreamPresentation.value = const _AgentStreamPresentation(
         currentStep: '正在同步书籍资料',
@@ -4995,7 +5051,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final intentMode =
         currentTurnText.trim().isNotEmpty || submitted.annotations.isNotEmpty
         ? null
-        : submitted.capability != null
+        : submitted.capability != null && submitted.capability?['type'] != 'source'
         ? 'capability_only'
         : materials.isNotEmpty
         ? 'attachment_only'
@@ -5712,8 +5768,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           if (!mounted || !sameActionContext() || interrupt.ref == null) {
             return null;
           }
+          // Resuming the existing snapshot must not resubmit text materials.
+          // Only re-open the local directory if a tool actually requests it.
+          if (fileLookup == null && resumeTaskId != null) {
+            final local = labels.where((label) =>
+                const {'notebook', 'note'}.contains(label['source_kind'])).toList();
+            if (local.isNotEmpty) {
+              try {
+                references = await ComposerReferences.resolve(
+                  await LearningSpaceStore.open(),
+                  local,
+                  sameActionContext,
+                );
+              } on FormatException {
+                // A deleted or moved item must not block the rest of the turn.
+                references = ComposerReferences.empty;
+              }
+            }
+          }
+          if (!sameActionContext()) return null;
           fileLookup ??= ConversationFileLookup(
             currentId: conversationId,
+            notes: references.notes,
             taskId: taskId,
             history: _historyService,
             books: _bookLibrary,
@@ -12571,12 +12647,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     ),
                                                 onCapabilitySelected:
                                                     (capability) {
-                                                      _activeSkillWorkflow =
-                                                          null;
-                                                      _composerController
+                                                      if (capability['type'] != 'source') {
+                                                        _activeSkillWorkflow = null;
+                                                      }
+                                                      if (!_composerController
                                                           .insertCapability(
                                                             capability,
-                                                          );
+                                                          )) {
+                                                        _showReplyError('选择数量已达上限，请先移除一个标签');
+                                                      }
                                                       _composerFocusNode
                                                           .unfocus();
                                                     },
@@ -13578,6 +13657,35 @@ class _HomeComposer extends StatefulWidget {
 }
 
 class _HomeComposerState extends State<_HomeComposer> {
+  Future<BookLibraryItem?>? _taskBook;
+
+  @override
+  void didUpdateWidget(_HomeComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.learningTask != widget.learningTask ||
+        oldWidget.bookLibrary != widget.bookLibrary) {
+      _taskBook = null;
+    }
+  }
+
+  Widget? _taskArt() {
+    final task = widget.learningTask;
+    if (task == null) return null;
+    final bookId = task.bookId;
+    if (bookId == null) return ReadingTaskCover.topic(task);
+    return FutureBuilder<BookLibraryItem?>(
+      key: ObjectKey(task),
+      future: _taskBook ??= widget.bookLibrary.getBookLibraryItem(bookId),
+      builder: (context, snapshot) {
+        final item = snapshot.data;
+        if (item == null) {
+          return const Icon(PhosphorIconsRegular.bookOpen, size: 19);
+        }
+        return FittedBox(child: ReadingTaskCover.book(item));
+      },
+    );
+  }
+
   final Object _composerTapRegionGroup = Object();
   final Object _capabilityEditorTapRegionGroup = Object();
   final _draftScrollController = ScrollController();
@@ -13747,13 +13855,15 @@ class _HomeComposerState extends State<_HomeComposer> {
                       ? null
                       : const [
                           BoxShadow(
-                            color: Color(0x10000000),
-                            blurRadius: 18,
-                            offset: Offset(0, 4),
+                            color: Color(0x14202C40),
+                            blurRadius: 10,
+                            offset: Offset(0, 3),
+                            spreadRadius: -2,
                           ),
                         ],
                 ),
-                child: ClipRRect(
+                child: _ComposerGlassBackdrop(
+                  expanded: widget.expanded,
                   borderRadius: BorderRadius.vertical(
                     top: Radius.circular(widget.expanded ? 16 : 24),
                     bottom: Radius.circular(widget.expanded ? 0 : 24),
@@ -13762,13 +13872,13 @@ class _HomeComposerState extends State<_HomeComposer> {
                     decoration: BoxDecoration(
                       color: widget.expanded
                           ? const Color(0xFFFDFDFD)
-                          : const Color(0xE8FFFFFF),
+                          : null,
                       gradient: widget.expanded
                           ? null
                           : const LinearGradient(
                               begin: Alignment.topLeft,
                               end: Alignment.bottomRight,
-                              colors: [Color(0xF4FFFFFF), Color(0xE9FCFCFB)],
+                              colors: [Color(0xEDFFFFFF), Color(0xCFFFFFFF)],
                             ),
                       borderRadius: BorderRadius.vertical(
                         top: Radius.circular(widget.expanded ? 16 : 24),
@@ -13776,7 +13886,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                       ),
                       border: widget.expanded
                           ? null
-                          : Border.all(color: const Color(0xDFFFFFFF)),
+                          : Border.all(color: const Color(0x30283040), width: .7),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
@@ -14195,15 +14305,20 @@ class _HomeComposerState extends State<_HomeComposer> {
             onReviseReviewDraft: widget.onReviseSkillDraft,
             onDismissReviewDraft: widget.onDismissSkillDraftReview,
             onDeleteReviewDraft: widget.onDeleteSkillDraft,
-            leadingControl: ReadingTaskSwitcher(
+            onSearchFocusChanged: widget.onReadingTaskSearchFocusChanged,
+            taskTitle: widget.learningTask?.title ?? '学习任务',
+            taskArt: _taskArt(),
+            taskMenuBuilder: (host, reopen) => ReadingTaskSwitcher(
+              host: host,
               library: widget.bookLibrary,
-              composerFocusNode: widget.focusNode,
-              onSearchFocusChanged: widget.onReadingTaskSearchFocusChanged,
               onStartIndependent: widget.onStartIndependent,
               selectedTask: widget.learningTask,
               onSelectTask: widget.onSelectLearningTask,
               onTasksRemoved: widget.onLearningTasksRemoved,
-              onCreateTask: widget.onCreateLearningTask,
+              onCreateTask: () async {
+                host.close();
+                if (await widget.onCreateLearningTask() && mounted) reopen();
+              },
             ),
           )
         else
@@ -16589,8 +16704,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                   borderRadius: BorderRadius.circular(14),
                   onTap: () =>
                       unawaited(_showImagePreview(artifact, imageGroup)),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
+                  child: OutlinedMedia(
+                    radius: 14,
                     child: LayoutBuilder(
                       builder: (context, constraints) => Image.memory(
                         bytes,
@@ -17406,7 +17521,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                   const SizedBox(height: 8),
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF0F2FF),
+                    color: const Color(0xFFF7F7F8),
                     borderRadius: BorderRadius.circular(22),
                   ),
                   child: Padding(
@@ -17704,8 +17819,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
             markdownText,
             style: const TextStyle(
               color: Color(0xFF303134),
+              fontFamily: 'NotoSerifCJKSC',
               fontSize: 16,
-              height: 1.55,
+              height: 1.65,
             ),
             styleSheet: _homeAssistantMarkdownStyle,
             inlineLinkBuilder: (link) => agentSourceSpan(
@@ -17829,7 +17945,7 @@ class _ChatSharePreview extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 320),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
-                color: const Color(0xFFF0F2FF),
+                color: const Color(0xFFF7F7F8),
                 borderRadius: BorderRadius.circular(22),
               ),
               child: Text(
@@ -18668,6 +18784,28 @@ class _EmptyIconButton extends StatelessWidget {
   }
 }
 
+class _ComposerGlassBackdrop extends StatelessWidget {
+  const _ComposerGlassBackdrop({
+    required this.expanded,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  final bool expanded;
+  final BorderRadius borderRadius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: borderRadius,
+    child: BackdropFilter(
+      enabled: !expanded,
+      filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+      child: child,
+    ),
+  );
+}
+
 class _ComposerGlassControl extends StatelessWidget {
   const _ComposerGlassControl({required this.child});
 
@@ -18675,31 +18813,15 @@ class _ComposerGlassControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    return Container(
+      width: 36,
+      height: 36,
+      alignment: Alignment.center,
       decoration: BoxDecoration(
+        color: const Color(0xA6F5F5F6),
         borderRadius: BorderRadius.circular(11),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x10000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
-          ),
-        ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(11),
-        child: Container(
-          width: 36,
-          height: 36,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: const Color(0xCFFFFFFF),
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: const Color(0xDFFFFFFF)),
-          ),
-          child: child,
-        ),
-      ),
+      child: child,
     );
   }
 }

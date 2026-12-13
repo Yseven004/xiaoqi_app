@@ -44,6 +44,8 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
     with WidgetsBindingObserver, BookEditorInputFocus {
   final _name = TextEditingController();
   final _nameFocus = FocusNode();
+  final _description = TextEditingController();
+  final _descriptionFocus = FocusNode();
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
   final _routes = BookEditorRoutes();
@@ -65,6 +67,7 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
   @override
   Iterable<(FocusNode, TextEditingController)> get editorInputs => [
     (_nameFocus, _name),
+    (_descriptionFocus, _description),
     (_searchFocus, _search),
   ];
 
@@ -92,6 +95,8 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
     _account.removeListener(_closeOnAccountChange);
     _nameFocus.dispose();
     _name.dispose();
+    _descriptionFocus.dispose();
+    _description.dispose();
     _searchFocus.dispose();
     _search.dispose();
     super.dispose();
@@ -229,7 +234,10 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
           (item) => item.bookId == id,
         );
       } else {
-        task = await widget.store.createTask(title);
+        task = await widget.store.createTask(
+          title,
+          description: _description.text,
+        );
       }
       if (mounted && _inScope) Navigator.of(context).pop(task);
     } catch (_) {
@@ -326,11 +334,27 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
             controller: _name,
             focusNode: _nameFocus,
             enabled: !_busy,
+            textInputAction: TextInputAction.next,
+            style: BookFlowTheme.body,
+            decoration: bookEditorInput(
+              hint: '输入名称',
+              focusedOutline: marketInk,
+              radius: 8,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text('简介（选填）', style: BookFlowTheme.body),
+          const SizedBox(height: 4),
+          TextField(
+            controller: _description,
+            focusNode: _descriptionFocus,
+            enabled: !_busy,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _submit(),
             style: BookFlowTheme.body,
             decoration: bookEditorInput(
-              hint: '输入名称',
+              hint: '简单写下你想学什么',
               focusedOutline: marketInk,
               radius: 8,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),

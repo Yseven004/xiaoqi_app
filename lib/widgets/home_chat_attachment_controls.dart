@@ -6,6 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
+import 'media_outline.dart';
 
 class HomeChatAttachmentTray extends StatelessWidget {
   const HomeChatAttachmentTray({
@@ -62,6 +63,12 @@ class HomeChatAttachmentTray extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 clipBehavior: Clip.antiAlias,
+                foregroundDecoration: item.isImage
+                    ? BoxDecoration(
+                        border: mediaOutline,
+                        borderRadius: BorderRadius.circular(12),
+                      )
+                    : null,
                 child: item.isImage
                     ? Image.file(
                         File(item.path),
@@ -276,8 +283,8 @@ class HomeChatMessageAttachments extends StatelessWidget {
                           ),
                         ),
                       ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
+                child: OutlinedMedia(
+                  radius: 10,
                   child: Image.file(
                     File(item.path),
                     width: 124,
@@ -288,7 +295,7 @@ class HomeChatMessageAttachments extends StatelessWidget {
                       height: 104,
                       child: Icon(
                         Icons.broken_image_outlined,
-                        color: Colors.white,
+                        color: Colors.grey,
                       ),
                     ),
                   ),

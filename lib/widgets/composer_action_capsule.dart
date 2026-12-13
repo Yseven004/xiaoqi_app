@@ -1,28 +1,33 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
-/// Skills and MCP capsule styled to match the untouched reading capsule.
+/// A flat menu trigger. The surrounding toolbar owns separators and spacing.
 class ComposerActionCapsule extends StatelessWidget {
   const ComposerActionCapsule({
     required this.label,
-    required this.iconAsset,
+    this.iconAsset,
+    this.art,
+    this.icon,
     required this.expanded,
     this.onTap,
     super.key,
-  });
+  }) : assert((icon == null) != (iconAsset == null));
 
   final String label;
-  final String iconAsset;
+  final Widget? art;
+  final String? iconAsset;
+  final IconData? icon;
   final bool expanded;
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: Semantics(
+  Widget build(BuildContext context) {
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 480;
+    final tight = width < 365;
+    return Semantics(
       button: true,
       enabled: onTap != null,
       expanded: expanded,
@@ -30,84 +35,74 @@ class ComposerActionCapsule extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(13),
-          radius: 16,
-          splashColor: const Color(0x12252932),
-          highlightColor: Colors.transparent,
           onTap: onTap,
-          child: SizedBox(
-            height: 48,
-            child: Center(
-              widthFactor: 1,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(13),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x1B17212B),
-                      blurRadius: 22,
-                      offset: Offset(0, 8),
-                    ),
-                  ],
+          borderRadius: BorderRadius.circular(10),
+          child: ExcludeSemantics(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: tight
+                      ? 2
+                      : compact
+                      ? 4
+                      : 9,
                 ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(13),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 8,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (art case final artwork?)
+                      SizedBox.square(
+                        dimension: tight ? 20 : 24,
+                        child: artwork,
+                      )
+                    else if (icon != null)
+                      Icon(icon, size: tight ? 16 : 19, color: ink)
+                    else
+                      SvgPicture.asset(
+                        iconAsset!,
+                        width: 19,
+                        height: 19,
+                        colorFilter: ColorFilter.mode(ink, BlendMode.srcIn),
                       ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xEFFFFFFF),
-                        borderRadius: BorderRadius.circular(13),
-                        border: Border.all(color: const Color(0xDFFFFFFF)),
-                      ),
-                      child: AnimatedOpacity(
-                        opacity: expanded ? .55 : 1,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeInOut,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SvgPicture.asset(iconAsset, width: 18, height: 18),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFF252932),
-                                  fontSize: 13,
-                                  height: 1.1,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            AnimatedRotation(
-                              turns: expanded ? .5 : 0,
-                              duration: const Duration(milliseconds: 180),
-                              curve: Curves.easeInOut,
-                              child: Icon(
-                                PhosphorIconsRegular.caretDown,
-                                size: 14,
-                                color: const Color(0xFF737A84),
-                              ),
-                            ),
-                          ],
+                    SizedBox(
+                      width: tight
+                          ? 3
+                          : compact
+                          ? 4
+                          : 7,
+                    ),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
-                  ),
+                    SizedBox(
+                      width: tight
+                          ? 2
+                          : compact
+                          ? 3
+                          : 6,
+                    ),
+                    Icon(
+                      PhosphorIconsRegular.caretDown,
+                      size: tight ? 11 : 13,
+                      color: ink.withValues(alpha: .68),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
