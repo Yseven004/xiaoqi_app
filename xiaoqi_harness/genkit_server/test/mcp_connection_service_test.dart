@@ -303,11 +303,11 @@ void main() {
   );
 
   test(
-    'Feishu OAuth validates discovery, grant rotation and changed permissions',
+    'document service OAuth validates discovery, grant rotation and changed permissions',
     () async {
-      const tenant = 'feishu-account';
-      const resource = 'https://mcp.feishu.cn/mcp';
-      const issuer = 'https://accounts.feishu.cn/mcp';
+      const tenant = 'docs-account';
+      const resource = 'https://docs.example/mcp';
+      const issuer = 'https://docs.example/mcp';
       var registrations = 0, renewals = 0;
       var wrongIssuer = true;
       final service = McpConnectionService(
@@ -323,28 +323,27 @@ void main() {
         },
         oauthTransport: (uri, {registration, form, probeBearer = false}) async {
           switch (uri.toString()) {
-            case 'https://mcp.feishu.cn/.well-known/oauth-protected-resource/mcp':
+            case 'https://docs.example/.well-known/oauth-protected-resource/mcp':
               return {
                 'resource': resource,
                 'authorization_servers': [
                   wrongIssuer ? 'https://other.example/mcp' : issuer,
                 ],
               };
-            case 'https://accounts.feishu.cn/.well-known/oauth-authorization-server/mcp':
+            case 'https://docs.example/.well-known/oauth-authorization-server/mcp':
               return {
                 'issuer': issuer,
                 'code_challenge_methods_supported': ['S256'],
                 'authorization_endpoint':
-                    'https://accounts.feishu.cn/oauth/v2/mcp/authorize',
-                'registration_endpoint':
-                    'https://open.feishu.cn/open-apis/app/v1/dcr',
-                'token_endpoint': 'https://accounts.feishu.cn/oauth/v3/token',
+                    'https://docs.example/oauth/v2/mcp/authorize',
+                'registration_endpoint': 'https://docs.example/register',
+                'token_endpoint': 'https://docs.example/oauth/v3/token',
                 'grant_types_supported': [
                   'authorization_code',
                   'refresh_token',
                 ],
               };
-            case 'https://open.feishu.cn/open-apis/app/v1/dcr':
+            case 'https://docs.example/register':
               registrations++;
               expect(registration!['token_endpoint_auth_method'], 'none');
               expect(registration['redirect_uris'], [
@@ -352,7 +351,7 @@ void main() {
               ]);
               expect(registration['grant_types'], contains('refresh_token'));
               return {'client_id': 'public-client'};
-            case 'https://accounts.feishu.cn/oauth/v3/token':
+            case 'https://docs.example/oauth/v3/token':
               expect(form!['resource'], resource);
               expect(form['client_id'], 'public-client');
               if (form['grant_type'] == 'authorization_code') {
@@ -379,14 +378,18 @@ void main() {
           throw StateError('Unexpected OAuth endpoint');
         },
       );
-      final installed = await service.install(tenant, 'feishu');
+      final installed = await service.save(tenant, {
+        'name': 'Docs',
+        'url': resource,
+        'auth_mode': 'oauth',
+      });
       final id = installed['id'] as String;
       await expectLater(service.startLogin(tenant, id), throwsFormatException);
       expect(registrations, 0);
       wrongIssuer = false;
       final start = await service.startLogin(tenant, id);
       final auth = Uri.parse(start['auth_url'] as String);
-      expect(auth.host, 'accounts.feishu.cn');
+      expect(auth.host, 'docs.example');
       expect(auth.queryParameters['code_challenge_method'], 'S256');
       final state = auth.queryParameters['state']!;
       expect(
