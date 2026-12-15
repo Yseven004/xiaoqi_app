@@ -445,7 +445,229 @@ void main() {
 
       final response = await call('GET', '/v1/mcp/catalog');
       expect(response.statusCode, 200);
-      expect(jsonDecode(await response.readAsString())['items'], isA<List>());
+      final items = (jsonDecode(await response.readAsString())['items'] as List)
+          .cast<Map>();
+      final github = items.singleWhere(
+        (entry) => entry['id'] == 'github-repositories-readonly',
+      );
+      expect(github['auth_mode'], 'oauth');
+      expect(github['auth_methods'], ['oauth']);
+      final githubPreview = await call(
+        'POST',
+        '/v1/mcp/connection-tests',
+        body: {'name': github['name'], 'url': github['url']},
+      );
+      expect(
+        jsonDecode(await githubPreview.readAsString())['auth_methods'],
+        github['auth_methods'],
+      );
+      expect(
+        github['url'],
+        'https://api.githubcopilot.com/mcp/x/repos/readonly',
+      );
+      expect(github.containsKey('client_secret'), isFalse);
+      expect(items.map((entry) => entry['id']), isNot(contains('feishu')));
+    },
+  );
+
+  test(
+    'public homepage is static, self-contained and separate from login',
+    () async {
+      final serve = api.handler;
+      final first = await serve(
+        Request('GET', Uri.parse('https://pi.example/')),
+      );
+      expect(first.statusCode, 200);
+      expect(first.headers['content-type'], 'text/html; charset=utf-8');
+      expect(first.headers['cache-control'], 'public, max-age=3600');
+      expect(first.headers['referrer-policy'], 'no-referrer');
+      expect(
+        first.headers['content-security-policy'],
+        contains("default-src 'none'"),
+      );
+      expect(
+        first.headers['content-security-policy'],
+        contains("frame-ancestors 'none'"),
+      );
+      expect(first.headers.containsKey('set-cookie'), isFalse);
+      final page = await first.readAsString();
+      expect(utf8.encode(page).length, lessThan(16 * 1024));
+      expect(page, contains('π · AI 阅读与学习伙伴'));
+      expect(page, contains('如何断开连接'));
+      // The favicon declares the SVG namespace. It is not a network request.
+      expect(
+        page.replaceAll('http://www.w3.org/2000/svg', ''),
+        isNot(
+          contains(
+            RegExp(
+              r'<(?:script|form|iframe|img)\b|xiaoqi://|https?://',
+              caseSensitive: false,
+            ),
+          ),
+        ),
+      );
+      final other = await serve(
+        Request(
+          'GET',
+          Uri.parse(
+            'https://unknown.example/?code=unused-code&state=unused-state',
+          ),
+          headers: {
+            'authorization': 'Bearer $token',
+            'x-forwarded-host': 'other.example',
+          },
+        ),
+      );
+      expect(await other.readAsString(), page);
+      final head = await serve(
+        Request('HEAD', Uri.parse('https://pi.example/')),
+      );
+      expect(head.statusCode, 200);
+      expect(await head.readAsString(), isEmpty);
+      final private = await call('GET', '/v1/mcp/connections', auth: false);
+      expect(private.statusCode, 401);
+    },
+  );
+
+  test(
+    'public MCP client metadata ignores the request host without a device session',
+    () async {
+      final response = await api.router.call(
+        Request(
+          'GET',
+          Uri.parse(
+            'https://untrusted.example.test$mcpOAuthClientMetadataPath',
+          ),
+          headers: {
+            'host': 'untrusted.example.test',
+            'x-forwarded-host': 'forwarded.example.test',
+          },
+        ),
+      );
+      expect(response.headers['content-type'], startsWith('application/json'));
+      final body = await response.readAsString();
+      expect(body, isNot(contains('untrusted.example.test')));
+      expect(body, isNot(contains('forwarded.example.test')));
+      expect(body, isNot(contains(token)));
+      expect(body, isNot(contains('client_secret')));
+      final json = jsonDecode(body) as Map;
+      try {
+        final configured = McpConnectionService(store).oauthClientMetadata();
+        expect(response.statusCode, 200);
+        expect(json, configured);
+      } on McpConnectionError catch (error) {
+        expect(error.code, 'oauth_unavailable');
+        expect(response.statusCode, 503);
+        expect(json['error']['code'], 'oauth_unavailable');
+        expect(json.containsKey('client_id'), isFalse);
+      }
+    },
+  );
+
+  test(
+    'MCP client metadata publishes only the configured HTTPS callbacks and public fields',
+    () {
+      const origin = 'https://pi.example.test:8443';
+      final service = McpConnectionService(
+        store,
+        publicHost: '$origin/',
+        githubClientId: 'private-registration',
+        githubClientSecret: 'private-secret',
+      );
+      expect(service.oauthClientMetadata(), {
+        'client_id': '$origin/v1/mcp/oauth/client.json',
+        'client_name': 'π',
+        'client_uri': '$origin/',
+        'redirect_uris': [
+          '$origin/v1/mcp/oauth/callback',
+          '$origin/oauth/callback',
+        ],
+        'grant_types': ['authorization_code', 'refresh_token'],
+        'response_types': ['code'],
+        'token_endpoint_auth_method': 'none',
+      });
+      for (final host in ['', 'http://pi.example.test', '$origin/other']) {
+        expect(
+          McpConnectionService(store, publicHost: host).oauthClientMetadata,
+          throwsA(
+            isA<McpConnectionError>().having(
+              (error) => error.code,
+              'code',
+              'oauth_unavailable',
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  test(
+    'both public OAuth callbacks keep unknown attempts private and never auto-open the app',
+    () async {
+      for (final path in [mcpOAuthCallbackPath, mcpStandardOAuthCallbackPath]) {
+        final result = await call(
+          'GET',
+          '$path?state=unknown&code=private-code',
+          auth: false,
+        );
+        expect(result.statusCode, 200);
+        expect(result.headers['cache-control'], 'no-store');
+        expect(result.headers['referrer-policy'], 'no-referrer');
+        expect(
+          result.headers['content-security-policy'],
+          contains("frame-ancestors 'none'"),
+        );
+        final html = await result.readAsString();
+        expect(html, isNot(contains('private-code')));
+        expect(html, isNot(contains('http-equiv="refresh"')));
+        expect(html, contains('返回 π'));
+      }
+    },
+  );
+
+  test(
+    'MCP cancellation binds the authenticated account, connection and attempt',
+    () async {
+      const path = '/v1/mcp/installations/fixture/login/cancel';
+      const body = {'state': 'attempt'};
+      const record = 'mcp-oauth/personal/attempt';
+      store.put(record, {'connection_id': 'fixture'}, null);
+      store.put('mcp-oauth-state/attempt', {'tenant': 'personal'}, null);
+      expect(
+        (await call('POST', path, auth: false, body: body)).statusCode,
+        401,
+      );
+      expect(
+        (await call('POST', path, body: {'state': '../'})).statusCode,
+        400,
+      );
+      expect(store.get(record), isNotNull);
+      final result = await call('POST', path, body: body);
+      expect(jsonDecode(await result.readAsString()), {'cancelled': true});
+      expect(store.get(record), isNull);
+      expect(store.get('mcp-oauth-state/attempt'), isNull);
+      final repeated = await call('POST', path, body: body);
+      expect(jsonDecode(await repeated.readAsString()), {'cancelled': false});
+    },
+  );
+
+  test(
+    'MCP failure adds a stable code to the compatible error envelope',
+    () async {
+      store.put('mcp/personal/no-login', {
+        'id': 'no-login',
+        'name': 'Public service',
+        'url': 'https://public.example.test/mcp',
+        'auth_mode': 'none',
+      }, null);
+      final response = await call(
+        'POST',
+        '/v1/mcp/installations/no-login/login',
+      );
+      expect(response.statusCode, 503);
+      final error = jsonDecode(await response.readAsString())['error'];
+      expect(error['message'], isNotEmpty);
+      expect(error['code'], 'oauth_unavailable');
     },
   );
 

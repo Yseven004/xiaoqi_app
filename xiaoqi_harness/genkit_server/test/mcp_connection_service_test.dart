@@ -2,15 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/mcp_remote_transport.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
 
 class _OAuthConnections extends McpConnectionService {
-  _OAuthConnections(super.store, String publicHost)
+  _OAuthConnections(super.store, String publicHost, {super.oauthTransport})
     : super(
         pepper: 'test-pepper-' * 4,
         publicHost: publicHost,
@@ -37,6 +36,60 @@ class _OAuthConnections extends McpConnectionService {
       tokenUrl: Uri.https('service.example', '/token'),
       clientId: 'test-client',
       oauthRedirectPath: mcpStandardOAuthCallbackPath,
+    ),
+  ];
+}
+
+class _MixedAuthConnections extends McpConnectionService {
+  _MixedAuthConnections(
+    super.store, {
+    super.pepper,
+    super.publicHost,
+    super.discoverTools,
+    super.oauthTransport,
+  });
+
+  @override
+  List<McpCatalogEntry> catalog() => [
+    McpCatalogEntry(
+      id: 'mixed',
+      name: 'Docs',
+      description: 'Test both methods',
+      url: Uri.https('mixed.example', '/mcp'),
+      version: '1',
+      runtime: 'remote_https',
+      authMode: 'oauth',
+      authMethods: const ['oauth', 'bearer'],
+      status: 'verified',
+      authorizeUrl: Uri.https('mixed.example', '/authorize'),
+      tokenUrl: Uri.https('mixed.example', '/token'),
+      clientId: 'test-client',
+    ),
+  ];
+}
+
+class _DiscoveryFixture extends McpConnectionService {
+  _DiscoveryFixture(
+    super.store, {
+    super.pepper,
+    super.publicHost,
+    super.discoverTools,
+    super.oauthTransport,
+  });
+  @override
+  List<McpCatalogEntry> catalog() => [
+    McpCatalogEntry(
+      id: 'docs',
+      name: 'Docs',
+      description: 'Example',
+      url: Uri.parse('https://docs.example/mcp'),
+      oauthIssuer: Uri.parse('https://accounts.example/mcp'),
+      registrationUrl: Uri.parse('https://registration.example/register'),
+      oauthRedirectPath: mcpStandardOAuthCallbackPath,
+      version: '1',
+      runtime: 'remote_https',
+      authMode: 'oauth',
+      status: 'verified',
     ),
   ];
 }
@@ -110,6 +163,44 @@ void main() {
       await expectLater(pending, throwsStateError);
       expect(mcp.list('alice').single['name'], 'New account');
       expect(mcp.storedTools('alice', 'books'), isEmpty);
+    },
+  );
+
+  test(
+    'connection history survives failure but never a new installation',
+    () async {
+      var online = false;
+      final mcp = McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        discoverTools: (_) async => online
+            ? [
+                {'name': 'search'},
+              ]
+            : [],
+      );
+      const input = {'name': 'Books', 'url': 'https://reader.example/mcp'};
+      final initial = await mcp.save('alice', input);
+      final id = initial['id'] as String;
+      expect(initial['has_connected'], isFalse);
+      await expectLater(mcp.test('alice', id), throwsStateError);
+      expect(mcp.list('alice').single['has_connected'], isFalse);
+      online = true;
+      await mcp.test('alice', id);
+      expect(mcp.list('alice').single['has_connected'], isTrue);
+      online = false;
+      await expectLater(mcp.test('alice', id), throwsStateError);
+      final failed = mcp.list('alice').single;
+      expect(failed['status'], 'failed');
+      expect(failed['has_connected'], isTrue);
+      expect(failed.containsKey('tools'), isFalse);
+      expect(mcp.list('bob'), isEmpty);
+      expect(mcp.delete('alice', id), isTrue);
+      expect(mcp.list('alice'), isEmpty);
+      expect(
+        (await mcp.save('alice', {...input, 'id': id}))['has_connected'],
+        isFalse,
+      );
     },
   );
 
@@ -303,14 +394,240 @@ void main() {
   );
 
   test(
+    'the real challenge distinguishes public, bearer and unavailable MCP without asking for secrets on network errors',
+    () async {
+      const input = {'url': 'https://tools.example/mcp', 'name': 'Tools'};
+      Object? rejection;
+      final metadata = <String>[];
+      final preview = McpConnectionService(
+        store,
+        discoverTools: (c) async {
+          if (rejection != null) throw rejection;
+          return [
+            {'name': 'read'},
+          ];
+        },
+        oauthTransport: (uri, {form, registration}) async {
+          metadata.add(uri.path);
+          throw const McpMetadataNotFound();
+        },
+      );
+      expect((await preview.testDraft('alice', input))['tool_count'], 1);
+      rejection = const SocketException('unsafe diagnostic');
+      await expectLater(
+        preview.testDraft('alice', input),
+        throwsA(
+          isA<McpConnectionError>().having(
+            (e) => e.code,
+            'code',
+            'connection_failed',
+          ),
+        ),
+      );
+      expect(metadata, isEmpty);
+      rejection = McpAuthDenied(401, 'Bearer realm="tools"');
+      expect((await preview.testDraft('alice', input))['auth_methods'], [
+        'bearer',
+      ]);
+      expect(metadata, [
+        '/.well-known/oauth-protected-resource/mcp',
+        '/.well-known/oauth-protected-resource',
+      ]);
+      metadata.clear();
+      for (final code in [401, 403]) {
+        rejection = McpAuthDenied(code, 'Bearer');
+        await expectLater(
+          preview.testDraft('alice', {...input, 'bearer_token': 'secret'}),
+          throwsA(
+            isA<McpConnectionError>().having(
+              (e) => e.code,
+              'code',
+              code == 401 ? 'invalid_token' : 'insufficient_scope',
+            ),
+          ),
+        );
+      }
+      expect(metadata, isEmpty);
+      for (final challenge in [
+        'Basic',
+        'BearerOops',
+        'Bearer resource_metadata="https://other.example/path"',
+        'Bearer resource_metadata="https://tools.example/discovery"',
+      ]) {
+        rejection = McpAuthDenied(401, challenge);
+        await expectLater(
+          preview.testDraft('alice', input),
+          throwsA(
+            isA<McpConnectionError>().having(
+              (e) => e.code,
+              'code',
+              'oauth_unavailable',
+            ),
+          ),
+        );
+      }
+      expect(metadata, isNot(contains('/path')));
+      expect(store.list('mcp/'), isEmpty);
+    },
+  );
+
+  test(
+    'custom OAuth follows same-origin resource metadata and registers only when login starts',
+    () async {
+      const input = {'url': 'https://tools.example/mcp', 'name': 'Tools'};
+      const hint = 'https://tools.example/oauth/resource';
+      var registrations = 0;
+      final mcp = McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        publicHost: 'app.example',
+        discoverTools: (c) async {
+          if (c.bearerToken == null)
+            throw McpAuthDenied(401, 'Bearer resource_metadata="$hint"');
+          expect(c.bearerToken, 'issued');
+          return [
+            {'name': 'read'},
+          ];
+        },
+        oauthTransport: (uri, {form, registration}) async {
+          expect(uri.origin, 'https://tools.example');
+          switch (uri.path) {
+            case '/oauth/resource':
+              return {
+                'resource': input['url'],
+                'authorization_servers': ['https://tools.example'],
+              };
+            case '/.well-known/oauth-authorization-server':
+              throw const McpMetadataNotFound();
+            case '/.well-known/openid-configuration':
+              return {
+                'issuer': 'https://tools.example',
+                'code_challenge_methods_supported': ['S256'],
+                'authorization_endpoint': 'https://tools.example/login',
+                'registration_endpoint': 'https://tools.example/register',
+                'token_endpoint': 'https://tools.example/token',
+              };
+            case '/register':
+              registrations++;
+              expect(registration!['redirect_uris'], [
+                'https://app.example/v1/mcp/oauth/callback',
+              ]);
+              return {'client_id': 'public-client'};
+            case '/token':
+              expect(form!['resource'], input['url']);
+              return {'access_token': 'issued'};
+            default:
+              throw StateError('Unexpected endpoint');
+          }
+        },
+      );
+      final preview = await mcp.testDraft('alice', input);
+      expect(preview['auth_methods'], ['oauth']);
+      expect(preview['resource_metadata'], hint);
+      expect(registrations, 0);
+      await expectLater(
+        mcp.save('alice', {
+          ...input,
+          'auth_mode': 'oauth',
+          'resource_metadata': 'https://evil.example/resource',
+        }),
+        throwsFormatException,
+      );
+      final draft = await mcp.save('alice', {
+        ...input,
+        'auth_mode': 'oauth',
+        'resource_metadata': preview['resource_metadata'],
+      });
+      final started = await mcp.startLogin('alice', draft['id'] as String);
+      final query = Uri.parse(started['auth_url'] as String).queryParameters;
+      expect(registrations, 1);
+      final page = await mcp.oauthCallback({
+        'state': query['state']!,
+        'code': 'fixture',
+      });
+      expect(page, contains('status=complete'));
+      expect(mcp.list('alice').single['status'], 'ready');
+    },
+  );
+
+  test(
+    'pasted document service endpoint and catalog enforce the same OAuth-only policy and safe DCR errors',
+    () async {
+      const input = {'url': 'https://docs.example/mcp', 'name': 'Docs'};
+      const issuer = 'https://accounts.example/mcp';
+      var attempts = 0;
+      final mcp = _DiscoveryFixture(
+        store,
+        pepper: 'test-pepper-' * 4,
+        publicHost: 'app.example',
+        discoverTools: (_) async =>
+            throw StateError('No anonymous request expected'),
+        oauthTransport: (uri, {form, registration}) async {
+          if (uri.host == 'docs.example') {
+            return {
+              'resource': input['url'],
+              'authorization_servers': [issuer],
+            };
+          }
+          if (uri.host == 'accounts.example') {
+            return {
+              'issuer': issuer,
+              'code_challenge_methods_supported': ['S256'],
+              'authorization_endpoint': 'https://accounts.example/authorize',
+              'registration_endpoint': 'https://registration.example/register',
+              'token_endpoint': 'https://accounts.example/token',
+            };
+          }
+          expect(registration!['redirect_uris'], [
+            'https://app.example/oauth/callback',
+          ]);
+          attempts++;
+          return {
+            'error': 'invalid_redirect_uri',
+            'error_description': 'unsafe provider detail',
+          };
+        },
+      );
+      final preview = await mcp.testDraft('alice', input);
+      expect(preview['catalog_id'], 'docs');
+      expect(preview['auth_methods'], ['oauth']);
+      final installed = await mcp.install('alice', 'docs');
+      final pasted = await mcp.save('bob', {...input, 'auth_mode': 'oauth'});
+      for (final (tenant, id) in [
+        ('alice', installed['id']),
+        ('bob', pasted['id']),
+      ]) {
+        final token = {...input, 'id': id, 'bearer_token': 'secret'};
+        await expectLater(mcp.testDraft(tenant, token), throwsFormatException);
+        await expectLater(mcp.save(tenant, token), throwsFormatException);
+        await expectLater(
+          mcp.startLogin(tenant, id as String),
+          throwsA(
+            isA<McpConnectionError>()
+                .having((e) => e.code, 'code', 'invalid_redirect_uri')
+                .having(
+                  (e) => e.message,
+                  'safe',
+                  isNot(contains('unsafe provider detail')),
+                ),
+          ),
+        );
+      }
+      expect(attempts, 2);
+      expect(store.list('mcp-oauth/'), isEmpty);
+      expect(store.list('mcp-client/'), isEmpty);
+    },
+  );
+
+  test(
     'document service OAuth validates discovery, grant rotation and changed permissions',
     () async {
       const tenant = 'docs-account';
       const resource = 'https://docs.example/mcp';
-      const issuer = 'https://docs.example/mcp';
+      const issuer = 'https://accounts.example/mcp';
       var registrations = 0, renewals = 0;
       var wrongIssuer = true;
-      final service = McpConnectionService(
+      final service = _DiscoveryFixture(
         store,
         pepper: 'test-pepper-' * 4,
         publicHost: 'app.example',
@@ -330,31 +647,37 @@ void main() {
                   wrongIssuer ? 'https://other.example/mcp' : issuer,
                 ],
               };
-            case 'https://docs.example/.well-known/oauth-authorization-server/mcp':
+            case 'https://accounts.example/.well-known/oauth-authorization-server/mcp':
               return {
                 'issuer': issuer,
                 'code_challenge_methods_supported': ['S256'],
                 'authorization_endpoint':
-                    'https://docs.example/oauth/v2/mcp/authorize',
-                'registration_endpoint': 'https://docs.example/register',
-                'token_endpoint': 'https://docs.example/oauth/v3/token',
+                    'https://accounts.example/oauth/v2/mcp/authorize',
+                'registration_endpoint':
+                    'https://registration.example/register',
+                'token_endpoint': 'https://accounts.example/oauth/v3/token',
                 'grant_types_supported': [
                   'authorization_code',
                   'refresh_token',
                 ],
               };
-            case 'https://docs.example/register':
+            case 'https://registration.example/register':
               registrations++;
               expect(registration!['token_endpoint_auth_method'], 'none');
+              expect(registration['client_uri'], 'https://app.example/');
               expect(registration['redirect_uris'], [
-                'https://app.example/v1/mcp/oauth/callback',
+                'https://app.example/oauth/callback',
               ]);
               expect(registration['grant_types'], contains('refresh_token'));
               return {'client_id': 'public-client'};
-            case 'https://docs.example/oauth/v3/token':
+            case 'https://accounts.example/oauth/v3/token':
               expect(form!['resource'], resource);
               expect(form['client_id'], 'public-client');
               if (form['grant_type'] == 'authorization_code') {
+                expect(
+                  form['redirect_uri'],
+                  'https://app.example/oauth/callback',
+                );
                 expect(form['code_verifier'], isNotEmpty);
                 return {
                   'token_type': 'Bearer',
@@ -378,18 +701,18 @@ void main() {
           throw StateError('Unexpected OAuth endpoint');
         },
       );
-      final installed = await service.save(tenant, {
-        'name': 'Docs',
-        'url': resource,
-        'auth_mode': 'oauth',
-      });
+      final installed = await service.install(tenant, 'docs');
       final id = installed['id'] as String;
       await expectLater(service.startLogin(tenant, id), throwsFormatException);
       expect(registrations, 0);
       wrongIssuer = false;
       final start = await service.startLogin(tenant, id);
       final auth = Uri.parse(start['auth_url'] as String);
-      expect(auth.host, 'docs.example');
+      expect(auth.host, 'accounts.example');
+      expect(
+        auth.queryParameters['redirect_uri'],
+        'https://app.example/oauth/callback',
+      );
       expect(auth.queryParameters['code_challenge_method'], 'S256');
       final state = auth.queryParameters['state']!;
       expect(
@@ -430,6 +753,104 @@ void main() {
   );
 
   test(
+    'OAuth refresh outages hide stale tools, allow retry and cannot replace a newer grant',
+    () async {
+      const tenant = 'tools-owner';
+      final refreshing = Completer<void>();
+      final release = Completer<void>();
+      Object? outage;
+      var delayRefresh = false;
+      var renewed = false;
+      final mcp = _OAuthConnections(
+        store,
+        'app.example',
+        oauthTransport: (uri, {form, registration}) async {
+          if (form!['grant_type'] == 'refresh_token') {
+            expect(form['refresh_token'], 'test-refresh');
+            if (outage case final error?) throw error;
+            if (delayRefresh) {
+              refreshing.complete();
+              await release.future;
+              throw TimeoutException('private late timeout');
+            }
+            renewed = true;
+          }
+          return {
+            'access_token': 'test-access-token',
+            'refresh_token': 'test-refresh',
+            'expires_in': 3600,
+          };
+        },
+      );
+      final id = (await mcp.install(tenant, 'test-oauth'))['id'] as String;
+      final key = 'mcp/$tenant/$id';
+      Future<void> authorize() async {
+        final start = await mcp.startLogin(tenant, id);
+        final url = Uri.parse(start['auth_url'] as String);
+        final page = await mcp.oauthCallback({
+          'state': url.queryParameters['state']!,
+          'code': 'test-code',
+        });
+        expect(page, contains('status=complete'));
+      }
+
+      void expire() {
+        final doc = store.get(key)!;
+        store.put(key, {...doc.value, 'oauth_expires_at': 0}, doc.revision);
+      }
+
+      final unavailable = throwsA(
+        isA<McpConnectionError>()
+            .having((e) => e.code, 'code', 'connection_failed')
+            .having((e) => e.message, 'message', isNot(contains('private'))),
+      );
+      await authorize();
+      expire();
+      final original = store.get(key)!.value;
+      for (final error in [
+        TimeoutException('private timeout detail'),
+        const SocketException('private socket detail'),
+        McpConnectionError.failed(),
+      ]) {
+        outage = error;
+        await expectLater(mcp.test(tenant, id), unavailable);
+        final record = mcp.list(tenant).single;
+        expect(record['status'], 'failed');
+        expect(record['has_connected'], isTrue);
+        expect(record['has_bearer_token'], isTrue);
+        expect(jsonEncode(record), isNot(contains('private')));
+        expect(mcp.storedTools(tenant, id), isEmpty);
+        expect((await mcp.selectedForTask(tenant, [id])).connections, isEmpty);
+        final saved = store.get(key)!.value;
+        expect(saved['oauth_expires_at'], 0);
+        expect(
+          saved['encrypted_oauth_refresh'],
+          original['encrypted_oauth_refresh'],
+        );
+      }
+      outage = null;
+      expect((await mcp.test(tenant, id))['tool_count'], 1);
+      expect(renewed, isTrue);
+      expect(mcp.list(tenant).single['status'], 'ready');
+
+      expire();
+      delayRefresh = true;
+      final lateAttempt = expectLater(mcp.selected(tenant, [id]), unavailable);
+      await refreshing.future;
+      await authorize();
+      final replacement = store.get(key)!;
+      expect(
+        replacement.value['oauth_grant_id'],
+        isNot(original['oauth_grant_id']),
+      );
+      release.complete();
+      await lateAttempt;
+      expect(store.get(key)!.revision, replacement.revision);
+      expect(mcp.storedTools(tenant, id), hasLength(1));
+    },
+  );
+
+  test(
     'OAuth exchanges the original callback URI and expires old attempts',
     () async {
       const tenant = 'tenant-a';
@@ -437,6 +858,7 @@ void main() {
       final installed = await login.install(tenant, 'test-oauth');
       final id = installed['id'] as String;
       final started = await login.startLogin(tenant, id);
+      expect(started['revision'], installed['revision']);
       final query = Uri.parse(started['auth_url'] as String).queryParameters;
       final state = query['state']!;
       const redirectUri = 'https://app.example/oauth/callback';
@@ -450,48 +872,59 @@ void main() {
       );
 
       // The original address must survive a deployment with a different host.
-      final callback = _OAuthConnections(store, 'new-app.example');
       var tokenRequests = 0;
-      await http.runWithClient(
-        () async {
-          expect(
-            await callback.oauthCallback({
-              'state': 'legacy',
-              'code': 'legacy-code',
-            }),
-            contains('登录已过期'),
-          );
-          expect(tokenRequests, 0);
-          expect(store.get('mcp-oauth/$tenant/legacy'), isNull);
-          final result = await callback.oauthCallback({
-            'state': state,
-            'code': 'test-code',
-          });
-          expect(result, contains('登录成功'));
-          expect(tokenRequests, 1);
-          expect(callback.list(tenant).single['status'], 'ready');
-          expect(callback.list(tenant).single['tool_count'], 1);
-          expect(
-            jsonEncode(callback.list(tenant)),
-            isNot(contains('test-access-token')),
-          );
-          expect(
-            await callback.oauthCallback({'state': state, 'code': 'test-code'}),
-            contains('登录已过期'),
-          );
-          expect(tokenRequests, 1);
-        },
-        () => MockClient((request) async {
+      final callback = _OAuthConnections(
+        store,
+        'new-app.example',
+        oauthTransport: (uri, {form, registration}) async {
           tokenRequests++;
-          expect(request.url, Uri.https('service.example', '/token'));
-          expect(request.method, 'POST');
-          final form = Uri.splitQueryString(request.body);
-          expect(form['redirect_uri'], redirectUri);
+          expect(uri, Uri.https('service.example', '/token'));
+          expect(form!['redirect_uri'], redirectUri);
           expect(form['code'], 'test-code');
           expect(form['code_verifier'], pending['verifier']);
-          return http.Response('{"access_token":"test-access-token"}', 200);
-        }),
+          return {'access_token': 'test-access-token'};
+        },
       );
+      expect(
+        await callback.oauthCallback({
+          'state': 'legacy',
+          'code': 'legacy-code',
+        }),
+        contains('登录已过期'),
+      );
+      expect(tokenRequests, 0);
+      expect(store.get('mcp-oauth/$tenant/legacy'), isNull);
+      final result = await callback.oauthCallback({
+        'state': state,
+        'code': 'test-code',
+        'return_url': 'https://untrusted.example',
+      });
+      expect(result, contains('登录成功'));
+      const link = 'xiaoqi://mcp/oauth?status=complete';
+      expect(result, contains('http-equiv="refresh" content="0;url=$link"'));
+      expect(result, contains('<a href="$link">返回 π</a>'));
+      for (final secret in [
+        state,
+        'test-code',
+        'test-access-token',
+        'untrusted.example',
+      ]) {
+        expect(result, isNot(contains(secret)));
+      }
+      expect(tokenRequests, 1);
+      expect(callback.list(tenant).single['status'], 'ready');
+      expect(callback.list(tenant).single['tool_count'], 1);
+      expect(
+        jsonEncode(callback.list(tenant)),
+        isNot(contains('test-access-token')),
+      );
+      final replay = await callback.oauthCallback({
+        'state': state,
+        'code': 'test-code',
+      });
+      expect(replay, contains('登录已过期'));
+      expect(replay, isNot(contains('http-equiv="refresh"')));
+      expect(tokenRequests, 1);
     },
   );
 
@@ -636,13 +1069,281 @@ void main() {
       expect(stored.value['auth_mode'], 'oauth');
       expect(jsonEncode(stored.value), isNot(contains('fixture-secret')));
       expect(
-        jsonEncode(login.catalog().map((e) => e.toPublic()).toList()),
+        jsonEncode(login.catalog().map((e) => e.toCatalog()).toList()),
         isNot(contains('fixture-secret')),
       );
       store.put(key, {...stored.value, 'oauth_expires_at': 0}, stored.revision);
       await login.test(tenant, id);
       expect(exchanges, 2);
       expect(login.list('other'), isEmpty);
+    },
+  );
+
+  test(
+    'first OAuth grant survives a transient tools failure but never appears ready until retested',
+    () async {
+      var offline = true;
+      var exchanges = 0;
+      McpConnectionService create(String host) => McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        publicHost: host,
+        githubClientId: 'test-id',
+        githubClientSecret: 'test-secret',
+        oauthTransport: (uri, {form, registration}) async {
+          exchanges++;
+          return {'access_token': 'issued-token'};
+        },
+        discoverTools: (c) async {
+          expect(c.bearerToken, 'issued-token');
+          if (offline) throw TimeoutException('transport diagnostics');
+          return [
+            {'name': 'read'},
+          ];
+        },
+      );
+      final mcp = create('app.example');
+      final installed = await mcp.install(
+        'alice',
+        'github-repositories-readonly',
+      );
+      final id = installed['id'] as String;
+      for (final host in [
+        '',
+        'http://app.example',
+        'https://a@app.example',
+        'https://host.example:99999',
+      ]) {
+        await expectLater(
+          create(host).startLogin('alice', id),
+          throwsA(
+            isA<McpConnectionError>().having(
+              (e) => e.code,
+              'code',
+              'oauth_unavailable',
+            ),
+          ),
+        );
+      }
+      final auth = Uri.parse(
+        (await mcp.startLogin('alice', id))['auth_url'] as String,
+      );
+      expect(
+        auth.queryParameters['redirect_uri'],
+        'https://app.example/v1/mcp/oauth/callback',
+      );
+      final page = await mcp.oauthCallback({
+        'state': auth.queryParameters['state']!,
+        'code': 'sample',
+      });
+      expect(page, contains('status=failed'));
+      final before = mcp.list('alice').single;
+      expect(before['status'], 'failed');
+      expect(before['has_connected'], isFalse);
+      expect(before['has_bearer_token'], isTrue);
+      expect(jsonEncode(before), isNot(contains('issued-token')));
+      expect(jsonEncode(before), isNot(contains('transport diagnostics')));
+      expect((await mcp.selectedForTask('alice', [id])).connections, isEmpty);
+      offline = false;
+      expect((await mcp.test('alice', id))['tool_count'], 1);
+      expect(mcp.list('alice').single['has_connected'], isTrue);
+      expect(exchanges, 1);
+    },
+  );
+
+  test(
+    'pending OAuth cancels only its exact attempt even during exchange or discovery',
+    () async {
+      for (final stage in ['exchange', 'discovery']) {
+        final entered = Completer<void>();
+        final resume = Completer<void>();
+        Future<void> barrier(String now) async {
+          if (stage != now) return;
+          entered.complete();
+          await resume.future;
+        }
+
+        final mcp = McpConnectionService(
+          store,
+          pepper: 'test-pepper-' * 4,
+          publicHost: 'app.example',
+          githubClientId: 'test-id',
+          githubClientSecret: 'test-secret',
+          oauthTransport: (uri, {form, registration}) async {
+            await barrier('exchange');
+            return {'access_token': 'fixture-access'};
+          },
+          discoverTools: (c) async {
+            await barrier('discovery');
+            return [
+              {'name': 'read'},
+            ];
+          },
+        );
+        final installed = await mcp.install(
+          stage,
+          'github-repositories-readonly',
+        );
+        final id = installed['id'] as String;
+        Future<String> start() async => Uri.parse(
+          (await mcp.startLogin(stage, id))['auth_url'] as String,
+        ).queryParameters['state']!;
+        final old = await start();
+        final state = await start();
+        expect(mcp.cancelLogin(stage, id, old), isFalse);
+        expect(mcp.cancelLogin('other', id, state), isFalse);
+        expect(mcp.cancelLogin(stage, 'other', state), isFalse);
+        final callback = {'state': state, 'code': 'sample'};
+        final pending = mcp.oauthCallback(callback);
+        await entered.future;
+        expect(await mcp.oauthCallback(callback), contains('登录已过期'));
+        expect(mcp.cancelLogin(stage, id, state), isTrue);
+        resume.complete();
+        expect(await pending, contains('连接已变化'));
+        expect(mcp.list(stage).single['has_connected'], isFalse);
+        expect(mcp.list(stage).single['has_bearer_token'], isFalse);
+        expect(store.list('mcp-oauth/'), isEmpty);
+        expect(store.list('mcp-oauth-state/'), isEmpty);
+      }
+    },
+  );
+
+  test(
+    'a mixed provider switches OAuth to PAT and back without replacing working access on failure',
+    () async {
+      const tenant = 'owner';
+      const catalog = 'mixed';
+      var exchanges = 0;
+      var empty = false;
+      final mcp = _MixedAuthConnections(
+        store,
+        pepper: 'test-pepper-' * 4,
+        publicHost: 'app.example',
+        oauthTransport: (uri, {form, registration}) async {
+          expect(form!['grant_type'], 'authorization_code');
+          exchanges++;
+          return {
+            'access_token': 'oauth-$exchanges',
+            'refresh_token': 'refresh-$exchanges',
+            'expires_in': 3600,
+          };
+        },
+        discoverTools: (c) async {
+          if (c.bearerToken == 'bad') throw McpAuthDenied(401, 'Bearer');
+          return empty
+              ? []
+              : [
+                  {'name': 'read'},
+                ];
+        },
+      );
+      final installed = await mcp.install(tenant, catalog);
+      final id = installed['id'] as String;
+      final key = 'mcp/$tenant/$id';
+      Future<String> start() async => Uri.parse(
+        (await mcp.startLogin(tenant, id))['auth_url'] as String,
+      ).queryParameters['state']!;
+      Future<String> finish(String state) =>
+          mcp.oauthCallback({'state': state, 'code': 'sample'});
+      expect(await finish(await start()), contains('登录成功'));
+      final before = store.get(key)!;
+      final expired = store.put(key, {
+        ...before.value,
+        'oauth_expires_at': 0,
+      }, before.revision);
+      final oldState = await start();
+      final draft = {
+        'name': installed['name'],
+        'url': installed['url'],
+        'id': id,
+        'revision': expired.revision,
+        'bearer_token': 'fixture-pat',
+      };
+      await expectLater(
+        mcp.testDraft(tenant, {...draft, 'url': 'https://other.example/mcp'}),
+        throwsFormatException,
+      );
+      await expectLater(
+        mcp.save(tenant, {...draft, 'bearer_token': 'bad'}),
+        throwsA(isA<McpConnectionError>()),
+      );
+      expect(store.get(key)!.revision, expired.revision);
+      empty = true;
+      await expectLater(
+        mcp.save(tenant, draft),
+        throwsA(
+          isA<McpConnectionError>().having((e) => e.code, 'code', 'no_tools'),
+        ),
+      );
+      expect(store.get(key)!.revision, expired.revision);
+      empty = false;
+      expect((await mcp.testDraft(tenant, draft))['tool_count'], 1);
+      final pat = await mcp.save(tenant, draft);
+      expect(pat['auth_mode'], 'bearer');
+      expect(pat['status'], 'ready');
+      expect(exchanges, 1);
+      expect(await finish(oldState), contains('登录已过期'));
+      expect(store.get(key)!.value['encrypted_oauth_refresh'], isNull);
+      expect(jsonEncode(store.get(key)!.value), isNot(contains('fixture-pat')));
+      expect(
+        (await mcp.selected(tenant, [id])).single.bearerToken,
+        'fixture-pat',
+      );
+      final cancelled = await mcp.oauthCallback({
+        'state': await start(),
+        'error': 'access_denied',
+      });
+      expect(cancelled, contains('status=cancelled'));
+      expect(cancelled, isNot(contains('http-equiv="refresh"')));
+      empty = true;
+      expect(await finish(await start()), contains('status=failed'));
+      expect(
+        (await mcp.selected(tenant, [id])).single.bearerToken,
+        'fixture-pat',
+      );
+      empty = false;
+      expect(await finish(await start()), contains('登录成功'));
+      expect(mcp.list(tenant).single['auth_mode'], 'oauth');
+      await expectLater(
+        mcp.save(tenant, draft),
+        throwsA(isA<RevisionConflict>()),
+      );
+      mcp.delete(tenant, id);
+      await expectLater(
+        mcp.save(tenant, draft),
+        throwsA(isA<RevisionConflict>()),
+      );
+      expect(mcp.list(tenant), isEmpty);
+    },
+  );
+
+  test(
+    'GitHub offers only account sign-in in both catalog and preview',
+    () async {
+      for (final (client, secret) in [
+        ('', ''),
+        ('fixture-app', ' '),
+        ('', 'fixture-secret'),
+        ('fixture-app', 'fixture-secret'),
+      ]) {
+        final mcp = McpConnectionService(
+          store,
+          pepper: 'test-pepper-' * 4,
+          publicHost: 'example.test',
+          githubClientId: client,
+          githubClientSecret: secret,
+        );
+        final github = mcp.catalog().first.toCatalog();
+        final preview = await mcp.testDraft('alice', {
+          'name': github['name'],
+          'url': github['url'],
+        });
+        const expected = ['oauth'];
+        for (final result in [github, preview]) {
+          expect(result['auth_methods'], expected);
+          expect(jsonEncode(result), isNot(contains('fixture-')));
+        }
+      }
     },
   );
 
@@ -655,6 +1356,12 @@ void main() {
       final service = McpConnectionService(
         store,
         pepper: 'test-pepper-' * 4,
+        publicHost: 'app.example',
+        githubClientId: 'test-id',
+        githubClientSecret: 'test-secret',
+        oauthTransport: (uri, {form, registration}) async => {
+          'access_token': 'fixture-token',
+        },
         discoverTools: (connection) async {
           handshakes++;
           expect(connection.bearerToken, 'fixture-token');
@@ -673,17 +1380,39 @@ void main() {
       final id = installed['id'] as String;
       expect(installed['status'], 'needs_login');
       expect(installed['auth_mode'], 'oauth');
+      expect(service.catalog().first.toCatalog()['auth_methods'], ['oauth']);
       expect(handshakes, 0);
       expect(
         (await service.selectedForTask(tenant, [id])).connections,
         isEmpty,
       );
-      await service.save(tenant, {
+      final draft = {
         'id': id,
-        'url': installed['url'],
         'name': installed['name'],
-        'bearer_token': 'fixture-token',
-      });
+        'url': installed['url'],
+        'revision': installed['revision'],
+        'bearer_token': 'rejected',
+      };
+      await expectLater(
+        service.testDraft(tenant, draft),
+        throwsFormatException,
+      );
+      await expectLater(service.save(tenant, draft), throwsFormatException);
+      expect(handshakes, 0);
+      final auth = Uri.parse(
+        (await service.startLogin(tenant, id))['auth_url'] as String,
+      );
+      expect(
+        await service.oauthCallback({
+          'state': auth.queryParameters['state']!,
+          'code': 'example',
+        }),
+        contains('登录成功'),
+      );
+      final connected = service.list(tenant).single;
+      expect(connected['auth_mode'], 'oauth');
+      expect(connected['status'], 'ready');
+      expect(connected['has_connected'], isTrue);
       final checked = await service.test(tenant, id);
       expect(checked['tool_count'], 1);
       expect(service.currentAuthorizationRevision(tenant, id), isNotNull);
@@ -795,6 +1524,52 @@ void main() {
       await expectLater(
         service.selected('tenant-b', [id]),
         throwsA(isA<StateError>()),
+      );
+    },
+  );
+
+  test(
+    'custom PAT saves verify explicit auth and protect legacy edits without revision',
+    () async {
+      final mcp = McpConnectionService(
+        store,
+        pepper: 'test-pepper-' * 4,
+        discoverTools: (c) async {
+          if (c.bearerToken != 'accepted') throw McpAuthDenied(401, 'Bearer');
+          return [
+            {'name': 'read'},
+          ];
+        },
+      );
+      const input = {'name': 'Tools', 'url': 'https://example.com/mcp'};
+      final invalid = {
+        ...input,
+        'auth_mode': 'bearer',
+        'bearer_token': 'wrong',
+      };
+      await expectLater(
+        mcp.save('alice', invalid),
+        throwsA(isA<McpConnectionError>()),
+      );
+      expect(mcp.list('alice'), isEmpty);
+      final saved = await mcp.save('alice', {
+        ...invalid,
+        'bearer_token': 'accepted',
+      });
+      expect(saved['has_connected'], isTrue);
+      expect(saved['auth_mode'], 'bearer');
+      await expectLater(
+        mcp.save('alice', {
+          ...input,
+          'id': saved['id'],
+          'bearer_token': 'wrong',
+        }),
+        throwsA(isA<McpConnectionError>()),
+      );
+      expect(mcp.list('alice').single['revision'], saved['revision']);
+      expect(
+        (await mcp.selected('alice', [saved['id']])).single.bearerToken,
+        'accepted',
       );
     },
   );
@@ -1108,7 +1883,7 @@ void main() {
         }),
         isNull,
       );
-      expect(entry.toPublic(), {
+      expect(entry.toCatalog(), {
         'id': 'github',
         'name': 'GitHub',
         'description': 'Repository tools',
@@ -1116,9 +1891,35 @@ void main() {
         'version': '1.2.3',
         'runtime': 'remote_https',
         'auth_mode': 'oauth',
+        'auth_methods': ['oauth'],
+        'url': 'https://example.com/mcp',
         'status': 'verified',
       });
-      expect(entry.toPublic().containsKey('client_secret'), isFalse);
+      expect(entry.toCatalog().containsKey('client_secret'), isFalse);
+      final multiple = McpCatalogEntry.fromJson({
+        ...catalog,
+        'id': 'example',
+        'client_id': 'example-client',
+        'authorize_url': 'https://login.example.com/authorize',
+        'token_url': 'https://login.example.com/token',
+        'auth_methods': ['oauth', 'bearer', 'oauth'],
+      })!;
+      expect(multiple.toCatalog()['auth_methods'], ['oauth', 'bearer']);
+      final incomplete = McpCatalogEntry.fromJson({
+        ...catalog,
+        'auth_methods': ['oauth', 'bearer'],
+      })!;
+      expect(incomplete.toCatalog()['auth_methods'], ['bearer']);
+      for (final invalid in [
+        ['oauth', 'none'],
+        ['unknown'],
+        [],
+      ]) {
+        expect(
+          McpCatalogEntry.fromJson({...catalog, 'auth_methods': invalid}),
+          isNull,
+        );
+      }
     },
   );
 }

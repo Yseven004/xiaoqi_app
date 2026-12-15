@@ -13,6 +13,7 @@ import 'package:xiaoqi_genkit_server/src/agent_skill_authoring.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/mcp_remote_transport.dart';
 import 'package:xiaoqi_genkit_server/src/official_catalog.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
@@ -81,9 +82,14 @@ class _TracingMcpConnections extends FixtureMcpConnections {
   Future<GenkitMcpClient> connect(
     McpConnectionCredentials connection, {
     McpNotificationHandler? notificationHandler,
+    void Function(McpAuthDenied?)? onAuthResponse,
   }) {
     opened.add(connection.id);
-    return super.connect(connection, notificationHandler: notificationHandler);
+    return super.connect(
+      connection,
+      notificationHandler: notificationHandler,
+      onAuthResponse: onAuthResponse,
+    );
   }
 }
 
