@@ -28,7 +28,7 @@ String marketIntro(
   if (supplied.isNotEmpty && supplied.characters.length <= marketSummaryLimit) {
     return supplied;
   }
-  if (curatedId == 'conversation-notes') return '在对话中整理和续写笔记。';
+  if (curatedId == 'conversation-notes') return '只需对话，让π帮你做笔记并整理进笔记本';
   final text = normalizeMarketSummary(source);
   if (text.isEmpty) return '暂未提供简介';
   if (text.characters.length <= marketSummaryLimit) return text;

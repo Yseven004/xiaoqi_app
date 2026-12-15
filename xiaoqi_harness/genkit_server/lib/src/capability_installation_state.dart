@@ -1,3 +1,4 @@
+import 'mcp_connection_service.dart' show PersonalApiGrant;
 import 'store.dart';
 
 /// Private per-version consent, owned by the installation and wiped on uninstall.
@@ -26,6 +27,10 @@ class CapabilityInstallationState {
     }
     if (current.revision != expectedRevision) throw RevisionConflict(key);
     final now = updatedAt ?? DateTime.now().toUtc().toIso8601String();
+    if (current.value['internal_mcp'] == true &&
+        (uninstall || enabled == false)) {
+      PersonalApiGrant.revoke(store, tenant, id);
+    }
     if (uninstall) {
       if (current.value['deleted_at'] != null) return current;
       return store.put(key, {

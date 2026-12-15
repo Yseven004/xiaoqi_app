@@ -12,6 +12,8 @@ import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
+import 'support/agent_capability_chat_api_fixture.dart' show installNotesFromMarket;
+
 class _UnusedRuntime implements XiaoqiAgentRuntime {
   @override
   Future<String> run({
@@ -74,6 +76,47 @@ void main() {
     }
     fail('import job did not finish');
   }
+
+  test(
+    'the built-in notes switch inherits and follows legacy visibility and uninstall',
+    () async {
+      const settings = '/v1/builtin-skill-settings';
+      Future<Map> preferences([bool? enabled]) async {
+        final response = enabled == null
+            ? await call('GET', settings)
+            : await call('PUT', settings, body: {
+                'id': 'conversation-notes',
+                'enabled': enabled,
+              });
+        expect(response.statusCode, 200);
+        return jsonDecode(await response.readAsString())['settings'] as Map;
+      }
+
+      expect((await preferences())['conversation-notes'], isTrue);
+      installNotesFromMarket(store);
+      final (key, installation) = store.list('cap/alice/').single;
+      final path = '/v1/capabilities/${installation.value['id']}';
+      // A previous server recorded this choice before the built-in existed.
+      store.put(key, {...installation.value, 'enabled': false}, installation.revision);
+      final disabled = await preferences();
+      expect(disabled['conversation-notes'], isFalse);
+      expect(disabled['note-visualize'], isFalse);
+      expect((await preferences(true))['note-visualize'], isTrue);
+      for (final enabled in [false, true]) {
+        final change = await call('PATCH', '$path/visibility', body: {
+          'expected_revision': store.get(key)!.revision,
+          'enabled': enabled,
+        });
+        expect(change.statusCode, 200);
+        expect((await preferences())['conversation-notes'], enabled);
+      }
+      final removed = await call('DELETE', '$path?expected_revision=${store.get(key)!.revision}');
+      expect(removed.statusCode, 200);
+      expect((await preferences())['conversation-notes'], isFalse);
+      expect((await preferences(true))['conversation-notes'], isTrue);
+      expect(store.get(key)!.value['deleted_at'], isNotNull);
+    },
+  );
 
   test(
     'plugin keywords save, clear, isolate tenants and reject stale revisions',
@@ -440,6 +483,25 @@ void main() {
       expect(await response.readAsString(), isNot(contains('temporary')));
     },
   );
+
+  test('repository lookup rejects credentials and invalid origins', () async {
+    const path = '/v1/mcp/connection-tests';
+    const source = {'repository_url': 'https://github.com/example/tools'};
+    final guest = await call('POST', path, auth: false, body: source);
+    expect(guest.statusCode, 401);
+    for (final body in [
+      {...source, 'bearer_token': 'private-fixture'},
+      {...source, 'id': 'other-account'},
+      {'repository_url': 'https://github.com.example/test/tool'},
+      {'repository_url': 'https://github.com/example/tools?token=private-fixture'},
+    ]) {
+      final response = await call('POST', path, body: body);
+      expect(response.statusCode, 400);
+      expect(await response.readAsString(), isNot(contains('private-fixture')));
+    }
+    expect(store.list('mcp/'), isEmpty);
+    expect(store.list('import/'), isEmpty);
+  });
 
   test('bounded JSON reader stops consuming an oversized stream', () async {
     var consumed = 0;

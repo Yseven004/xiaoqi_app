@@ -125,7 +125,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   }
 
   bool get _requiresLogin =>
-      (_entry.usesBearerToken && !_entry.connectionReady) ||
+      ((_entry.usesBearerToken || _entry.connection?.authMode == 'oauth') &&
+          !_entry.connectionReady) ||
       _entry.connection?.needsLogin == true;
 
   Future<void> _use([String prompt = '']) async {
@@ -146,6 +147,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       await _perform(widget.onEnable);
       return;
     }
+    if (_entry.needsAccountConnection) {
+      await _perform(widget.onManage);
+      return;
+    }
     if (!_entry.installed && !_entry.builtIn) {
       final prepare = widget.prepareInstall;
       if (prepare != null && !await prepare(_entry)) return;
@@ -154,7 +159,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       if (!mounted || !_entry.installed || prompt.isEmpty) return;
     }
     if (_requiresLogin) {
+      final usesDialog = !_entry.usesBearerToken;
       await _perform(widget.onLogin);
+      if (usesDialog) return;
       if (!mounted || !_entry.connectionReady || prompt.isEmpty) return;
     } else if (_entry.connection != null && !_entry.connectionReady) {
       await _perform(widget.onReconnect);
@@ -169,6 +176,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             : widget.syncIssue(_entry)?.canRetry == false
             ? '查看问题'
             : '重试'
+      : _entry.needsAccountConnection
+      ? '连接${_entry.name}'
       : !_entry.installed && !_entry.builtIn
       ? '安装'
       : _entry.connection?.enabled == false || _entry.record?.enabled == false
@@ -183,7 +192,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     _ when _entry.connection?.enabled == false => '已停用',
     McpInstallationState.ready when _entry.connectionReady => '已连接',
     McpInstallationState.ready => '待连接',
-    McpInstallationState.needsLogin when _entry.usesBearerToken => '待配置',
+    McpInstallationState.needsLogin
+        when _entry.accountConnector == null && _entry.usesBearerToken =>
+      '待配置',
     McpInstallationState.needsLogin => '待授权',
     McpInstallationState.installing => '安装中',
     McpInstallationState.connecting => '连接中',
@@ -202,8 +213,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     final draft = _entry.draft;
     final record = _entry.record;
     return [
-      if (_entry.editable && edit != null)
-        _DetailMenuAction('编辑', 'edit', () => _perform(edit)),
+      if (_entry.editable && edit != null && _entry.hasNewerDraft)
+        _DetailMenuAction('继续编辑草稿', 'edit', () => _perform(edit)),
       if (hasConnection)
         _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
       if (_entry.record?.isServerInstallation == true && check != null)
@@ -223,6 +234,15 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             ),
       if (copy != null && !_entry.awaitingSync)
         _DetailMenuAction.copyLink(() => copy(_entry)),
+      if (record != null && _entry.personal && !_entry.awaitingSync)
+        _DetailMenuAction(
+          '发布到市场',
+          'publish',
+          () => _marketDialog<void>(
+            context,
+            (_) => _PublishDialog(cloud: widget.cloud, entry: _entry),
+          ),
+        ),
       if (draft != null &&
           (_entry.awaitingSync ||
               record == null ||
@@ -313,8 +333,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     }
     if (record == null ||
         _entry.kind != ExtensionKind.plugin ||
-        widget.readOnly)
+        widget.readOnly) {
       return;
+    }
     final dependencies = _detailMaps(record.compatibility['components']);
     final urls = {
       for (final dependency in dependencies)
@@ -325,7 +346,11 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     for (final connection
         in widget.availableConnections?.call() ??
             const <McpConnectionRecord>[]) {
-      if (!connection.enabled || !connection.isReady || !urls.contains(connection.url)) continue;
+      if (!connection.enabled ||
+          !connection.isReady ||
+          !urls.contains(connection.url)) {
+        continue;
+      }
       for (final tool in connection.tools) {
         yield {
           ...tool,
@@ -349,8 +374,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             _documents != null &&
             snapshot.connectionState != ConnectionState.done,
         failed:
-            snapshot.connectionState == ConnectionState.done && snapshot.hasError,
-        mcpTools: _entry.connectionReady &&
+            snapshot.connectionState == ConnectionState.done &&
+            snapshot.hasError,
+        mcpTools:
+            _entry.connectionReady &&
                 tools.connectionState == ConnectionState.done
             ? tools.data
             : null,
@@ -377,6 +404,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             'github-repositories-readonly';
     return _UnifiedDetailPage(
       entry: _entry,
+      editableCloud: readOnly || !_entry.installed || _entry.awaitingSync
+          ? null
+          : widget.cloud,
+      onSaved: (entry) => setState(() => _entry = entry),
       packageRequirements:
           !readOnly && _entry.record?.packageRequirements.isNotEmpty == true
           ? _PackageRequirements(
@@ -419,7 +450,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
           ? _status
           : null,
       connected: _entry.connectionReady,
-      working: _busy,
+      working: _busy && ModalRoute.isCurrentOf(context) == true,
       skills: isPlugin
           ? _detailPluginSkills(
               context,
@@ -445,6 +476,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             if (_detailText(tool['name']).isNotEmpty) _toolRow(tool),
       ],
       toolPreview: githubToolPreview,
+      discoveredTools: mcpTools,
       toolNotice: isMcp && !readOnly
           ? (switch ((_entry.connectionReady, toolCount)) {
               (false, _) => '连接后可查看服务提供的工具',
@@ -663,7 +695,8 @@ class _DetailMenuState extends State<_DetailMenu> {
     color: Colors.white,
     surfaceTintColor: Colors.transparent,
     constraints: const BoxConstraints.tightFor(width: 176),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    style: PiPressTheme.buttonStyle(),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
     icon: marketIcon('dots', size: 22),
     onSelected: _select,
     itemBuilder: (_) => [
@@ -681,6 +714,11 @@ class _DetailMenuState extends State<_DetailMenu> {
                   child: switch (action.icon) {
                     'refresh' => const Icon(Icons.refresh_rounded, size: 20),
                     'history' => const Icon(Icons.history_rounded, size: 20),
+                    'publish' => const Icon(
+                      Icons.ios_share_rounded,
+                      size: 20,
+                      color: _blue,
+                    ),
                     _ => marketIcon(action.icon, size: 20),
                   },
                 ),
@@ -691,6 +729,8 @@ class _DetailMenuState extends State<_DetailMenu> {
                     style: TextStyle(
                       color: action.destructive
                           ? const Color(0xFFB3261E)
+                          : action.icon == 'publish'
+                          ? _blue
                           : marketInk,
                     ),
                   ),
@@ -1079,7 +1119,7 @@ PreferredSizeWidget _detailAppBar(String label, {Widget? topAction}) => AppBar(
   backgroundColor: Colors.white,
   surfaceTintColor: Colors.transparent,
   scrolledUnderElevation: 0,
-  actions: [if (topAction != null) topAction],
+  actions: [?topAction],
 );
 
 class _PackageRequirements extends StatefulWidget {
@@ -1185,6 +1225,8 @@ class _UnifiedDetailPage extends StatefulWidget {
   const _UnifiedDetailPage({
     required this.entry,
     this.uiPermissions,
+    this.editableCloud,
+    this.onSaved,
     this.packageRequirements,
     this.actionLabel,
     this.onAction,
@@ -1192,6 +1234,7 @@ class _UnifiedDetailPage extends StatefulWidget {
     this.skills = const [],
     this.tools = const [],
     this.toolPreview = false,
+    this.discoveredTools,
     this.toolNotice,
     this.source,
     this.sourceAsset,
@@ -1210,6 +1253,8 @@ class _UnifiedDetailPage extends StatefulWidget {
 
   final _MarketEntry entry;
   final Widget? packageRequirements;
+  final CapabilityCloudSync? editableCloud;
+  final ValueChanged<_MarketEntry>? onSaved;
   final String? actionLabel,
       status,
       source,
@@ -1222,6 +1267,7 @@ class _UnifiedDetailPage extends StatefulWidget {
   final VoidCallback? onDeveloper, retryDocuments;
   final void Function(String)? onExample;
   final List<_DetailRow> skills, tools;
+  final List<Map<String, dynamic>>? discoveredTools;
   final List<_DetailMenuAction> menuActions;
   final Widget? topAction;
   final Widget? uiPermissions;
@@ -1231,13 +1277,11 @@ class _UnifiedDetailPage extends StatefulWidget {
   State<_UnifiedDetailPage> createState() => _UnifiedDetailPageState();
 }
 
-class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
+mixin _ExampleVisibility<T extends StatefulWidget> on State<T> {
   final _scroll = ScrollController();
   final _viewport = GlobalKey();
   final _examplesKey = GlobalKey();
   bool _examplesVisible = false;
-  _MarketEntry get _entry => widget.entry;
-  bool get _mcp => _entry.kind == ExtensionKind.mcp;
 
   @override
   void initState() {
@@ -1265,6 +1309,62 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
         );
     if (visible != _examplesVisible) setState(() => _examplesVisible = visible);
   }
+}
+
+class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
+    with _ExampleVisibility<_UnifiedDetailPage> {
+  Map<String, dynamic> _appearance = const {};
+  _MarketEntry get _entry => widget.entry.styled(_appearance);
+
+  Future<void> _loadAppearance() async {
+    final cloud = widget.editableCloud;
+    if (cloud == null || widget.entry.editable) return;
+    final session = cloud.emailSessionRevision.value;
+    final owner = await cloud.capabilityOwnerEmail;
+    final data = await CapabilityStore.instance.marketAppearance(owner);
+    if (mounted && session == cloud.emailSessionRevision.value) {
+      setState(() => _appearance = data[widget.entry.appearanceId] ?? const {});
+    }
+  }
+
+  Future<void> _editAppearance() async {
+    final cloud = widget.editableCloud;
+    if (cloud == null) return;
+    final original = widget.entry;
+    final edited = await Navigator.push<_MarketEntry>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _EditMarketDetail(
+          original: original,
+          entry: _entry,
+          cloud: cloud,
+          examples: _exampleSlots,
+          originalExamples: _examplesFor(original),
+          version: widget.version,
+          projectLabel: widget.projectLabel,
+        ),
+      ),
+    );
+    if (!mounted || edited == null) return;
+    if (original.editable) {
+      widget.onSaved?.call(edited);
+    } else {
+      setState(() => _appearance = edited.appearance);
+    }
+  }
+
+  List<_DetailMenuAction> get _menu => [
+    if (widget.editableCloud != null)
+      _DetailMenuAction('编辑', 'edit', _editAppearance),
+    ...widget.menuActions,
+  ];
+  bool get _mcp => _entry.kind == ExtensionKind.mcp;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadAppearance());
+  }
 
   String get _title =>
       widget.pageTitle ??
@@ -1274,15 +1374,33 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
         ExtensionKind.skill => '技能详情',
       };
 
-  List<String> get _examples {
-    final authored = _entry.presentation['examples'];
+  List<String> get _exampleSlots {
+    final upstream = _examplesFor(widget.entry);
+    final local = _appearance['example_overrides'] as Map?;
+    if (local == null) return upstream;
+    return [
+      for (var i = 0; i < 3; i++)
+        (local['$i'] as String?) ?? upstream.elementAtOrNull(i) ?? '',
+    ];
+  }
+
+  List<String> get _examples =>
+      _exampleSlots.where((example) => example.isNotEmpty).toList();
+
+  List<String> _examplesFor(_MarketEntry entry) {
+    if (entry.connectionReady) {
+      final tools = widget.discoveredTools ?? entry.connection!.tools;
+      if (tools.isEmpty) return const [];
+      return _connectionExamples(entry.connection!, tools);
+    }
+    final authored = entry.presentation['examples'];
     if (authored is List) return _marketExamples(authored);
-    if (_entry.examples.isNotEmpty) return _entry.examples;
-    if (_entry.kind == ExtensionKind.plugin &&
-        (_entry.record?.source['curated_capability_id'] ??
-                _entry.publication?['curated_capability_id']) ==
+    if (entry.examples.isNotEmpty) return entry.examples;
+    if (entry.kind == ExtensionKind.plugin &&
+        (entry.record?.source['curated_capability_id'] ??
+                entry.publication?['curated_capability_id']) ==
             'conversation-notes') {
-      return const ['把这段对话的要点整理成一条笔记', '找到上次的阅读笔记，补上今天的想法', '把这段文字做成一张概念关系图'];
+      return _builtinById['conversation-notes']!.examples;
     }
     return _marketExamples(_skillExamples(widget.source));
   }
@@ -1366,102 +1484,9 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
             ],
           ),
         ),
-        if (widget.menuActions.isNotEmpty)
-          _DetailMenu(actions: widget.menuActions, busy: widget.working),
+        if (_menu.isNotEmpty) _DetailMenu(actions: _menu, busy: widget.working),
       ],
     );
-  }
-
-  Widget _information() {
-    final information = _entry.presentation;
-    final source = _detailText(information['display_source']);
-    final developer = _detailText(information['display_developer']);
-    final version = _detailText(information['display_version']);
-    final website = _detailText(information['project_url']);
-    final uri = Uri.tryParse(website.isNotEmpty ? website : _entry.url ?? '');
-    final label = _detailText(information['project_label']);
-    final link =
-        uri != null &&
-            (uri.scheme == 'https' || uri.scheme == 'http') &&
-            uri.host.isNotEmpty &&
-            uri.userInfo.isEmpty
-        ? uri
-        : null;
-    return _DetailSection(
-      '信息',
-      Column(
-        children: [
-          _infoRow(
-            '开发者',
-            InkWell(
-              onTap: widget.onDeveloper,
-              child: Text(developer.isEmpty ? _entry.developer : developer),
-            ),
-          ),
-          _infoRow(
-            '版本',
-            Text(version.isEmpty ? widget.version ?? _entry.version : version),
-          ),
-          if (source.isNotEmpty) _infoRow('导入来源', Text(source)),
-          if (link != null)
-            _infoRow(
-              '链接',
-              Align(
-                alignment: Alignment.centerLeft,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(4),
-                  onTap: () => _openWebsite(link),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.language,
-                          size: 18,
-                          color: Color(0xFF005AC8),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            label.isNotEmpty
-                                ? label
-                                : widget.projectLabel ??
-                                      _entry.projectLabel ??
-                                      (link.host == 'github.com' &&
-                                              link.pathSegments.length >= 2
-                                          ? link.pathSegments[1]
-                                          : link.host),
-                            style: const TextStyle(color: Color(0xFF005AC8)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _infoRow(String label, Widget value) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(width: 95, child: Text(label)),
-        Expanded(child: value),
-      ],
-    ),
-  );
-
-  Future<void> _openWebsite(Uri uri) async {
-    try {
-      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-    } catch (_) {}
-    if (mounted) AppToast.show(context, '无法打开网站');
   }
 
   @override
@@ -1470,7 +1495,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
     final prompts = _examples;
     final introduction = _entry.detailIntroduction;
     return Theme(
-      data: marketTheme(context),
+      data: PiPressTheme.data(marketTheme(context)),
       child: Scaffold(
         backgroundColor: Colors.white,
         appBar: _detailAppBar(_title, topAction: widget.topAction),
@@ -1494,13 +1519,11 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
                         children: [
                           _identity(),
                           const SizedBox(height: 22),
-                          if (widget.uiPermissions case final permissions?)
-                            permissions,
-                          if (widget.packageRequirements case final requirements?)
-                            requirements,
+                          ?widget.uiPermissions,
+                          ?widget.packageRequirements,
                           if (prompts.isNotEmpty)
                             _DetailSection(
-                              '使用示例',
+                              _exampleLabel(_entry),
                               _DetailExamples(
                                 key: _examplesKey,
                                 prompts: prompts,
@@ -1578,7 +1601,13 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
                                 child: const Text('原文暂时无法读取，重试'),
                               ),
                             ),
-                          _information(),
+                          _DetailInformation(
+                            entry: _entry,
+                            originalName: widget.entry.name,
+                            version: widget.version,
+                            projectLabel: widget.projectLabel,
+                            onDeveloper: widget.onDeveloper,
+                          ),
                         ],
                       ),
                     ),
@@ -1601,17 +1630,19 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
                       width: double.infinity,
                       child: FilledButton(
                         onPressed: widget.working ? null : widget.onAction,
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(48, 48),
-                          backgroundColor: Colors.black,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            fontFamily: 'NotoSansCJKSC',
+                        style: PiPressTheme.buttonStyle(
+                          FilledButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            backgroundColor: Colors.black,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                            textStyle: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              fontFamily: 'NotoSansCJKSC',
+                            ),
                           ),
                         ),
                         child: widget.working
@@ -1641,13 +1672,150 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage> {
   }
 }
 
+class _DetailInformation extends StatelessWidget {
+  const _DetailInformation({
+    required this.entry,
+    this.onDeveloper,
+    this.developerEditor,
+    this.version,
+    this.projectLabel,
+    this.originalName,
+  });
+  final _MarketEntry entry;
+  final String? version, projectLabel, originalName;
+  final VoidCallback? onDeveloper;
+  final Widget? developerEditor;
+
+  @override
+  Widget build(BuildContext context) {
+    final information = entry.presentation;
+    final source = _detailText(information['display_source']);
+    final developer = _detailText(information['display_developer']);
+    final version = _detailText(information['display_version']);
+    final website = _detailText(information['project_url']);
+    final uri = Uri.tryParse(website.isNotEmpty ? website : entry.url ?? '');
+    final label = _detailText(information['project_label']);
+    final link =
+        uri != null &&
+            (uri.scheme == 'https' || uri.scheme == 'http') &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? uri
+        : null;
+    return _DetailSection(
+      '信息',
+      Column(
+        children: [
+          if (entry.kind == ExtensionKind.mcp)
+            _infoRow('类型', const Text('MCP 连接器')),
+          if (originalName case final name? when name != entry.name)
+            _infoRow('原名称', Text(name)),
+          _infoRow(
+            '开发者',
+            developerEditor ??
+                InkWell(
+                  onTap: onDeveloper,
+                  child: Text(developer.isEmpty ? entry.developer : developer),
+                ),
+          ),
+          _infoRow(
+            '版本',
+            Text(version.isEmpty ? this.version ?? entry.version : version),
+          ),
+          if (source.isNotEmpty) _infoRow('导入来源', Text(source)),
+          if (link != null)
+            _infoRow(
+              '链接',
+              Align(
+                alignment: Alignment.centerLeft,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => _openWebsite(context, link),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.language,
+                          size: 18,
+                          color: Color(0xFF005AC8),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            label.isNotEmpty
+                                ? label
+                                : projectLabel ??
+                                      entry.projectLabel ??
+                                      (link.host == 'github.com' &&
+                                              link.pathSegments.length >= 2
+                                          ? link.pathSegments[1]
+                                          : link.host),
+                            style: const TextStyle(color: Color(0xFF005AC8)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(String label, Widget value) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(top: value == developerEditor ? 10 : 0),
+          child: Text(label, style: const TextStyle(color: marketMuted)),
+        ),
+        const SizedBox(width: 12),
+        Flexible(child: value),
+      ],
+    ),
+  );
+
+  Future<void> _openWebsite(BuildContext context, Uri uri) async {
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {}
+    if (context.mounted) AppToast.show(context, '无法打开网站');
+  }
+}
+
+String _exampleLabel(_MarketEntry entry) =>
+    const {
+      'notes',
+      'drawing-board',
+      'isbn-scanner',
+      'markitdown',
+      OfflineSpeechPlugin.id,
+    }.contains(entry.artworkCatalogId)
+    ? '操作示例'
+    : '使用示例';
+
 class _DetailExamples extends StatefulWidget {
   const _DetailExamples({
     super.key,
     required this.prompts,
     required this.onTap,
     required this.visible,
-  });
+  }) : editors = null;
+
+  const _DetailExamples.edit({
+    super.key,
+    required this.editors,
+    required this.visible,
+  }) : prompts = const [],
+       onTap = null;
+
+  final List<Widget>? editors;
   final List<String> prompts;
   final void Function(String)? onTap;
   final bool visible;
@@ -1714,14 +1882,18 @@ class _DetailExamplesState extends State<_DetailExamples>
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Column(
                 children: [
-                  for (final prompt in widget.prompts)
+                  for (
+                    var i = 0;
+                    i < (widget.editors?.length ?? widget.prompts.length);
+                    i++
+                  )
                     Material(
                       type: MaterialType.transparency,
                       child: InkWell(
                         customBorder: const StadiumBorder(),
                         onTap: widget.onTap == null
                             ? null
-                            : () => widget.onTap!(prompt),
+                            : () => widget.onTap!(widget.prompts[i]),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: Ink(
@@ -1738,27 +1910,29 @@ class _DetailExamplesState extends State<_DetailExamples>
                                   horizontal: 15,
                                   vertical: 6,
                                 ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        prompt,
-                                        style: const TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w400,
-                                          height: 1.35,
-                                          color: Color(0xFF1E2C35),
+                                child:
+                                    widget.editors?[i] ??
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            widget.prompts[i],
+                                            style: const TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w400,
+                                              height: 1.35,
+                                              color: Color(0xFF1E2C35),
+                                            ),
+                                          ),
                                         ),
-                                      ),
+                                        const SizedBox(width: 10),
+                                        marketIcon(
+                                          'arrow-right',
+                                          size: 18,
+                                          color: const Color(0xFF253641),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(width: 10),
-                                    marketIcon(
-                                      'arrow-right',
-                                      size: 18,
-                                      color: const Color(0xFF253641),
-                                    ),
-                                  ],
-                                ),
                               ),
                             ),
                           ),

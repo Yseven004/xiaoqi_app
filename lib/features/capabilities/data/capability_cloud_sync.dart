@@ -23,18 +23,18 @@ class _CloudResponseError extends StateError {
   final int status;
 }
 
-CapabilitySyncFailure? capabilitySyncFailureFor(Object error) =>
-    switch (error) {
-      TimeoutException() => const CapabilitySyncFailure('连接超时', canRetry: true),
-      SocketException() || http.ClientException() =>
-        const CapabilitySyncFailure('连接中断', canRetry: true),
-      _CloudResponseError(:final status, :final message) =>
-        CapabilitySyncFailure(
-          status == 401 ? '登录已失效，请重新登录' : message.toString(),
-          canRetry: status == 401 || status == 408 || status == 429 || status >= 500,
-        ),
-      _ => null,
-    };
+CapabilitySyncFailure? capabilitySyncFailureFor(
+  Object error,
+) => switch (error) {
+  TimeoutException() => const CapabilitySyncFailure('连接超时', canRetry: true),
+  SocketException() ||
+  http.ClientException() => const CapabilitySyncFailure('连接中断', canRetry: true),
+  _CloudResponseError(:final status, :final message) => CapabilitySyncFailure(
+    status == 401 ? '登录已失效，请重新登录' : message.toString(),
+    canRetry: status == 401 || status == 408 || status == 429 || status >= 500,
+  ),
+  _ => null,
+};
 
 class SkillDraftConflict implements Exception {
   const SkillDraftConflict(this.remote, {this.deleted = false});
@@ -335,6 +335,33 @@ class CapabilityCloudSync {
     });
     _builtinSkillSettingsRead = (session, read);
     return read;
+  }
+
+  // Resolve the switch against this account before adding a chat label. A
+  // missing id is also significant when the service has been rolled back.
+  Future<void> requireBuiltinSkillEnabled(String id, String name) async {
+    final session = _emailSessionRevision.value;
+    try {
+      await loadBuiltinSkillSettings();
+    } catch (_) {
+      throw StateError('无法确认「$name」的启用状态，请稍后重试。');
+    }
+    if (session != _emailSessionRevision.value) {
+      throw StateError('账号已切换，请重新选择。');
+    }
+    final settings = _builtinSkillSettings.value;
+    if (settings?[id] == null ||
+        (id == noteVisualizationSkillId &&
+            settings?['conversation-notes'] == null)) {
+      throw StateError('当前服务暂不支持「$name」，请稍后重试。');
+    }
+    if (id == noteVisualizationSkillId &&
+        settings?['conversation-notes'] == false) {
+      throw StateError('请先在「我的 → 官方内置」中启用超级笔记。');
+    }
+    if (settings?[id] == false) {
+      throw StateError('请先在「我的 → 官方内置」中启用$name。');
+    }
   }
 
   Future<void> setBuiltinSkillEnabled(String id, bool enabled) =>
@@ -1322,7 +1349,11 @@ class CapabilityCloudSync {
       }
     }
     _checkCapabilitySession(revision);
-    var firstError = await _syncPendingDraftDeletions(token, accountEmail, includeUnowned: true);
+    var firstError = await _syncPendingDraftDeletions(
+      token,
+      accountEmail,
+      includeUnowned: true,
+    );
 
     for (final draft in await store.authoringDrafts(accountEmail)) {
       _checkCapabilitySession(revision);
@@ -1341,14 +1372,19 @@ class CapabilityCloudSync {
     if (firstError != null) throw firstError;
   }
 
-  Future<Object?> _syncPendingDraftDeletions(String token, String owner, {bool includeUnowned = false}) async {
+  Future<Object?> _syncPendingDraftDeletions(
+    String token,
+    String owner, {
+    bool includeUnowned = false,
+  }) async {
     final store = CapabilityStore.instance;
     final revision = _emailSessionRevision.value;
     Object? firstError;
     for (final deletion in await store.pendingDraftDeletions()) {
       _checkCapabilitySession(revision);
       final ownerEmail = deletion['account_email']?.toString() ?? '';
-      if (ownerEmail != owner && !(includeUnowned && ownerEmail.isEmpty)) continue;
+      if (ownerEmail != owner && !(includeUnowned && ownerEmail.isEmpty))
+        continue;
       final id = deletion['id']?.toString();
       if (id == null || id.isEmpty) continue;
       try {
@@ -1586,7 +1622,9 @@ class CapabilityCloudSync {
                   _client,
                   Uri.parse('$_baseUrl/agent/chat'),
                   deviceMemory.messageId,
-                  () async => _supportsDeviceMemory ? await deviceMemory.recall() : const <String>[],
+                  () async => _supportsDeviceMemory
+                      ? await deviceMemory.recall()
+                      : const <String>[],
                   () => _checkCapabilitySession(revision),
                 ),
         );
@@ -2092,7 +2130,10 @@ class CapabilityCloudSync {
     _checked(response);
   }
 
-  Future<String?> heartbeatTask(String taskId, {bool background = false}) async {
+  Future<String?> heartbeatTask(
+    String taskId, {
+    bool background = false,
+  }) async {
     final token = await _requireToken();
     // A rollback host treats every heartbeat as foreground permission.
     if (background && !_supportsBackgroundRead) return null;
@@ -2101,7 +2142,10 @@ class CapabilityCloudSync {
           Uri.parse(
             '$_baseUrl/agent/tasks/${Uri.encodeComponent(taskId)}/heartbeat',
           ),
-          headers: {..._headers(token), 'x-pi-client-state': background ? 'background' : 'foreground'},
+          headers: {
+            ..._headers(token),
+            'x-pi-client-state': background ? 'background' : 'foreground',
+          },
         )
         .timeout(const Duration(seconds: 15));
     return _checked(response)['status']?.toString();
@@ -2158,16 +2202,24 @@ class CapabilityCloudSync {
       throw StateError('请从草稿所属账号复制链接');
     }
     final saved = (await CapabilityStore.instance.authoringDrafts(owner))
-        .where((item) => item.id == draft.id && item.kind == draft.kind).firstOrNull;
+        .where((item) => item.id == draft.id && item.kind == draft.kind)
+        .firstOrNull;
     if (saved == null) throw StateError('请先保存草稿');
-    final fromServer = saved.cloudRevision > 0 && saved.lastSyncedHash == skillDraftFingerprint(saved);
+    final fromServer =
+        saved.cloudRevision > 0 &&
+        saved.lastSyncedHash == skillDraftFingerprint(saved);
     final kind = saved.kind.name;
     final presentation = saved.presentation;
     final skillSources = <String, String>{};
     if (!fromServer && saved.kind == CapabilityKind.plugin) {
-      final pathPattern = RegExp(r'^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+SKILL\.md$');
+      final pathPattern = RegExp(
+        r'^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)+SKILL\.md$',
+      );
       for (final file in saved.files.entries) {
-        if (file.key.length > 240 || !pathPattern.hasMatch(file.key) || file.value.length > 3 * 1024 * 1024) continue;
+        if (file.key.length > 240 ||
+            !pathPattern.hasMatch(file.key) ||
+            file.value.length > 3 * 1024 * 1024)
+          continue;
         try {
           skillSources[file.key] = utf8.decode(base64Decode(file.value));
         } on FormatException {
@@ -2179,35 +2231,52 @@ class CapabilityCloudSync {
       'id': saved.id,
       'kind': kind,
       if (fromServer) 'expected_revision': saved.cloudRevision,
-      if (!fromServer) 'snapshot': {
-        'name': saved.name,
-        'description': saved.description,
-        'presentation': {
-          for (final key in const [
-            'title', 'icon_asset', 'icon_data', 'display_developer', 'display_version',
-            'short_description', 'introduction', 'examples', 'project_label', 'project_url',
-          ])
-            if (presentation.containsKey(key)) key: presentation[key],
+      if (!fromServer)
+        'snapshot': {
+          'name': saved.name,
+          'description': saved.description,
+          'presentation': {
+            for (final key in const [
+              'title',
+              'icon_asset',
+              'icon_data',
+              'display_developer',
+              'display_version',
+              'short_description',
+              'introduction',
+              'examples',
+              'project_label',
+              'project_url',
+            ])
+              if (presentation.containsKey(key)) key: presentation[key],
+          },
+          if (saved.kind == CapabilityKind.skill) 'content': saved.content,
+          if (skillSources.isNotEmpty) 'skill_sources': skillSources,
         },
-        if (saved.kind == CapabilityKind.skill) 'content': saved.content,
-        if (skillSources.isNotEmpty) 'skill_sources': skillSources,
-      },
     });
     if (utf8.encode(payload).length > 4 * 1024 * 1024) {
       throw const FormatException('草稿内容过长，无法生成分享链接');
     }
     _checkCapabilitySession(revision);
-    final response = await _client.post(
-      Uri.parse('$_baseUrl/capability-shares/drafts'),
-      headers: _headers(token),
-      body: payload,
-    ).timeout(const Duration(seconds: 20));
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/capability-shares/drafts'),
+          headers: _headers(token),
+          body: payload,
+        )
+        .timeout(const Duration(seconds: 20));
     _checkCapabilitySession(revision);
-    return _capabilityShareUrl('personal', kind, _checked(response)['id'] as String? ?? '');
+    return _capabilityShareUrl(
+      'personal',
+      kind,
+      _checked(response)['id'] as String? ?? '',
+    );
   }
 
   Uri _capabilityShareUrl(String scope, String kind, String shareId) {
-    final uri = Uri.parse(_baseUrl).replace(pathSegments: ['c', scope, kind, shareId]);
+    final uri = Uri.parse(
+      _baseUrl,
+    ).replace(pathSegments: ['c', scope, kind, shareId]);
     if (CapabilityShareLink.parse(uri) == null) {
       throw const FormatException('条目分享链接无效');
     }
@@ -2347,8 +2416,13 @@ class CapabilityCloudSync {
   }
 
   static bool _hasNewMarketFields(Map<String, dynamic> data) => const [
-    'short_description', 'display_developer', 'display_version', 'display_source',
-    'project_url', 'project_label', 'examples',
+    'short_description',
+    'display_developer',
+    'display_version',
+    'display_source',
+    'project_url',
+    'project_label',
+    'examples',
   ].any(data.containsKey);
   Future<void> _verifyContract() {
     if (_contractCheckedAt != null &&
@@ -2372,7 +2446,8 @@ class CapabilityCloudSync {
         '客户端 $releaseId（接口 $apiContractVersion）与服务端 ${health['release_id'] ?? "未知"}（接口 ${health['api_contract_version'] ?? "未知"}）不匹配，请重新构建客户端或部署匹配的服务端。',
       );
     }
-    _serverSupportsMarketDetails = health['capability_market_v2'] == true ||
+    _serverSupportsMarketDetails =
+        health['capability_market_v2'] == true ||
         (health['deployed_release_id'] ?? health['release_id']) == releaseId;
     _supportsRetainedVersions = health['capability_retained_versions'] == true;
     _supportsMcpVisibility = health['capability_mcp_visibility'] == true;
@@ -2450,7 +2525,9 @@ class CapabilityCloudSync {
         _checkCapabilitySession(session);
         if (result['record'] is Map) {
           await CapabilityStore.instance.applyRemote(
-            CapabilityRecord.fromJson(result['record']).copyWith(localOwnerEmail: owner),
+            CapabilityRecord.fromJson(
+              result['record'],
+            ).copyWith(localOwnerEmail: owner),
           );
           _installedCapabilitiesChanged();
         }
@@ -2514,7 +2591,10 @@ class CapabilityCloudSync {
         .map(CapabilityRecord.fromJson)
         .toList();
     _checkCapabilitySession(session);
-    await CapabilityStore.instance.mergeRefreshedRecords(records, ownerEmail: owner);
+    await CapabilityStore.instance.mergeRefreshedRecords(
+      records,
+      ownerEmail: owner,
+    );
     return records.where((r) => !r.isDeleted).toList();
   }
 
@@ -2523,10 +2603,14 @@ class CapabilityCloudSync {
     final token = await _requireToken();
     _checkCapabilitySession(session);
     if (!_supportsAgentObservability) return {'supported': false};
-    final data = _checked(await _client.get(
-      Uri.parse('$_baseUrl/agent/observability'),
-      headers: _headers(token),
-    ).timeout(const Duration(seconds: 20)));
+    final data = _checked(
+      await _client
+          .get(
+            Uri.parse('$_baseUrl/agent/observability'),
+            headers: _headers(token),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
     _checkCapabilitySession(session);
     return data;
   }
@@ -2725,6 +2809,7 @@ class CapabilityCloudSync {
     required String name,
     required String url,
     String? bearerToken,
+    String? authMode,
     Map<String, dynamic>? icon,
     Map<String, dynamic>? presentation,
   }) async {
@@ -2740,6 +2825,7 @@ class CapabilityCloudSync {
               'name': name,
               'url': url,
               'bearer_token': bearerToken?.trim(),
+              if (authMode == 'oauth') 'auth_mode': 'oauth',
               if (icon != null) 'icon': icon,
               if (presentation != null) 'presentation': presentation,
             }),
@@ -2782,6 +2868,33 @@ class CapabilityCloudSync {
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList(growable: false);
+  }
+
+  Future<List<String>> resolveMcpRepository(String url) async {
+    final token = await _requireToken();
+    final response = _checked(
+      await _client
+          .post(
+            Uri.parse('$_baseUrl/mcp/connection-tests'),
+            headers: _headers(token),
+            body: jsonEncode({'repository_url': url}),
+          )
+          .timeout(const Duration(seconds: 45)),
+    );
+    final links = response['remotes'];
+    if (links is! List) {
+      throw const FormatException('当前服务暂不支持解析仓库，请填写 MCP 服务地址。');
+    }
+    return links.whereType<String>().where((link) {
+      final uri = Uri.tryParse(link);
+      return uri != null &&
+          uri.scheme == 'https' &&
+          uri.host.isNotEmpty &&
+          uri.host != 'github.com' &&
+          uri.userInfo.isEmpty &&
+          !uri.hasQuery &&
+          !uri.hasFragment;
+    }).toList();
   }
 
   Future<Map<String, dynamic>> testMcpConnectionDraft({
@@ -2900,7 +3013,9 @@ class CapabilityCloudSync {
     } else if (result['record'] is Map) {
       await CapabilityStore.instance.applyRemote(
         _preserveLocalVersionFiles(
-          CapabilityRecord.fromJson(result['record']).copyWith(localOwnerEmail: owner),
+          CapabilityRecord.fromJson(
+            result['record'],
+          ).copyWith(localOwnerEmail: owner),
           record,
         ),
       );
@@ -2922,6 +3037,98 @@ class CapabilityCloudSync {
           .toList();
     },
   );
+
+  Future<List<Map<String, dynamic>>> pendingMarketReviews() async {
+    final data = await _marketReviewRequest();
+    final rows = data['items'];
+    if (rows is! List) throw const FormatException('暂时无法读取待复核作品。');
+    return rows.whereType<Map<String, dynamic>>().toList();
+  }
+
+  Future<Map<String, dynamic>> reviewMarketWork(
+    String digest, {
+    required String decision,
+  }) {
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(digest) ||
+        !const {'preview', 'approve', 'reject'}.contains(decision)) {
+      throw const FormatException('无效的复核请求。');
+    }
+    return _marketReviewRequest(digest: digest, decision: decision);
+  }
+
+  // Never cache private evidence or reuse it for another account.
+  Future<Map<String, dynamic>> _marketReviewRequest({
+    String? digest,
+    String? decision,
+  }) async {
+    final revision = _emailSessionRevision.value;
+    final owner = await _readBetaSession();
+    if (owner == null || owner.role != 'owner') {
+      throw StateError('当前账号没有市场复核权限。');
+    }
+    final token = await _authenticatedEmailToken(
+      expectedAuthorization: 'Bearer ${owner.token}',
+    );
+    _checkCapabilitySession(revision);
+    final base = '$_baseUrl/market-reviews';
+    final response =
+        await (digest == null
+                ? _client.get(Uri.parse(base), headers: _headers(token))
+                : _client.post(
+                    Uri.parse('$base/$digest'),
+                    headers: _headers(token),
+                    body: jsonEncode({'decision': decision}),
+                  ))
+            .timeout(const Duration(seconds: 30));
+    final current = await _readBetaSession();
+    _checkCapabilitySession(revision);
+    if (current?.role != 'owner' ||
+        current?.token != token ||
+        response.statusCode == 403 ||
+        response.statusCode == 401) {
+      throw StateError('当前账号没有市场复核权限。');
+    }
+    final result = _checked(response);
+    if (decision == 'approve' && result['status'] == 'published') {
+      invalidateMarketCache('publications');
+    }
+    return result;
+  }
+
+  Future<Map<String, dynamic>> submitMarketWork(
+    String id, {
+    String? digest,
+    String? authorshipProof,
+  }) async {
+    final session = _emailSessionRevision.value;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (digest != null && digest.trim().isEmpty) {
+      throw const FormatException('请重新预览公开内容');
+    }
+    final value = _checked(
+      await _client
+          .post(
+            Uri.parse(
+              '$_baseUrl/skill-market/${Uri.encodeComponent(id)}/publish',
+            ),
+            headers: _headers(token),
+            body: jsonEncode(
+              digest == null
+                  ? {'preview': true}
+                  : {
+                      'digest': digest,
+                      'confirm_original': true,
+                      'authorship_proof': ?authorshipProof,
+                    },
+            ),
+          )
+          .timeout(const Duration(seconds: 45)),
+    );
+    _checkCapabilitySession(session);
+    if (value['status'] == 'published') invalidateMarketCache('publications');
+    return value;
+  }
 
   Future<Map<String, dynamic>> skillMarketDetail(String id) async {
     final token = await _requireToken();
@@ -3007,10 +3214,9 @@ class CapabilityCloudSync {
     }
     _checkCapabilitySession(revision);
     final saved = _preserveLocalVersionFiles(
-      CapabilityRecord.fromJson(value['record']).copyWith(
-        localOwnerEmail: owner,
-        syncState: CapabilitySyncState.synced,
-      ),
+      CapabilityRecord.fromJson(
+        value['record'],
+      ).copyWith(localOwnerEmail: owner, syncState: CapabilitySyncState.synced),
       record,
     );
     await CapabilityStore.instance.applyRemote(saved);
@@ -3048,8 +3254,9 @@ class CapabilityCloudSync {
           .timeout(const Duration(seconds: 45)),
     );
     _checkCapabilitySession(session);
-    final saved =
-        CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner);
+    final saved = CapabilityRecord.fromJson(
+      value['record'],
+    ).copyWith(localOwnerEmail: owner);
     await CapabilityStore.instance.applyRemote(saved);
     _installedCapabilitiesChanged();
     return saved;
@@ -3111,7 +3318,9 @@ class CapabilityCloudSync {
     );
     _checkCapabilitySession(session);
     final saved = _preserveLocalVersionFiles(
-      CapabilityRecord.fromJson(value['record']).copyWith(localOwnerEmail: owner),
+      CapabilityRecord.fromJson(
+        value['record'],
+      ).copyWith(localOwnerEmail: owner),
       record,
     );
     await store.mergeRefreshedRecords([saved], ownerEmail: owner);
@@ -3202,7 +3411,8 @@ class CapabilityCloudSync {
           )).where((item) => item.id == requested.id).firstOrNull ??
           requested;
       if (draft.kind != requested.kind) throw StateError('草稿类型已变化，已保留本机内容');
-      if (_hasNewMarketFields(draft.presentation)) await _requireMarketDetails();
+      if (_hasNewMarketFields(draft.presentation))
+        await _requireMarketDetails();
       if (draft.syncIssue == DraftSyncIssue.conflict ||
           draft.syncIssue == DraftSyncIssue.deleted ||
           draft.cloudRevision > 0 &&

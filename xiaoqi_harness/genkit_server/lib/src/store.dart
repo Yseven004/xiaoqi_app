@@ -97,6 +97,83 @@ class CloudStore {
     ];
   }
 
+  /// Return the search fields only. Installations can have large icons and
+  /// many immutable versions, which do not belong in the discovery index.
+  Iterable<(String, List<String>)> enabledCapabilityHints(String tenant) sync* {
+    final prefix = 'cap/$tenant/';
+    String? cursor;
+    while (true) {
+      final rows = _db.select(
+        r"""
+        SELECT key, json_extract(document,'$.name') AS name,
+               json_extract(document,'$.presentation.title') AS title,
+               CASE WHEN json_type(document,'$.keywords')='array'
+                  THEN json_extract(document,'$.keywords') END AS keywords
+        FROM documents WHERE key>? AND key<?
+          AND json_extract(document,'$.deleted_at') IS NULL
+          AND json_type(document,'$.enabled') IS NOT 'false'
+          AND json_extract(document,'$.kind') IN ('skill','plugin')
+        ORDER BY key LIMIT 128
+      """,
+        [cursor ?? prefix, '$prefix\uffff'],
+      );
+      for (final row in rows) {
+        cursor = row['key'] as String;
+        final keywords = row['keywords'];
+        yield (
+          cursor,
+          <String>[
+            if (row['name'] case String name) name,
+            if (row['title'] case String title) title,
+            if (keywords is String)
+              ...(jsonDecode(keywords) as List).whereType<String>(),
+          ],
+        );
+      }
+      if (rows.length < 128) break;
+    }
+  }
+
+  /// Include disabled and removed entries for duplicate protection. Never
+  /// deserialize the program, full version history or icon merely to search.
+  Iterable<(String, StoredDocument)> personalToolHints(String tenant) sync* {
+    for (final prefix in ['private-tool/$tenant/', 'cap/$tenant/']) {
+      String? after;
+      while (true) {
+        final rows = _db.select(
+          r"""
+          SELECT key, revision, json_object(
+            'id',json_extract(document,'$.id'),
+            'name',json_extract(document,'$.name'),
+            'description',json_extract(document,'$.description'),
+            'current_version_id',json_extract(document,'$.current_version_id'),
+            'temporary',json_extract(document,'$.temporary'),
+            'expires_at',json_extract(document,'$.expires_at'),
+            'program_hash',json_extract(document,'$.program_hash'),
+            'enabled',json_extract(document,'$.enabled'),
+            'deleted_at',json_extract(document,'$.deleted_at'),
+            'tool_descriptor',json_extract(document,'$.tool_descriptor')
+          ) AS hint
+          FROM documents WHERE key>? AND key<?
+            AND (json_type(document,'$.temporary')='true'
+                 OR json_type(document,'$.internal_mcp')='true')
+          ORDER BY key LIMIT 128
+        """,
+          [after ?? prefix, '$prefix\uffff'],
+        );
+        for (final row in rows) {
+          after = row['key'] as String;
+          final hint =
+              jsonDecode(row['hint'] as String) as Map<String, dynamic>;
+          hint['enabled'] = hint['enabled'] != 0;
+          hint['temporary'] = hint['temporary'] == 1;
+          yield (after, StoredDocument(hint, row['revision'] as int));
+        }
+        if (rows.length < 128) break;
+      }
+    }
+  }
+
   Iterable<String> get interruptedAgentTasks sync* {
     for (final row in _db.select(r"""
       SELECT key FROM documents WHERE key >= 'task/' AND key < 'task0'

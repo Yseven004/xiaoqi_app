@@ -573,6 +573,24 @@ void main() {
       listing['id'] as String,
       publication.revision,
     );
+    expect(SelectedSkills(store, 'alice', [], discover: true).entries, isEmpty);
+    final pinned = SelectedSkills(store, 'alice', [], discover: true, workBindings: [
+      {
+        'id': installed.value['id'],
+        'version_id': installed.value['current_version_id'],
+      },
+    ]);
+    expect(pinned.hasCapabilityClaim('notes.manage', pinned.entries.keys), isTrue);
+    store.put('cap/alice/same-name', {
+      ...installed.value,
+      'id': 'same-name',
+      'origin': 'upload',
+      'source': {},
+      'curated_capability_id': null,
+    }, null);
+    final current = SelectedSkills(store, 'alice', [], discover: true);
+    expect(current.entries.values.map((entry) => entry['parent_id']).toSet(), {'same-name'});
+    expect(current.hasCapabilityClaim('notes.manage', current.entries.keys), isFalse);
     final selected = SelectedSkills(store, 'alice', [
       {
         'id': installed.value['id'],

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/composer_quick_action.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skills_plugins_composer_controls.dart';
@@ -99,12 +101,42 @@ void main() {
     expect(sources.hitTestable(), findsNothing);
     expect(find.text('快捷操作'), findsOneWidget);
     expect(tester.getTopLeft(panel).dy, greaterThanOrEqualTo(360));
-    await tester.tap(find.text('创建技能'));
+    expect(find.text('创建技能'), findsNothing);
+    final settings =
+        CapabilityCloudSync.instance.builtinSkillSettings
+            as ValueNotifier<Map<String, bool>?>;
+    final prior = settings.value;
+    addTearDown(() => settings.value = prior);
+    settings.value = {'create-skill': false};
+    await tester.pumpAndSettle();
+    final disabled = find.text('已停用');
+    final description = find.text(ComposerQuickAction.createSkill.summary);
+    expect(disabled, findsOneWidget);
+    expect(
+      tester.getTopLeft(disabled).dx,
+      greaterThan(tester.getTopRight(description).dx),
+    );
+    expect(
+      tester.getCenter(disabled).dy,
+      closeTo(tester.getCenter(description).dy, 1),
+    );
+    expect(tester.widget<Text>(disabled).style?.color, const Color(0xFFC63732));
+    expect(
+      tester.widget<Text>(find.text('创建工具')).style!.color!.a,
+      lessThan(.6),
+    );
+    await tester.tap(find.text('创建工具'));
+    await tester.pumpAndSettle();
+    expect(selected, isNull);
+    settings.value = prior;
+    await tester.pumpAndSettle();
+    expect(disabled, findsNothing);
+    await tester.tap(find.text('创建工具'));
     await tester.pumpAndSettle();
     expect(selected, {
       'type': 'builtin_skill',
       'id': 'create-skill',
-      'name': '创建技能',
+      'name': '创建工具',
     });
     await tester.tap(skills);
     await tester.pumpAndSettle();

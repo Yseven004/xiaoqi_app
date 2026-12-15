@@ -1,14 +1,38 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:genkit/genkit.dart' show Genkit, ToolResult;
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
+import 'package:xiaoqi_genkit_server/src/note_device_tools.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 void main() {
   late Directory root;
   late CloudStore store;
+
+  test('disabling notes after registration prevents cover requests', () async {
+    final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
+    final ai = Genkit(isDevEnv: false, promptDir: null);
+    registerNoteDeviceTools(
+      ai,
+      artifacts: const [
+        {'task_id': 'turn', 'id': 'turn.image', 'media_type': 'image/png'},
+      ],
+      attachmentIds: const {},
+      userText: '把这张图设为复习笔记本的封面',
+      canManageNotes: () => settings.enabled('conversation-notes'),
+      canSetNoteCover: () => settings.enabled('conversation-notes'),
+    );
+    final tool = (await ai.registry.lookupAction(.tool, setNotebookCoverTool))!;
+    settings.setEnabled('conversation-notes', false);
+    final result = await tool.run({'artifact_id': 'turn.image', 'notebook': '复习'});
+    final output = (result.result as ToolResult<Map<String, dynamic>>).output;
+    expect(output['ok'], isFalse);
+    expect(settings.enabled('note-visualize'), isFalse);
+    expect(BuiltinSkillPreferences(store, 'tenant-a', 'account-b').enabled('conversation-notes'), isTrue);
+  });
 
   test('disabled built-ins are not staged for Genkit discovery', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
@@ -20,7 +44,7 @@ void main() {
     final skillNames = Directory(staged).listSync().whereType<Directory>().map(
       (folder) => folder.uri.pathSegments.where((part) => part.isNotEmpty).last,
     );
-    expect(skillNames, unorderedEquals(['create-skill', 'skill-installer']));
+    expect(skillNames, unorderedEquals(['create-skill', 'skill-installer','conversation-notes','note-visualize']));
     expect(
       () => selectedBuiltinCapability({
         'type': 'builtin_skill',

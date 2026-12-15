@@ -7,12 +7,15 @@ import 'agent_skill_authoring.dart';
 import 'capability_import_service.dart';
 import 'capability_import_jobs.dart';
 import 'capability_installation_state.dart';
+import 'personal_tool_service.dart' show PersonalToolService;
 import 'capability_keywords.dart';
 import 'capability_scope.dart';
 import 'artifact_context.dart';
 import 'release.dart';
 import 'execution_limits.dart';
 import 'skill_market.dart';
+import 'scheduled_tasks.dart';
+import 'capability_review.dart';
 import 'ui_extension_service.dart';
 import 'package_dependencies.dart';
 import 'companion_annotation_sync.dart';
@@ -474,6 +477,7 @@ class XiaoqiApi {
     _taskLeaseTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _pauseExpiredTaskLeases();
       _recoverDueTasks();
+      unawaited(_schedules.tick());
     });
     _discoverInterruptedTasks();
     _taskDeliveryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -515,6 +519,15 @@ class XiaoqiApi {
   final _agentInvocations = <String, CancellationController>{};
   final _leasedTaskKeys = <String>{};
   Timer? _taskLeaseTimer;
+  late final _schedules = ScheduledTaskService(
+    store,
+    sessionActive: (key, tenant, account) {
+      final device = _deviceForKey(key);
+      return device != null &&
+          device.tenant == tenant &&
+          device.annotationAccount == account;
+    },
+  );
   Timer? _taskDeliveryTimer;
   final _appControllers =
       <String, ({String callId, CancellationController controller})>{};
@@ -1029,10 +1042,18 @@ class XiaoqiApi {
         '/v1/mcp/connection-tests',
         (request) => _authenticated(request, (device) async {
           try {
+            final body = await _body(request, 16 * 1024);
+            if (body.containsKey('repository_url')) {
+              if (body.length != 1 || body['repository_url'] is! String) {
+                throw const FormatException('请只提交公开 GitHub 仓库链接');
+              }
+              final links = await imports.mcpRemotes(
+                body['repository_url'] as String,
+              );
+              return _json({'remotes': links});
+            }
             return _json(
-              await McpConnectionService(
-                store,
-              ).testDraft(device.tenant, await _body(request, 16 * 1024)),
+              await McpConnectionService(store).testDraft(device.tenant, body),
             );
           } on FormatException catch (error) {
             return _error(error.message, 400);
@@ -1187,6 +1208,49 @@ class XiaoqiApi {
           request,
           (device) => _skillMarket(request, device, id: id),
         ),
+      )
+      ..post(
+        '/v1/scheduled-tasks/<action>',
+        (Request request, String action) => _authenticated(
+          request,
+          (device) => _schedules.handle(
+            request,
+            action,
+            tenant: device.tenant,
+            account: device.annotationAccount,
+            deviceKey: device.key,
+          ),
+        ),
+      )
+      ..get(
+        '/v1/market-reviews',
+        (Request request) => _authenticated(request, (device) async {
+          if (device.betaAccount?['role'] != 'owner')
+            return _error('仅运营者可复核', 403);
+          return _json({'items': CapabilityReview(store).pending()});
+        }),
+      )
+      ..post(
+        '/v1/market-reviews/<digest>',
+        (Request request, String digest) =>
+            _authenticated(request, (device) async {
+              if (device.betaAccount?['role'] != 'owner')
+                return _error('仅运营者可复核', 403);
+              try {
+                final body = await _body(request, 4096);
+                return _json(
+                  store.writeTransaction(
+                    () => CapabilityReview(
+                      store,
+                    ).decide(_safeId(digest, '审核编号'), body),
+                  ),
+                );
+              } on RevisionConflict {
+                return _error('原作品已变化，请作者重新提交', 409);
+              } on FormatException catch (error) {
+                return _error(error.message, 400);
+              }
+            }),
       )
       ..post(
         '/v1/skill-market/<id>/publish',
@@ -4694,7 +4758,16 @@ class XiaoqiApi {
             previous['artifact_key'] != version['artifact_key']) {
           return _error('此版本已有不同内容，请保存为新版本', 409);
         }
-        history[versionId] = version;
+        history[versionId] = <String, dynamic>{
+          ...version.cast<String, dynamic>(),
+          if (previous != null)
+            for (final field in [
+              'tool_display',
+              'skill_name',
+              'skill_description',
+            ])
+              if (previous.containsKey(field)) field: previous[field],
+        };
       }
       if (history.length > 100) return _error('能力版本数量已达上限', 400);
       if (history.isNotEmpty &&
@@ -4702,6 +4775,9 @@ class XiaoqiApi {
         return _error('当前版本不在已保存的历史中', 400);
       }
       record['versions'] = history.values.toList();
+      for (final package in artifacts.values) {
+        CapabilityReview.check(package);
+      }
       for (final entry in artifacts.entries) {
         store.putImmutable(entry.key, entry.value);
       }
@@ -4715,6 +4791,13 @@ class XiaoqiApi {
       record['cloud_revision'] = (current?.revision ?? 0) + 1;
       if (current?.value['enabled'] is bool) {
         record['enabled'] = current!.value['enabled'];
+      }
+      if (current?.value['internal_mcp'] == true) {
+        record['internal_mcp'] = true;
+        if (current!.value['tool_descriptor'] != null) {
+          record['tool_descriptor'] = current.value['tool_descriptor'];
+        }
+        record['program_hash'] = current.value['program_hash'];
       }
       if (current?.value['_agent_creation'] is Map) {
         record['_agent_creation'] = current!.value['_agent_creation'];
@@ -4811,9 +4894,23 @@ class XiaoqiApi {
           release,
         );
       }
+      final localTool =
+          origin == 'local' &&
+              (current.value['internal_mcp'] == true ||
+                  current.value['kind'] == 'skill')
+          ? versions.single['tool_display'] as Map?
+          : null;
       final display = origin == 'market'
           ? versions.single['market_display'] as Map? ?? const {}
-          : const {};
+          : localTool == null
+          ? const {}
+          : {
+              'name': versions.single['skill_name'] ?? localTool['title'],
+              'description':
+                  versions.single['skill_description'] ??
+                  localTool['introduction'],
+              'presentation': localTool,
+            };
       final saved = store.put(key, {
         ...current.value,
         if (origin != 'market')
@@ -4836,10 +4933,18 @@ class XiaoqiApi {
             current.value['keywords_edited'] != true)
           'keywords': display['keywords'] ?? [],
         'current_version_id': versionId,
+        if (current.value['internal_mcp'] == true &&
+            files['operation.py'] != null &&
+            files[PersonalToolService.identifier] != null)
+          ...PersonalToolService.versionMetadata(files),
         if (origin == 'market') 'source': updatedSource,
         if (official) 'capability_release': release is Map ? release : null,
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       }, current.revision);
+      if (current.value['internal_mcp'] == true &&
+          current.value['current_version_id'] != versionId) {
+        PersonalApiGrant.revoke(store, device.tenant, safeId);
+      }
       return _json({
         'record': _publicCapability(saved.value, saved.revision, false),
         'cloud_revision': saved.revision,
@@ -4885,15 +4990,25 @@ class XiaoqiApi {
             'cloud_revision': current.revision,
           },
         }, 409);
-      final saved = CapabilityInstallationState(store).change(
-        device.tenant,
-        safeId,
-        current.revision,
-        enabled: body['enabled'] as bool?,
-        showInMenu: body['show_in_menu'] as bool?,
-        keywords: keywords,
-        updatedAt: body['updated_at']?.toString(),
-      );
+      final saved = store.writeTransaction(() {
+        final saved = CapabilityInstallationState(store).change(
+          device.tenant,
+          safeId,
+          current.revision,
+          enabled: body['enabled'] as bool?,
+          showInMenu: body['show_in_menu'] as bool?,
+          keywords: keywords,
+          updatedAt: body['updated_at']?.toString(),
+        );
+        if (body['enabled'] is bool) {
+          BuiltinSkillPreferences(
+            store,
+            device.tenant,
+            device.annotationAccount,
+          ).syncLegacyNotes(saved);
+        }
+        return saved;
+      });
       return _json({
         'record': _publicCapability(saved.value, saved.revision, false),
         'cloud_revision': saved.revision,
@@ -4930,9 +5045,17 @@ class XiaoqiApi {
             'cloud_revision': current.revision,
           },
         }, 409);
-      final saved = CapabilityInstallationState(
-        store,
-      ).change(device.tenant, safeId, expected, uninstall: true);
+      final saved = store.writeTransaction(() {
+        final saved = CapabilityInstallationState(
+          store,
+        ).change(device.tenant, safeId, expected, uninstall: true);
+        BuiltinSkillPreferences(
+          store,
+          device.tenant,
+          device.annotationAccount,
+        ).syncLegacyNotes(saved);
+        return saved;
+      });
       return _json({'ok': true, 'cloud_revision': saved.revision});
     } on Object {
       return _error('同步删除标记失败', 503);
@@ -4989,7 +5112,13 @@ class XiaoqiApi {
       }
       final safeId = _safeId(id, '技能 ID');
       if (action == 'publish') {
-        return _error('个人作品可保存到自己的列表，当前不开放公开发布', 403);
+        final body = await _body(request, 4096);
+        if (body['preview'] != true && body['confirm_original'] != true) {
+          return _error('请先预览公开内容并确认原创', 403);
+        }
+        return _json(
+          CapabilityReview(store).submit(device.tenant, safeId, body),
+        );
       }
       if (OfficialPackageRetirements(store).publicationIds.contains(safeId)) {
         return _error('此官方扩展已下架', 410);
@@ -5020,12 +5149,20 @@ class XiaoqiApi {
             (expected is! int || expected < 1)) {
           return _error('已安装版本修订号无效', 400);
         }
-        final saved = market.install(
-          device.tenant,
-          safeId,
-          _asInt(body['publication_revision']) ?? -1,
-          expectedInstallationRevision: expected as int?,
-        );
+        final saved = store.writeTransaction(() {
+          final saved = market.install(
+            device.tenant,
+            safeId,
+            _asInt(body['publication_revision']) ?? -1,
+            expectedInstallationRevision: expected as int?,
+          );
+          BuiltinSkillPreferences(
+            store,
+            device.tenant,
+            device.annotationAccount,
+          ).syncLegacyNotes(saved);
+          return saved;
+        });
         return _json({
           'record': _publicCapability(saved.value, saved.revision, true),
         });
@@ -6792,6 +6929,9 @@ class XiaoqiApi {
         .map((raw) {
           final version = Map<String, dynamic>.from(raw)
             ..remove('market_display')
+            ..remove('tool_display')
+            ..remove('skill_name')
+            ..remove('skill_description')
             ..remove('import_snapshot');
           if (dependencyTenant != null &&
               version['id'] == document['current_version_id'] &&

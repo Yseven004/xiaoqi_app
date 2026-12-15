@@ -79,6 +79,7 @@ import 'network_call_authorization.dart';
 import 'network_resume.dart';
 import 'tool_access_policy.dart';
 import 'artifact_context.dart';
+import 'agent_capability_catalog.dart';
 import 'agent_capability_operations.dart';
 import 'agent_capability_tools.dart';
 import 'builtin_capability_skills.dart';
@@ -162,10 +163,19 @@ final _clarificationCatalog = A2uiCatalog(
 );
 
 class _StagedSkills {
-  const _StagedSkills({required this.directory, required this.entries});
+  _StagedSkills({required this.directory, required this.entries});
 
   final Directory directory;
   final List<Map<String, String>> entries;
+  final _prepared = <String>{};
+
+  void prepare(SelectedSkills selected, Map<String, String> entry) {
+    final id = entry['id']!;
+    if (_prepared.contains(id)) return;
+    final body = selected.document(entry, includeBody: true);
+    File(p.join(directory.path, id, 'SKILL.md')).writeAsStringSync(body);
+    _prepared.add(id);
+  }
 }
 
 class _BookSearchFinishMiddleware extends GenerateMiddleware {
@@ -258,57 +268,6 @@ class _BookSearchFinishMiddleware extends GenerateMiddleware {
       ),
       context,
     );
-  }
-}
-
-class _HistoryScopeMiddleware extends GenerateMiddleware {
-  _HistoryScopeMiddleware(this.refs, this.compression, this.budget);
-  final Set<String> refs;
-  final OfficialContextCompression compression;
-  final AgentContextBudget budget;
-
-  @override
-  Future<ModelResponse> model(
-    ModelRequest request,
-    ActionFnArg<ModelResponseChunk, ModelRequest, void> context,
-    Future<ModelResponse> Function(
-      ModelRequest,
-      ActionFnArg<ModelResponseChunk, ModelRequest, void>,
-    )
-    next,
-  ) async {
-    // Remove stale skill directives before the official compressor sees the
-    // history. Otherwise the summary can preserve an instruction that the
-    // current scope intentionally removed.
-    final compressionInput = withoutHistoricalSkillBodies(
-      request.messages,
-      refs,
-    );
-    final compressed = await compression.compress(
-      compressionInput,
-      cancel: context.cancel,
-      maxInputTokens: budget.compressionThreshold(
-        request,
-        history: compressionInput,
-      ),
-    );
-    // The official package returns original contents plus compression metadata.
-    // Persist those receipts; only its resolved inference view goes to the model.
-    request.messages = compressed.history;
-    final inferenceMessages = compressed.messages;
-    final inference = ModelRequest.fromJson({
-      ...request.toJson(),
-      'messages': inferenceMessages.map((message) => message.toJson()).toList(),
-    });
-    return next(inference, context).then((response) {
-      // Genkit records the request attached to the model response on abnormal
-      // and resumed paths. Put the complete, uncompressed history back there.
-      response.request = GenerateRequest(
-        messages: request.messages,
-        config: request.config,
-      );
-      return response;
-    });
   }
 }
 
@@ -2234,6 +2193,7 @@ class GenkitXiaoqiAgentRuntime
       tenantId,
       hookSelections,
       discover: true,
+      query: latestUserText,
       allowUnavailable: true,
       workBindings: request['work_bound_capabilities'] as List? ?? const [],
       excludedIds: excludedIds,
@@ -2773,16 +2733,7 @@ class GenkitXiaoqiAgentRuntime
     final skillScriptsAvailable =
         pluginAgents.entries.values.any((e) => e['has_scripts'] == true) ||
         pluginCommands.entries.values.any((e) => e['has_scripts'] == true) ||
-        selectedSkills.entries.values.any(
-          (entry) => selectedSkills
-              .files(entry)
-              .keys
-              .any(
-                (path) => RegExp(
-                  r'^scripts/.+\.(?:py|js|mjs|cjs|ts|mts|sh|bash)$',
-                ).hasMatch(path),
-              ),
-        );
+        selectedSkills.entries.values.any(selectedSkills.hasScripts);
     final extensionSelected =
         turnContract.executesWorkflow &&
         (directorySelections.isNotEmpty || selectedBuiltin != null);
@@ -3278,6 +3229,7 @@ class GenkitXiaoqiAgentRuntime
       (id) => scopeRequirements.required(turnContract, id),
     )) {
       final entry = selectedSkills.resolve({'skill_id': id});
+      stagedSkills.prepare(selectedSkills, entry);
       await preloadSkill(
         id,
         stagedSkills.directory.path,
@@ -3420,11 +3372,22 @@ class GenkitXiaoqiAgentRuntime
       String description,
     ) async {
       final text = owner.requestText;
-      if ((target != null && (text == null || !text.contains(target))) ||
+      final selectedForUpdate =
+          action == 'update' &&
+          target != null &&
+          directorySelections.whereType<Map>().any((item) {
+            if (item['id'] is! String) return false;
+            final document = store.get('cap/$tenantId/${item['id']}');
+            return document != null &&
+                personalCapabilitySummary(document)['name'] == target;
+          });
+      if ((target != null &&
+              !selectedForUpdate &&
+              (text == null || !text.contains(target))) ||
           (target == null &&
               selectedBuiltin != 'create-skill' &&
               !RegExp(
-                r'技能|\bskill\b',
+                r'工具|插件|技能|\b(?:skill|mcp|plugin)\b',
                 caseSensitive: false,
               ).hasMatch(text ?? ''))) {
         return false;
@@ -4672,7 +4635,7 @@ class GenkitXiaoqiAgentRuntime
         resourceUris[connection.id] = {};
         List<Map<String, dynamic>> remoteTools;
         final live = LiveMcpToolDirectory(
-          () => listAllMcpTools((cursor) => client.listTools(cursor: cursor)),
+          () => connection.checkedDirectory(client),
         );
         liveDirectory = live;
         try {
@@ -5229,6 +5192,7 @@ class GenkitXiaoqiAgentRuntime
                         .callTool(name: remoteToolName, arguments: input)
                         .timeout(mcpToolRequestTimeout);
                     cancellation.throwIfCancelled();
+                    connection.checkRemoteData(result);
                     final isolatedTransport = isolatedMcpById[connection.id];
                     if (isolatedTransport != null) {
                       await codeExecutor.snapshotMcp(
@@ -5324,9 +5288,11 @@ class GenkitXiaoqiAgentRuntime
                             },
                             invoke: (_) async {
                               checkAppSource();
-                              return client
+                              final raw = await client
                                   .readResource(uri: uri)
                                   .timeout(mcpToolRequestTimeout);
+                              connection.checkRemoteData(raw);
+                              return raw;
                             },
                           ),
                           check: checkAppSource,
@@ -5505,6 +5471,7 @@ class GenkitXiaoqiAgentRuntime
                   .readResource(uri: uri)
                   .timeout(const Duration(seconds: 60));
               cancellation.throwIfCancelled();
+              connection.checkRemoteData(raw);
               execution.check('read');
               if (!currentMcpConnection(connection)) {
                 throw StateError('MCP 资源来源已撤权或变化');
@@ -5608,7 +5575,9 @@ class GenkitXiaoqiAgentRuntime
                 final verified = validateArtifactReferences(
                   store,
                   tenantId,
-                  [{'id': ref}],
+                  [
+                    {'id': ref},
+                  ],
                   annotationAccount: fileAccount,
                   deviceId: fileTask?['device_id'],
                 );
@@ -6979,8 +6948,7 @@ class GenkitXiaoqiAgentRuntime
           if (!loadedSkills.contains(reference['id']))
             throw StateError('请先 use_skill 读取技能全文，再读取引用资料');
           final path = safeSkillResourcePath(input['path']?.toString() ?? '');
-          final files = selectedSkills.files(reference);
-          final bytes = files[path];
+          final bytes = selectedSkills.resource(reference, path);
           if (bytes == null) throw StateError('当前技能版本没有该资源');
           if (bytes.length > 64 * 1024) {
             throw StateError('单次读取的技能资料不能超过 64 KB');
@@ -7025,28 +6993,37 @@ class GenkitXiaoqiAgentRuntime
           explicitOnly: true,
         ) &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode);
+    var builtinNotesLoaded = explicitSkillInstructions.containsKey(
+      'conversation-notes',
+    );
     bool canManageNotes({bool loaded = false}) =>
         annotationAccount != null &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode) &&
-        selectedSkills.hasCapabilityClaim(
-          'notes.manage',
-          selectedSkills.entries.values
-              .where(
-                (entry) =>
-                    entry['root'] == 'skills/conversation-notes' &&
-                    (!loaded || loadedSkills.contains(entry['id'])),
-              )
-              .map((entry) => entry['id']!),
-        );
+        builtinPreferences.enabled('conversation-notes') &&
+        ((builtinSkillsAllowed &&
+                enabledBuiltins.contains('conversation-notes') &&
+                (!loaded || builtinNotesLoaded)) ||
+            selectedSkills.hasCapabilityClaim(
+              'notes.manage',
+              selectedSkills.entries.values
+                  .where(
+                    (entry) =>
+                        entry['root'] == 'skills/conversation-notes' &&
+                        (!loaded || loadedSkills.contains(entry['id'])),
+                  )
+                  .map((entry) => entry['id']!),
+            ));
     final visibleNoteArtifacts =
         (request['_visible_artifacts'] as List? ?? const []).whereType<Map>();
-    final canSetNoteCover =
+    bool canSetNoteCover() =>
         annotationAccount != null &&
+        !const {'cancel', 'clarify'}.contains(turnContract.mode) &&
+        builtinPreferences.enabled('conversation-notes') &&
         visibleNoteArtifacts.any(
           (artifact) =>
               artifact['media_type']?.toString().startsWith('image/') == true,
         );
-    if (canManageNotes() || canSetNoteCover) {
+    if (canManageNotes() || canSetNoteCover()) {
       registerNoteDeviceTools(
         ai,
         artifacts: visibleNoteArtifacts,
@@ -7056,6 +7033,7 @@ class GenkitXiaoqiAgentRuntime
             .toSet(),
         userText: originalUserText,
         canManageNotes: () => canManageNotes(loaded: true),
+        canSetNoteCover: canSetNoteCover,
       );
     }
     final nativeTopics = nativeNotesEnabled
@@ -7117,6 +7095,17 @@ class GenkitXiaoqiAgentRuntime
           caseSensitive: false,
         ).hasMatch(execution.requestText ?? ''),
         scriptsAvailable: codeExecutor.isConfigured,
+        codeExecutor: codeExecutor,
+        pinnedVersions: {
+          for (final binding
+              in (request['work_bound_capabilities'] as List? ?? const [])
+                  .whereType<Map>())
+            if (binding['id'] is String && binding['version_id'] is String)
+              binding['id'] as String: binding['version_id'] as String,
+          for (final binding in directorySelections.whereType<Map>())
+            if (binding['id'] is String && binding['version_id'] is String)
+              binding['id'] as String: binding['version_id'] as String,
+        },
         isEnabled: builtinToolEnabled,
         onEvent: onProcessEvent,
       ).register(ai);
@@ -7155,7 +7144,7 @@ class GenkitXiaoqiAgentRuntime
                 ...mcpToolNames,
                 if (nativeNotesEnabled) 'append_learning_notes',
                 if (canManageNotes()) manageNotesTool,
-                if (canSetNoteCover) setNotebookCoverTool,
+                if (canSetNoteCover()) setNotebookCoverTool,
                 if (pluginCommands.entries.values.any(
                       (e) => e['has_scripts'] == true,
                     ) &&
@@ -7398,7 +7387,7 @@ class GenkitXiaoqiAgentRuntime
       }
     }
     if (visibleNoteArtifacts.isNotEmpty &&
-        (canManageNotes() || canSetNoteCover)) {
+        (canManageNotes() || canSetNoteCover())) {
       system.write(
         '\n聊天中已展示的产物引用，仅用实际引用选择图片或附件：'
         '${jsonEncode([
@@ -7455,6 +7444,13 @@ class GenkitXiaoqiAgentRuntime
           ],
       };
       system.write('\n找书入口上下文：' + jsonEncode(context));
+    }
+    if (builtinSkillsAllowed &&
+        builtinEnabled('create-skill') &&
+        codeExecutor.isConfigured) {
+      system.write(
+        '\n需要新能力时先复用当前工具和技能，使用 personal_tool 的 find 查找已有的个人和临时工具。仍缺少能力时可创建并离线试跑内部工具，再 run 完成原任务。只有可靠接口文档支持时才添加 api，登录和提交由宿主确认。试跑不代表网站已收到请求。只有用户明确要长期使用才传 save=true。不要将用户数据、凭据或具体文件内容写进工具定义。',
+      );
     }
     final recoveredExecutions = codeExecutor.recoveredExecutionResults(
       tenantId,
@@ -7632,6 +7628,7 @@ class GenkitXiaoqiAgentRuntime
             throw StateError('技能已不在当前任务范围内');
           }
           final entry = selectedSkills.resolve({'skill_id': id});
+          stagedSkills.prepare(selectedSkills, entry);
           return {
             'capability_id': entry['parent_id'],
             'version_id': entry['version_id'],
@@ -7640,6 +7637,11 @@ class GenkitXiaoqiAgentRuntime
           };
         },
         onEvent: (event) {
+          if (event['type'] == 'tool_succeeded' &&
+              event['capability_id'] == 'conversation-notes' &&
+              event['component_id'] == null) {
+            builtinNotesLoaded = true;
+          }
           if (event['type'] == 'tool_succeeded' &&
               event['component_id'] != null) {
             final match = selectedSkills.entries.values
@@ -7753,22 +7755,6 @@ class GenkitXiaoqiAgentRuntime
         respond?.isNotEmpty == true ||
         restart?.isNotEmpty == true ||
         continueAbortedTurn;
-    final historicalSkillRefs = isResume
-        ? <String>{}
-        : messages
-              .take(messages.length - 1)
-              .expand((message) => message.content)
-              .map((part) => part.toJson()['toolResponse'])
-              .whereType<Map>()
-              .where(
-                (part) => const {
-                  'use_skill',
-                  'read_skill_resource',
-                }.contains(part['name']),
-              )
-              .map((part) => part['ref'])
-              .whereType<String>()
-              .toSet();
     List<String> activeHookAliases() {
       if (!turnContract.executesWorkflow) return const [];
       final loadedSources = [
@@ -8061,8 +8047,7 @@ class GenkitXiaoqiAgentRuntime
       GenerateMiddlewareRef<void> guard,
     ) => ai.defineGenerateMiddleware<void>(
       name: name,
-      create: (_, _) => _HistoryScopeMiddleware(
-        historicalSkillRefs,
+      create: (_, _) => HistoryScopeMiddleware(
         OfficialContextCompression(
           summarize: (prompt, cancel) async {
             final summary = await ai.generate(
@@ -9009,23 +8994,8 @@ class GenkitXiaoqiAgentRuntime
     );
     try {
       for (final entry in selected.entries.values) {
-        final files = selected.files(entry);
-        final content = utf8.decode(files['SKILL.md'] ?? const []);
-        final header = RegExp(
-          r'^---\s*\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)',
-        ).firstMatch(content);
-        if (header == null) throw const FormatException('技能缺少 YAML 信息');
         final alias = entry['id']!;
-        final resources =
-            files.keys
-                .where((p) => p != 'SKILL.md' && !p.startsWith('.xiaoqi/'))
-                .toList()
-              ..sort();
-        final rewritten =
-            '---\nname: $alias\ndescription: ${jsonEncode("${entry['description']}（${entry['name']}）")}\n---\n'
-            '${content.substring(header.end)}\n\n技能内部 ID：$alias\n'
-            '已安装资源：${resources.join('、')}\n'
-            '使用 read_skill_resource 读取资料；使用 execute_skill_script 执行已安装脚本。';
+        final rewritten = selected.document(entry, includeBody: false);
         final target = Directory(p.join(directory.path, alias))..createSync();
         await File(p.join(target.path, 'SKILL.md')).writeAsString(rewritten);
       }
@@ -9040,7 +9010,9 @@ class GenkitXiaoqiAgentRuntime
   }
 
   static String safeSkillResourcePath(String rawPath) {
-    final path = CapabilityImportService.safePath(rawPath.replaceAll('\\', '/'));
+    final path = CapabilityImportService.safePath(
+      rawPath.replaceAll('\\', '/'),
+    );
     final segments = path.split('/');
     if (!(const {'references', 'assets', 'handbook'}.contains(segments.first) ||
         segments.length == 1 && path.endsWith('.md'))) {

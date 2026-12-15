@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import re
+import select
 import tarfile
 import threading
 import time
@@ -38,6 +39,9 @@ MAX_ARTIFACT_TOTAL_BYTES = 20 * 1024 * 1024
 MAX_ARTIFACTS = 10
 MAX_LOG_BYTES = 1024 * 1024
 MAX_RUN_SECONDS = 120
+SCHEDULED_SECONDS = 15
+SCHEDULED_OUTPUT_BYTES = 64 * 1024
+SCHEDULED_ROLE = 'scheduled-compute'
 MAX_BUILD_SECONDS = 600
 MAX_MCP_LIFETIME_SECONDS = 4 * 60 * 60
 MAX_DOMAINS = 10
@@ -57,6 +61,8 @@ RUNNER_PORT = int(os.environ.get("SANDBOX_RUNNER_PORT", "8090"))
 
 _docker: docker.DockerClient | None = None
 _slots = threading.BoundedSemaphore(1)
+_scheduled_cleanup: set[str] = set()
+_scheduled_cleanup_lock = threading.Lock()
 _executions = Executions(db_path=os.environ.get('XIAOQI_EXECUTION_DB'))
 _network_policy_lock = threading.Lock()
 _network_token_key = os.urandom(32)
@@ -399,7 +405,9 @@ def _remove_stale_resources(client: docker.DockerClient) -> None:
         try:
             container.remove(force=True, v=True)
         except DockerException:
-            pass
+            if labels.get('com.xiaoqi.role') == SCHEDULED_ROLE:
+                with _scheduled_cleanup_lock:
+                    _scheduled_cleanup.add(container.id)
     for network in client.networks.list(filters=filters):
         if retained(network.attrs.get('Labels', {}) or {}):
             continue
@@ -562,7 +570,90 @@ def _stdout_limit(request: dict[str, Any]) -> int:
     return MAX_LOG_BYTES if request.get('execution_profile') in {'plugin_hook', 'plugin_hook_read_only', 'plugin_command_context', 'plugin_command_context_read_only'} else 40000
 
 
-def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None = None, cancellation: threading.Event | None = None, checkpoint: Any = None) -> dict[str, Any]:
+def _retry_scheduled_cleanup(client: Any) -> bool:
+    # Only random container names/IDs are retained, never task data. On a
+    # restart, the existing owner-label sweep also removes these containers.
+    with _scheduled_cleanup_lock:
+        pending = tuple(_scheduled_cleanup)
+    for name in pending:
+        try:
+            container = client.containers.get(name)
+            labels = container.attrs.get('Config', {}).get('Labels') or {}
+            if labels.get(OWNER_LABEL) == 'true' and labels.get('com.xiaoqi.role') == SCHEDULED_ROLE:
+                container.remove(force=True, v=True)
+        except NotFound:
+            pass
+        except (DockerException, OSError):
+            continue
+        with _scheduled_cleanup_lock:
+            _scheduled_cleanup.discard(name)
+    with _scheduled_cleanup_lock:
+        return not _scheduled_cleanup
+
+
+def _validate_scheduled(request: dict[str, Any]) -> None:
+    if (not isinstance(request, dict) or request.keys() != {'task_id', 'code'}
+            or not isinstance(request['task_id'], str)
+            or not re.fullmatch('[a-fA-F0-9]{64}', request['task_id'])
+            or not isinstance(request['code'], str) or not request['code'].strip()
+            or len(request['code'].encode('utf-8')) > MAX_CODE_BYTES):
+        raise RequestError('Invalid scheduled computation')
+
+
+def _scheduled_stdout(container: Any, code: str, check: Any) -> str:
+    # The process blocks for exactly one framed stdin payload. No source is
+    # placed in the Docker command line, environment, log driver or filesystem.
+    raw = container.attach_socket(params={
+        'stdin': True, 'stdout': True, 'stderr': False, 'stream': True, 'logs': False,
+    })
+    try:
+        stream = DockerAttachStream(raw)
+    except Exception:
+        raw.close()
+        raise
+    try:
+        check()
+        payload = code.encode('utf-8')
+        stream.socket.settimeout(1)
+        stream.sendall(len(payload).to_bytes(4, 'big') + payload)
+        stream.socket.settimeout(0.2)
+
+        def read_exact(count: int, *, allow_end: bool = False) -> bytes:
+            data = bytearray()
+            while len(data) < count:
+                check()
+                try:
+                    piece = stream.recv(count - len(data))
+                except TimeoutError:
+                    continue
+                if not piece:
+                    if allow_end and not data:
+                        break
+                    raise RequestError('Incomplete compute frame')
+                data.extend(piece)
+            return bytes(data)
+
+        output = bytearray()
+        while header := read_exact(8, allow_end=True):
+            size = int.from_bytes(header[4:], 'big')
+            if header[:4] != b'\x01\x00\x00\x00' or size > SCHEDULED_OUTPUT_BYTES - len(output):
+                raise RequestError('Invalid compute frame')
+            output.extend(read_exact(size))
+        try:
+            return output.decode('utf-8')
+        except UnicodeDecodeError:
+            raise RequestError('Invalid compute output') from None
+    finally:
+        stream.close()
+
+
+def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None = None, cancellation: threading.Event | None = None, checkpoint: Any = None, *, scheduled: bool = False) -> dict[str, Any]:
+    # This mode is only selected by the authenticated internal route, never
+    # by an execution profile, a tool parameter or an MCP request.
+    if scheduled:
+        _validate_scheduled(request)
+        if stdio is not None or checkpoint is not None:
+            raise RequestError('Scheduled computations cannot be journaled')
     run_seconds = _execution_run_seconds(request, stdio)
     if stdio is not None and checkpoint is None:
         checkpoint = stdio.checkpoint
@@ -591,11 +682,30 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
         request = {**request, "code": "pass", "language": "python"}
         request.pop("script_path", None)
         request.pop("arguments", None)
-    files, language, arguments, script_paths = _request_files(request)
-    domains = _normalize_domains(request.get("authorized_domains"))
-    payload = _make_archive(files)
     suffix = uuid.uuid4().hex
-    labels = {OWNER_LABEL: "true", "com.xiaoqi.task-id": task_id[:128]}
+    if scheduled:
+        if not _retry_scheduled_cleanup(client):
+            raise RuntimeError('Compute cleanup pending')
+        run_seconds = SCHEDULED_SECONDS
+        deadline = time.monotonic() + run_seconds
+        def check_compute():
+            send({'type': 'heartbeat'})
+            if time.monotonic() >= deadline or (cancellation is not None and cancellation.is_set()):
+                raise RequestError('Compute cancelled or expired')
+        check_compute()
+        # GNU timeout in the Debian sandbox image also terminates an orphan
+        # if the runner is abruptly killed before its finally block can run.
+        command = ['timeout', '--signal=KILL', str(run_seconds), 'python3', '-I', '-B', '-u', '-c',
+                   'import sys; s=sys.stdin.buffer; n=int.from_bytes(s.read(4),"big"); '
+                   'b=s.read(n); s.close(); assert n and len(b)==n; '
+                   'exec(compile(b,"<scheduled>","exec"),{"__name__":"__main__"})']
+        labels = {OWNER_LABEL: 'true', 'com.xiaoqi.role': SCHEDULED_ROLE}
+        script_paths = domains = []
+    else:
+        files, language, arguments, script_paths = _request_files(request)
+        domains = _normalize_domains(request.get("authorized_domains"))
+        payload = _make_archive(files)
+        labels = {OWNER_LABEL: "true", "com.xiaoqi.task-id": task_id[:128]}
     if stdio is not None and stdio.lease_id:
         labels.update({'com.xiaoqi.mcp-lease': stdio.lease_id,
                        'com.xiaoqi.mcp-fingerprint': stdio.fingerprint})
@@ -616,10 +726,11 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
     artifacts: list[dict[str, str]] = []
     process_finished = False
     try:
-        volume = client.volumes.create(
-            name=f"xq-code-{suffix}",
-            labels=labels,
-        )
+        if not scheduled:
+            volume = client.volumes.create(
+                name=f"xq-code-{suffix}",
+                labels=labels,
+            )
         environment = {
             "HOME": "/workspace/.home",
             "TMPDIR": "/tmp",
@@ -677,17 +788,17 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
             image=SANDBOX_IMAGE,
             name=f"xq-code-{suffix}",
             command=command if command is not None else _command(language, arguments, script_paths),
-            stdin_open=stdio is not None,
+            stdin_open=scheduled or stdio is not None,
             # docker-py otherwise sets StdinOnce=True for interactive create:
             # losing the first attach permanently closes the plugin's stdin.
             detach=stdio is not None,
-            working_dir="/workspace/skill" if script_paths else "/workspace/work",
-            environment=environment,
+            working_dir='/workspace' if scheduled else ("/workspace/skill" if script_paths else "/workspace/work"),
+            environment={} if scheduled else environment,
             user="10001:10001",
             network=network.name if network else "none",
-            volumes={volume.name: {"bind": "/workspace", "mode": "rw"}},
+            volumes={} if scheduled else {volume.name: {"bind": "/workspace", "mode": "rw"}},
             read_only=True,
-            tmpfs={"/tmp": "rw,nosuid,nodev,size=128m"},
+            tmpfs={} if scheduled else {"/tmp": "rw,nosuid,nodev,size=128m"},
             cap_drop=["ALL"],
             security_opt=["no-new-privileges:true"],
             pids_limit=32 if stdio is not None else 64,
@@ -695,10 +806,18 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
             memswap_limit="256m" if stdio is not None else "384m",
             nano_cpus=250_000_000 if stdio is not None else 500_000_000,
             labels={**labels, **({'com.xiaoqi.role': 'mcp-server'} if stdio is not None else {})},
-            log_config=docker.types.LogConfig(type="json-file", config={"max-size": "64m" if stdio is not None else "1m", "max-file": "1"}),
+            **({
+                'use_config_proxy': False,
+                'ulimits': [docker.types.Ulimit(name='core', soft=0, hard=0)],
+                'log_config': docker.types.LogConfig(type='none'),
+            } if scheduled else {
+                'log_config': docker.types.LogConfig(type="json-file", config={"max-size": "64m" if stdio is not None else "1m", "max-file": "1"}),
+            }),
         )
         sandbox_id = container.id
-        if not container.put_archive("/workspace", payload):
+        if scheduled:
+            check_compute()
+        elif not container.put_archive("/workspace", payload):
             raise RuntimeError("无法准备本次任务的临时工作区")
         if stdio is not None and stdio.closed:
             raise RequestError("MCP startup was cancelled")
@@ -710,6 +829,8 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
                 'network': network.name if network is not None else None, 'volume': volume.name,
             }})
         container.start()
+        if scheduled:
+            stdout = _scheduled_stdout(container, request['code'], check_compute)
         if stdio is not None:
             attached = DockerAttachStream(container.attach_socket(params={"stdin": True, "stdout": True, "stderr": True, "stream": True, "logs": True}))
             stdio.exporter = lambda: _safe_artifacts(container)
@@ -718,6 +839,8 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
         started_at = time.monotonic()
         exit_code: int | None = None
         while True:
+            if scheduled:
+                check_compute()
             if stdio is not None and stdio.detached:
                 return {'detached': True}
             container.reload()
@@ -747,15 +870,15 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
                     pass
                 break
             send({"type": "heartbeat"})
-            time.sleep(1)
+            time.sleep(0.05 if scheduled else 1)
 
         if run_error is None and exit_code not in {None, 0}:
             run_error = f"脚本退出码：{exit_code}"
         try:
-            if stdio is None:
+            if stdio is None and not scheduled:
                 stdout = _decode_logs(container, "stdout")
                 stderr = _decode_logs(container, "stderr")
-            else:
+            elif stdio is not None:
                 # stdout is RPC data, not a diagnostic log. Avoid loading a
                 # complete retained recovery stream into the runner heap.
                 stderr = stdio.diagnostic
@@ -763,13 +886,28 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
             pass
         # Failed and timed-out scripts may already have produced useful files.
         # Export only through the same bounded path/size validator as success.
-        artifacts = _execution_artifacts(container, request.get('execution_profile', 'code'))
+        if not scheduled:
+            artifacts = _execution_artifacts(container, request.get('execution_profile', 'code'))
         process_finished = True
     except (RequestError, DockerException, RuntimeError, OSError) as error:
         # Preserve the cleanup outcome even when preparation or export failed.
         # An exception escaping the finally block used to lose that outcome.
         run_error = str(error)[:500]
     finally:
+        if scheduled:
+            # Even a failed Docker create may have created a container before
+            # the response was interrupted. Resolve its random name on retry.
+            try:
+                if container is None:
+                    raise RuntimeError('Container creation incomplete')
+                container.remove(force=True, v=True)
+            except NotFound:
+                pass
+            except (DockerException, OSError, RuntimeError):
+                with _scheduled_cleanup_lock:
+                    _scheduled_cleanup.add(f'xq-code-{suffix}')
+                cleanup_pending = not _retry_scheduled_cleanup(client)
+            container = None
         if stdio is not None and stdio.detached:
             # The private journal owns these exact resources. A frontend restart
             # releases its socket, not the MCP process, workspace or proxy.
@@ -825,6 +963,10 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
             except DockerException:
                 cleanup_pending = True
 
+    if scheduled:
+        if run_error is not None or cleanup_pending or not process_finished:
+            return {'ok': False, 'error': 'compute_failed'}
+        return {'ok': True, 'stdout': stdout}
     return {
         "type": "result",
         "ok": run_error is None,
@@ -905,6 +1047,8 @@ class RunnerHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.path == '/v1/scheduled-compute':
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
@@ -945,6 +1089,17 @@ class RunnerHandler(BaseHTTPRequestHandler):
             self._json_response(503, {"status": "unavailable"})
 
     def do_POST(self) -> None:
+        if self.path == '/v1/scheduled-compute':
+            try:
+                if not _authorized(self):
+                    self._unauthorized()
+                    return
+                self.connection.settimeout(5)
+                status, result = self._scheduled_compute()
+                self._json_response(status, result)
+            except (ClientDisconnected, OSError):
+                self.close_connection = True
+            return
         if self.path.startswith("/v1/mcp"):
             self._handle_mcp("POST")
             return
@@ -1060,6 +1215,49 @@ class RunnerHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
 
+    def _scheduled_compute(self) -> tuple[int, dict[str, Any]]:
+        def fields(pairs):
+            if len(pairs) != 2:
+                raise RequestError('Unexpected fields')
+            return dict(pairs)
+
+        try:
+            if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1:
+                raise RequestError('Invalid length')
+            length = int(self.headers['Content-Length'])
+            # JSON escaping may expand a byte into six ASCII characters.
+            if length < 1 or length > 6 * MAX_CODE_BYTES + 1024:
+                return 413, {'ok': False, 'error': 'invalid_size'}
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ClientDisconnected()
+            request = json.loads(body.decode('utf-8'), object_pairs_hook=fields)
+            _validate_scheduled(request)
+        except (ValueError, RecursionError):
+            return 400, {'ok': False, 'error': 'invalid_request'}
+
+        def ensure_connected(_event):
+            # A single POST has consumed its complete body. The connection
+            # is close-only and no further input is valid while computing.
+            if select.select([self.connection], [], [], 0)[0]:
+                raise ClientDisconnected()
+
+        if not _slots.acquire(blocking=False):
+            return 429, {'ok': False, 'error': 'busy'}
+        try:
+            ensure_connected(None)
+            result = _run_sandbox(request, ensure_connected, scheduled=True)
+            stdout = result.get('stdout')
+            if result.get('ok') is not True or not isinstance(stdout, str) or len(stdout.encode()) > SCHEDULED_OUTPUT_BYTES:
+                return 422, {'ok': False, 'error': 'compute_failed'}
+            return 200, {'ok': True, 'stdout': stdout}
+        except ClientDisconnected:
+            raise
+        except Exception:
+            return 503, {'ok': False, 'error': 'compute_unavailable'}
+        finally:
+            _slots.release()
+
     def do_DELETE(self) -> None:
         self._handle_mcp("DELETE")
 
@@ -1170,7 +1368,9 @@ def main() -> int:
     def retry_cleanup():
         while not cleanup_stop.wait(2):
             try:
-                _reconcile_restarted_cleanup(_get_client())
+                client = _get_client()
+                _retry_scheduled_cleanup(client)
+                _reconcile_restarted_cleanup(client)
                 _mcp_sessions.reconcile()
             except (DockerException, RuntimeError, OSError):
                 pass

@@ -15,6 +15,7 @@ import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
 import 'package:xiaoqi_app/widgets/media_outline.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
+import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_composer.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
@@ -227,7 +228,7 @@ void main() {
     await tester.enterText(field, '请参考');
     for (final (label, expected) in [
       ('学习任务', '每周复盘'),
-      ('工具', '创建技能'),
+      ('工具', '创建工具'),
       ('资料', '表达与写作'),
     ]) {
       await tester.tap(find.text(label));
@@ -241,7 +242,7 @@ void main() {
       }
       if (label == '工具') {
         for (final summary in [
-          '把你的学习方法变成技能，方便自己重复使用，也能分享给别人',
+          '说说你想做的事，让 π 帮你创建能重复使用的技能、插件或 MCP 工具',
           '把难以用文字表达的想法画给 AI 看',
           '把复杂的文字变成直观的图解，帮你轻松理解',
         ]) {
@@ -336,6 +337,112 @@ void main() {
     await _settle(tester);
     expect(triggers.hitTestable(), findsNWidgets(3));
     expect(controller.messageText, longDraft);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  Future<void> returnMarketRequest(
+    WidgetTester tester,
+    ExtensionChatRequest request,
+  ) async {
+    await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+    await _settle(tester);
+    await tester.tap(find.text('市场'));
+    await _settle(tester);
+    final market = tester.element(find.byType(ExtensionMarketPage));
+    Navigator.of(market).pop(request);
+    await _settle(tester);
+  }
+
+  testWidgets('市场阅读示例没有当前书时先打开知识库，取消保留草稿', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller is CapabilityTagTextController,
+    );
+    await tester.enterText(field, '原来的问题');
+    await returnMarketRequest(
+      tester,
+      const ExtensionChatRequest(
+        {},
+        nativeAction: ExtensionNativeAction.readingExample,
+        prompt: '结合上下文解释这段话。',
+      ),
+    );
+    expect(find.text('先选知识库'), findsOneWidget);
+    await tester.tap(find.text('表达与写作'));
+    await _settle(tester);
+    expect(find.text('选择一本书'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    final controller =
+        tester.widget<TextField>(field).controller!
+            as CapabilityTagTextController;
+    expect(controller.messageText, '原来的问题');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  testWidgets('从市场创建工具新开聊天，原会话的草稿与工具标签保留', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1280));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime(2026, 12, 13);
+    await tester.runAsync(
+      () => AiConversationHistoryService.instance.save(
+        AiConversationRecord(
+          id: 'previous-chat',
+          title: '原聊天',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            AiConversationMessage(text: '旧问题', isUser: true, createdAt: now),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    Future<void> openPrevious() async {
+      await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+      await _settle(tester);
+      await tester.ensureVisible(find.text('原聊天'));
+      await _settle(tester);
+      await tester.tap(find.text('原聊天'));
+      await _settle(tester);
+    }
+
+    await openPrevious();
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller is CapabilityTagTextController,
+    );
+    await tester.enterText(field, '原来的问题');
+    final controller =
+        tester.widget<TextField>(field).controller!
+            as CapabilityTagTextController;
+    controller.insertCapability({
+      'type': 'builtin_skill',
+      'id': 'note-visualize',
+      'name': '创建可视化',
+    });
+    await _settle(tester);
+    final metadata = controller.messageMetadata();
+    expect(metadata, isNotNull);
+    await returnMarketRequest(
+      tester,
+      const ExtensionChatRequest({
+        'type': 'builtin_skill',
+        'id': 'create-skill',
+        'name': '创建工具',
+      }, startNewChat: true),
+    );
+    expect(find.text('旧问题'), findsNothing);
+    expect(controller.messageText, isEmpty);
+    expect(controller.messageMetadata()?['id'], 'create-skill');
+    await openPrevious();
+    expect(controller.messageText, '原来的问题');
+    expect(controller.messageMetadata(), metadata);
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
   });

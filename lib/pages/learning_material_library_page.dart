@@ -672,12 +672,14 @@ class LearningMaterialLibraryPage extends StatefulWidget {
     super.key,
     this.task,
     this.initialBaseId,
+    this.selectingBook = false,
     required this.onReadBook,
     this.fetchLink,
   });
 
   final LearningTask? task;
   final int? initialBaseId;
+  final bool selectingBook;
   final Future<void> Function(BuildContext, int) onReadBook;
   final Future<LearningWebLinkResult> Function(String)? fetchLink;
 
@@ -906,6 +908,7 @@ class _LearningMaterialLibraryPageState
             id: id,
             routes: _routes,
             canUseScope: _canUseScope,
+            selectingBook: widget.selectingBook,
             onReadBook: widget.onReadBook,
             fetchLink: widget.fetchLink,
           ),
@@ -1012,7 +1015,9 @@ class _LearningMaterialLibraryPageState
                 : _selecting
                 ? Text('已选 ${_selected.length} 项')
                 : Text(
-                    widget.task?.knowledgeBaseId != null
+                    widget.selectingBook
+                        ? '先选知识库'
+                        : widget.task?.knowledgeBaseId != null
                         ? '切换知识库'
                         : widget.task == null
                         ? '知识库'
@@ -1458,6 +1463,7 @@ class _KnowledgeDetail extends StatefulWidget {
     required this.id,
     required this.routes,
     required this.canUseScope,
+    required this.selectingBook,
     required this.onReadBook,
     required this.fetchLink,
   });
@@ -1465,6 +1471,7 @@ class _KnowledgeDetail extends StatefulWidget {
   final int id;
   final BookEditorRoutes routes;
   final bool Function() canUseScope;
+  final bool selectingBook;
   final Future<void> Function(BuildContext, int) onReadBook;
   final Future<LearningWebLinkResult> Function(String)? fetchLink;
 
@@ -1806,7 +1813,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
     }
   }
 
-  String _type = '';
+  late String _type = widget.selectingBook ? 'book' : '';
   Future<void> _add(
     KnowledgeBase base,
     List<LearningMaterial> materials,
@@ -2007,7 +2014,9 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
             leadingWidth: 52 + inset * 2,
             leading: const LearningBack(),
             titleSpacing: 0,
-
+            title: widget.selectingBook
+                ? const Text('选择一本书', style: BookFlowTheme.pageTitle)
+                : null,
             actionsPadding: EdgeInsets.only(right: 10 + inset),
             actions: [
               if (base != null)

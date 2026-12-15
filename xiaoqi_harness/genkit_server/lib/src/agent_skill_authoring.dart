@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:yaml/yaml.dart';
 
 import 'capability_import_service.dart';
+import 'capability_review.dart';
 import 'skill_market.dart';
 import 'package_dependencies.dart';
 import 'store.dart';
@@ -27,11 +28,32 @@ final class AgentSkillAuthoring {
     required String description,
     required String promptExample,
     required Map<String, String> files,
+    String? targetId,
+    String? versionId,
+    int? expectedRevision,
+    List<String>? examples,
     bool enabled = true,
   }) {
     _safeId(tenantId, '账号');
     _safeId(taskId, '任务 ID');
     _safeId(operationId, '保存操作 ID');
+    if ((targetId == null) != (versionId == null)) {
+      throw const FormatException('更新技能须同时提供原技能 ID 和当前版本 ID');
+    }
+    if (targetId != null) {
+      _safeId(targetId, '原技能 ID');
+      _safeId(versionId, '当前版本 ID');
+    }
+    examples = examples?.map((example) => example.trim()).toList();
+    if (examples != null &&
+        (examples.isEmpty ||
+            examples.length > 3 ||
+            examples.toSet().length != examples.length ||
+            examples.any(
+              (example) => example.isEmpty || example.length > 500,
+            ))) {
+      throw const FormatException('请提供 1 至 3 条不同的真实示例，每条不超过 500 个字符');
+    }
     displayName = displayName.trim();
     description = description.trim();
     promptExample = promptExample.trim();
@@ -68,37 +90,33 @@ final class AgentSkillAuthoring {
               'display_name': displayName,
               'description': description,
               'prompt_example': promptExample,
+              if (targetId != null) 'target_id': targetId,
+              if (versionId != null) 'version_id': versionId,
+              if (examples != null) 'examples': examples,
               'files': files,
               'enabled': enabled,
             }),
           ),
         )
         .toString();
-    final id = 'skill-agent-${ToolExecution.digest([tenantId, taskId])}';
-    const versionId = 'agent-v1';
+    final id =
+        targetId ?? 'skill-agent-${ToolExecution.digest([tenantId, taskId])}';
+    final savedVersionId = targetId == null
+        ? 'agent-v1'
+        : 'agent-${ToolExecution.digest([tenantId, taskId, operationId])}';
     final capabilityKey = 'cap/$tenantId/$id';
     final receipt = <String, dynamic>{
       'task_id': taskId,
       'id': id,
-      'version_id': versionId,
+      'version_id': savedVersionId,
+      if (versionId != null) 'previous_version_id': versionId,
       'display_name': displayName,
       'description': description,
       'prompt_example': promptExample,
+      if (examples != null) 'examples': examples,
       'artifact_ids': files.values.toSet().toList(),
       'status': enabled ? 'enabled' : 'saved_disabled',
     };
-
-    void checkReplay(StoredDocument existing) {
-      if (existing.value['owner_tenant'] != tenantId ||
-          existing.value['kind'] != 'skill' ||
-          (existing.value['_agent_creation'] as Map?)?['binding'] != binding ||
-          (existing.value['versions'] as List?)?.whereType<Map>().any(
-                (version) => version['id'] == versionId,
-              ) !=
-              true) {
-        throw StateError('这次任务的技能保存结果已存在，不能用不同内容覆盖');
-      }
-    }
 
     void recordReceipt() {
       for (var attempt = 0; attempt < 8; attempt++) {
@@ -125,10 +143,32 @@ final class AgentSkillAuthoring {
     }
 
     final existing = store.get(capabilityKey);
-    if (existing != null) {
-      checkReplay(existing);
+    final previous = existing?.value;
+    if (_matchesReceipt(previous, tenantId, savedVersionId, binding)) {
       recordReceipt();
       return receiptForTask(tenantId, taskId)!;
+    }
+    final history = (previous?['versions'] as List? ?? const []).cast<Map>();
+    if (targetId != null) {
+      if (previous == null ||
+          previous['id'] != targetId ||
+          previous['origin'] != 'local' ||
+          previous['kind'] != 'skill' ||
+          previous['owner_tenant'] != tenantId ||
+          previous['internal_mcp'] == true ||
+          previous['deleted_at'] != null) {
+        throw const FormatException('只能修改当前账号自己创建的技能');
+      }
+      if (previous['current_version_id'] != versionId ||
+          (expectedRevision != null &&
+              expectedRevision != existing!.revision)) {
+        throw RevisionConflict(capabilityKey);
+      }
+      if (history.length >= 100) throw const FormatException('技能版本数量已达上限');
+    }
+    if ((targetId == null && existing != null) ||
+        history.any((entry) => entry['id'] == savedVersionId)) {
+      throw StateError('这次任务的技能保存结果已存在，不能用不同内容覆盖');
     }
     if (task.value['created_skill'] != null) {
       throw StateError('这次任务已有一个技能保存结果');
@@ -185,29 +225,58 @@ final class AgentSkillAuthoring {
         throw FormatException('SKILL.md 引用了技能包里不存在的文件：${link.group(1)}');
       }
     }
+    CapabilityReview.check(
+      bytes,
+      display: {
+        'title': displayName,
+        'description': description,
+        'prompt_example': promptExample,
+        if (examples != null) 'examples': examples,
+      },
+    );
     final compatibility = CapabilityImportService.inspectSkill(bytes, '');
     if (compatibility['status'] == 'unsupported') {
       final issues = (compatibility['issues'] as List).join('，');
       throw FormatException('技能包校验未通过：$issues');
     }
-    final ready = enabled && compatibility['status'] == 'supported';
+    final compatible = enabled && compatibility['status'] == 'supported';
+    if (targetId != null) {
+      if (!compatible) {
+        throw const FormatException('新版还需配置或检查，已保留原版本');
+      }
+      final active = history.where((entry) => entry['id'] == versionId);
+      if (active.length != 1) throw const FormatException('当前技能版本无效');
+      _checkUpdate(tenantId, targetId, active.single, bytes);
+    }
+    final ready = compatible && previous?['enabled'] != false;
     if (!ready) {
       receipt['status'] = 'saved_disabled';
       receipt['warnings'] = compatibility['warnings'];
     }
     final now = DateTime.now().toUtc().toIso8601String();
+    final oldDisplay = Map<String, dynamic>.from(
+      previous?['presentation'] as Map? ?? const {},
+    );
+    final number =
+        history.fold<int>(0, (max, version) {
+          final n = _asInt(version['number']) ?? 0;
+          return n > max ? n : max;
+        }) +
+        1;
     final normalized = normalizeAuthoredSkill(store, tenantId, {
       'id': id,
       'kind': 'skill',
       'name': displayName,
       'description': description,
-      'created_at': now,
+      'created_at': previous?['created_at'] ?? now,
       'updated_at': now,
-      'current_version_id': versionId,
+      'show_in_menu': previous?['show_in_menu'],
+      'current_version_id': savedVersionId,
       'versions': [
         {
-          'id': versionId,
-          'number': 1,
+          'id': savedVersionId,
+          'number': number,
+          'parent_version_id': versionId,
           'content': content,
           'created_at': now,
           'files': {
@@ -217,25 +286,124 @@ final class AgentSkillAuthoring {
         },
       ],
       'presentation': {
+        'icon_asset': 'file-text',
+        ...oldDisplay,
         'title': displayName,
         'introduction': description,
-        'icon_asset': 'file-text',
-      },
+        'examples': examples ?? [promptExample],
+      }..remove('short_description'),
     });
+    if (previous != null) {
+      // Keep the full original artifact, including its ancillary files. Only
+      // normalize the new version because the history has no inline content.
+      final next = (normalized['versions'] as List).single as Map;
+      normalized['versions'] = [
+        for (final entry in history)
+          if (entry['id'] == versionId)
+            {
+              ...entry,
+              'tool_display': oldDisplay,
+              'skill_name': previous['name'],
+              'skill_description': previous['description'],
+            }
+          else
+            entry,
+        {
+          ...next,
+          'tool_display': normalized['presentation'],
+          'skill_name': normalized['name'],
+          'skill_description': normalized['description'],
+        },
+      ];
+    }
+    final creation = previous?['_agent_creation'] as Map?;
     try {
       store.put(capabilityKey, {
+        ...?previous,
         ...normalized,
-        'cloud_revision': 1,
+        'cloud_revision': (existing?.revision ?? 0) + 1,
         'enabled': ready,
-        '_agent_creation': {'binding': binding},
-      }, null);
+        '_agent_creation': {
+          ...?creation,
+          if (targetId == null)
+            'binding': binding
+          else
+            'updates': {
+              ...?creation?['updates'] as Map?,
+              savedVersionId: binding,
+            },
+        },
+      }, existing?.revision);
     } on RevisionConflict {
-      final installed = store.get(capabilityKey);
-      if (installed == null) rethrow;
-      checkReplay(installed);
+      final installed = store.get(capabilityKey)?.value;
+      if (!_matchesReceipt(installed, tenantId, savedVersionId, binding))
+        rethrow;
     }
     recordReceipt();
     return receiptForTask(tenantId, taskId)!;
+  }
+
+  void _checkUpdate(
+    String tenantId,
+    String id,
+    Map current,
+    Map<String, List<int>> files,
+  ) {
+    final key = current['artifact_key'];
+    final prefix = 'tenants/$tenantId/capabilities/$id/versions/';
+    if (key != '$prefix${current['id']}-${current['content_hash']}.zip') {
+      throw const FormatException('原技能归档与当前版本不匹配');
+    }
+    final old = store.getImmutable(key as String);
+    if (!old.containsKey('SKILL.md') ||
+        !files.keys.toSet().containsAll(old.keys)) {
+      throw const FormatException('请提供包含原有资源的完整技能包');
+    }
+    // A prose update cannot add an execution surface or silently change
+    // permissions. Keep the identity, executable resources and dependencies.
+    String declarations(Map<String, List<int>> package) {
+      final content = utf8.decode(package['SKILL.md']!);
+      final header = _skillHeader.firstMatch(content);
+      final fields = header == null ? null : loadYaml(header.group(1)!);
+      if (fields is! Map) throw const FormatException('技能声明无效');
+      return _canonical(
+        Map<String, dynamic>.from(fields)..remove('description'),
+      );
+    }
+
+    if (declarations(old) != declarations(files)) {
+      throw const FormatException('修改技能时须保留原标识和权限声明');
+    }
+    for (final MapEntry(:key, :value) in files.entries) {
+      final original = old[key];
+      if (original != null &&
+          sha256.convert(original) == sha256.convert(value)) {
+        continue;
+      }
+      if (key == PackageDependencies.filename ||
+          CapabilityReview.check({key: value}).isNotEmpty) {
+        throw const FormatException('新版涉及脚本、依赖或额外访问，已保留原版本');
+      }
+    }
+  }
+
+  static bool _matchesReceipt(
+    Map? installed,
+    String tenantId,
+    Object? versionId,
+    String binding,
+  ) {
+    final creation = installed?['_agent_creation'] as Map?;
+    final bound = versionId == 'agent-v1'
+        ? (creation?['binding'])
+        : (creation?['updates'] as Map?)?[versionId];
+    return installed?['owner_tenant'] == tenantId &&
+        installed?['kind'] == 'skill' &&
+        bound == binding &&
+        (installed?['versions'] as List?)?.whereType<Map>().any(
+              (version) => version['id'] == versionId,
+            ) ==
+            true;
   }
 
   Map<String, dynamic>? receiptForTask(String tenantId, String taskId) {
@@ -248,13 +416,7 @@ final class AgentSkillAuthoring {
     final installed = store
         .get('cap/$tenantId/${_safeId(receipt['id'], '能力 ID')}')
         ?.value;
-    if (installed?['owner_tenant'] != tenantId ||
-        installed?['kind'] != 'skill' ||
-        (installed?['_agent_creation'] as Map?)?['binding'] != binding ||
-        (installed?['versions'] as List?)?.whereType<Map>().any(
-              (version) => version['id'] == receipt['version_id'],
-            ) !=
-            true) {
+    if (!_matchesReceipt(installed, tenantId, receipt['version_id'], binding)) {
       return null;
     }
     final active =
@@ -265,6 +427,8 @@ final class AgentSkillAuthoring {
     };
   }
 }
+
+final _skillHeader = RegExp(r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)');
 
 String _safeId(Object? value, String label) {
   final id = value?.toString() ?? '';
@@ -322,9 +486,7 @@ Map<String, dynamic> normalizeAuthoredSkill(
     final contentBytes = utf8.encode(content);
     if (contentBytes.length > _maxCapabilityBytes)
       throw const FormatException('技能版本超过 2 MB');
-    final fm = RegExp(
-      r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)',
-    ).firstMatch(content);
+    final fm = _skillHeader.firstMatch(content);
     if (fm == null)
       throw const FormatException('SKILL.md 必须以 YAML frontmatter 开始');
     final header = loadYaml(fm.group(1)!);
@@ -388,7 +550,9 @@ Map<String, dynamic> normalizeAuthoredSkill(
       throw const FormatException('技能版本校验值不匹配');
     final artifactKey =
         'tenants/$tenant/capabilities/$id/versions/$versionId-$digest.zip';
-    final dependencies = PackageDependencies.snapshot(files[PackageDependencies.filename]);
+    final dependencies = PackageDependencies.snapshot(
+      files[PackageDependencies.filename],
+    );
     if (stagedArtifacts == null) {
       store.putImmutable(artifactKey, files);
     } else {

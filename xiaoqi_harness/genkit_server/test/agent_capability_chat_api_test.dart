@@ -32,7 +32,7 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
   final name = filesOnly
       ? 'file lookup resumes the same agent and reads the checked historical version'
       : notesOnly
-      ? 'installed official notes plugin writes through the real device interrupt'
+      ? 'built-in notes replace the old official plugin and reach the device interrupt'
       : 'real remote Agent installs, resumes, isolates and privately creates';
   test(name, () async {
     final localModel = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -161,20 +161,19 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
             output = '已保存采购运费。';
           } else if (loaded != null) {
             fixture.expectThat(
-              messageText(loaded['content']).contains(fixture.notesSkillMarker),
-              'ordinary chat did not load the trusted market skill body',
+              messageText(loaded['content']).contains('manage_notes') &&
+                  !messageText(loaded['content']).contains(fixture.notesSkillMarker),
+              'ordinary chat did not load the built-in notes skill',
               loaded['content'],
             );
             tool = 'manage_notes';
             ref = writeRef;
             input = {'action': 'create', 'title': '采购运费', 'body': '单独估算运费。'};
           } else {
-            final notesListing = RegExp(
-              ' - (skill-[0-9a-f]{24}) - "?${RegExp.escape(fixture.notesSkillDescription)}',
-            ).firstMatch(system);
             fixture.expectThat(
-              notesListing != null,
-              'installed market notes skill was not discovered in ordinary chat',
+              system.contains('conversation-notes') &&
+                  !system.contains(fixture.notesSkillDescription),
+              'ordinary chat should discover only the built-in notes skill',
               system
                   .split('\n')
                   .where((line) => line.contains('skill-'))
@@ -182,7 +181,7 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
             );
             tool = 'use_skill';
             ref = loadRef;
-            input = {'skillName': notesListing![1]};
+            input = {'skillName': 'conversation-notes'};
           }
         } else if (userText == fixture.update) {
           final checked = result('check-update');

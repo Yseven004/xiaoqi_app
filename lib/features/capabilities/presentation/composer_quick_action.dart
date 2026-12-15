@@ -8,8 +8,8 @@ enum ComposerQuickAction {
   createSkill(
     'create-skill',
     createSkillDisplayName,
-    '技能',
-    '把你的学习方法变成技能，方便自己重复使用，也能分享给别人',
+    '插件',
+    '说说你想做的事，让 π 帮你创建能重复使用的技能、插件或 MCP 工具',
   ),
   createImage('create-image', '创建图像', '图像工具'),
   visualize(

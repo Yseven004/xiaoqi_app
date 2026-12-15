@@ -209,7 +209,7 @@ class NoteGenerationService {
                   'reasoning_level': model.reasoningLevel.name,
                   'capability_scope_operation': 'replace',
                   'capability': visualization!,
-                  'selected_capabilities': [visualization],
+                  'selected_capabilities': const [],
                   'current_turn_text': prompt,
                   'work_goal': prompt,
                 },

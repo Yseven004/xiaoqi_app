@@ -357,11 +357,11 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Text &&
-            widget.textSpan?.toPlainText(includePlaceholders: false) == '创建技能',
+            widget.textSpan?.toPlainText(includePlaceholders: false) == '创建工具',
       ),
       findsOneWidget,
     );
-    expect(find.bySemanticsLabel(RegExp('创建技能，技能')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('创建工具，插件')), findsOneWidget);
     expect(find.text('继续上一问'), findsOneWidget);
     expect(find.text('继续旧版任务'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -396,6 +396,66 @@ void main() {
     await tester.tap(find.text('原文'));
     await tester.pumpAndSettle();
     expect(find.text('target'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('阅读示例沿用问答选段，仅填入可编辑的问题', (tester) async {
+    final key = GlobalKey<ReadingCompanionState>();
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingCompanion(
+          key: key,
+          bookId: null,
+          library: BookLibraryService(),
+          savedPassageExcerpt: '原文选段内容',
+          onPassageOpened: (_) => fail('不应重新选择已有原文'),
+          onExampleDraft: (prompt) => draft.text = prompt,
+          discussionBuilder: (_, _, _) => TextField(controller: draft),
+        ),
+      ),
+    );
+    key.currentState!.openHistoryChat();
+    await tester.pumpAndSettle();
+    key.currentState!.useReadingExample('这一段如何理解？');
+    await tester.pumpAndSettle();
+    expect(find.text('这一段如何理解？'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('companion-discussion-quote')),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextField), '请举个生活里的例子。');
+    expect(draft.text, '请举个生活里的例子。');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('没有选段时阅读示例回到原文，取消后不影响普通问答', (tester) async {
+    final key = GlobalKey<ReadingCompanionState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingCompanion(
+          key: key,
+          bookId: null,
+          library: BookLibraryService(),
+          onPassageOpened: (_) => fail('没有选段'),
+          onExampleDraft: (_) => fail('未选原文时不能写入草稿'),
+          discussionBuilder: (_, _, _) => const Text('已有草稿'),
+        ),
+      ),
+    );
+    key.currentState!.openHistoryChat();
+    await tester.pumpAndSettle();
+    key.currentState!.useReadingExample('解释这段。');
+    await tester.pumpAndSettle();
+    expect(find.text('已有草稿'), findsNothing);
+    expect(find.text('长按选择原文，再点「提问」'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('长按选择原文，再点「提问」'), findsNothing);
+    key.currentState!.openHistoryChat();
+    await tester.pumpAndSettle();
+    expect(find.text('已有草稿'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

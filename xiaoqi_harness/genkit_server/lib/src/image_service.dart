@@ -89,6 +89,36 @@ class ImageService {
     String? tenantId,
     String? idempotencyKey,
     ArtifactRecorder? recordArtifact,
+  }) => _generate(
+    taskId: taskId,
+    prompt: prompt,
+    imageUrl: imageUrl,
+    count: count,
+    size: size,
+    tenantId: tenantId,
+    idempotencyKey: idempotencyKey,
+    recordArtifact: recordArtifact,
+  );
+
+  /// A user-authorized scheduled image has no cloud task, retry journal,
+  /// downloadable URL or persisted artifact. Its caller owns the due claim.
+  Future<void> generateForDevice({
+    required String prompt,
+    required void Function(List<int>, Map<String, dynamic>) receive,
+  }) async {
+    await _generate(taskId: 'local', prompt: prompt, inlineArtifact: receive);
+  }
+
+  Future<Map<String, dynamic>> _generate({
+    required String taskId,
+    required String prompt,
+    String? imageUrl,
+    int count = 1,
+    String? size,
+    String? tenantId,
+    String? idempotencyKey,
+    ArtifactRecorder? recordArtifact,
+    void Function(List<int>, Map<String, dynamic>)? inlineArtifact,
   }) async {
     final apiKey = _apiKey ?? Platform.environment['ARK_API_KEY'] ?? '';
     if (apiKey.isEmpty) throw StateError('服务器未配置 ARK_API_KEY');
@@ -188,19 +218,23 @@ class ImageService {
           'img-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
       final key =
           'tenants/${tenantId ?? 'personal'}/tasks/$taskId/artifacts/$id';
-      store.putTaskBlob(key, imageBytes.bytes);
       final artifact = <String, dynamic>{
         'id': id,
         'name': 'xiaoqi-image-$id.${imageBytes.extension}',
         'media_type': imageBytes.mediaType,
         'size': imageBytes.bytes.length,
         'sha256': sha256.convert(imageBytes.bytes).toString(),
-        'object_key': key,
       };
-      if (recordArtifact != null) {
-        await recordArtifact(artifact);
+      if (inlineArtifact != null) {
+        inlineArtifact(imageBytes.bytes, artifact);
       } else {
-        _recordOnTask(tenantId ?? 'personal', taskId, artifact);
+        store.putTaskBlob(key, imageBytes.bytes);
+        artifact['object_key'] = key;
+        if (recordArtifact != null) {
+          await recordArtifact(artifact);
+        } else {
+          _recordOnTask(tenantId ?? 'personal', taskId, artifact);
+        }
       }
       artifacts.add(artifact);
     }

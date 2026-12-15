@@ -21,7 +21,8 @@ enum _Component {
     'Observability & Evaluation',
     '查看任务、模型调用和已报告用量',
     'research',
-  );
+  ),
+  review('安全审核', 'Safety Review', '添加、更新或发布工具时，自动检查它会访问什么、执行哪些操作。', 'info');
 
   const _Component(this.title, this.english, this.description, this.icon);
   final String title, english, description, icon;
@@ -34,7 +35,15 @@ enum _Component {
 }
 
 class AgentSystemComponents extends StatelessWidget {
-  const AgentSystemComponents({this.query = '', this.cloud, super.key});
+  const AgentSystemComponents({
+    this.query = '',
+    this.cloud,
+    this.limit,
+    super.key,
+  });
+
+  final int? limit;
+  static int count(String query) => _matching(query).length;
 
   static const title = 'Agent 系统组件';
   final String query;
@@ -64,16 +73,26 @@ class AgentSystemComponents extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MarketCatalogGrid(
     children: [
-      for (final component in _matching(query))
+      for (final component in _matching(
+        query,
+      ).take(limit ?? _Component.values.length))
         MarketCatalogRow(
           key: ValueKey('agent-component-${component.name}'),
           name: component.title,
           description: component.description,
-          icon: SkillPresentationIcon({
-            'asset_path': '${marketAssets}detail/${component.icon}.svg',
-          }, size: MarketCatalogRow.iconSize),
+          icon: component == _Component.review
+              ? const Icon(
+                  Icons.verified_user_rounded,
+                  color: Color(0xFF31A756),
+                  size: 33,
+                )
+              : SkillPresentationIcon({
+                  'asset_path': '${marketAssets}detail/${component.icon}.svg',
+                }, size: MarketCatalogRow.iconSize),
           action: MarketRowSwitch.alwaysOn(name: component.title),
-          onTap: () => _open(context, component),
+          onTap: component == _Component.review
+              ? null
+              : () => _open(context, component),
         ),
     ],
   );

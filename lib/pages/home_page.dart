@@ -43,6 +43,9 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
+import '../features/scheduled_tasks/schedule_editor.dart';
+import '../features/scheduled_tasks/schedule_page.dart';
+import '../features/scheduled_tasks/scheduled_tasks.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
@@ -758,6 +761,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _savingMessageEdit = false;
   int _voiceSession = 0;
   Future<void>? _voiceStartOperation;
+  ScheduledTasks? _scheduledTasks;
+  int _scheduleAccountEpoch = 0;
 
   @override
   void initState() {
@@ -775,6 +780,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _onLearningAccountChanged,
     );
     unawaited(_refreshEmailSession());
+    unawaited(_openScheduledStorage());
     unawaited(
       _syncCapabilitiesAtStartup().whenComplete(
         () => LearningNotesService.instance.catchUp(),
@@ -798,7 +804,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       appLinks
           .getInitialLink()
           .then((uri) {
-            if (uri != null) _openCapabilityLink(uri);
+            if (uri != null && isMarketMcpReturn(uri)) {
+              // A live authorization is handled by the market dialog. Only
+              // restore an interrupted flow when the OS restarted the app.
+              WidgetsBinding.instance.addPostFrameCallback((_) async {
+                if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+                final page = await marketForMcpReturn(uri);
+                if (!mounted ||
+                    page == null ||
+                    ModalRoute.isCurrentOf(context) != true) {
+                  return;
+                }
+                _dismissComposerFocus();
+                final request = await Navigator.of(context)
+                    .push<ExtensionChatRequest>(
+                      MaterialPageRoute(builder: (_) => page),
+                    );
+                if (mounted && request != null) {
+                  await _applyMarketRequest(request);
+                }
+              });
+              WidgetsBinding.instance.ensureVisualUpdate();
+            } else if (uri != null) {
+              _openCapabilityLink(uri);
+            }
           })
           .catchError((Object _) {}),
     );
@@ -911,6 +940,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _scheduledTasks?.dispose();
     unawaited(_capabilityLinks?.cancel());
     CapabilityCloudSync.instance.emailSessionRevision.removeListener(
       _onLearningAccountChanged,
@@ -1007,6 +1037,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _scheduledTasks?.foreground(state == AppLifecycleState.resumed);
     if (state != AppLifecycleState.inactive) {
       final background = state != AppLifecycleState.resumed;
       if (_backgroundTaskLease != background) {
@@ -3602,7 +3633,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       (!hasExplicitCapability ||
           jsonEncode(batch.capabilityMetadata) == jsonEncode(capability));
 
-  Future<void> _sendMessage({VoidCallback? onQueued}) async {
+  Future<void> _sendMessage({
+    VoidCallback? onQueued,
+    bool allowSchedule = true,
+  }) async {
     if (_isSelectingAnswerVersion || _isSelectingQuestionVersion) {
       _showReplyError('版本正在保存，请稍后发送');
       return;
@@ -3668,6 +3702,30 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final batch = _pendingAnnotationBatch;
     final isAnnotationBatch = annotationsForMessage.isNotEmpty || batch != null;
     final selectedCapability = _composerController.messageMetadata();
+    if (allowSchedule &&
+        !isAnnotationBatch &&
+        _attachments.isEmpty &&
+        selectedCapability == null &&
+        _editingQuestion == null &&
+        !_readingCompanionOpen &&
+        _agentClarification.value == null &&
+        _scheduledTasks != null) {
+      final draft = ScheduleDraft.parse(rawText, DateTime.now());
+      if (draft != null) {
+        final saved = await editScheduledTask(
+          context,
+          _scheduledTasks!,
+          draft: draft,
+        );
+        if (mounted && sameAccount() && saved) {
+          if (_composerController.messageText == rawText) {
+            _composerController.setMessage('', null, isExplicit: false);
+          }
+          AppToast.show(context, '已保存，可在侧边栏「定时任务」查看');
+        }
+        return;
+      }
+    }
     if ((selectedCapability?['type'] == 'builtin_skill' ||
             isBuiltinSkillCreator(selectedCapability)) &&
         CapabilityCloudSync
@@ -5186,6 +5244,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               await cloud.signedInAccountId != memory.owner) {
             throw StateError('账号已变化，请重新发送');
           }
+          final excerpts = await _scheduledTasks?.excerptsForConversation(
+            conversationId,
+            currentTurnText,
+          );
+          if (excerpts != null && excerpts.isNotEmpty) return excerpts;
           return memory.recall(scope, currentTurnText);
         };
       }
@@ -10821,7 +10884,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _startNewConversation() async {
     _activeSkillWorkflow = null;
-    _composerController.clearCapabilities();
+    // The new conversation resets the composer in _restoreConversationDraft.
+    // Clearing tags here would also overwrite the previous conversation's draft.
+    _cacheCurrentDraft();
     _pendingSkillDraftReview = null;
     final generation = ++_readingTaskGeneration;
     if (_voicePanelVisible) await _cancelVoiceInput();
@@ -10974,6 +11039,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _onLearningAccountChanged() {
     if (!mounted) return;
+    unawaited(_openScheduledStorage());
     final current = _conversation;
     if (current != null && current.learningTaskId != null) {
       unawaited(_revalidateLearningTask(current));
@@ -11063,6 +11129,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     BuildContext? importContext,
     bool Function()? isOriginCurrent,
     VoidCallback? onReaderReady,
+    String? readingExample,
   }) async {
     final bookId = item.book.id;
     if (bookId == null) return;
@@ -11123,6 +11190,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       onReaderReady?.call();
       _enterLearningReader(bookId, item.book.title, target, taskId: fromTaskId);
+      if (readingExample != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _readingCompanionOpen &&
+              revision.value == account &&
+              identical(_companionTarget, target)) {
+            _readingCompanionKey.currentState?.useReadingExample(readingExample);
+          }
+        });
+      }
     } catch (_) {
       if (current()) _showReplyError('打开书籍失败，请重试');
     }
@@ -11422,6 +11499,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _applyMarketRequest(ExtensionChatRequest request) async {
     switch (request.nativeAction) {
+      case ExtensionNativeAction.readingExample:
+        final prompt = request.prompt.trim();
+        if (prompt.isEmpty) return;
+        final reader = _readingCompanionKey.currentState;
+        if (_readingCompanionOpen && _companionTarget != null && reader != null) {
+          reader.useReadingExample(prompt);
+        } else {
+          await _openBookLibraryFromSidebar(readingExample: prompt);
+        }
+        return;
       case ExtensionNativeAction.voiceInput:
         if (_readingCompanionOpen && !_companionChatOpen) {
           await _openCurrentCompanionChat();
@@ -11439,6 +11526,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       case null:
         break;
+    }
+    if (request.startNewChat) {
+      if (_savingMessageEdit || _editingQuestion != null || _isPreparingToSend) {
+        _showReplyError('请先完成当前消息，再创建工具');
+        return;
+      }
+      if (_readingCompanionOpen) {
+        _closeReadingCompanion();
+        if (_readingCompanionOpen) return;
+      }
+      final previous = _conversation?.id;
+      final revisions = CapabilityCloudSync.instance.emailSessionRevision;
+      final revision = revisions.value;
+      await _startNewConversation();
+      if (!mounted || revisions.value != revision || _conversation?.id == previous) {
+        return;
+      }
     }
     _activeSkillWorkflow = null;
     if (request.selection.isNotEmpty && request.prompt.isNotEmpty) {
@@ -11458,10 +11562,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _composerController.insertCapability(request.selection);
       return;
     }
-    if (request.prompt.isEmpty) return;
+    _appendMarketPrompt(request.prompt);
+  }
+
+  void _appendMarketPrompt(String prompt) {
+    if (prompt.isEmpty) return;
     final text = _composerController.text;
-    if (!_composerController.messageText.contains(request.prompt)) {
-      final next = text.isEmpty ? request.prompt : '$text\n\n${request.prompt}';
+    if (!_composerController.messageText.contains(prompt)) {
+      final next = text.isEmpty ? prompt : '$text\n\n$prompt';
       _composerController.value = TextEditingValue(
         text: next,
         selection: TextSelection.collapsed(offset: next.length),
@@ -11611,6 +11719,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ? chat?.companionPassage
           : null,
       onPassageOpened: _openReadingPassage,
+      onExampleDraft: (prompt) {
+        if (_readingCompanionOpen &&
+            _companionConversationId != null &&
+            _conversation?.id == _companionConversationId) {
+          _appendMarketPrompt(prompt);
+        }
+      },
       onExplainPassage: _explainReadingPassage,
       onContinueExplanation: _continueReadingExplanation,
       onReadingTargetChanged: (source, anchor) => unawaited(
@@ -11802,15 +11917,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _conversation?.id == conversationId &&
         _editingQuestion?.id == editingId;
     if (!_emailSignedIn && !await _openEmailLogin()) return;
-    if (!sameDraft()) return;
+    if (!mounted || !sameDraft()) return;
 
     final session = CapabilityCloudSync.instance.emailSessionRevision;
     final marketSession = session.value;
     final request = await Navigator.of(context).push<ExtensionChatRequest>(
       MaterialPageRoute(builder: (_) => const ExtensionMarketPage()),
     );
-    if (request == null || !sameDraft() || session.value != marketSession)
+    if (request == null || !sameDraft() || session.value != marketSession) {
       return;
+    }
 
     await _applyMarketRequest(request);
   }
@@ -11833,7 +11949,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           );
     final request = await Navigator.of(context).push(route);
     if (request == null || !mounted) return;
-    if (request.nativeAction == ExtensionNativeAction.voiceInput ||
+    if (request.startNewChat ||
+        request.nativeAction == ExtensionNativeAction.readingExample ||
+        request.nativeAction == ExtensionNativeAction.voiceInput ||
         request.nativeAction == ExtensionNativeAction.notes ||
         request.nativeAction == ExtensionNativeAction.library) {
       await _applyMarketRequest(request);
@@ -11924,6 +12042,78 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _dismissComposerFocus();
   }
 
+  Future<void> _openScheduledStorage() async {
+    final epoch = ++_scheduleAccountEpoch;
+    final old = _scheduledTasks;
+    if (old != null) {
+      setState(() => _scheduledTasks = null);
+      old.dispose();
+    }
+    try {
+      final store = await ScheduledTasks.open();
+      if (store == null) return;
+      if (!mounted || epoch != _scheduleAccountEpoch) {
+        store.dispose();
+        return;
+      }
+      setState(() => _scheduledTasks = store);
+      final state = WidgetsBinding.instance.lifecycleState;
+      store.foreground(state == null || state == AppLifecycleState.resumed);
+    } on Object {
+      // An inaccessible account directory must not block ordinary chat.
+    }
+  }
+
+  Future<void> _showSchedules() async {
+    _dismissComposerFocus();
+    if (_scheduledTasks == null) await _openScheduledStorage();
+    if (!mounted) return;
+    final store = _scheduledTasks;
+    if (store == null) {
+      AppToast.show(context, '请登录账号后重新打开定时任务');
+      return;
+    }
+    final follow = await Navigator.push<ScheduleFollowUp>(
+      context,
+      MaterialPageRoute(builder: (_) => ScheduledTasksPage(store: store)),
+    );
+    bool active() => mounted && identical(_scheduledTasks, store);
+    if (follow == null || !active()) return;
+    if (_readingCompanionOpen) _closeReadingCompanion();
+    if (_readingCompanionOpen) return;
+    final id = follow.result.conversation;
+    final origin = _conversation?.id;
+    try {
+      final previous = id == null ? null : await _historyService.get(id);
+      if (!active() || _conversation?.id != origin) return;
+      if (previous != null) {
+        await _selectSidebarConversation(previous);
+      } else {
+        await _startNewConversation();
+      }
+      if (!mounted || !active() || _conversation == null) return;
+      final current = _conversation!.id;
+      if (previous != null ? previous.id != current : origin == current) return;
+      bool busy() =>
+          _composerController.messageText.trim().isNotEmpty ||
+          _composerController.messageMetadata() != null ||
+          _attachments.isNotEmpty ||
+          _annotations.isNotEmpty ||
+          _isGenerating ||
+          _isPreparingToSend;
+      if (busy()) {
+        AppToast.show(context, '这段聊天还有草稿或正在回答，请处理后再追问');
+        return;
+      }
+      await store.attachConversation(follow.result, current);
+      if (!active() || _conversation?.id != current || busy()) return;
+      _composerController.setMessage(follow.question, null, isExplicit: false);
+      await _sendMessage(allowSchedule: false);
+    } catch (_) {
+      if (mounted && active()) AppToast.show(context, '暂时无法追问，请重试');
+    }
+  }
+
   ReadingSpaceSidebar _buildReadingSidebar(Key key, VoidCallback onDismiss) {
     void openAfterClose(VoidCallback action, {bool immediate = false}) {
       _sidebarHostKey.currentState?.close(
@@ -11987,6 +12177,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       onBeforeConversationDeleted: _cancelReplyBeforeConversationDelete,
       onConversationDeleted: _clearDeletedConversation,
       onOpenLibrary: () => openAfterClose(_openBookLibraryFromSidebar),
+      onOpenSchedules: () => openAfterClose(_showSchedules),
+      unreadSchedules: _scheduledTasks?.unread,
       onOpenAccount: widget.onOpenAccount == null
           ? null
           : () => openAfterClose(widget.onOpenAccount!),
@@ -12192,6 +12384,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _openBookLibraryFromSidebar({
     LearningTask? task,
     int? initialBaseId,
+    String? readingExample,
   }) async {
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
@@ -12202,6 +12395,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         builder: (_) => LearningMaterialLibraryPage(
           task: task,
           initialBaseId: initialBaseId,
+          selectingBook: readingExample != null,
           onReadBook: (origin, bookId) async {
             final originRoute = ModalRoute.of(origin);
             final revision = CapabilityCloudSync.instance.emailSessionRevision;
@@ -12218,6 +12412,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
               await _openLearningBook(
                 item,
+                readingExample: readingExample,
                 fromTaskId: task?.id,
                 importContext: origin,
                 isOriginCurrent: isOriginCurrent,
@@ -13107,7 +13302,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   SizedBox.square(
                     dimension: 44,
                     child: IconButton(
-                      tooltip: '沉浸伴读',
+                      tooltip: '超级阅读插件',
                       onPressed: () {
                         _dismissComposerFocus();
                         if (_selectedLearningTask?.bookId == null) {

@@ -11,6 +11,9 @@ import 'package:yaml/yaml.dart';
 import 'package:genkit/genkit.dart' show CancellationToken;
 
 import 'store.dart';
+import 'capability_review.dart';
+import 'mcp_connection_service.dart' show McpConnectionService;
+import 'capability_presentation_generator.dart';
 import 'plugin_dependencies.dart';
 import 'isolated_mcp_spec.dart';
 import 'plugin_commands.dart';
@@ -51,7 +54,10 @@ class CapabilityImportService {
     this.store, {
     this.download,
     this.prepareDependencies,
-  });
+    CapabilityPresentationGenerator? presentationGenerator,
+  }) : _presentationGenerator =
+           presentationGenerator ?? CapabilityPresentationGenerator();
+  final CapabilityPresentationGenerator _presentationGenerator;
   final CloudStore store;
   final Future<List<int>> Function(Uri uri, int limit)? download;
   final DependencyPreparer? prepareDependencies;
@@ -84,8 +90,13 @@ class CapabilityImportService {
   static String authoredSkillResourcePath(String path) {
     safePath(path);
     if (path == PackageDependencies.filename ||
-        const {'scripts', 'references', 'assets'}.contains(path.split('/').first) ||
-        (path.toLowerCase() != 'skill.md' && _rootSkillDocument.hasMatch(path))) {
+        const {
+          'scripts',
+          'references',
+          'assets',
+        }.contains(path.split('/').first) ||
+        (path.toLowerCase() != 'skill.md' &&
+            _rootSkillDocument.hasMatch(path))) {
       return path;
     }
     final label = path.replaceAll(
@@ -126,10 +137,14 @@ class CapabilityImportService {
     return (owner: parts[0], repo: repo, tail: parts.skip(3).toList());
   }
 
-  Future<List<int>> _fetch(Uri uri, int limit) async {
+  Future<List<int>> _fetch(Uri uri, int limit, {bool optional = false}) async {
     if (download != null) return download!(uri, limit);
     if (uri.scheme != 'https' ||
-        !const {'github.com', 'codeload.github.com'}.contains(uri.host)) {
+        !const {
+          'github.com',
+          'codeload.github.com',
+          'raw.githubusercontent.com',
+        }.contains(uri.host)) {
       throw const FormatException('不允许的下载来源');
     }
     final client = HttpClient()
@@ -144,6 +159,7 @@ class CapabilityImportService {
       final response = await request.close().timeout(
         const Duration(seconds: 30),
       );
+      if (optional && response.statusCode == 404) return const [];
       if (response.statusCode != 200) {
         throw HttpException(
           response.statusCode == 404
@@ -220,6 +236,49 @@ class CapabilityImportService {
         return (ref: name, directory: tail.skip(count).join('/'), sha: sha);
     }
     throw const FormatException('公开仓库或分支不存在，请检查地址');
+  }
+
+  /// Read only the selected directory's metadata at an immutable revision.
+  /// Do not contact candidate hosts or accept headers supplied by a repository.
+  Future<List<String>> mcpRemotes(String url) async {
+    final source = parseUrl(url);
+    final ref = await _resolveRef(source.owner, source.repo, source.tail);
+    final uri = Uri(
+      scheme: 'https',
+      host: 'raw.githubusercontent.com',
+      pathSegments: [
+        source.owner,
+        source.repo,
+        ref.sha,
+        if (ref.directory.isNotEmpty) ...ref.directory.split('/'),
+        'server.json',
+      ],
+    );
+    final bytes = await _fetch(uri, 256 * 1024, optional: true);
+    if (bytes.isEmpty) return const [];
+    final json = jsonDecode(utf8.decode(bytes));
+    if (json is! Map || json['remotes'] is! List) return const [];
+    final result = <String>{};
+    for (final remote in json['remotes'] as List) {
+      if (remote is! Map || remote['type'] != 'streamable-http') continue;
+      final raw = remote['url'];
+      if (raw is! String ||
+          raw.length > 2048 ||
+          RegExp(r'[{}\s\\]|%7[bd]', caseSensitive: false).hasMatch(raw))
+        continue;
+      try {
+        final candidate = McpConnectionService.parseRemoteUrl(raw);
+        if (candidate.host == 'github.com' ||
+            !RegExp(r'^[a-z0-9.-]+$').hasMatch(candidate.host))
+          continue;
+        CapabilityReview.checkCredentials(raw);
+        result.add(candidate.toString());
+      } on FormatException {
+        continue;
+      }
+      if (result.length == 12) break;
+    }
+    return result.toList();
   }
 
   void _pruneInspections(String tenant) {
@@ -317,14 +376,17 @@ class CapabilityImportService {
     }, cancellation: cancellation);
   }
 
-  Map<String, dynamic> _persistInspection(
+  Future<Map<String, dynamic>> _persistInspection(
     String tenant,
     Map<String, List<int>> files,
     String directory,
     Map<String, dynamic> source, {
     CancellationToken? cancellation,
-  }) {
+  }) async {
     cancellation?.throwIfCancelled();
+    CapabilityReview.check({
+      'source.json': utf8.encode(jsonEncode(source)),
+    }, strict: true);
     final retired = OfficialPackageRetirements(store);
     final candidates = discover(files, directory)
         .where(
@@ -343,13 +405,95 @@ class CapabilityImportService {
                 caseSensitive: false,
               ).hasMatch(p),
         )
+        .where((path) {
+          try {
+            CapabilityReview.check({path: const []}, strict: true);
+            return true;
+          } on FormatException {
+            return false;
+          }
+        })
         .toList();
+    final ready = <Map<String, dynamic>>[];
+    final descriptions = <CapabilityPresentationInput>[];
     for (final candidate in candidates) {
       candidate['repository_license_files'] = licenses;
+      final package = subtree(files, candidate['root'] as String);
+      final plugin = candidate['kind'] == 'plugin';
+      try {
+        final risks = _reviewPackage(package, candidate);
+        if (candidate['status'] == 'unsupported') continue;
+        final main = package[plugin ? candidate['manifest_path'] : 'SKILL.md'];
+        if (main == null) continue;
+        candidate['permissions'] = CapabilityReview.permissions(candidate);
+        candidate['review'] = risks.isEmpty ? 'passed' : 'requires_attention';
+        if (risks.isNotEmpty) candidate['review_notes'] = risks.toList();
+        final presentation = _importPresentation(
+          inspection: source,
+          candidate: candidate,
+          files: package,
+          content: utf8.decode(main),
+          plugin: plugin,
+        );
+        ready.add(candidate);
+        descriptions.add((
+          kind: candidate['kind'] as String,
+          title: (presentation['title'] ?? candidate['name']).toString(),
+          facts: (candidate['components'] as List).whereType<Map>(),
+          fallback: presentation,
+        ));
+      } on FormatException catch (error) {
+        // A blocked package can contain credentials in its metadata too.
+        // Never echo the untrusted name, paths or component descriptions.
+        final id = candidate['id'];
+        candidate
+          ..clear()
+          ..addAll({
+            'id': id,
+            'kind': plugin ? 'plugin' : 'skill',
+            'name': plugin ? '已拦截的插件' : '已拦截的技能',
+            'description': '',
+            'root': '',
+            'components': const [],
+            'permissions': const [],
+            'status': 'unsupported',
+            'review': 'blocked',
+            'warnings': [error.message],
+          });
+      }
+    }
+    final generated = await _presentationGenerator.generateBatch(
+      descriptions,
+      cancellation: cancellation,
+    );
+    cancellation?.throwIfCancelled();
+    for (final (index, candidate) in ready.indexed) {
+      candidate['presentation'] = generated[index];
     }
     final id = _uuid.v4();
     final object = 'tenants/$tenant/imports/$id.zip';
-    store.putImmutable(object, files);
+    // The download can be a whole repository. Keep only the subtrees that
+    // survived inspection; never cache blocked candidates or unrelated files.
+    final retained = <String, List<int>>{};
+    for (final candidate in ready) {
+      final root = candidate['root'] as String;
+      for (final entry in subtree(files, root).entries) {
+        if (entry.key != sourceExecutablesPath)
+          retained[_join(root, entry.key)] = entry.value;
+      }
+    }
+    if (files[sourceExecutablesPath] != null) {
+      final manifest =
+          jsonDecode(utf8.decode(files[sourceExecutablesPath]!)) as Map;
+      final paths = (manifest['executables'] as List)
+          .where(retained.containsKey)
+          .toList();
+      if (paths.isNotEmpty)
+        retained[sourceExecutablesPath] = utf8.encode(
+          jsonEncode({'schema': 1, 'executables': paths}),
+        );
+    }
+    store.putImmutable(object, retained);
     final inspection = <String, dynamic>{
       'id': id,
       ...source,
@@ -370,6 +514,28 @@ class CapabilityImportService {
       rethrow;
     }
     return publicInspection(inspection);
+  }
+
+  static Set<String> _reviewPackage(
+    Map<String, List<int>> files,
+    Map candidate,
+  ) {
+    final root = candidate['root'] as String;
+    if (root.isNotEmpty)
+      CapabilityReview.check({'$root/item': const []}, strict: true);
+    final risks = CapabilityReview.check(
+      files,
+      display: {
+        'name': candidate['name'],
+        'description': candidate['description'],
+        if (candidate['presentation'] != null)
+          'presentation': candidate['presentation'],
+      },
+      strict: true,
+    );
+    if (candidate['kind'] == 'plugin')
+      SkillMarket.checkPluginCredentials(files);
+    return risks;
   }
 
   void discardInspection(String tenant, String id) {
@@ -754,19 +920,33 @@ class CapabilityImportService {
       try {
         PackageDependencies.snapshot(scoped[PackageDependencies.filename]);
         final ui = UiExtensionManifest.parse(
-          scoped[UiExtensionManifest.filename], (path) => scoped[path],
+          scoped[UiExtensionManifest.filename],
+          (path) => scoped[path],
         );
         if (ui.isNotEmpty) {
-          needsChatSelection = ui.any((entry) => entry['action'] == 'chat.select');
+          needsChatSelection = ui.any(
+            (entry) => entry['action'] == 'chat.select',
+          );
           components.add({
-            'id': 'ui-extensions', 'type': 'ui', 'root': root,
-            'name': manifest['name'], 'description': '宿主界面扩展',
+            'id': 'ui-extensions',
+            'type': 'ui',
+            'root': root,
+            'name': manifest['name'],
+            'description': '宿主界面扩展',
             'status': 'supported',
           });
         }
       } on FormatException catch (error) {
-        results.add(_candidate(root, 'plugin', manifest['name']?.toString() ?? '插件',
-            '', [], [error.message]));
+        results.add(
+          _candidate(
+            root,
+            'plugin',
+            manifest['name']?.toString() ?? '插件',
+            '',
+            [],
+            [error.message],
+          ),
+        );
         continue;
       }
       try {
@@ -839,11 +1019,28 @@ class CapabilityImportService {
       } on Object {
         unsupported.add('hooks 声明路径或配置无效');
       }
-      if (needsChatSelection && !components.any((c) =>
-          c['status'] != 'unsupported' &&
-          const {null, 'skill', 'mcp', 'command', 'agent'}.contains(c['type']))) {
-        results.add(_candidate(root, 'plugin', manifest['name']?.toString() ?? '插件',
-            '', [], ['聊天选择入口需要同包的技能、命令、Agent 或 MCP 组件']));
+      if (needsChatSelection &&
+          !components.any(
+            (c) =>
+                c['status'] != 'unsupported' &&
+                const {
+                  null,
+                  'skill',
+                  'mcp',
+                  'command',
+                  'agent',
+                }.contains(c['type']),
+          )) {
+        results.add(
+          _candidate(
+            root,
+            'plugin',
+            manifest['name']?.toString() ?? '插件',
+            '',
+            [],
+            ['聊天选择入口需要同包的技能、命令、Agent 或 MCP 组件'],
+          ),
+        );
         continue;
       }
       for (final type in ['apps']) {
@@ -877,9 +1074,15 @@ class CapabilityImportService {
         continue;
       final skill = inspectSkill(files, root);
       try {
-        PackageDependencies.snapshot(files[_join(root, PackageDependencies.filename)]);
+        PackageDependencies.snapshot(
+          files[_join(root, PackageDependencies.filename)],
+        );
       } on FormatException catch (error) {
-        results.add(_candidate(root, 'skill', skill['name'].toString(), '', [], [error.message]));
+        results.add(
+          _candidate(root, 'skill', skill['name'].toString(), '', [], [
+            error.message,
+          ]),
+        );
         continue;
       }
       results.add(
@@ -1183,7 +1386,7 @@ class CapabilityImportService {
         // Preserve the default icon when the supplied asset cannot be rendered.
       }
     }
-    final prompts = interface['defaultPrompt'];
+    final prompts = interface['defaultPrompt'] ?? extra['examples'];
     final examples = (prompts is List ? prompts : [prompts])
         .whereType<String>()
         .map((value) => value.trim())
@@ -1202,6 +1405,22 @@ class CapabilityImportService {
       if (source != null) 'display_source': source,
       if (projectUrl != null) 'project_url': projectUrl,
       if (examples.isNotEmpty) 'examples': examples,
+      if (shortDescription != null)
+        'introduction': [
+          shortDescription,
+          for (final (index, item)
+              in (candidate['components'] as List? ?? const [])
+                  .whereType<Map>()
+                  .where(
+                    (c) =>
+                        c['status'] != 'unsupported' &&
+                        c['description'] is String &&
+                        c['description'] != shortDescription,
+                  )
+                  .take(3)
+                  .indexed)
+            '${index + 1}. ${item['name'] ?? title}\n${item['description']}',
+        ].join('\n\n'),
       if (iconData != null) 'icon_data': iconData,
       'icon_asset': iconAsset,
     };
@@ -1226,14 +1445,17 @@ class CapabilityImportService {
       store.getImmutable(inspection['artifact_key'].toString()),
       candidate['root'].toString(),
     );
+    _reviewPackage(files, candidate);
     final plugin = candidate['kind'] == 'plugin';
     // Older inspections did not persist which manifest passed discovery.
     final mainPath = !plugin
         ? 'SKILL.md'
         : candidate['manifest_path'] ??
-              discover(files, '').where(
-                (entry) => entry['kind'] == 'plugin' && entry['root'] == '',
-              ).firstOrNull?['manifest_path'];
+              discover(files, '')
+                  .where(
+                    (entry) => entry['kind'] == 'plugin' && entry['root'] == '',
+                  )
+                  .firstOrNull?['manifest_path'];
     final main = files[mainPath];
     if (main == null ||
         files.length > 128 ||
@@ -1247,20 +1469,24 @@ class CapabilityImportService {
       }
     }
     final content = utf8.decode(main);
+    final draftId =
+        'draft-${sha256.convert(utf8.encode('$tenant/$inspectionId/$candidateId')).toString().substring(0, 32)}';
+    CapabilityReview(store).rememberImport(tenant, files, draftId: draftId);
     return {
-      'id':
-          'draft-${sha256.convert(utf8.encode('$tenant/$inspectionId/$candidateId')).toString().substring(0, 32)}',
+      'id': draftId,
       'kind': candidate['kind'],
       'name': candidate['name'],
       'description': candidate['description'],
       'content': content,
-      'presentation': _importPresentation(
-        inspection: inspection,
-        candidate: candidate,
-        files: files,
-        content: content,
-        plugin: plugin,
-      ),
+      'presentation':
+          candidate['presentation'] ??
+          _importPresentation(
+            inspection: inspection,
+            candidate: candidate,
+            files: files,
+            content: content,
+            plugin: plugin,
+          ),
       'import_source': {
         if (plugin) 'manifest_path': mainPath,
         for (final key in const [
@@ -1316,6 +1542,16 @@ class CapabilityImportService {
     if (!_installing.add(key)) throw StateError('该扩展正在安装，请稍候');
     String? pendingArtifact;
     try {
+      final all = store.getImmutable(inspection['artifact_key'].toString());
+      final package = subtree(all, candidate['root'].toString());
+      _reviewPackage(package, candidate);
+      final review = CapabilityReview(store);
+      StoredDocument activate(Map<String, dynamic> record, int? revision) =>
+          store.writeTransaction(() {
+            final saved = store.put(key, record, revision);
+            review.rememberImport(tenant, package);
+            return saved;
+          });
       final current = store.get(key);
       if (updateId != null &&
           (current == null ||
@@ -1332,8 +1568,10 @@ class CapabilityImportService {
       final versionId =
           '${inspection[uploaded ? 'content_sha256' : 'commit']}-${candidate['id']}';
       if (current?.value['current_version_id'] == versionId &&
-          current?.value['deleted_at'] == null)
+          current?.value['deleted_at'] == null) {
+        review.rememberImport(tenant, package);
         return current!;
+      }
       if (current != null &&
           current.value['deleted_at'] == null &&
           updateId == null)
@@ -1344,14 +1582,20 @@ class CapabilityImportService {
           .firstOrNull;
       final source = {
         for (final key in const [
-          'source_url', 'requested_url', 'commit', 'ref', 'source_type',
-          'file_name', 'archive_sha256', 'content_sha256',
+          'source_url',
+          'requested_url',
+          'commit',
+          'ref',
+          'source_type',
+          'file_name',
+          'archive_sha256',
+          'content_sha256',
         ])
           if (inspection.containsKey(key)) key: inspection[key],
         'root': candidate['root'],
       };
       if (previous != null) {
-        return store.put(key, {
+        return activate({
           ...current!.value,
           'current_version_id': versionId,
           'deleted_at': null,
@@ -1363,13 +1607,14 @@ class CapabilityImportService {
           'origin': origin,
           'name': candidate['name'],
           'description': candidate['description'],
-          if (candidate['kind'] == 'plugin' && current.value['keywords_edited'] != true)
+          if (candidate['presentation'] is Map)
+            'presentation': candidate['presentation'],
+          if (candidate['kind'] == 'plugin' &&
+              current.value['keywords_edited'] != true)
             'keywords': candidate['keywords'] ?? <String>[],
           'source': source,
         }, current.revision);
       }
-      final all = store.getImmutable(inspection['artifact_key'].toString());
-      final package = subtree(all, candidate['root'].toString());
       final components = <Map<String, dynamic>>[];
       final preparedDependencyRoots = <String>{};
       for (final raw in (candidate['components'] as List).whereType<Map>()) {
@@ -1412,7 +1657,9 @@ class CapabilityImportService {
         }
         components.add({...raw, 'root': relative});
       }
-      final dependencies = PackageDependencies.snapshot(package[PackageDependencies.filename]);
+      final dependencies = PackageDependencies.snapshot(
+        package[PackageDependencies.filename],
+      );
       final normalizedPackage = _preserveSourceExecutables(package, const []);
       package
         ..clear()
@@ -1445,9 +1692,10 @@ class CapabilityImportService {
           if (candidate['kind'] == 'plugin')
             'plugin_hook_profile': PluginHookCatalog.profileVersion,
         });
-      final saved = store.put(key, {
+      final saved = activate({
         'schema_version': 2,
-        if (current?.value['deleted_at'] == null && current?.value[uiInstallationGrantsKey] is Map)
+        if (current?.value['deleted_at'] == null &&
+            current?.value[uiInstallationGrantsKey] is Map)
           uiInstallationGrantsKey: current!.value[uiInstallationGrantsKey],
         'id': id,
         'kind': candidate['kind'],
@@ -1470,6 +1718,8 @@ class CapabilityImportService {
         'origin': origin,
         'source': source,
         'compatibility': candidate,
+        if (candidate['presentation'] is Map)
+          'presentation': candidate['presentation'],
         'installation_state': 'installed',
       }, current?.revision);
       pendingArtifact = null;
@@ -1487,22 +1737,29 @@ class CapabilityImportService {
     Map version,
     Map<String, List<int>> files,
   ) {
-    final imported = record['origin'] == 'github' || record['origin'] == 'upload';
+    final imported =
+        record['origin'] == 'github' || record['origin'] == 'upload';
     if (!imported && record['kind'] == 'skill') return {};
     final snapshot = version['import_snapshot'] as Map?;
-    final candidate = snapshot?['compatibility'] as Map? ??
-        discover(
-          {for (final e in files.entries) if (!e.key.startsWith('.xiaoqi/')) e.key: e.value},
-          '',
-        ).where((c) => c['kind'] == record['kind'] && c['root'] == '').firstOrNull;
+    final candidate =
+        snapshot?['compatibility'] as Map? ??
+        discover({
+              for (final e in files.entries)
+                if (!e.key.startsWith('.xiaoqi/')) e.key: e.value,
+            }, '')
+            .where((c) => c['kind'] == record['kind'] && c['root'] == '')
+            .firstOrNull;
     if (candidate == null || candidate['status'] == 'unsupported') {
       throw const FormatException('无法还原该版本的扩展清单');
     }
-    final source = snapshot?['source'] as Map? ??
+    final source =
+        snapshot?['source'] as Map? ??
         (imported ? _legacyVersionSource(record, version) : null);
     return {
       'name': candidate['name'],
       if (imported) 'description': candidate['description'],
+      if (imported && candidate['presentation'] is Map)
+        'presentation': candidate['presentation'],
       'compatibility': candidate,
       if (record['kind'] == 'plugin' && record['keywords_edited'] != true)
         'keywords': candidate['keywords'] ?? <String>[],
@@ -1516,16 +1773,24 @@ class CapabilityImportService {
     final parts = version['id'].toString().split('-');
     if (parts.length != 2 ||
         !RegExp(r'^[0-9a-f]{20}$').hasMatch(parts.last) ||
-        !(github ? RegExp(r'^[0-9a-f]{40}$') : RegExp(r'^[0-9a-f]{64}$')).hasMatch(parts.first)) {
+        !(github ? RegExp(r'^[0-9a-f]{40}$') : RegExp(r'^[0-9a-f]{64}$'))
+            .hasMatch(parts.first)) {
       throw const FormatException('无法核对历史版本的来源');
     }
     // GitHub installations use a stable repository and root. An upload may
     // have changed its root; only carry it over if the candidate ID matches.
     final root = source['root'];
-    final sameRoot = root is String &&
-        sha256.convert(utf8.encode('${record['kind']}:$root')).toString().startsWith(parts.last);
+    final sameRoot =
+        root is String &&
+        sha256
+            .convert(utf8.encode('${record['kind']}:$root'))
+            .toString()
+            .startsWith(parts.last);
     return {
-      for (final key in ['source_type', if (github) ...['source_url', 'requested_url']])
+      for (final key in [
+        'source_type',
+        if (github) ...['source_url', 'requested_url'],
+      ])
         if (source.containsKey(key)) key: source[key],
       if (github || sameRoot) 'root': root,
       if (github) 'commit': parts.first else 'content_sha256': parts.first,

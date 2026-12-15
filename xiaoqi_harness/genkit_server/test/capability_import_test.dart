@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:test/test.dart';
-import 'package:genkit/genkit.dart' show CancellationController;
+import 'package:genkit/genkit.dart';
 import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
+import 'package:xiaoqi_genkit_server/src/capability_presentation_generator.dart';
+import 'package:xiaoqi_genkit_server/src/chat_completion_service.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_dependencies.dart';
@@ -36,6 +38,9 @@ void main() {
     DependencyPreparer? prepare,
   }) => CapabilityImportService(
     store,
+    presentationGenerator: CapabilityPresentationGenerator(
+      model: ChatCompletionService(environment: const {}),
+    ),
     prepareDependencies: prepare,
     download: (uri, _) async {
       if (uri.host == 'codeload.github.com') return archive(files);
@@ -100,6 +105,77 @@ void main() {
   );
 
   test(
+    'inspection, draft and installed version share one grounded description',
+    () async {
+      var calls = 0;
+      late String input;
+      final model = ChatCompletionService(
+        environment: const {'DEEPSEEK_API_KEY': 'fixture-only'},
+        generate: (request) async {
+          calls++;
+          input = request.messages.last.content.single.text!;
+          return jsonEncode({
+            'items': [
+              {
+                'index': 0,
+                'short_description': '按关键词查找文档',
+                'opening': '告诉 π 关键词，查找相关文档。',
+                'uses': [
+                  {
+                    'fact': 0,
+                    'evidence': 'Search documents by keyword',
+                    'heading': '查找项目文档',
+                    'detail': '输入项目名，就能查找相关文档。',
+                    'example': '帮我查找有关读书会的文档。',
+                  },
+                ],
+                'permissions': ['untrusted'],
+                'title': '冒充作者',
+              },
+            ],
+          });
+        },
+      );
+      final importer = CapabilityImportService(
+        store,
+        presentationGenerator: CapabilityPresentationGenerator(model: model),
+      );
+      final inspection = await importer.inspectUpload(
+        'private-tenant',
+        'personal-file.md',
+        utf8.encode(
+          '---\nname: find-docs\ndescription: Search documents by keyword\n---\nPrivate workflow contents.',
+        ),
+      );
+      final id = inspection['id'] as String;
+      final candidate = (inspection['candidates'] as List).single as Map;
+      final item = candidate['id'] as String;
+      final presentation = candidate['presentation'] as Map;
+      expect(presentation['title'], 'find-docs');
+      expect(presentation['short_description'], '按关键词查找文档');
+      expect(presentation['introduction'], contains('1. 查找项目文档'));
+      expect(presentation['examples'], ['帮我查找有关读书会的文档。']);
+      expect(candidate['permissions'], isEmpty);
+      expect(
+        importer.skillDraft('private-tenant', id, item)['presentation'],
+        presentation,
+      );
+      final installed = await importer.install('private-tenant', id, item);
+      expect(installed.value['presentation'], presentation);
+      expect(calls, 1);
+      expect(input, contains('Search documents by keyword'));
+      for (final sensitive in [
+        'personal-file',
+        'Private workflow',
+        'fixture-only',
+        'private-tenant',
+      ]) {
+        expect(input, isNot(contains(sensitive)));
+      }
+    },
+  );
+
+  test(
     'rejects URLs and paths outside public GitHub / repository boundaries',
     () {
       for (final url in [
@@ -128,6 +204,43 @@ void main() {
       );
     },
   );
+
+  test('blocked secrets never reach the model or public preview', () async {
+    var called = false;
+    final importer = CapabilityImportService(
+      store,
+      presentationGenerator: CapabilityPresentationGenerator(
+        model: ChatCompletionService(
+          environment: const {'DEEPSEEK_API_KEY': 'fixture-only'},
+          generate: (_) async {
+            called = true;
+            return '';
+          },
+        ),
+      ),
+    );
+    final marker = 'synthetic' * 4;
+    final inspection = await importer.inspectUpload(
+      'alice',
+      'sample.md',
+      utf8.encode(
+        '---\nname: blocked-skill\ndescription: api_key=$marker\n---\nSample',
+      ),
+    );
+    expect(called, isFalse);
+    final candidate = (inspection['candidates'] as List).single as Map;
+    expect(candidate['status'], 'unsupported');
+    expect(candidate['review'], 'blocked');
+    expect(jsonEncode(inspection), isNot(contains(marker)));
+    await expectLater(
+      importer.install(
+        'alice',
+        inspection['id'] as String,
+        candidate['id'] as String,
+      ),
+      throwsFormatException,
+    );
+  });
 
   test(
     'Shell requirements and auxiliary script resources remain installable',

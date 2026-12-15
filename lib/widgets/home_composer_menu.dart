@@ -52,6 +52,7 @@ class ComposerMenuItem {
     required this.select,
     this.detail = '',
     this.showFullDetail = false,
+    this.quickActionDisabled = false,
     this.keywords = '',
     this.contextLabel = '',
     this.selected = false,
@@ -62,6 +63,7 @@ class ComposerMenuItem {
   });
   final String id, title, detail, keywords;
   final bool showFullDetail;
+  final bool quickActionDisabled;
   final String contextLabel;
   final Widget art;
   final VoidCallback select;
@@ -596,6 +598,7 @@ class _ItemRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme;
+    final disabled = item.quickActionDisabled;
     final open = item.children != null || item.status != null;
     return Container(
       margin: nested ? const EdgeInsets.only(left: 32) : EdgeInsets.zero,
@@ -609,6 +612,7 @@ class _ItemRow extends StatelessWidget {
           Expanded(
             child: Semantics(
               selected: item.selected,
+              enabled: disabled ? false : null,
               button: true,
               child: Material(
                 color: item.selected
@@ -616,7 +620,7 @@ class _ItemRow extends StatelessWidget {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(10),
                 child: InkWell(
-                  onTap: item.select,
+                  onTap: disabled ? null : item.select,
                   onLongPress: item.longPress == null
                       ? null
                       : () => item.longPress!(context),
@@ -631,7 +635,11 @@ class _ItemRow extends StatelessWidget {
                             child: SizedBox(
                               width: nested ? 22 : 40,
                               height: nested ? 22 : 36,
-                              child: Center(child: item.art),
+                              child: Center(
+                                child: disabled
+                                    ? Opacity(opacity: .45, child: item.art)
+                                    : item.art,
+                              ),
                             ),
                           ),
                           SizedBox(width: nested ? 10 : 12),
@@ -647,7 +655,9 @@ class _ItemRow extends StatelessWidget {
                                     fontWeight: nested
                                         ? FontWeight.w400
                                         : FontWeight.w500,
-                                    color: color.onSurface,
+                                    color: disabled
+                                        ? color.onSurface.withValues(alpha: .45)
+                                        : color.onSurface,
                                   ),
                                 );
                                 final description =
@@ -655,7 +665,7 @@ class _ItemRow extends StatelessWidget {
                                     ? item.contextLabel
                                     : item.detail;
                                 if (description.isEmpty) return title;
-                                final detail = Text(
+                                final summary = Text(
                                   description,
                                   maxLines: item.showFullDetail
                                       ? null
@@ -669,10 +679,26 @@ class _ItemRow extends StatelessWidget {
                                     fontSize: 14,
                                     height: 1.3,
                                     color: color.onSurface.withValues(
-                                      alpha: .69,
+                                      alpha: disabled ? .35 : .69,
                                     ),
                                   ),
                                 );
+                                final detail = disabled
+                                    ? Row(
+                                        children: [
+                                          Flexible(child: summary),
+                                          const SizedBox(width: 8),
+                                          const Text(
+                                            '已停用',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              height: 1.3,
+                                              color: Color(0xFFC63732),
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : summary;
                                 if (box.maxWidth <
                                     MediaQuery.textScalerOf(
                                       context,

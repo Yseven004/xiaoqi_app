@@ -10,9 +10,7 @@ Widget _previewSaveButton(
     label,
     onPressed,
     primary: true,
-    primaryColor: forSkill
-        ? const Color(0xFFE4F2E8)
-        : const Color(0xFF0069D9),
+    primaryColor: forSkill ? const Color(0xFFE4F2E8) : const Color(0xFF0069D9),
     primaryForegroundColor: forSkill ? marketSuccess : null,
     height: forSkill ? 38 : 48,
     fontSize: forSkill ? 13 : 14,
@@ -150,7 +148,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
   Map<String, dynamic>? _inspection, _policy;
   PlatformFile? _file;
   int _fileSize = 0;
-  List<int>? _checkedBytes;
+  bool _link = false, _expanded = false;
+  Map? _selected;
+  late final int _session;
+  bool get _anyKind => !widget.forEditor && widget.update == null;
   bool _busy = false, _upload = false, _loadingPolicy = false;
   String? _error, _jobId;
   String _progress = '';
@@ -159,6 +160,8 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
   void initState() {
     super.initState();
     _upload = widget.upload;
+    _cloud.emailSessionRevision.addListener(_accountChanged);
+    _session = _cloud.emailSessionRevision.value;
     _url.text =
         widget.url ?? widget.update?.source['requested_url']?.toString() ?? '';
     if (_upload && widget.onDraft == null) unawaited(_loadPolicy());
@@ -166,8 +169,17 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     widget.controller?.pick = _choose;
   }
 
+  void _accountChanged() {
+    if (mounted &&
+        !widget.forEditor &&
+        ModalRoute.isCurrentOf(context) == true) {
+      Navigator.pop(context);
+    }
+  }
+
   @override
   void dispose() {
+    _cloud.emailSessionRevision.removeListener(_accountChanged);
     widget.controller?.read = null;
     widget.controller?.pick = null;
     _url.dispose();
@@ -200,7 +212,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     if (!mounted || _policy == null) return;
     try {
       final allowedExtensions = marketUploadExtensions(
-        skill: widget.skill,
+        skill: _anyKind || widget.skill,
         policy: _policy,
       );
       if (allowedExtensions.isEmpty) {
@@ -209,7 +221,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       final android =
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
       final pickerExtensions = android
-          ? marketAndroidPickerExtensions(skill: widget.skill, policy: _policy)
+          ? marketAndroidPickerExtensions(
+              skill: _anyKind || widget.skill,
+              policy: _policy,
+            )
           : allowedExtensions;
       if (pickerExtensions.isEmpty) {
         throw const FormatException('无法取得支持的文件格式，请稍后重试。');
@@ -217,7 +232,11 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: pickerExtensions,
-        dialogTitle: widget.skill ? '选择技能文件' : '选择插件文件',
+        dialogTitle: _anyKind
+            ? '选择插件或技能文件'
+            : widget.skill
+            ? '选择技能文件'
+            : '选择插件文件',
       );
       if (file == null || !mounted) return;
       final size = await file.length();
@@ -228,7 +247,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       final validationError = validateMarketUpload(
         name: file.name,
         size: size,
-        skill: widget.skill,
+        skill: _anyKind || widget.skill,
         policy: _policy,
       );
       if (validationError != null) throw FormatException(validationError);
@@ -238,12 +257,17 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         _fileSize = size;
         if (widget.onDraft == null) _url.clear();
         _inspection = null;
-        _checkedBytes = null;
+        _selected = null;
         _error = null;
       });
       widget.controller?.invalidateSource?.call();
       widget.controller?.hasSource = true;
       widget.controller?.sync(ready: false, attempted: false);
+      if (!widget.forEditor &&
+          mounted &&
+          _session == _cloud.emailSessionRevision.value) {
+        await _inspect();
+      }
     } catch (error) {
       if (mounted) {
         setState(
@@ -267,10 +291,17 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     widget.controller?.sync(ready: false, attempted: true);
     if (!_upload) {
       final uri = Uri.tryParse(_url.text.trim());
+      final shared = uri == null ? null : CapabilityShareLink.parse(uri);
+      if (!widget.forEditor && widget.update == null && shared != null) {
+        Navigator.pop(context, shared);
+        return;
+      }
       if (uri == null ||
           uri.scheme != 'https' ||
           uri.host != 'github.com' ||
           uri.pathSegments.length < 2 ||
+          uri.hasQuery ||
+          uri.hasFragment ||
           uri.userInfo.isNotEmpty) {
         setState(() => _error = '填写公开 GitHub 仓库或子目录的完整 HTTPS 链接。');
         return;
@@ -283,7 +314,9 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       _error = null;
       _jobId = null;
       _inspection = null;
-      _progress = '正在读取清单、固定来源和检查依赖…';
+      _progress = '正在识别作品并检查内容…';
+      _selected = null;
+      _expanded = false;
     });
     try {
       Map<String, dynamic> result;
@@ -292,17 +325,18 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         if (file == null) throw const FormatException('请先选择文件');
         final limit = (_policy!['max_archive_bytes'] as num).toInt();
         final currentSize = await file.length();
-        if (currentSize == null || currentSize <= 0 || currentSize > limit)
+        if (currentSize == null || currentSize <= 0 || currentSize > limit) {
           throw const FormatException('文件大小已变化，请重新选择');
+        }
         final bytes = await file.readAsBytes();
-        if (bytes.isEmpty || bytes.length > limit)
+        if (bytes.isEmpty || bytes.length > limit) {
           throw const FormatException('文件大小已变化，请重新选择');
+        }
         result = await _cloud.inspectCapabilityUpload(
           fileName: file.name,
           bytes: bytes,
           onJob: _onJob,
         );
-        _checkedBytes = bytes;
       } else {
         result = await _cloud.runImportOperation({
           'url': _url.text.trim(),
@@ -325,8 +359,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         }
         widget.controller?.sync(ready: false);
         if (widget.forEditor) {
-          final importable =
-              candidates.whereType<Map>().where(_canImportCandidate).toList();
+          final importable = candidates
+              .whereType<Map>()
+              .where(_canImportCandidate)
+              .toList();
           if (candidates.isEmpty) {
             throw const FormatException('未识别到技能或插件，请检查必要文件和压缩包结构。');
           }
@@ -342,9 +378,9 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
           () => _error = error is FormatException
               ? error.message
               : capabilitySyncFailureFor(error)?.message ??
-                  (widget.onDraft == null
-                      ? error.toString()
-                      : '读取失败，请检查来源和网络后重试。'),
+                    (widget.onDraft == null
+                        ? error.toString()
+                        : '读取失败，请检查来源和网络后重试。'),
         );
       }
     } finally {
@@ -364,7 +400,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       _busy = true;
       _jobId = null;
       _error = null;
-      _progress = widget.forEditor ? '正在读取已检查的扩展内容…' : '正在安装固定版本，成功前不会显示为已安装…';
+      _progress = widget.forEditor ? '正在读取已检查的扩展内容…' : '正在添加…';
     });
     try {
       if (widget.forEditor) {
@@ -398,10 +434,11 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
                 },
               ),
             );
-            if (mounted)
+            if (mounted) {
               setState(() {
                 if (accepted) _inspection = null;
               });
+            }
             widget.controller?.sync(ready: accepted);
           } else {
             Navigator.pop(context, draft);
@@ -409,21 +446,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         }
         return;
       }
-      if (_upload &&
-          widget.skill &&
-          candidate['kind'] == 'skill' &&
-          candidate['status'] == 'supported' &&
-          widget.update == null) {
-        final draft = skillDraftFromUpload(
-          fileName: _file!.name,
-          bytes: _checkedBytes!,
-          root: candidate['root']?.toString() ?? '',
-          policy: _policy!,
-        );
-        if (mounted) Navigator.pop(context, draft);
-        return;
+      if (_session != _cloud.emailSessionRevision.value) {
+        throw const FormatException('账号已变化，请重新检查');
       }
-      await _cloud.runImportOperation(
+      final result = await _cloud.runImportOperation(
         {
           'inspection_id': _inspection!['id'],
           'candidate_id': candidate['id'],
@@ -434,14 +460,17 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         install: true,
         onJob: _onJob,
       );
-      if (mounted) Navigator.pop(context, true);
+      final record = result['record'];
+      if (record is! Map || record['id'] is! String) {
+        throw const FormatException('未收到添加结果，请刷新列表核实。');
+      }
+      if (mounted) Navigator.pop(context, record['id']);
     } catch (error) {
       if (mounted) {
         setState(
-          () => _error = capabilitySyncFailureFor(error)?.message ??
-              (widget.onDraft == null
-                  ? error.toString()
-                  : '暂时无法导入所选内容，请重试。'),
+          () => _error =
+              capabilitySyncFailureFor(error)?.message ??
+              (widget.onDraft == null ? error.toString() : '暂时无法导入所选内容，请重试。'),
         );
       }
     } finally {
@@ -464,15 +493,15 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     }
   }
 
-  String _size(int bytes) => formatMarketFileSize(bytes);
-
   void _clearSource() {
     if (_busy) return;
     final embedded = widget.onDraft != null;
     setState(() {
       _file = null;
       _fileSize = 0;
-      _checkedBytes = null;
+      _selected = null;
+      _link = false;
+      _expanded = false;
       _inspection = null;
       _error = null;
       _upload = embedded && _url.text.trim().isEmpty;
@@ -482,16 +511,9 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     widget.controller?.sync(ready: false, attempted: false);
   }
 
-  Widget _sourceIcon() {
-    final icon = _file?.name.toLowerCase().endsWith('.md') == true
-        ? 'file-text'
-        : 'archive';
-    return marketIcon(icon, size: 50, color: marketInk);
-  }
-
   @override
   Widget build(BuildContext context) =>
-      widget.onDraft != null ? _embeddedImport() : _legacyImport();
+      widget.onDraft != null ? _embeddedImport() : _importDialog();
 
   Widget _embeddedImport() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -616,7 +638,9 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
         Semantics(liveRegion: true, child: Text(_progress)),
         if (_jobId != null) marketLink('取消读取', _cancel, icon: 'close'),
       ] else if (_inspection?['candidates'] case final List candidates)
-        for (final candidate in candidates.whereType<Map>().where(_canImportCandidate))
+        for (final candidate in candidates.whereType<Map>().where(
+          _canImportCandidate,
+        ))
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(candidate['name']?.toString() ?? ''),
@@ -626,439 +650,238 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     ],
   );
 
-  Widget _legacyImport() => MarketDialog(
-    embedded: widget.onDraft != null,
-    title: _upload
-        ? widget.skill
-              ? '上传技能'
-              : '创建插件'
-        : widget.update == null
-        ? '从 GitHub 导入'
-        : '检查并更新',
-    canClose: !_busy,
-    children: [
-      if (_upload || widget.onDraft != null) ...[
-        ConstrainedBox(
-          constraints: BoxConstraints(
-            minHeight: widget.onDraft != null ? 150 : 240,
-          ),
-          child: AspectRatio(
-            aspectRatio: widget.onDraft != null
-                ? 2.3
-                : widget.skill
-                ? 1.84
-                : 1.98,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFAFAFA),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: SvgPicture.asset(
-                        '${marketAssets}detail/upload-border.svg',
-                        fit: BoxFit.fill,
-                        excludeFromSemantics: true,
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: double.infinity,
-                  height: double.infinity,
-                  // Match the prototype's roomy upload area without fixing text height.
-                  child: OutlinedButton(
-                    onPressed:
-                        _busy || _policy == null || _url.text.trim().isNotEmpty
-                        ? null
-                        : _choose,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      side: BorderSide.none,
-                      minimumSize: Size.zero,
-                      backgroundColor: Colors.transparent,
-                      disabledBackgroundColor: Colors.transparent,
-                      foregroundColor: marketMuted,
-                    ),
-                    child: _hasFile
-                        ? Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _sourceIcon(),
-                              const SizedBox(height: 12),
-                              Text(
-                                _file!.name,
-                                textAlign: TextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w600,
-                                  color: marketInk,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                _size(_fileSize),
-                                style: const TextStyle(
-                                  color: marketCreationMuted,
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ],
-                          )
-                        : widget.onDraft != null
-                        ? Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              marketIcon(
-                                'upload-document',
-                                size: 40,
-                                color: marketInk,
-                              ),
-                              const SizedBox(height: 10),
-                              Text(
-                                widget.skill ? '上传技能文件' : '上传插件文件',
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  color: marketInk,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                _url.text.isNotEmpty
-                                    ? '已填写 GitHub 链接，移除后可切换'
-                                    : widget.skill
-                                    ? '支持 SKILL.md 和技能压缩包'
-                                    : '支持插件压缩包',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  color: marketMuted,
-                                ),
-                              ),
-                            ],
-                          )
-                        : Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              marketIcon(
-                                'upload-document',
-                                size: 48,
-                                color: marketInk,
-                              ),
-                              const SizedBox(height: 18),
-                              Text(
-                                _file?.name ??
-                                    (widget.skill ? '拖入技能文件' : '拖入插件文件'),
-                                textAlign: TextAlign.center,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w600,
-                                  color: marketInk,
-                                  height: 1.65,
-                                ),
-                              ),
-                              const SizedBox(height: 13),
-                              if (_file == null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 22,
-                                    vertical: 10,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: marketSoft,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Text(
-                                    '或上传文件',
-                                    style: TextStyle(
-                                      color: marketInk,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                )
-                              else
-                                Text(
-                                  '${_size(_fileSize)} · 点击重新上传',
-                                  style: const TextStyle(
-                                    color: marketMuted,
-                                    fontSize: 14,
-                                  ),
-                                ),
-                              const SizedBox(height: 12),
-                              Text(
-                                _loadingPolicy
-                                    ? '正在读取上传限制…'
-                                    : widget.skill
-                                    ? '支持 SKILL.md 和技能压缩包'
-                                    : '支持插件压缩包',
-                                style: const TextStyle(
-                                  color: marketMuted,
-                                  fontSize: 14,
-                                ),
-                              ),
-                              if (_policy != null &&
-                                  widget.onDraft == null) ...[
-                                const SizedBox(height: 12),
-                                Text(
-                                  '压缩包最多 ${_size((_policy!['max_archive_bytes'] as num).toInt())}，${_policy!['max_files']} 个文件',
-                                  style: const TextStyle(
-                                    color: marketMuted,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                  ),
-                ),
-                if (_hasFile)
-                  Positioned(
-                    top: 4,
-                    right: 4,
-                    child: marketIconButton(
-                      'close',
-                      '移除文件',
-                      _busy ? null : _clearSource,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (_error != null && _upload && widget.onDraft != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
+  Widget _importDialog() {
+    if (_busy || _loadingPolicy) {
+      return _ToolDialog(
+        title: '导入插件或技能',
+        busy: true,
+        actions: _jobId == null
+            ? null
+            : TextButton(onPressed: _cancel, child: const Text('取消')),
+        problem: _error,
+        children: [
+          Semantics(
+            liveRegion: true,
             child: Text(
-              _error!,
-              style: const TextStyle(color: Color(0xFFA52B25), height: 1.65),
+              _loadingPolicy ? '正在确认可选文件…' : _progress,
+              textAlign: TextAlign.center,
             ),
           ),
-        const SizedBox(height: 18),
-        if (widget.onDraft == null)
-          marketLink(
-            '从公开 GitHub 链接导入',
-            _busy || _file != null
-                ? null
-                : () => setState(() {
-                    _upload = false;
-                    _inspection = null;
-                    _error = null;
-                  }),
-          ),
-      ],
-      if (!_upload || widget.onDraft != null) ...[
-        if (widget.onDraft != null) ...[
-          const Padding(
-            padding: EdgeInsets.only(top: 2, bottom: 8),
-            child: Row(
-              children: [
-                Expanded(child: Divider(height: 1, color: marketLine)),
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    '另一种方式',
-                    style: TextStyle(color: marketMuted, fontSize: 13),
-                  ),
-                ),
-                Expanded(child: Divider(height: 1, color: marketLine)),
-              ],
-            ),
-          ),
-          Row(
-            children: [
-              SvgPicture.asset(
-                'assets/icons/extensions/github_mark.svg',
-                width: 22,
-                height: 22,
+        ],
+      );
+    }
+    final candidates = (_inspection?['candidates'] as List? ?? const [])
+        .whereType<Map>()
+        .where(
+          (candidate) =>
+              widget.update == null ||
+              candidate['kind'] == widget.update!.kind.name,
+        )
+        .toList();
+    if (_inspection != null) {
+      if (candidates.isEmpty) {
+        return _ToolDialog(
+          title: '未找到可添加的作品',
+          subtitle: '请检查链接位置，或确认压缩包中有插件清单或 SKILL.md。',
+          children: [
+            TextButton(onPressed: _clearSource, child: const Text('重新选择')),
+          ],
+        );
+      }
+      if (candidates.length > 1 && _selected == null) {
+        return _ToolDialog(
+          title: '选择要添加的作品',
+          children: [
+            for (final c in candidates)
+              ListTile(
+                title: Text(c['name']?.toString() ?? '未命名作品'),
+                subtitle: Text(c['kind'] == 'skill' ? '技能' : '插件'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => setState(() => _selected = c),
               ),
-              const SizedBox(width: 10),
-              const Text('从 GitHub 上导入', style: TextStyle(fontSize: 18)),
-            ],
+            TextButton(onPressed: _clearSource, child: const Text('重新选择来源')),
+          ],
+        );
+      }
+      final candidate = _selected ?? candidates.single;
+      final skill = candidate['kind'] == 'skill';
+      final presentation = Map<String, dynamic>.from(
+        candidate['presentation'] as Map? ?? const {},
+      );
+      final name =
+          _marketField(presentation['title']) ??
+          _marketField(candidate['name']) ??
+          '未命名作品';
+      final summary =
+          _marketField(presentation['short_description']) ??
+          _marketField(candidate['description']);
+      final author =
+          _marketField(presentation['display_developer']) ??
+          _marketField(candidate['author']);
+      final permissions = (candidate['permissions'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+      final warnings = <String>{
+        for (final item in candidate['warnings'] as List? ?? const [])
+          item.toString(),
+        for (final component
+            in (candidate['components'] as List? ?? const []).whereType<Map>())
+          for (final issue in component['issues'] as List? ?? const [])
+            issue.toString(),
+      };
+      final supported =
+          const {'skill', 'plugin'}.contains(candidate['kind']) &&
+          const {'partial', 'supported'}.contains(candidate['status']);
+      final source = _inspection?['source_url'] ?? _file?.name ?? _url.text;
+      return _ToolDialog(
+        problem: _error,
+        actions: _dialogActions(
+          _expanded ? '收起详情' : '查看详情',
+          () => setState(() => _expanded = !_expanded),
+          !supported
+              ? '重新选择'
+              : widget.update != null
+              ? '确认更新'
+              : skill
+              ? '添加到我的技能'
+              : '添加到我的插件',
+          supported ? () => _install(candidate) : _clearSource,
+        ),
+        children: [
+          Center(
+            child: SkillPresentationIcon(
+              presentation,
+              defaultAsset: skill ? 'file-text' : 'extension',
+              size: 64,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            name,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
           ),
           const SizedBox(height: 4),
-        ],
-        if (widget.onDraft == null) ...[
-          const Text(
-            '粘贴公开仓库或子目录链接，先检查，再添加。',
-            style: TextStyle(color: marketMuted, height: 1.65),
+          Text(
+            '${author ?? '开发者未提供'} · ${skill ? '技能' : '插件'}',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: marketMuted, fontSize: 15),
           ),
-          const SizedBox(height: 18),
-        ],
-        TextField(
-          controller: _url,
-          key: const ValueKey('import-github-url'),
-          style: const TextStyle(
-            fontFamily: 'NotoSansCJKSC',
-            fontSize: 16,
-            color: marketCreationMuted,
-          ),
-          enabled: !_busy && !_hasFile,
-          keyboardType: TextInputType.url,
-          onChanged: (_) {
-            widget.controller?.invalidateSource?.call();
-            setState(() {
-              _upload = false;
-              _inspection = null;
-              _error = null;
-            });
-            widget.controller?.hasSource = _url.text.trim().isNotEmpty;
-            widget.controller?.sync(ready: false, attempted: false);
-          },
-          decoration: InputDecoration(
-            labelText: widget.onDraft == null ? 'GitHub 链接' : null,
-            hintText: 'https://github.com/...',
-            prefixIcon: Padding(
-              padding: const EdgeInsets.all(13),
-              child: marketIcon('link', size: 20, color: marketMuted),
-            ),
-            suffixIcon: widget.onDraft != null && _url.text.isNotEmpty
-                ? marketIconButton(
-                    'close',
-                    '移除 GitHub 来源',
-                    _busy ? null : _clearSource,
-                  )
-                : null,
-            filled: true,
-            fillColor: marketSoft,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: marketInk, width: 1.5),
-            ),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 16,
-            ),
-          ),
-        ),
-        if (_hasFile)
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text(
-              '已选择文件，移除后可切换',
-              style: TextStyle(color: marketMuted, fontSize: 13),
-            ),
-          ),
-      ],
-      if (_busy)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 18),
-          child: Semantics(liveRegion: true, child: Text(_progress)),
-        ),
-      if (_error != null && (!_upload || widget.onDraft == null))
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Text(
-            _error!,
-            style: const TextStyle(color: Color(0xFFA52B25), height: 1.65),
-          ),
-        ),
-      if (_upload && _policy == null && !_loadingPolicy)
-        marketDialogButton('重新读取限制', _loadPolicy),
-      if (_inspection != null) ...[
-        const SizedBox(height: 18),
-        SelectableText(
-          '固定来源：${_inspection!['commit'] ?? _inspection!['archive_sha256'] ?? '见检查记录'}',
-        ),
-        if ((_inspection!['candidates'] as List? ?? []).isEmpty)
-          const Text('没有找到符合格式的技能或技能型插件。'),
-        for (final candidate
-            in (_inspection!['candidates'] as List? ?? []).whereType<Map>())
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 16),
-            decoration: const BoxDecoration(
-              border: Border(bottom: BorderSide(color: marketLine)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${candidate['name']} · ${candidate['status'] == 'supported'
-                      ? '可安装'
-                      : candidate['status'] == 'partial'
-                      ? '部分支持'
-                      : '暂不支持'}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                Text(candidate['description']?.toString() ?? ''),
-                for (final warning in candidate['warnings'] as List? ?? [])
-                  Text(
-                    warning.toString(),
-                    style: const TextStyle(color: marketMuted, height: 1.6),
-                  ),
-                for (final component
-                    in (candidate['components'] as List? ?? [])
-                        .whereType<Map>())
-                  Text(
-                    '${component['name']}：${component['status'] == 'supported' ? '格式支持，任务效果未验证' : (component['issues'] as List? ?? []).join('；')}',
-                    style: const TextStyle(color: marketMuted, height: 1.6),
-                  ),
-                const SizedBox(height: 10),
-                marketDialogButton(
-                  widget.forEditor
-                      ? '导入'
-                      : candidate['status'] == 'partial'
-                      ? '仅安装支持的技能'
-                      : widget.update == null
-                      ? _upload && widget.skill && candidate['kind'] == 'skill'
-                            ? '在编辑器中查看'
-                            : '安装'
-                      : '更新',
-                  _busy ||
-                          candidate['status'] == 'unsupported' ||
-                          widget.forEditor &&
-                              (candidate['kind'] !=
-                                      (widget.skill ? 'skill' : 'plugin') ||
-                                  widget.skill &&
-                                      candidate['status'] != 'supported')
-                      ? null
-                      : () => _install(candidate),
-                  primary: true,
-                ),
-              ],
-            ),
-          ),
-      ],
-    ],
-    actions: widget.onDraft != null
-        ? const []
-        : [
-            if (widget.onDraft == null || _busy)
-              marketDialogButton(
-                '取消',
-                _busy && _jobId == null ? null : _cancel,
-              ),
-            marketDialogButton(
-              _busy
-                  ? '正在处理…'
-                  : _inspection == null
-                  ? '读取内容'
-                  : '重新检查',
-              _busy || _upload && (_loadingPolicy || _file == null)
-                  ? null
-                  : _inspect,
-              primary: true,
+          if (summary != null) ...[
+            const SizedBox(height: 14),
+            Text(
+              summary,
+              textAlign: TextAlign.center,
+              maxLines: _expanded ? null : 3,
+              overflow: _expanded ? null : TextOverflow.ellipsis,
             ),
           ],
-  );
+          const SizedBox(height: 12),
+          TextButton.icon(
+            icon: const Icon(Icons.lock_outline_rounded, size: 17),
+            style: PiPressTheme.buttonStyle(
+              TextButton.styleFrom(foregroundColor: marketMuted),
+            ),
+            label: Text(
+              permissions.isEmpty ? '使用时按需授权' : permissions.join('、'),
+              textAlign: TextAlign.center,
+            ),
+            onPressed: () => setState(() => _expanded = !_expanded),
+          ),
+          if (!supported ||
+              candidate['status'] == 'partial' ||
+              warnings.isNotEmpty)
+            Text(
+              [
+                if (!supported)
+                  '暂不支持此作品。'
+                else if (candidate['status'] == 'partial')
+                  '仅添加可用部分。',
+                ...warnings,
+              ].join('\n'),
+              style: const TextStyle(color: Color(0xFF9C4710), height: 1.55),
+            ),
+          if (_expanded) ...[
+            const Divider(),
+            _DetailSection('来源', SelectableText(source.toString())),
+            if (_marketField(presentation['introduction']) ?? summary
+                case final intro?)
+              _DetailSection('详细介绍', Text(intro)),
+            for (final example in _marketExamples(presentation['examples']))
+              Text('“$example”'),
+            for (final component
+                in (candidate['components'] as List? ?? const [])
+                    .whereType<Map>())
+              Text(
+                '${component['name'] ?? ''} · ${component['status'] == 'supported' ? '可用' : '部分功能不可用'}',
+              ),
+          ],
+          if (candidates.length > 1)
+            TextButton(
+              onPressed: () => setState(() {
+                _selected = null;
+                _expanded = false;
+              }),
+              child: const Text('选择其他作品'),
+            ),
+        ],
+      );
+    }
+    if (_link || _url.text.isNotEmpty) {
+      return _ToolDialog(
+        title: widget.update == null ? '粘贴链接' : '检查并更新',
+        subtitle: '支持公开 GitHub 仓库、子目录或 π 市场作品链接',
+        problem: _error,
+        actions: _dialogActions('返回', _clearSource, '继续', _inspect),
+        children: [
+          _linkInput(
+            _url,
+            label: '作品链接',
+            hint: 'https://github.com/…',
+            onClear: () => setState(_url.clear),
+            onChanged: (_) => setState(() => _error = null),
+          ),
+        ],
+      );
+    }
+    return _ToolDialog(
+      title: widget.update == null ? '导入插件或技能' : '检查并更新',
+      subtitle: '所选文件将上传给 π 自动识别并检查内容',
+      problem: _error,
+      children: [
+        _sourceChoices(
+          firstIcon: const Icon(
+            Icons.folder_rounded,
+            color: Color(0xFF559BFF),
+            size: 49,
+          ),
+          first: '选择文件',
+          onFirst: _choose,
+          second: '粘贴链接',
+          onSecond: () async {
+            setState(() {
+              _link = true;
+              _upload = false;
+              _file = null;
+              _error = null;
+            });
+            try {
+              final value = await Clipboard.getData(Clipboard.kTextPlain);
+              if (!mounted || !_link || _url.text.isNotEmpty) return;
+              final text = value?.text?.trim() ?? '';
+              if (Uri.tryParse(text)?.hasScheme == true) {
+                setState(() => _url.text = text);
+              }
+            } catch (_) {
+              // Manual paste remains available when clipboard access is denied.
+            }
+          },
+        ),
+        if (_file != null)
+          TextButton(onPressed: _inspect, child: const Text('重新检查已选文件')),
+      ],
+    );
+  }
 }
 
 Future<McpConnectionRecord?> showMarketMcpConnection(
@@ -1468,7 +1291,8 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
           marketAuthoringField(
             '访问令牌',
             _token,
-            hint: _connection?.hasBearerToken == true &&
+            hint:
+                _connection?.hasBearerToken == true &&
                     _connection?.url == _url.text.trim()
                 ? '留空保留已保存的令牌'
                 : '服务器需要时填写',

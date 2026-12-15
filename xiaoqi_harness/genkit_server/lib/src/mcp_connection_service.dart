@@ -7,16 +7,24 @@ import 'dart:math';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:genkit_mcp/genkit_mcp.dart';
+
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart' show IOClient;
 import 'package:uuid/uuid.dart';
 
 import 'store.dart';
 import 'package_dependencies.dart';
 import 'capability_keywords.dart';
+import 'capability_review.dart' show CapabilityReview;
+import 'capability_presentation_generator.dart';
 import 'tool_access_policy.dart';
 import 'isolated_mcp_spec.dart';
+import 'mcp_remote_transport.dart';
 import 'trusted_mcp_read_profiles.dart';
 import 'user_action_authorization.dart';
+
+part 'mcp_oauth_discovery.dart';
+part 'personal_api_grant.dart';
 
 const mcpToolRequestTimeout = Duration(seconds: 60);
 const mcpOAuthCallbackPath = '/v1/mcp/oauth/callback';
@@ -105,6 +113,26 @@ class McpConnectionCredentials {
   final String? catalogId;
   final IsolatedMcpSpec? isolated;
   final String? authorizationRevision;
+
+  void checkRemoteData(Object? value, {bool catalog = false}) {
+    if (catalog || bearerToken?.isNotEmpty == true) {
+      CapabilityReview.checkCredentials(
+        value,
+        bearerToken: bearerToken,
+        onlyCurrentToken: !catalog,
+      );
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> checkedDirectory(
+    GenkitMcpClient client,
+  ) async {
+    final tools = await listAllMcpTools(
+      (cursor) => client.listTools(cursor: cursor),
+    );
+    checkRemoteData(tools, catalog: true);
+    return tools;
+  }
 
   McpServerConfig serverConfig() => McpServerConfig(
     url: url,
@@ -261,25 +289,81 @@ class McpConnectionService {
     String? pepper,
     String? publicHost,
     this.discoverTools,
-  }) : _pepper =
+    String? githubClientId,
+    String? githubClientSecret,
+    McpOAuthTransport? oauthTransport,
+  }) : _githubClientId =
+           (githubClientId ??
+                   Platform.environment['XIAOQI_GITHUB_MCP_CLIENT_ID'] ??
+                   '')
+               .trim(),
+       _githubClientSecret =
+           (githubClientSecret ??
+                   Platform.environment['XIAOQI_GITHUB_MCP_CLIENT_SECRET'] ??
+                   '')
+               .trim(),
+       _oauthTransport = oauthTransport ?? _McpOAuthDiscovery.request,
+       _pepper =
            pepper ?? Platform.environment['CAPABILITY_AUTH_CODE_PEPPER'] ?? '',
        _publicHost = publicHost ?? Platform.environment['XIAOQI_PUBLIC_HOST'];
 
   final CloudStore store;
   final String _pepper;
+  final McpOAuthTransport _oauthTransport;
+  static final _refreshing = Expando<Map<String, Future<void>>>();
   final String? _publicHost;
   final Future<List<Map<String, dynamic>>> Function(McpConnectionCredentials)?
   discoverTools;
   static const _uuid = Uuid();
   static final _cipher = AesGcm.with256bits();
-  static final _githubRepositories = McpCatalogEntry(
-    id: 'github-repositories-readonly',
+  static final _feishu = McpCatalogEntry(
+    id: 'feishu',
+    name: '飞书',
+    description: '连接飞书，在 π 里查文档、整理会议记录，按需更新内容。',
+    url: Uri.parse(_McpOAuthDiscovery.feishu),
+    version: '2026-12-14',
+    runtime: 'remote_https',
+    authMode: 'oauth',
+    status: 'verified',
+    keywords: const ['飞书', '云文档', 'Feishu'],
+    // Discovery supplies the tools. Only classify known effects locally.
+    toolEffects: const {
+      'search-doc': ToolEffect.read,
+      'fetch-doc': ToolEffect.read,
+      'get-comments': ToolEffect.read,
+      'search-user': ToolEffect.read,
+      'get-user': ToolEffect.read,
+      'fetch-file-v2': ToolEffect.read,
+      'list-docs-v2': ToolEffect.read,
+      'search-groups': ToolEffect.read,
+      'get-group-members': ToolEffect.read,
+      'get-messages': ToolEffect.read,
+      'get-thread-messages': ToolEffect.read,
+      'search-messages': ToolEffect.read,
+      'get-read-status': ToolEffect.read,
+      'create-doc': ToolEffect.write,
+      'update-doc': ToolEffect.write,
+      'add-comments': ToolEffect.send,
+    },
+  );
+  final String _githubClientId, _githubClientSecret;
+  static const _githubId = 'github-repositories-readonly';
+  static final _githubToken = Uri.https(
+    'github.com',
+    '/login/oauth/access_token',
+  );
+  late final _githubRepositories = McpCatalogEntry(
+    id: _githubId,
     name: 'GitHub MCP',
-    description: '搜索仓库及读取文件、分支和提交。需要在连接设置填写 GitHub 访问令牌。',
+    description: '登录 GitHub，查看仓库文件、分支和提交记录。',
     url: Uri.parse('https://api.githubcopilot.com/mcp/x/repos/readonly'),
     version: '2026-11-30',
     runtime: 'remote_https',
-    authMode: 'bearer',
+    authMode: 'oauth',
+    authorizeUrl: Uri.https('github.com', '/login/oauth/authorize'),
+    tokenUrl: _githubToken,
+    clientId: _githubClientId.isEmpty ? null : _githubClientId,
+    clientSecret: _githubClientSecret.isEmpty ? null : _githubClientSecret,
     status: 'verified',
     repository: 'https://github.com/github/github-mcp-server',
     keywords: const ['GitHub', 'repository', '仓库', '代码'],
@@ -369,7 +453,9 @@ class McpConnectionService {
           record['enabled'] != false &&
           record['deleted_at'] == null &&
           (record['versions'] as List? ?? const []).whereType<Map>().any(
-            (version) => version['id'] == isolated.versionId && PackageDependencies.available(store, tenantId, version),
+            (version) =>
+                version['id'] == isolated.versionId &&
+                PackageDependencies.available(store, tenantId, version),
           );
     }
     final document = store.get(_key(tenantId, connection.id));
@@ -394,6 +480,19 @@ class McpConnectionService {
         : null;
   }
 
+  // A deleted and recreated connection can have the same database revision.
+  // Compare its activation and account as well inside the final transaction.
+  void _checkCurrentSnapshot(String key, StoredDocument? previous) {
+    final now = store.get(key);
+    if (now?.revision != previous?.revision ||
+        (now != null &&
+            previous != null &&
+            _authorizationRevision(now.value) !=
+                _authorizationRevision(previous.value))) {
+      throw RevisionConflict(key);
+    }
+  }
+
   String _authorizationRevision(Map<String, dynamic> value) {
     final endpoint = _endpointRevision(value);
     final activation = value['activation_id'];
@@ -414,17 +513,19 @@ class McpConnectionService {
             jsonEncode({
               'url': value['url'],
               'catalog_id': value['catalog_id'],
-              'credential': encrypted == null
-                  ? null
-                  : {
-                      for (final key in const [
-                        'version',
-                        'nonce',
-                        'ciphertext',
-                        'mac',
-                      ])
-                        key: encrypted[key],
-                    },
+              'credential':
+                  value['oauth_grant_id'] ??
+                  (encrypted == null
+                      ? null
+                      : {
+                          for (final key in const [
+                            'version',
+                            'nonce',
+                            'ciphertext',
+                            'mac',
+                          ])
+                            key: encrypted[key],
+                        }),
             }),
           ),
         )
@@ -432,7 +533,7 @@ class McpConnectionService {
   }
 
   List<McpCatalogEntry> catalog() {
-    final entries = <McpCatalogEntry>[_githubRepositories];
+    final entries = <McpCatalogEntry>[_githubRepositories, _feishu];
     final raw = Platform.environment['XIAOQI_MCP_CATALOG_JSON'] ?? '[]';
     try {
       final decoded = jsonDecode(raw);
@@ -441,7 +542,11 @@ class McpConnectionService {
           decoded
               .map(McpCatalogEntry.fromJson)
               .whereType<McpCatalogEntry>()
-              .where((entry) => entry.id != _githubRepositories.id),
+              .where(
+                (entry) =>
+                    entry.id != _githubRepositories.id &&
+                    entry.id != _feishu.id,
+              ),
         );
       }
     } on FormatException {
@@ -558,10 +663,43 @@ class McpConnectionService {
   }
 
   Future<Map<String, Object?>> startLogin(String tenantId, String id) async {
-    final connection = await _read(tenantId, _safeId(id), allowUnready: true);
-    final entry = catalog()
+    final personal = PersonalApiGrant.isId(id);
+    final key = personal
+        ? PersonalApiGrant.key(tenantId, id)
+        : _key(tenantId, id);
+    final connection = await _read(
+      tenantId,
+      _safeId(id),
+      privateApi: personal,
+      allowUnready: true,
+      renew: false,
+    );
+    var entry = catalog()
         .where((item) => item.id == connection.catalogId)
         .firstOrNull;
+    if (connection.catalogId == _githubId) {
+      if (_githubClientId.isEmpty || _githubClientSecret.isEmpty)
+        throw StateError('GitHub 登录尚未配置');
+      if (connection.url != _githubRepositories.url ||
+          _oauthRedirectUri(mcpOAuthCallbackPath).scheme != 'https') {
+        throw StateError('GitHub 连接或回调地址无效');
+      }
+    }
+    final dynamicLogin =
+        connection.catalogId == _feishu.id ||
+        (connection.catalogId == null &&
+            store.get(key)?.value['auth_mode'] == 'oauth');
+    if (dynamicLogin) {
+      _requireCredentialEncryption();
+      final redirect = _oauthRedirectUri(mcpOAuthCallbackPath);
+      if (redirect.scheme != 'https') throw StateError('请配置安全的登录回调地址');
+      entry = await _McpOAuthDiscovery.resolve(
+        store,
+        connection.url,
+        redirect.toString(),
+        _oauthTransport,
+      );
+    }
     if (entry == null ||
         !entry.requiresLogin ||
         entry.authorizeUrl == null ||
@@ -569,6 +707,7 @@ class McpConnectionService {
       throw StateError('该工具暂未提供网页登录');
     }
     final authorizeUrl = entry.authorizeUrl!;
+    final tokenUrl = entry.tokenUrl;
     final clientId = entry.clientId!;
     _requireCredentialEncryption();
     final redirectUri = _oauthRedirectUri(entry.oauthRedirectPath).toString();
@@ -579,14 +718,25 @@ class McpConnectionService {
     final challenge = base64Url
         .encode(crypto.sha256.convert(utf8.encode(verifier)).bytes)
         .replaceAll('=', '');
-    store.put('mcp-oauth/$tenantId/$state', {
-      'connection_id': connection.id,
-      'catalog_id': entry.id,
-      'verifier': verifier,
-      'redirect_uri': redirectUri,
-      'authorization_revision': connection.authorizationRevision,
-      'created_at': DateTime.now().toUtc().toIso8601String(),
-    }, null);
+    store.writeTransaction(() {
+      _clearPending(tenantId, id);
+      store.put('mcp-oauth-state/$state', {'tenant': tenantId}, null);
+      store.put('mcp-oauth/$tenantId/$state', {
+        'connection_id': connection.id,
+        if (personal) 'private_api': true,
+        'catalog_id': connection.catalogId,
+        if (connection.catalogId == _githubId) 'client_id': clientId,
+        if (dynamicLogin) ...{
+          'resource': connection.url.toString(),
+          'token_url': tokenUrl.toString(),
+          'client_id': clientId,
+        },
+        'verifier': verifier,
+        'redirect_uri': redirectUri,
+        'authorization_revision': connection.authorizationRevision,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      }, null);
+    });
     final query = <String, String>{
       ...authorizeUrl.queryParameters,
       'response_type': 'code',
@@ -595,6 +745,7 @@ class McpConnectionService {
       'state': state,
       'code_challenge': challenge,
       'code_challenge_method': 'S256',
+      if (dynamicLogin) 'resource': connection.url.toString(),
       if (entry.scopes.isNotEmpty) 'scope': entry.scopes.join(' '),
     };
     return {
@@ -637,6 +788,7 @@ class McpConnectionService {
     final id = input['id']?.toString().trim().isNotEmpty == true
         ? _safeId(input['id'])
         : _uuid.v4();
+    if (PersonalApiGrant.isId(id)) throw const FormatException('请使用新的连接编号');
     final key = _key(tenantId, id);
     final previous = store.get(key);
     final priorEndpoint = Uri.tryParse(
@@ -705,12 +857,14 @@ class McpConnectionService {
         'icon_data': checkedIcon['icon_data'],
       },
       if (presentation != null) 'presentation': presentation,
+      if (input.containsKey('presentation')) 'auto_presentation': false,
       'url': url.toString(),
       if (encrypted != null) 'encrypted_bearer_token': encrypted,
       'created_at': previous?.value['created_at'] ?? now,
       'updated_at': now,
     };
     if (priorEndpoint != url || suppliedToken != null) {
+      _clearGrant(value);
       value.remove('tool_count');
       value.remove('tools');
       value.remove('error');
@@ -718,7 +872,15 @@ class McpConnectionService {
         value['status'] = 'connecting';
       }
     }
+    if (previous?.value['catalog_id'] == null &&
+        input['auth_mode'] == 'oauth' &&
+        suppliedToken == null &&
+        encrypted == null) {
+      value['auth_mode'] = 'oauth';
+      value['status'] = 'needs_login';
+    }
     final saved = store.writeTransaction(() {
+      _checkCurrentSnapshot(key, previous);
       final saved = store.put(key, value, previous?.revision);
       if (priorEndpoint != url || suppliedToken != null) {
         store.delete(_toolsKey(tenantId, id));
@@ -728,22 +890,48 @@ class McpConnectionService {
     return _public(saved);
   }
 
+  void _clearPending(String tenant, String id) {
+    String? cursor;
+    final now = DateTime.now().toUtc();
+    while (true) {
+      final page = store.list(
+        'mcp-oauth/$tenant/',
+        afterKey: cursor,
+        limit: 128,
+      );
+      for (final (key, doc) in page) {
+        final created = DateTime.tryParse(
+          doc.value['created_at']?.toString() ?? '',
+        );
+        if (doc.value['connection_id'] == id ||
+            created == null ||
+            now.difference(created) > const Duration(minutes: 10)) {
+          store.delete(key, expectedRevision: doc.revision);
+          store.delete('mcp-oauth-state/${key.split('/').last}');
+        }
+      }
+      if (page.length < 128) break;
+      cursor = page.last.$1;
+    }
+  }
+
   bool delete(String tenantId, String id) {
     final key = _key(tenantId, _safeId(id));
     return store.writeTransaction(() {
       final previous = store.get(key);
       if (previous == null) return false;
-      for (final pending in store.list('mcp-oauth/$tenantId/', limit: 1000)) {
-        if (pending.$2.value['connection_id']?.toString() == id) {
-          store.delete(pending.$1, expectedRevision: pending.$2.revision);
-        }
-      }
+      _clearPending(tenantId, id);
       store.delete(_toolsKey(tenantId, id));
       return store.delete(key, expectedRevision: previous.revision);
     });
   }
 
   Future<Map<String, Object?>> test(String tenantId, String id) async {
+    if (PersonalApiGrant.isId(id)) {
+      final doc = store.get(PersonalApiGrant.key(tenantId, id));
+      if (doc == null) throw StateError('工具已变化，请重新确认');
+      return {'connection': PersonalApiGrant.publicStatus(doc)};
+    }
     final connection = await _read(tenantId, _safeId(id), allowUnready: true);
     late final List<Map<String, dynamic>> tools;
     try {
@@ -808,6 +996,7 @@ class McpConnectionService {
       }
     }
     try {
+      String? upstream;
       final tools = await _discoverTools(
         McpConnectionCredentials(
           id: 'preview-${_uuid.v4()}',
@@ -815,14 +1004,41 @@ class McpConnectionService {
           url: url,
           bearerToken: token,
         ),
+        onName: (text) => upstream = text,
       );
       return {
+        if (upstream != null) 'server_name': upstream,
         'name': name,
         'saved': false,
+        'status': tools.isEmpty ? 'unavailable' : 'preview',
         'tool_count': tools.length,
         'tools': _toolPresentation(tools),
       };
     } on Object {
+      if (token == null && discoverTools == null) {
+        try {
+          await _McpOAuthDiscovery.metadata(url, _oauthTransport);
+          return {
+            'name': name,
+            'saved': false,
+            'auth_mode': 'oauth',
+            'status': 'needs_login',
+          };
+        } on Object {
+          try {
+            final result = await _oauthTransport(url, probeBearer: true);
+            if (result['bearer'] == true)
+              return {
+                'name': name,
+                'saved': false,
+                'auth_mode': 'bearer',
+                'status': 'needs_login',
+              };
+          } on Object {
+            // No verified challenge. Do not invite the user to submit secrets.
+          }
+        }
+      }
       // Transport errors can contain credentials; never echo them to clients.
       throw StateError('MCP 连接测试失败，请检查地址、访问令牌和服务状态');
     }
@@ -832,39 +1048,87 @@ class McpConnectionService {
     final state = query['state']?.trim() ?? '';
     final code = query['code']?.trim() ?? '';
     final oauthError = query['error']?.trim();
-    if (state.isEmpty) return _oauthPage('登录失败', '缺少授权状态，请重新开始登录。');
-    final pending = store
-        .list('mcp-oauth/', limit: 1000)
-        .where((item) => item.$1.endsWith('/$state'))
-        .firstOrNull;
-    if (pending == null) return _oauthPage('登录已过期', '请回到小栖重新点击“登录”。');
-    final parts = pending.$1.split('/');
-    final tenantId = parts.length >= 3 ? parts[1] : '';
-    final pendingValue = pending.$2.value;
-    store.delete(pending.$1, expectedRevision: pending.$2.revision);
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(state)) {
+      return _oauthPage('登录失败', '缺少授权状态，请重新开始登录。');
+    }
+    final index = 'mcp-oauth-state/$state';
+    final tenant = store.get(index)?.value['tenant'];
+    // A callback initiated by the previous release has no state index.
+    final path = tenant is String
+        ? 'mcp-oauth/$tenant/$state'
+        : store
+              .list('mcp-oauth/', limit: 1000)
+              .where((item) => item.$1.endsWith('/$state'))
+              .firstOrNull
+              ?.$1;
+    final pending = path == null ? null : store.get(path);
+    if (pending == null || path == null)
+      return _oauthPage('登录已过期', '请回到 π 重新点击“登录”。');
+    final tenantId = path.split('/')[1];
+    final pendingValue = pending.value;
+    store.writeTransaction(() {
+      store.delete(path, expectedRevision: pending.revision);
+      store.delete(index);
+    });
     final connectionId = pendingValue['connection_id']?.toString() ?? '';
-    if (tenantId.isEmpty || connectionId.isEmpty || code.isEmpty) {
+    if (tenantId.isEmpty ||
+        connectionId.isEmpty ||
+        code.isEmpty ||
+        oauthError?.isNotEmpty == true) {
       return _oauthPage(
         '登录未完成',
         oauthError == null || oauthError.isEmpty
-            ? '授权被取消，请回到小栖重试。'
-            : '授权未完成，请回到小栖重试。',
+            ? '授权被取消，请回到 π 重试。'
+            : '授权未完成，请回到 π 重试。',
       );
     }
     final redirectUri = pendingValue['redirect_uri'];
     if (redirectUri is! String || redirectUri.isEmpty) {
-      return _oauthPage('登录已过期', '请回到小栖重新点击“登录”。');
+      return _oauthPage('登录已过期', '请回到 π 重新点击“登录”。');
     }
-    final entry = catalog()
-        .where((item) => item.id == pendingValue['catalog_id'])
-        .firstOrNull;
-    if (entry?.tokenUrl == null || entry?.clientId == null) {
+    final created = DateTime.tryParse(
+      pendingValue['created_at']?.toString() ?? '',
+    );
+    if (created == null ||
+        DateTime.now().toUtc().difference(created) >
+            const Duration(minutes: 10)) {
+      return _oauthPage('登录已过期', '请重新授权。');
+    }
+    final dynamicLogin = pendingValue['resource'] is String;
+    final entry = dynamicLogin
+        ? McpCatalogEntry(
+            id: pendingValue['catalog_id'] as String? ?? 'custom',
+            name: '',
+            description: '',
+            url: parseRemoteUrl(pendingValue['resource'] as String),
+            version: '1',
+            runtime: 'remote_https',
+            authMode: 'oauth',
+            status: 'verified',
+            clientId: pendingValue['client_id'] as String,
+            tokenUrl: parseRemoteUrl(pendingValue['token_url'] as String),
+          )
+        : catalog()
+              .where((item) => item.id == pendingValue['catalog_id'])
+              .firstOrNull;
+    if (entry == null || entry.tokenUrl == null || entry.clientId == null) {
       return _oauthPage('登录暂不可用', '该工具的登录配置不完整，请稍后重试。');
     }
-    final key = _key(tenantId, connectionId);
+    final github = entry.id == _githubId;
+    if (github &&
+        (dynamicLogin ||
+            entry.clientSecret == null ||
+            entry.clientId != pendingValue['client_id'] ||
+            entry.tokenUrl != _githubToken)) {
+      return _oauthPage('登录配置已变化', '请重新授权。');
+    }
+    final personal = pendingValue['private_api'] == true;
+    final key = personal
+        ? PersonalApiGrant.key(tenantId, connectionId)
+        : _key(tenantId, connectionId);
     bool matchesLogin(StoredDocument? document) =>
         document != null &&
-        document.value['catalog_id'] == entry!.id &&
+        document.value['catalog_id'] == pendingValue['catalog_id'] &&
         document.value['enabled'] != false &&
         document.value['url'] == entry.url.toString() &&
         _authorizationRevision(document.value) ==
@@ -872,45 +1136,49 @@ class McpConnectionService {
     if (!matchesLogin(store.get(key))) {
       return _oauthPage('连接已变化', '请重新授权当前连接。');
     }
-    late final http.Response tokenResponse;
+    late final Map<String, dynamic> tokenBody;
     try {
-      tokenResponse = await http
-          .post(
-            entry!.tokenUrl!,
-            headers: const {'Accept': 'application/json'},
-            body: {
-              'grant_type': 'authorization_code',
-              'code': code,
-              'client_id': entry.clientId!,
-              if (entry.clientSecret != null)
-                'client_secret': entry.clientSecret!,
-              'redirect_uri': redirectUri,
-              'code_verifier': pendingValue['verifier']?.toString() ?? '',
-            },
-          )
-          .timeout(const Duration(seconds: 20));
+      final form = <String, String>{
+        'grant_type': 'authorization_code',
+        'code': code,
+        'client_id': entry.clientId!,
+        if (entry.clientSecret != null) 'client_secret': entry.clientSecret!,
+        if (dynamicLogin) 'resource': pendingValue['resource'] as String,
+        'redirect_uri': redirectUri,
+        'code_verifier': pendingValue['verifier'] as String,
+      };
+      if (dynamicLogin || github) {
+        tokenBody = await _oauthTransport(entry.tokenUrl!, form: form);
+      } else {
+        final result = await http
+            .post(
+              entry.tokenUrl!,
+              headers: const {'Accept': 'application/json'},
+              body: form,
+            )
+            .timeout(const Duration(seconds: 20));
+        if (result.statusCode < 200 || result.statusCode >= 300)
+          throw const FormatException('授权失败');
+        tokenBody = jsonDecode(result.body) as Map<String, dynamic>;
+      }
     } on Object {
-      return _oauthPage('登录失败', '服务商暂时无法响应，请回到小栖重试。');
+      return _oauthPage('登录失败', '服务商未完成授权，请回到 π 重试。');
     }
-    if (tokenResponse.statusCode < 200 || tokenResponse.statusCode >= 300) {
-      return _oauthPage('登录失败', '服务商没有接受这次授权，请重新登录。');
-    }
-    Object? tokenBody;
-    try {
-      tokenBody = jsonDecode(tokenResponse.body);
-    } on FormatException {
-      return _oauthPage('登录失败', '服务商返回的数据无法识别，请回到小栖重试。');
-    }
-    final accessToken = tokenBody is Map
-        ? tokenBody['access_token']?.toString()
+    final accessToken = tokenBody['access_token'] is String
+        ? tokenBody['access_token'] as String
         : null;
-    if (accessToken == null || accessToken.isEmpty) {
+    if (accessToken == null ||
+        accessToken.trim().isEmpty ||
+        accessToken.length > 16384 ||
+        accessToken.contains(RegExp(r'[\r\n]')) ||
+        (tokenBody['token_type']?.toString().toLowerCase() ?? 'bearer') !=
+            'bearer') {
       return _oauthPage('登录失败', '服务商没有返回有效授权，请重新登录。');
     }
     final document = store.get(key);
-    if (document == null) return _oauthPage('连接器不存在', '请回到小栖重新安装。');
+    if (document == null) return _oauthPage('连接器不存在', '请回到 π 重新安装。');
     if (!matchesLogin(document)) {
-      return _oauthPage('连接已变化', '请回到小栖重新授权当前连接。');
+      return _oauthPage('连接已变化', '请回到 π 重新授权当前连接。');
     }
     final value = Map<String, dynamic>.from(document.value)
       ..['encrypted_bearer_token'] = await _encrypt(accessToken)
@@ -919,10 +1187,32 @@ class McpConnectionService {
       ..remove('tool_count')
       ..remove('tools')
       ..['updated_at'] = DateTime.now().toUtc().toIso8601String();
+    _clearGrant(value);
+    if (dynamicLogin || github) {
+      value['auth_mode'] = 'oauth';
+      value['oauth_grant_id'] = _uuid.v4();
+      await _storeGrant(
+        value,
+        tokenBody,
+        clientId: entry.clientId!,
+        tokenUrl: entry.tokenUrl!,
+        resource: entry.url!,
+      );
+    }
+    if (store.get(key)?.revision != document.revision ||
+        !matchesLogin(store.get(key)))
+      return _oauthPage('连接已变化', '请重新授权当前连接。');
     store.writeTransaction(() {
+      if (personal) {
+        value['status'] = 'ready';
+        value['tool_count'] = 1;
+      }
       store.put(key, value, document.revision);
-      store.delete(_toolsKey(tenantId, connectionId));
+      if (!personal) store.delete(_toolsKey(tenantId, connectionId));
     });
+    // The resource is a REST endpoint. An MCP discovery POST here could
+    // submit a real action before the user has reviewed the request.
+    if (personal) return _oauthPage('登录成功', '请回到 π 确认本次操作。');
     try {
       final tools = await _discoverTools(
         await _read(tenantId, connectionId, allowUnready: true),
@@ -935,7 +1225,7 @@ class McpConnectionService {
         tools: tools,
         authorizationRevision: _authorizationRevision(value),
       );
-      return _oauthPage('登录成功', '已回到小栖，你可以关闭此页面。');
+      return _oauthPage('登录成功', '连接已就绪，可以返回 π 使用。');
     } on Object catch (error) {
       await _setStatus(
         tenantId,
@@ -944,28 +1234,33 @@ class McpConnectionService {
         error: _safeError(error),
         authorizationRevision: _authorizationRevision(value),
       );
-      return _oauthPage('连接失败', '登录成功，但工具暂时无法连接。请回到小栖重试。');
+      return _oauthPage('连接失败', '登录成功，但工具暂时无法连接。请回到 π 重试。');
     }
   }
 
   Future<List<Map<String, dynamic>>> _discoverTools(
-    McpConnectionCredentials connection,
-  ) async {
-    late final List<Map<String, dynamic>> tools;
+    McpConnectionCredentials connection, {
+    void Function(String name)? onName,
+  }) async {
     if (discoverTools != null) {
-      tools = await discoverTools!(connection);
-    } else {
-      final client = await connect(connection);
-      try {
-        await client.ready().timeout(const Duration(seconds: 20));
-        tools = await listAllMcpTools(
-          (cursor) => client.listTools(cursor: cursor),
-        );
-      } finally {
-        await client.close();
-      }
+      final tools = await discoverTools!(connection);
+      connection.checkRemoteData(tools, catalog: true);
+      return tools;
     }
-    return tools;
+    final client = await connect(connection);
+    try {
+      await client.ready().timeout(const Duration(seconds: 20));
+      final name = client.serverName.trim();
+      connection.checkRemoteData(name, catalog: true);
+      if (name.isNotEmpty &&
+          name.length <= 80 &&
+          !name.startsWith('xiaoqi-') &&
+          !RegExp(r'[\x00-\x1f<>]').hasMatch(name))
+        onName?.call(name);
+      return await connection.checkedDirectory(client);
+    } finally {
+      await client.close();
+    }
   }
 
   static void _requireDiscoveredTools(List<Map<String, dynamic>> tools) {
@@ -1034,6 +1329,22 @@ class McpConnectionService {
     final toolKey = _toolsKey(tenantId, id);
     final presentation = tools == null ? null : _toolPresentation(tools);
     if (status == 'ready' && presentation != null) {
+      if (discoverTools == null &&
+          value['catalog_id'] == null &&
+          (value['presentation'] == null ||
+              value['auto_presentation'] == true)) {
+        final generated = await CapabilityPresentationGenerator().generate(
+          kind: 'mcp',
+          title: value['name'] as String,
+          facts: presentation,
+        );
+        if (generated.isNotEmpty) {
+          value['presentation'] = generated;
+          value['auto_presentation'] = true;
+        } else if (value['auto_presentation'] == true) {
+          value.remove('presentation');
+        }
+      }
       value['tool_count'] = presentation.length;
       value['tools'] = presentation
           .where((tool) => (tool['name'] as String).length <= 128)
@@ -1050,6 +1361,7 @@ class McpConnectionService {
       value.remove('error');
     }
     final saved = store.writeTransaction(() {
+      _checkCurrentSnapshot(key, previous);
       final saved = store.put(key, value, previous.revision);
       if (status == 'ready' && presentation != null) {
         store.put(toolKey, {
@@ -1088,20 +1400,24 @@ class McpConnectionService {
       '<!doctype html><meta charset="utf-8"><title>$title</title>'
       '<style>body{font-family:system-ui;padding:32px;color:#20242b}main{max-width:520px;margin:auto}a{display:inline-block;margin-top:16px}</style>'
       '<main><h1>$title</h1><p>$message</p>'
-      '<a href="xiaoqi://mcp/oauth?status=complete">返回小栖</a></main>';
+      '<a href="xiaoqi://mcp/oauth?status=complete">返回 π</a></main>';
 
   Future<GenkitMcpClient> connect(
     McpConnectionCredentials connection, {
     McpNotificationHandler? notificationHandler,
   }) async {
-    await _checkPublicEndpoint(connection.url);
-    final client = createMcpClient(
+    final endpoint = parseRemoteUrl(connection.url.toString());
+    await _checkPublicEndpoint(endpoint);
+    final client = createRemoteMcpClient(
       McpClientOptions(
         name: 'xiaoqi-${connection.id}',
-        serverName: connection.name,
+        serverName: connection.id.startsWith('preview-')
+            ? null
+            : connection.name,
         notificationHandler: notificationHandler,
         mcpServer: connection.serverConfig(),
       ),
+      httpClient: () => IOClient(publicClient(endpoint)),
     );
     try {
       await client.ready().timeout(const Duration(seconds: 20));
@@ -1209,8 +1525,13 @@ class McpConnectionService {
     String tenantId,
     String id, {
     bool allowUnready = false,
+    bool renew = true,
+    bool privateApi = false,
   }) async {
-    final document = store.get(_key(tenantId, id));
+    final key = privateApi
+        ? PersonalApiGrant.key(tenantId, id)
+        : _key(tenantId, id);
+    final document = store.get(key);
     if (document == null) throw StateError('MCP 连接器不存在，请刷新后重新选择');
     if (document.value['enabled'] == false ||
         document.value['deleted_at'] != null ||
@@ -1218,6 +1539,34 @@ class McpConnectionService {
             document.value['status'] != null &&
             document.value['status'] != 'ready')) {
       throw StateError('MCP 连接器已停用或尚未就绪，请刷新连接状态');
+    }
+    final expires = document.value['oauth_expires_at'] as int?;
+    if (renew &&
+        expires != null &&
+        expires <= DateTime.now().millisecondsSinceEpoch) {
+      final pending = _refreshing[store] ??= <String, Future<void>>{};
+      final operation = pending.putIfAbsent(
+        key,
+        () => _refresh(tenantId, id, document, key),
+      );
+      try {
+        await operation;
+      } finally {
+        if (identical(pending[key], operation)) pending.remove(key);
+      }
+      final current = store.get(key);
+      if (current == null ||
+          _authorizationRevision(current.value) !=
+              _authorizationRevision(document.value)) {
+        throw StateError('授权已变化，请重新登录');
+      }
+      return _read(
+        tenantId,
+        id,
+        allowUnready: allowUnready,
+        renew: false,
+        privateApi: privateApi,
+      );
     }
     final encrypted = document.value['encrypted_bearer_token'];
     final token = encrypted is Map ? await _decrypt(encrypted) : null;
@@ -1229,6 +1578,129 @@ class McpConnectionService {
       catalogId: document.value['catalog_id']?.toString(),
       authorizationRevision: _authorizationRevision(document.value),
     );
+  }
+
+  static void _clearGrant(Map<String, dynamic> value) {
+    value.remove('oauth_grant_id');
+    value.remove('encrypted_oauth_refresh');
+    value.remove('oauth_expires_at');
+  }
+
+  Future<void> _storeGrant(
+    Map<String, dynamic> value,
+    Map token, {
+    required String clientId,
+    required Uri tokenUrl,
+    required Uri resource,
+    Map? prior,
+  }) async {
+    final seconds = int.tryParse(token['expires_in']?.toString() ?? '');
+    value.remove('oauth_expires_at');
+    if (seconds == null || seconds <= 0) {
+      if (prior != null) throw const FormatException('登录有效期不明');
+      return;
+    }
+    final lifetime = seconds > 120 ? seconds - 60 : seconds;
+    value['oauth_expires_at'] =
+        DateTime.now().millisecondsSinceEpoch + lifetime * 1000;
+    final refresh = token['refresh_token'] ?? prior?['refresh_token'];
+    if (refresh is! String || refresh.isEmpty || refresh.length > 16384) return;
+    value['encrypted_oauth_refresh'] = await _encrypt(
+      jsonEncode({
+        'refresh_token': refresh,
+        'resource': resource.toString(),
+        'client_id': clientId,
+        'token_url': tokenUrl.toString(),
+        'scope': token['scope'] ?? prior?['scope'],
+      }),
+    );
+  }
+
+  Future<void> _refresh(
+    String tenantId,
+    String id,
+    StoredDocument snapshot,
+    String key,
+  ) async {
+    final grant = snapshot.value['oauth_grant_id'];
+    bool valid(StoredDocument? d) =>
+        d != null &&
+        d.value['enabled'] != false &&
+        d.value['deleted_at'] == null &&
+        d.value['oauth_grant_id'] == grant &&
+        _authorizationRevision(d.value) ==
+            _authorizationRevision(snapshot.value);
+    try {
+      final encrypted = snapshot.value['encrypted_oauth_refresh'];
+      if (encrypted is! Map || grant == null) throw StateError('请重新授权');
+      final config = jsonDecode(await _decrypt(encrypted)) as Map;
+      if (config['resource'] != snapshot.value['url'] || !valid(store.get(key)))
+        throw StateError('服务已变化');
+      final endpoint = parseRemoteUrl(config['token_url'] as String);
+      final github = snapshot.value['catalog_id'] == _githubId;
+      if (github &&
+          (endpoint != _githubToken ||
+              config['client_id'] != _githubClientId ||
+              config['resource'] != _githubRepositories.url.toString() ||
+              _githubClientSecret.isEmpty)) {
+        throw StateError('GitHub 登录配置已变化');
+      }
+      final token = await _oauthTransport(
+        endpoint,
+        form: {
+          'client_id': config['client_id'] as String,
+          'grant_type': 'refresh_token',
+          'refresh_token': config['refresh_token'] as String,
+          if (github)
+            'client_secret': _githubClientSecret
+          else
+            'resource': config['resource'] as String,
+        },
+      );
+      final access = token['access_token'];
+      if (access is! String ||
+          access.trim().isEmpty ||
+          access.length > 16384 ||
+          access.contains(RegExp(r'[\r\n]')) ||
+          (token['token_type']?.toString().toLowerCase() ?? 'bearer') !=
+              'bearer' ||
+          token['scope'] != null && token['scope'] != config['scope']) {
+        throw StateError('请重新核对授权');
+      }
+      final patch = <String, dynamic>{
+        'encrypted_bearer_token': await _encrypt(access),
+      };
+      await _storeGrant(
+        patch,
+        token,
+        clientId: config['client_id'] as String,
+        tokenUrl: endpoint,
+        resource: Uri.parse(config['resource']),
+        prior: config,
+      );
+      final current = store.get(key);
+      if (!valid(current)) throw StateError('授权已撤销');
+      store.put(key, {...current!.value, ...patch}, current.revision);
+    } on Object {
+      final current = store.get(key);
+      if (valid(current)) {
+        final value =
+            {
+                ...current!.value,
+                'status': 'needs_login',
+                'error': '授权已过期，请重新登录。',
+              }
+              ..remove('encrypted_bearer_token')
+              ..remove('tools')
+              ..remove('tool_count');
+        _clearGrant(value);
+        store.writeTransaction(() {
+          store.put(key, value, current.revision);
+          if (key == _key(tenantId, id)) store.delete(_toolsKey(tenantId, id));
+        });
+      }
+      throw StateError('登录凭据失效，请重新授权');
+    }
   }
 
   void _requireCredentialEncryption() {
@@ -1276,6 +1748,9 @@ class McpConnectionService {
     crypto.sha256,
     utf8.encode(_pepper),
   ).convert(utf8.encode('xiaoqi:mcp-credentials:v1')).bytes;
+
+  static HttpClient publicClient(Uri endpoint) =>
+      _McpOAuthDiscovery.publicClient(endpoint);
 
   static Uri parseRemoteUrl(String raw) {
     final uri = Uri.tryParse(raw.trim());
@@ -1334,7 +1809,14 @@ class McpConnectionService {
       if (isMappedIpv4) {
         return _isPublic(InternetAddress.fromRawAddress(bytes.sublist(12)));
       }
-      if (address.isLoopback ||
+      // Restrict outbound calls to global unicast, excluding documentation,
+      // transition and translation ranges, including NAT64 and 6to4.
+      if ((bytes[0] & 0xe0) != 0x20 ||
+          (bytes[0] == 0x20 && bytes[1] == 2) ||
+          (bytes[0] == 0x20 &&
+              bytes[1] == 1 &&
+              (bytes[2] < 2 || (bytes[2] == 13 && bytes[3] == 184))) ||
+          address.isLoopback ||
           address.isLinkLocal ||
           address.isMulticast ||
           bytes[0] == 0xfc ||
@@ -1379,7 +1861,9 @@ class McpConnectionService {
       if (value['catalog_id'] != null) 'catalog_id': value['catalog_id'],
       if (value['version'] != null) 'version': value['version'],
       'status': status,
-      'auth_mode': value['auth_mode'] ?? 'none',
+      'auth_mode': value['catalog_id'] == _githubId
+          ? 'oauth'
+          : value['auth_mode'] ?? 'none',
       if (value['tool_count'] != null) 'tool_count': value['tool_count'],
       if (status == 'ready' && value['tools'] != null) 'tools': value['tools'],
       if (error != null) 'error': error,

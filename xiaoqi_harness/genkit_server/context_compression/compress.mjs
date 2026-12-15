@@ -15,6 +15,7 @@ try {
       maxInputTokens: input.maxInputTokens ?? 80000,
       preserveOriginalMessages: true,
       toolResponses: { maxChars: 12000, preserveRecent: 4 },
+      skipSummarizationThreshold: 0.3,
       summarize: {
         model: 'dart-host-summary',
         preserveRecent: 8,

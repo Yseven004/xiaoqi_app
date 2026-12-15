@@ -9,6 +9,7 @@ import '../services/account_backup.dart';
 import '../services/pi_profile_store.dart';
 import '../widgets/pi_profile_avatar.dart';
 import 'email_login_page.dart';
+import 'extension_market_page.dart' show MarketReviewPage;
 import 'pi_profile_editor_page.dart';
 
 class PiAccountPage extends StatefulWidget {
@@ -31,12 +32,26 @@ class _PiAccountPageState extends State<PiAccountPage> {
   bool _busy = false;
   String? _feedback;
   late Future<String?> _email = _cloud.signedInEmail;
-  late final Future<bool> _owner = _cloud.isBetaOwner;
+  late Future<bool> _owner = _cloud.isBetaOwner;
 
   @override
   void initState() {
     super.initState();
     unawaited(_profiles.refresh());
+    _cloud.emailSessionRevision.addListener(_sessionChanged);
+  }
+
+  void _sessionChanged() {
+    setState(() {
+      _owner = _cloud.isBetaOwner;
+      _email = _cloud.signedInEmail;
+    });
+  }
+
+  @override
+  void dispose() {
+    _cloud.emailSessionRevision.removeListener(_sessionChanged);
+    super.dispose();
   }
 
   Future<void> _editProfile() => Navigator.of(context).push<void>(
@@ -79,6 +94,13 @@ class _PiAccountPageState extends State<PiAccountPage> {
       setState(() => _email = _cloud.signedInEmail);
     }
   }
+
+  Future<void> _openReviews() => Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      settings: const RouteSettings(name: '/pi/account/market-reviews'),
+      builder: (_) => MarketReviewPage(cloud: _cloud),
+    ),
+  );
 
   Future<void> _openInvites() => Navigator.of(context).push<void>(
     MaterialPageRoute(
@@ -242,11 +264,24 @@ class _PiAccountPageState extends State<PiAccountPage> {
                       ),
                       FutureBuilder<bool>(
                         future: _owner,
-                        builder: (context, snapshot) => snapshot.data == true
-                            ? ListTile(
-                                leading: const Icon(Icons.person_add_alt),
-                                title: const Text('内测邀请管理'),
-                                onTap: _busy ? null : _openInvites,
+                        builder: (context, snapshot) =>
+                            snapshot.connectionState == ConnectionState.done &&
+                                snapshot.data == true
+                            ? Column(
+                                children: [
+                                  ListTile(
+                                    leading: const Icon(Icons.person_add_alt),
+                                    title: const Text('内测邀请管理'),
+                                    onTap: _busy ? null : _openInvites,
+                                  ),
+                                  ListTile(
+                                    leading: const Icon(
+                                      Icons.fact_check_outlined,
+                                    ),
+                                    title: const Text('市场作品复核'),
+                                    onTap: _busy ? null : _openReviews,
+                                  ),
+                                ],
                               )
                             : const SizedBox.shrink(),
                       ),

@@ -2667,12 +2667,16 @@ class DatabaseService {
     }
   }
 
+  static const _notebookNotDeleted =
+      '(notebook_id IS NULL OR EXISTS(SELECT 1 FROM notebooks b WHERE b.id=notes.notebook_id AND b.is_deleted=0))';
+
   Future<List<Note>> queryDeletedNotes({int? taskId}) async {
     final db = await database;
     final maps = await db.query(
       'notes',
-      where: """is_deleted=1 AND ${visibleNote('notes')}
-      AND (notebook_id IS NULL OR EXISTS(SELECT 1 FROM notebooks b WHERE b.id=notes.notebook_id AND b.is_deleted=0))
+      where:
+          """is_deleted=1 AND ${visibleNote('notes')}
+      AND $_notebookNotDeleted
       ${taskId == null ? '' : 'AND notebook_id IN (SELECT id FROM notebooks WHERE task_id=?)'}""",
       whereArgs: [await visibleNoteScope(), ?taskId],
       orderBy: 'updated_at DESC, id DESC',
@@ -2801,35 +2805,26 @@ class DatabaseService {
   }
 
   Future<void> restoreNotes(Iterable<int> noteIds) async {
-    final ids = noteIds.toSet().toList(growable: false);
-    if (ids.isEmpty) return;
-    final db = await database;
-    final placeholders = List.filled(ids.length, '?').join(',');
-    await db.update(
-      'notes',
-      {'is_deleted': 0, 'updated_at': DateTime.now().toIso8601String()},
-      where: 'id IN ($placeholders) AND ${visibleNote('notes')}',
-      whereArgs: [...ids, await visibleNoteScope()],
-    );
+    await _setNotesRecycled(noteIds, deleted: false);
   }
 
   Future<void> permanentlyDeleteNotes(Iterable<int> noteIds) async {
     final ids = noteIds.toSet().toList(growable: false);
     if (ids.isEmpty) return;
-    final db = await database;
-    final scope = await currentPrivateNoteScope();
     final placeholders = List.filled(ids.length, '?').join(',');
-    await db.transaction((txn) async {
+    await editorTransaction((txn, scope) async {
       final allowed = await txn.query(
         'notes',
         columns: ['id'],
-        where: 'id IN ($placeholders) AND ${visibleNote('notes')}',
+        where:
+            'id IN ($placeholders) AND is_deleted=1 AND $_notebookNotDeleted AND ${visibleNote('notes')}',
         whereArgs: [...ids, scope ?? '-'],
       );
       if (allowed.isEmpty) return;
       final allowedIds = allowed.map((item) => item['id']).toList();
       final allowedPlaceholders = List.filled(allowedIds.length, '?').join(',');
       for (final table in const [
+        'note_recycle_items',
         'note_relations',
         'note_book_references',
         'note_source_snapshots',
@@ -4216,51 +4211,64 @@ class DatabaseService {
   // 软删除
   // ========================
 
-  Future<int> softDelete(int id) async {
-    try {
-      final db = await database;
-      final now = DateTime.now().toIso8601String();
-      final scope = await currentPrivateNoteScope();
-      final count = await db.transaction((txn) async {
-        await _requireVisibleNote(txn, id, scope);
-        final rows = await txn.query(
-          'notes',
-          columns: ['notebook_id', 'book_id'],
-          where: 'id = ?',
-          whereArgs: [id],
-          limit: 1,
-        );
-        final batchId = await txn.insert('note_recycle_batches', {
-          'deleted_at': now,
-          'expires_at': DateTime.parse(
-            now,
-          ).add(deletedNotebookRetention).toIso8601String(),
-        });
+  Future<int> softDelete(int id) => softDeleteNotes([id]);
+
+  Future<int> softDeleteNotes(Iterable<int> noteIds) =>
+      _setNotesRecycled(noteIds, deleted: true);
+
+  Future<int> _setNotesRecycled(
+    Iterable<int> noteIds, {
+    required bool deleted,
+  }) async {
+    final ids = noteIds.toSet().toList(growable: false);
+    if (ids.isEmpty) return 0;
+    return editorTransaction((txn, scope) async {
+      final now = DateTime.now();
+      final stamp = now.toIso8601String();
+      final batchId = deleted
+          ? await txn.insert('note_recycle_batches', {
+              'deleted_at': stamp,
+              'expires_at': now.add(deletedNotebookRetention).toIso8601String(),
+            })
+          : null;
+      // Keep one transaction for the entire selection, even on SQLite builds
+      // with a small bound-parameter limit. Stale or hidden IDs abort it.
+      for (var start = 0; start < ids.length; start += 400) {
+        final chunk = ids.sublist(start, min(start + 400, ids.length));
+        final placeholders = List.filled(chunk.length, '?').join(',');
         final changed = await txn.update(
           'notes',
-          {'is_deleted': 1, 'updated_at': now},
-          where: 'id = ?',
-          whereArgs: [id],
+          {'is_deleted': deleted ? 1 : 0, 'updated_at': stamp},
+          where:
+              '''id IN ($placeholders) AND is_deleted=?
+            AND ${visibleNote('notes')}
+            AND ${deleted ? activeNotebook('notes') : _notebookNotDeleted}''',
+          whereArgs: [...chunk, deleted ? 0 : 1, scope ?? '-'],
         );
-        if (changed == 1) {
-          await txn.insert('note_recycle_items', {
-            'batch_id': batchId,
-            'note_id': id,
-            'book_id': rows.isEmpty ? null : rows.first['book_id'],
-            'reason': 'manual',
-          });
+        if (changed != chunk.length) throw StateError('笔记已变更，请刷新后重试');
+        // A previous book deletion must never restore a later manual deletion.
+        await txn.delete(
+          'note_recycle_items',
+          where: 'note_id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+        if (batchId != null) {
+          await txn.rawInsert(
+            '''INSERT INTO note_recycle_items(batch_id, note_id, book_id, reason)
+              SELECT ?, id, book_id, 'manual' FROM notes WHERE id IN ($placeholders)''',
+            [batchId, ...chunk],
+          );
         }
-        if (rows.isNotEmpty) {
-          await _touchNotebook(txn, rows.first['notebook_id'] as int?, now);
-        }
-        return changed;
-      });
-      debugPrint('[XiaoQi] DB: 软删除笔记 id=$id, 影响行数=$count');
-      return count;
-    } catch (e) {
-      debugPrint('[XiaoQi] DB: 软删除失败: $e');
-      rethrow;
-    }
+        await txn.update(
+          'notebooks',
+          {'updated_at': stamp},
+          where: '''is_deleted=0 AND id IN
+            (SELECT notebook_id FROM notes WHERE id IN ($placeholders))''',
+          whereArgs: chunk,
+        );
+      }
+      return ids.length;
+    });
   }
 
   // ========================

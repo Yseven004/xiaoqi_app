@@ -22,6 +22,7 @@ import 'book_file_cover_image.dart';
 import 'book_source_import.dart';
 import 'learning_task_actions.dart';
 import 'login_input_focus.dart';
+import 'pi_press_theme.dart';
 import 'pi_profile_avatar.dart';
 
 export '../services/conversation_sidebar_status.dart'
@@ -57,6 +58,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.onOpenConversationMatch,
     required this.onOpenLibrary,
     required this.onOpenExtensionMarket,
+    this.onOpenSchedules,
+    this.unreadSchedules,
     this.onOpenAccount,
     this.onOpenProductMessages,
     this.onOpenSettings,
@@ -88,6 +91,8 @@ class ReadingSpaceSidebar extends StatefulWidget {
   onOpenConversationMatch;
   final VoidCallback onOpenLibrary;
   final VoidCallback onOpenExtensionMarket;
+  final VoidCallback? onOpenSchedules;
+  final ValueListenable<bool>? unreadSchedules;
   final VoidCallback? onOpenAccount;
   final VoidCallback? onOpenProductMessages;
   final VoidCallback? onOpenSettings;
@@ -844,6 +849,35 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           ),
           onTap: widget.onOpenExtensionMarket,
         ),
+        if (widget.onOpenSchedules case final open?)
+          PiPressTheme(
+            child: _QuickAction(
+              label: '定时任务',
+              icon: const Icon(
+                PhosphorIconsRegular.clock,
+                size: 24,
+                color: _ink,
+              ),
+              onTap: open,
+              trailing: widget.unreadSchedules == null
+                  ? null
+                  : ValueListenableBuilder<bool>(
+                      valueListenable: widget.unreadSchedules!,
+                      builder: (_, unread, _) => !unread
+                          ? const SizedBox.shrink()
+                          : Semantics(
+                              label: '有新结果',
+                              child: const DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Color(0xff287dff),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: SizedBox.square(dimension: 7),
+                              ),
+                            ),
+                    ),
+            ),
+          ),
         _QuickAction(
           label: '知识库',
           icon: const Icon(
@@ -2429,11 +2463,13 @@ class _QuickAction extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.onTap,
+    this.trailing,
   });
 
   final String label;
   final Widget icon;
   final VoidCallback onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -2464,6 +2500,7 @@ class _QuickAction extends StatelessWidget {
                     ),
                   ),
                 ),
+                ?trailing,
               ],
             ),
           ),

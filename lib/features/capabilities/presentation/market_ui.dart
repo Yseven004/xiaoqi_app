@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../../widgets/pi_press_theme.dart';
+
 const marketInk = Color(0xFF191919);
 const marketMuted = Color(0xFF6B6B6B);
 const marketLine = Color(0xFFE8E8E8);
@@ -254,37 +256,42 @@ Widget marketRowButton(
   String label,
   VoidCallback? onPressed, {
   bool busy = false,
-}) => OutlinedButton(
-  style: OutlinedButton.styleFrom(
-    foregroundColor: marketInk,
-    minimumSize: const Size(58, 36),
-    tapTargetSize: MaterialTapTargetSize.padded,
-    padding: const EdgeInsets.symmetric(horizontal: 10),
-    side: const BorderSide(color: Color(0xFF8E8E8E)),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-  ),
-  onPressed: onPressed,
-  child: Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      if (busy) ...[
-        const SizedBox.square(
-          dimension: 13,
-          child: CircularProgressIndicator(
-            strokeWidth: 1.5,
-            valueColor: AlwaysStoppedAnimation<Color>(marketMuted),
+}) => Builder(
+  builder: (context) => OutlinedButton(
+    style: PiPressTheme.localStyle(
+      context,
+      OutlinedButton.styleFrom(
+        foregroundColor: marketInk,
+        minimumSize: const Size(58, 36),
+        tapTargetSize: MaterialTapTargetSize.padded,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        side: const BorderSide(color: Color(0xFF8E8E8E)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    ),
+    onPressed: onPressed,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (busy) ...[
+          const SizedBox.square(
+            dimension: 13,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.5,
+              valueColor: AlwaysStoppedAnimation<Color>(marketMuted),
+            ),
+          ),
+          const SizedBox(width: 5),
+        ],
+        Flexible(
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13),
           ),
         ),
-        const SizedBox(width: 5),
       ],
-      Flexible(
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 13),
-        ),
-      ),
-    ],
+    ),
   ),
 );
 
@@ -369,44 +376,49 @@ Widget marketButton(
     horizontal: 18,
     vertical: 10,
   ),
-}) => TextButton(
-  onPressed: onPressed,
-  style: TextButton.styleFrom(
-    minimumSize: Size(0, height),
-    padding: padding,
-    foregroundColor: primary
-        ? primaryForegroundColor ?? Colors.white
-        : marketInk,
-    disabledForegroundColor: primary
-        ? primaryForegroundColor ?? Colors.white
-        : marketMuted,
-    disabledBackgroundColor: primary ? const Color(0xFFA3A3A3) : null,
-    backgroundColor: primary
-        ? primaryColor ?? const Color(0xFF1D1D1D)
-        : selected
-        ? const Color(0xFFF0F0F0)
-        : Colors.transparent,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(radius),
-      side: primary || selected || !outlined
-          ? BorderSide.none
-          : const BorderSide(color: Color(0xFFDEDEDE)),
+}) => Builder(
+  builder: (context) => TextButton(
+    onPressed: onPressed,
+    style: PiPressTheme.localStyle(
+      context,
+      TextButton.styleFrom(
+        minimumSize: Size(0, height),
+        padding: padding,
+        foregroundColor: primary
+            ? primaryForegroundColor ?? Colors.white
+            : marketInk,
+        disabledForegroundColor: primary
+            ? primaryForegroundColor ?? Colors.white
+            : marketMuted,
+        disabledBackgroundColor: primary ? const Color(0xFFA3A3A3) : null,
+        backgroundColor: primary
+            ? primaryColor ?? const Color(0xFF1D1D1D)
+            : selected
+            ? const Color(0xFFF0F0F0)
+            : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: primary || selected || !outlined
+              ? BorderSide.none
+              : const BorderSide(color: Color(0xFFDEDEDE)),
+        ),
+        textStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w400,
+        ),
+      ),
     ),
-    textStyle: TextStyle(
-      fontFamily: fontFamily,
-      fontSize: fontSize,
-      fontWeight: FontWeight.w400,
-    ),
-  ),
-  child: Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      if (icon != null) ...[
-        marketIcon(icon, size: 20, color: primary ? Colors.white : null),
-        const SizedBox(width: 8),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[
+          marketIcon(icon, size: 20, color: primary ? Colors.white : null),
+          const SizedBox(width: 8),
+        ],
+        Flexible(child: Text(label, textAlign: TextAlign.center)),
       ],
-      Flexible(child: Text(label, textAlign: TextAlign.center)),
-    ],
+    ),
   ),
 );
 

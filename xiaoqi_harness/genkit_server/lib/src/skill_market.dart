@@ -5,10 +5,12 @@ import 'package:crypto/crypto.dart';
 import 'package:characters/characters.dart';
 
 import 'beta_auth.dart';
+import 'capability_review.dart';
 import 'store.dart';
 import 'capability_installation_state.dart';
 import 'plugin_dependencies.dart';
 import 'mcp_connection_service.dart';
+import 'personal_tool_service.dart' show PersonalToolService;
 
 const skillIconAssets = {
   'research',
@@ -351,15 +353,17 @@ class SkillMarket {
     }
   }
 
-  Iterable<StoredDocument> get publications {
-    final retiredPublications = OfficialPackageRetirements(
-      store,
-    ).publicationIds;
-    return store
-        .list('skill-market/', limit: 200 + retiredPublications.length)
-        .map((row) => row.$2)
-        .where((doc) => !retiredPublications.contains(doc.value['id']))
-        .take(200);
+  Iterable<StoredDocument> get publications sync* {
+    final retired = OfficialPackageRetirements(store).publicationIds;
+    String? cursor;
+    while (true) {
+      final page = store.list('skill-market/', afterKey: cursor, limit: 128);
+      for (final (_, doc) in page) {
+        if (!retired.contains(doc.value['id'])) yield doc;
+      }
+      if (page.length < 128) return;
+      cursor = page.last.$1;
+    }
   }
 
   Iterable<StoredDocument> publicationsFor(String tenant) {
@@ -387,14 +391,17 @@ class SkillMarket {
 
   static bool _isBetaVisible(StoredDocument doc, String tenant) =>
       doc.value['owner_tenant'] == '_official-curated' ||
+      doc.value['reviewed'] == true ||
       doc.value['owner_tenant'] == tenant;
 
   StoredDocument publish(
     String tenant,
     String id,
     int revision,
-    int publishedRevision,
-  ) {
+    int publishedRevision, {
+    bool reviewed = false,
+    bool verifiedAuthor = false,
+  }) {
     final record = store.get('cap/$tenant/$id');
     if (record == null || record.value['deleted_at'] != null) {
       throw const FormatException('技能不存在');
@@ -402,11 +409,15 @@ class SkillMarket {
     if (record.revision != revision) throw const RevisionConflict('skill');
     final value = record.value;
     if (!const {'skill', 'plugin'}.contains(value['kind']) ||
-        const {'github', 'upload', 'market'}.contains(value['origin']) ||
-        value['owner_tenant'] != tenant) {
+        !(value['origin'] == 'local' && value['owner_tenant'] == tenant ||
+            reviewed &&
+                verifiedAuthor &&
+                const {'github', 'upload'}.contains(value['origin']))) {
       throw const FormatException('只有作者可以发布自己创建的扩展');
     }
-    final presentation = normalizeSkillPresentation(value['presentation']);
+    final presentation = reviewed
+        ? CapabilityReview.publicPresentation(value)
+        : normalizeSkillPresentation(value['presentation']);
     if ((presentation['title']?.toString() ?? '').isEmpty ||
         (value['description']?.toString().trim() ?? '').isEmpty) {
       throw const FormatException('请填写展示名称和一句话简介');
@@ -423,36 +434,16 @@ class SkillMarket {
     final package = store.getImmutable(
       versions.single['artifact_key'].toString(),
     );
-    if (value['kind'] == 'plugin') {
-      // Connection credentials belong to each installer, never a public package.
-      void check(Object? config, [String key = '']) {
-        if (config is Map) {
-          if (config['url'] is String && config['command'] == null) {
-            McpConnectionService.parseRemoteUrl(config['url'] as String);
-          }
-          for (final entry in config.entries) {
-            check(entry.value, entry.key.toString());
-          }
-        } else if (config is List) {
-          for (final value in config) {
-            check(value, key);
-          }
-        } else if (config is String &&
-            RegExp(
-              r'authorization|api[_-]?key|token|password|secret',
-              caseSensitive: false,
-            ).hasMatch(key)) {
-          final literal = config
-              .replaceAll(RegExp(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}'), '')
-              .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '')
-              .trim();
-          if (literal.isNotEmpty)
-            throw const FormatException('发布包不能包含连接凭据，请使用环境变量占位，由安装者单独配置');
-        }
-      }
-
-      check(PluginDependencies.declarations(package));
-    }
+    CapabilityReview.check(
+      package,
+      display: {
+        'name': value['name'],
+        'description': value['description'],
+        'presentation': presentation,
+      },
+      strict: true,
+    );
+    if (value['kind'] == 'plugin') checkPluginCredentials(package);
     final publicId = publicationId(tenant, id);
     final key = 'skill-market/$publicId';
     final previous = store.get(key);
@@ -467,23 +458,98 @@ class SkillMarket {
       }
       throw RevisionConflict(key);
     }
-    final publicRecord = Map<String, dynamic>.from(value)
-      ..remove(uiInstallationGrantsKey)
-      ..remove('official')
-      ..remove('curated_by')
-      ..remove('provenance');
-    return store.put(key, {
-      'id': publicId,
-      'owner_tenant': tenant,
-      'capability_id': id,
-      'author': '小七用户',
-      'published_at': DateTime.now().toUtc().toIso8601String(),
-      'record': {
-        ...publicRecord,
-        'versions': [Map<String, dynamic>.from(versions.single)],
-        'presentation': presentation,
-      },
-    }, previous?.revision);
+    // Only fields derived from the reviewed package belong to an installation.
+    // Future private fields must stay private by default.
+    final publicRecord = {
+      if (value['internal_mcp'] == true)
+        ...PersonalToolService.versionMetadata(package),
+      for (final field in const [
+        'schema_version',
+        'id',
+        'kind',
+        'name',
+        'description',
+        'current_version_id',
+        'created_at',
+        'updated_at',
+        'internal_mcp',
+      ])
+        if (value.containsKey(field)) field: value[field],
+    };
+    final publicVersion = {
+      for (final field in const [
+        'id',
+        'number',
+        'content_hash',
+        'created_at',
+        'artifact_key',
+        'ui_manifest_checked',
+        'components',
+        'package_id',
+        'package_version',
+        'package_dependencies',
+        'plugin_command_profile',
+        'plugin_agent_profile',
+        'plugin_hook_profile',
+      ])
+        if (versions.single.containsKey(field)) field: versions.single[field],
+    };
+    return store.writeTransaction(() {
+      if (reviewed)
+        CapabilityReview(store).rememberPublication(tenant, package);
+      return store.put(key, {
+        'id': publicId,
+        'owner_tenant': tenant,
+        'capability_id': id,
+        if (reviewed) 'reviewed': true,
+        'author':
+            reviewed &&
+                (presentation['display_developer']
+                        ?.toString()
+                        .trim()
+                        .isNotEmpty ??
+                    false)
+            ? presentation['display_developer']
+            : 'π 用户',
+        'published_at': DateTime.now().toUtc().toIso8601String(),
+        'record': {
+          ...publicRecord,
+          'versions': [publicVersion],
+          'presentation': presentation,
+        },
+      }, previous?.revision);
+    });
+  }
+
+  static void checkPluginCredentials(Map<String, List<int>> package) {
+    // Connection credentials belong to each installer, never a public package.
+    void check(Object? config, [String key = '']) {
+      if (config is Map) {
+        if (config['url'] is String && config['command'] == null) {
+          McpConnectionService.parseRemoteUrl(config['url'] as String);
+        }
+        for (final entry in config.entries) {
+          check(entry.value, entry.key.toString());
+        }
+      } else if (config is List) {
+        for (final value in config) {
+          check(value, key);
+        }
+      } else if (config is String &&
+          RegExp(
+            r'authorization|api[_-]?key|token|password|secret',
+            caseSensitive: false,
+          ).hasMatch(key)) {
+        final literal = config
+            .replaceAll(RegExp(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}'), '')
+            .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '')
+            .trim();
+        if (literal.isNotEmpty)
+          throw const FormatException('发布包不能包含连接凭据，请使用环境变量占位，由安装者单独配置');
+      }
+    }
+
+    check(PluginDependencies.declarations(package));
   }
 
   Map<String, dynamic> listing(
@@ -658,12 +724,17 @@ class SkillMarket {
         if (display != null) 'market_display': display,
       };
     }
+    if (old?.value['internal_mcp'] == true &&
+        old?.value['current_version_id'] != record['current_version_id']) {
+      PersonalApiGrant.revoke(store, tenant, 'market-$id');
+    }
     return store.put(key, {
       ...record,
       'versions': versions.values.toList(),
       'id': 'market-$id',
       'origin': 'market',
-      if (old?.value['deleted_at'] == null && old?.value[uiInstallationGrantsKey] is Map)
+      if (old?.value['deleted_at'] == null &&
+          old?.value[uiInstallationGrantsKey] is Map)
         uiInstallationGrantsKey: old!.value[uiInstallationGrantsKey],
       if (value['owner_tenant'] == '_official-curated' &&
           value['capability_id'] is String)

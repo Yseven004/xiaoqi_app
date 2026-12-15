@@ -34,27 +34,54 @@ Widget _selectionBar(
   Set<int> available,
   StateSetter update,
   VoidCallback cancel,
-  List<Widget> actions,
-) {
+  List<Widget> actions, {
+  VoidCallback? onRecycle,
+}) {
   final all = available.isNotEmpty && selected.containsAll(available);
-  return Row(
-    children: [
-      TextButton(onPressed: cancel, child: const Text('取消')),
-      Expanded(
-        child: Text('已选 ${selected.length}', overflow: TextOverflow.ellipsis),
-      ),
-      TextButton(
-        onPressed: () => update(() {
-          if (all) {
-            selected.clear();
-          } else {
-            selected.addAll(available);
-          }
-        }),
-        child: Text(all ? '清空' : '全选'),
-      ),
-      ...actions,
-    ],
+  return SizedBox(
+    width: double.infinity,
+    child: Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(onPressed: cancel, child: const Text('取消')),
+            Text('已选 ${selected.length}'),
+          ],
+        ),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (!all || onRecycle == null)
+              TextButton(
+                onPressed: available.isEmpty
+                    ? null
+                    : () => update(() {
+                        if (all) {
+                          selected.clear();
+                        } else {
+                          selected.addAll(available);
+                        }
+                      }),
+                child: Text(all ? '取消全选' : '全选'),
+              ),
+            ...actions,
+            if (onRecycle != null &&
+                selected.isNotEmpty &&
+                available.isNotEmpty)
+              TextButton(
+                onPressed: onRecycle,
+                child: Text(
+                  all ? '清空' : '移入回收站',
+                  style: TextStyle(color: Colors.red.shade800),
+                ),
+              ),
+          ],
+        ),
+      ],
+    ),
   );
 }
 
@@ -320,6 +347,9 @@ class _ManagerState extends State<_NotebookManager>
           : PopupMenuButton<String>(
               constraints: learningMenuBounds,
               onSelected: (action) => _run(() async {
+                final revisions =
+                    CapabilityCloudSync.instance.emailSessionRevision;
+                final revision = revisions.value;
                 if (action == '恢复') {
                   await db.restoreNotes([n.id!]);
                 } else if (await _confirmBooks(
@@ -327,13 +357,22 @@ class _ManagerState extends State<_NotebookManager>
                       action,
                       '将彻底删除「${text.title}」',
                     ) &&
-                    mounted) {
+                    mounted &&
+                    revision == revisions.value) {
                   await db.permanentlyDeleteNotes([n.id!]);
                 }
               }),
               itemBuilder: (_) => [
                 for (final a in ['恢复', '彻底删除'])
-                  PopupMenuItem(value: a, child: Text(a)),
+                  PopupMenuItem(
+                    value: a,
+                    child: Text(
+                      a,
+                      style: a == '彻底删除'
+                          ? TextStyle(color: Colors.red.shade800)
+                          : null,
+                    ),
+                  ),
               ],
             ),
     );
@@ -450,13 +489,16 @@ class _ManagerState extends State<_NotebookManager>
                         for (final a in options)
                           IconButton(
                             tooltip: a,
+                            color: a == '移入回收站' || a == '彻底删除'
+                                ? Colors.red.shade800
+                                : null,
                             onPressed: selected.isEmpty || !ready
                                 ? null
                                 : () => _run(
                                     () => _bookAction(
                                       context,
                                       a,
-                                      books
+                                      matches
                                           .where((b) => selected.contains(b.id))
                                           .toList(),
                                     ),

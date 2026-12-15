@@ -14,6 +14,7 @@ import 'book_editor_dialog.dart';
 import 'companion_annotation_sheet.dart';
 import 'learning_art.dart';
 import 'media_outline.dart';
+import 'note_recycle_dialog.dart';
 import 'notebook_cover.dart';
 import 'notebook_editor_overlay.dart';
 
@@ -137,7 +138,7 @@ class _SheetState extends State<AddChatNoteSheet>
         notes = loaded.$2;
         previews = images;
         if (!books.any((b) => b.id == filter)) filter = null;
-        selected.retainAll(notes.map((n) => n.id).whereType<int>());
+        if (selecting) selected.retainAll(visible.map((n) => n.id!));
         loading = error = false;
       });
     } catch (_) {
@@ -208,18 +209,44 @@ class _SheetState extends State<AddChatNoteSheet>
       bookId: task == null && id == null ? widget.bookId : null,
     );
   });
+  void _endSelection() {
+    selected.clear();
+    selecting = false;
+  }
+
+  Future<void> _recycle() async {
+    if (busy) return;
+    final results = visible.map((n) => n.id!).toSet();
+    final ids = selected.intersection(results);
+    if (ids.isEmpty) return;
+    final scope = ids.length != results.length
+        ? '选中的'
+        : search.text.trim().isNotEmpty
+        ? '搜索到的'
+        : '当前列表中的';
+    if (!await confirmNoteRecycle(
+          context,
+          target: '$scope ${ids.length} 条笔记',
+        ) ||
+        !mounted) {
+      return;
+    }
+    var recycled = false;
+    await _perform(() async {
+      await db.softDeleteNotes(ids);
+      recycled = true;
+    });
+    if (mounted && recycled) setState(_endSelection);
+  }
+
   Future<void> _move() => _perform(() async {
+    final ids = selected.toSet();
     final targets = await db.queryNotebooks();
     if (!mounted) return;
     final target = await _chooseBook(context, targets, '移动到笔记本');
     if (!mounted || target == null) return;
-    await db.moveNotes(selected, target);
-    if (mounted) {
-      setState(() {
-        selecting = false;
-        selected.clear();
-      });
-    }
+    await db.moveNotes(ids, target);
+    if (mounted) setState(_endSelection);
   });
   Future<void> _bookMenu(Notebook b) => _perform(() async {
     final action = await _bookOptions(context, b);
@@ -240,16 +267,17 @@ class _SheetState extends State<AddChatNoteSheet>
       await _bookAction(context, action, [b]);
     }
   });
-  void _act(Note n) => _perform(
-    () => widget.onNoteActions(n, () {
-      if (mounted) {
-        setState(() {
-          selecting = true;
-          selected.add(n.id!);
-        });
-      }
-    }),
-  );
+  Future<void> _act(Note n) async {
+    var select = false;
+    await _perform(() => widget.onNoteActions(n, () => select = true));
+    if (mounted && select && !error && visible.any((item) => item.id == n.id)) {
+      setState(() {
+        selecting = true;
+        selected.add(n.id!);
+      });
+    }
+  }
+
   List<Note> get visible {
     final term = search.text.trim().toLowerCase();
     final items = notes
@@ -292,10 +320,7 @@ class _SheetState extends State<AddChatNoteSheet>
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (selecting) {
-          setState(() {
-            selecting = false;
-            selected.clear();
-          });
+          if (!busy) setState(_endSelection);
         } else if (searching) {
           _clear();
         } else {
@@ -326,22 +351,21 @@ class _SheetState extends State<AddChatNoteSheet>
                       ),
                     ),
                   if (selecting)
-                    _selectionBar(
-                      selected,
-                      items.map((n) => n.id!).toSet(),
-                      (fn) => setState(fn),
-                      () {
-                        setState(() {
-                          selected.clear();
-                          selecting = false;
-                        });
-                      },
-                      [
-                        TextButton(
-                          onPressed: selected.isEmpty ? null : _move,
-                          child: const Text('移动'),
-                        ),
-                      ],
+                    AbsorbPointer(
+                      absorbing: busy,
+                      child: _selectionBar(
+                        selected,
+                        error ? <int>{} : items.map((n) => n.id!).toSet(),
+                        setState,
+                        () => setState(_endSelection),
+                        [
+                          TextButton(
+                            onPressed: error || selected.isEmpty ? null : _move,
+                            child: const Text('移动'),
+                          ),
+                        ],
+                        onRecycle: _recycle,
+                      ),
                     )
                   else
                     _header(),
@@ -802,9 +826,13 @@ class _SheetState extends State<AddChatNoteSheet>
     final b = books.where((b) => b.id == n.notebookId).firstOrNull;
     final date = DateTime.tryParse(n.updatedAt);
     final time = date == null ? '' : DateFormatter.formatRelativeTime(date);
-    void toggle() => setState(() {
-      if (!selected.add(n.id!)) selected.remove(n.id);
-    });
+    void toggle() {
+      if (busy) return;
+      setState(() {
+        if (!selected.add(n.id!)) selected.remove(n.id);
+      });
+    }
+
     return Column(
       children: [
         InkWell(

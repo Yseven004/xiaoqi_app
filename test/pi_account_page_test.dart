@@ -162,6 +162,10 @@ void main() {
         find.text('内测邀请管理'),
         role == 'owner' ? findsOneWidget : findsNothing,
       );
+      expect(
+        find.text('市场作品复核'),
+        role == 'owner' ? findsOneWidget : findsNothing,
+      );
     });
   }
 }

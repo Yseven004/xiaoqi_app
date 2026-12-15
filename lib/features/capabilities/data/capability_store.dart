@@ -33,12 +33,20 @@ String skillDraftFingerprint(CapabilityDraft draft) {
     'icon_asset': presentation['icon_asset'] ?? 'research',
     'icon_data': presentation['icon_data'] ?? '',
     for (final field in const [
-      'short_description', 'display_developer', 'display_version', 'display_source',
-      'project_url', 'project_label',
+      'short_description',
+      'display_developer',
+      'display_version',
+      'display_source',
+      'project_url',
+      'project_label',
     ])
-      if (presentation.containsKey(field)) field: presentation[field]?.toString().trim() ?? '',
+      if (presentation.containsKey(field))
+        field: presentation[field]?.toString().trim() ?? '',
     if (presentation['examples'] case final List examples)
-      'examples': examples.whereType<String>().map((value) => value.trim()).toList(),
+      'examples': examples
+          .whereType<String>()
+          .map((value) => value.trim())
+          .toList(),
     'images': [
       for (final image
           in (presentation['images'] as List? ?? []).whereType<Map>())
@@ -91,6 +99,97 @@ class CapabilityStore {
   Stream<void> get draftChanges => _draftChanges.stream;
   final _recordsChanges = StreamController<void>.broadcast();
   Stream<void> get recordsChanges => _recordsChanges.stream;
+
+  // A browser login can outlive the Flutter process. Never persist its URL,
+  // state, code or tokens. The server remains the authority on authorization.
+  String _loginKey(String owner) =>
+      'pi.mcp.login.v1.${sha256.convert(utf8.encode(owner.trim().toLowerCase()))}';
+
+  Future<void> rememberMcpLogin(String owner, McpConnectionRecord connection) =>
+      _writeStore(() async {
+        final prefs = await SharedPreferences.getInstance();
+        final saved = await prefs.setString(
+          _loginKey(owner),
+          jsonEncode({
+            'id': connection.id,
+            'revision': connection.revision,
+            'started': DateTime.now().millisecondsSinceEpoch,
+          }),
+        );
+        if (!saved) throw StateError('无法记录待授权的连接。');
+      });
+
+  Future<({String id, int? revision})?> pendingMcpLogin(String owner) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _loginKey(owner);
+    final raw = prefs.getString(key);
+    if (raw == null) return null;
+    try {
+      final data = jsonDecode(raw);
+      if (data case {'id': final String id, 'started': final int started}) {
+        final elapsed = DateTime.now().millisecondsSinceEpoch - started;
+        if (elapsed >= 0 &&
+            elapsed < const Duration(minutes: 10).inMilliseconds &&
+            id.isNotEmpty &&
+            (data['revision'] == null || data['revision'] is int)) {
+          return (id: id, revision: data['revision'] as int?);
+        }
+      }
+    } on FormatException {
+      // Ignore a damaged local hint.
+    }
+    if (prefs.getString(key) == raw) await prefs.remove(key);
+    return null;
+  }
+
+  Future<void> clearMcpLogin(String owner, String id) => _writeStore(() async {
+    if ((await pendingMcpLogin(owner))?.id == id) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_loginKey(owner));
+    }
+  });
+
+  // Local labels and examples never enter a package, share link or publication.
+  String _appearanceKey(String owner) =>
+      'pi.market.appearance.v1.${sha256.convert(utf8.encode(owner.trim().toLowerCase()))}';
+
+  Future<Map<String, Map<String, dynamic>>> marketAppearance(
+    String? owner,
+  ) async {
+    if (owner == null || owner.isEmpty) return const {};
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_appearanceKey(owner));
+    if (raw == null) return const {};
+    try {
+      final data = jsonDecode(raw);
+      if (data is! Map) return const {};
+      return {
+        for (final key in data.keys.whereType<String>())
+          if (data[key] case final Map value)
+            key: Map<String, dynamic>.from(value),
+      };
+    } on FormatException {
+      return const {};
+    }
+  }
+
+  Future<void> saveMarketAppearance(
+    String owner,
+    String id,
+    Map<String, dynamic> changes,
+  ) => _writeStore(() async {
+    if (owner.isEmpty) throw StateError('请先登录个人账号');
+    final existing = {...await marketAppearance(owner)};
+    if (changes.isEmpty) {
+      existing.remove(id);
+    } else {
+      existing[id] = changes;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString(_appearanceKey(owner), jsonEncode(existing))) {
+      throw StateError('本机未保存修改');
+    }
+  });
 
   Future<List<CapabilityRecord>> list({bool includeDeleted = false}) async {
     final prefs = await SharedPreferences.getInstance();
@@ -246,15 +345,15 @@ class CapabilityStore {
   String newDraftId() => _newId('draft');
 
   Future<CapabilityRecord?> find(String id) async {
-    return (await list(includeDeleted: true))
-        .where((r) => r.id == id)
-        .singleOrNull;
+    return (await list(
+      includeDeleted: true,
+    )).where((r) => r.id == id).singleOrNull;
   }
 
   Future<CapabilityRecord?> findForOwner(String id, String? ownerEmail) async {
-    return (await list(includeDeleted: true))
-        .where((r) => r.id == id && r.localOwnerEmail == ownerEmail)
-        .firstOrNull;
+    return (await list(
+      includeDeleted: true,
+    )).where((r) => r.id == id && r.localOwnerEmail == ownerEmail).firstOrNull;
   }
 
   Future<CapabilityDraft?> skillPreview(

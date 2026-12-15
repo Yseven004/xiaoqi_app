@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-const createSkillDisplayName = '创建技能';
+const createSkillDisplayName = '创建工具';
 const noteVisualizationSkillId = 'note-visualize';
 const noteVisualizationDisplayName = '创建可视化';
 

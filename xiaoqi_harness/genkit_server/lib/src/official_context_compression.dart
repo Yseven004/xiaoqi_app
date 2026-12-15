@@ -13,12 +13,59 @@ class OfficialContextCompression {
   final Future<String> Function(String prompt, CancellationToken? cancel)
   summarize;
 
+  // The pinned 0.12.0 bridge estimates at 3.5 UTF-16 code units per token,
+  // shortens older tool results to 12000 characters above the threshold,
+  // has a separate 400000 character safety cap, and no message count cap.
+  // Only skip a proven no-op. Send metadata, media and compound tool parts
+  // through the official sanitization, resolution and compaction machinery.
+  static bool _isPassThrough(List<Message> messages, int maxInputTokens) {
+    final loneRequest =
+        messages.length == 1 && messages.single.role == Role.user;
+    var remaining = maxInputTokens * 3;
+    for (final message in messages) {
+      final metadata = message.metadata;
+      if (metadata != null &&
+          (metadata.containsKey('contextCompression') ||
+              metadata.containsKey('compressedHistory'))) {
+        return false;
+      }
+      for (final part in message.content) {
+        final value = part.toJson();
+        final flags = value['metadata'];
+        if (flags is Map && flags.containsKey('contextCompression')) {
+          return false;
+        }
+        if (value['text'] case final String text) {
+          remaining -= text.length;
+        } else if (value['reasoning'] case final String reasoning) {
+          remaining -= reasoning.length;
+        } else if (value['toolRequest'] is Map) {
+          remaining -= jsonEncode(value).length;
+        } else if (value['toolResponse'] case final Map result
+            when result['content'] == null) {
+          final length = jsonEncode(value).length;
+          if (length > 400000) return false;
+          remaining -= length;
+        } else {
+          return false;
+        }
+        // There is no prior turn to summarize for one user message. The
+        // model-specific guard separately enforces the actual context window.
+        if (remaining < 0 && !loneRequest) return false;
+      }
+    }
+    return true;
+  }
+
   Future<({List<Message> history, List<Message> messages})> compress(
     List<Message> messages, {
     CancellationToken? cancel,
     int maxInputTokens = 80000,
   }) async {
     cancel?.throwIfCancelled();
+    if (_isPassThrough(messages, maxInputTokens)) {
+      return (history: messages, messages: messages);
+    }
     final script =
         Platform.environment['XIAOQI_CONTEXT_COMPRESSION_PATH'] ??
         p.join(Directory.current.path, 'context_compression', 'compress.mjs');
@@ -34,13 +81,12 @@ class OfficialContextCompression {
       },
     );
     final timeout = Timer(const Duration(minutes: 3), () => process.kill());
-    if (cancel != null) {
-      unawaited(cancel.whenCancelled.then((_) => process.kill()));
-    }
+    final unsubscribe = cancel?.onCancel(process.kill);
     // Official middleware diagnostics may contain provider error details; they
     // do not belong in public events or the host's general logs.
     final errors = process.stderr.drain<void>();
     try {
+      cancel?.throwIfCancelled();
       process.stdin.writeln(
         jsonEncode({
           'messages': messages.map((message) => message.toJson()).toList(),
@@ -86,6 +132,7 @@ class OfficialContextCompression {
         messages: decode(result['messages']),
       );
     } finally {
+      unsubscribe?.call();
       timeout.cancel();
       process.kill();
     }

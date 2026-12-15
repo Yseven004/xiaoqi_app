@@ -29,7 +29,7 @@ Widget skillDataImage(String data, {BoxFit fit = BoxFit.contain}) {
 
 const _catalogIconDirectory = 'assets/icons/extension_market/catalog/';
 
-const createSkillSummary = '把常用的学习方法做成技能，随时使用或分享';
+const createSkillSummary = '告诉 π 你想做什么，把任何想法变成能反复使用的插件/技能以及MCP。';
 const noteVisualizationSummary = '用图解读懂复杂文字';
 const drawingSummary = '把说不清的想法画给 AI 看';
 const drawingDisplayName = '绘图';
@@ -38,6 +38,7 @@ String? marketCatalogIconPath(String? id) => switch (id) {
   'create-skill' => 'assets/icons/composer-create.svg',
   noteVisualizationSkillId => 'assets/icons/composer-visual.svg',
   'drawing-board' => 'assets/icons/composer-draw.svg',
+  'feishu' ||
   'reading-companion' ||
   'online-book-search' ||
   'isbn-scanner' ||

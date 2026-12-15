@@ -20,6 +20,7 @@ class ChatCompletionInput {
     required this.temperature,
     required this.maxTokens,
     this.disableThinking = false,
+    this.cancellation,
   });
 
   final String modelId;
@@ -30,6 +31,7 @@ class ChatCompletionInput {
   final double temperature;
   final int maxTokens;
   final bool disableThinking;
+  final CancellationToken? cancellation;
 }
 
 /// Preserves the app's OpenAI-compatible helper API while keeping model keys
@@ -46,6 +48,43 @@ class ChatCompletionService {
 
   final ChatCompletionGenerator _generate;
   final Map<String, String> _environment;
+
+  /// A single text-only generation. No tools, chat history or file access.
+  Future<String> describeCapabilities({
+    required String instructions,
+    required String metadata,
+    required int maxTokens,
+    required CancellationToken cancellation,
+  }) async {
+    cancellation.throwIfCancelled();
+    final apiKey = (_environment['DEEPSEEK_API_KEY'] ?? '').trim();
+    if (apiKey.isEmpty) return '';
+    return _generate(
+      ChatCompletionInput(
+        modelId: ModelLimits.deepSeekModelId,
+        namespace: 'deepseek',
+        baseUrl: _baseUrl(
+          _environment['DEEPSEEK_BASE_URL'],
+          'https://api.deepseek.com/v1',
+        ),
+        apiKey: apiKey,
+        messages: [
+          Message(
+            role: Role.system,
+            content: [TextPart(text: instructions)],
+          ),
+          Message(
+            role: Role.user,
+            content: [TextPart(text: metadata)],
+          ),
+        ],
+        temperature: .1,
+        maxTokens: maxTokens,
+        disableThinking: true,
+        cancellation: cancellation,
+      ),
+    );
+  }
 
   Future<Response> handle(Request request) async {
     Map<String, dynamic> body;
@@ -225,6 +264,7 @@ class ChatCompletionService {
     final response = await ai.generate(
       model: openAI.model(input.modelId, namespace: input.namespace),
       messages: input.messages,
+      cancel: input.cancellation,
       config: OpenAIChatOptions(
         temperature: input.temperature,
         maxTokens: input.maxTokens,

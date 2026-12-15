@@ -38,6 +38,7 @@ void registerNoteDeviceTools(
   required Set<String> attachmentIds,
   required String userText,
   required bool Function() canManageNotes,
+  required bool Function() canSetNoteCover,
 }) {
   Map<String, Object?>? artifactFor(Object? id) {
     if (id is! String) return null;
@@ -93,7 +94,7 @@ void registerNoteDeviceTools(
     fn: (input, context) async {
       if (!canManageNotes() ||
           context.context?['xiaoqi_plugin_agent_read_only'] == true) {
-        return ToolResult.response({'ok': false, 'error': '本轮未启用笔记插件'});
+        return ToolResult.response({'ok': false, 'error': '本轮未启用超级笔记'});
       }
       final action = input['action'];
       if (!_actions.contains(action)) {
@@ -155,6 +156,9 @@ void registerNoteDeviceTools(
       },
     ),
     fn: (input, context) async {
+      if (!canSetNoteCover()) {
+        return ToolResult.response({'ok': false, 'error': '本轮未启用超级笔记'});
+      }
       final artifact = artifactFor(input['artifact_id']);
       final notebook = input['notebook'];
       if (userText.trim().isEmpty ||

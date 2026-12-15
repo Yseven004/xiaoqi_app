@@ -283,6 +283,7 @@ class ReadingCompanion extends StatefulWidget {
     this.onOpenNotes,
     required this.onPassageOpened,
     this.onPassageClosed,
+    this.onExampleDraft,
     this.onChatVisibilityChanged,
     this.onInkEditingChanged,
     this.onAnnotationEditingChanged,
@@ -321,6 +322,7 @@ class ReadingCompanion extends StatefulWidget {
   final VoidCallback? onOpenNotes;
   final ValueChanged<ReadingCompanionPassage> onPassageOpened;
   final VoidCallback? onPassageClosed;
+  final ValueChanged<String>? onExampleDraft;
   final ValueChanged<bool>? onChatVisibilityChanged;
   final ValueChanged<bool>? onInkEditingChanged;
   final ValueChanged<bool>? onAnnotationEditingChanged;
@@ -360,6 +362,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
   String? _messageId;
   late Future<_CompanionBook> _book;
   _ReaderSelection? _selection;
+  final _example = ValueNotifier<String?>(null);
   bool _chatOpen = false;
   bool _dark = false;
   _ReaderSelection? _explaining;
@@ -414,6 +417,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
             widget.target?.source.sourceVersionId ||
         oldWidget.target?.source.contentHash !=
             widget.target?.source.contentHash) {
+      _example.value = null;
       _annotationScope = null;
       _bookAnnotations = const [];
       unawaited(_loadBookAnnotations());
@@ -449,6 +453,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     CompanionAnnotationSync.instance.changes.removeListener(
       _onAnnotationsSynced,
     );
+    _example.dispose();
     _clearExplanation();
     _releaseReadingTarget();
     super.dispose();
@@ -460,6 +465,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
   }
 
   void _onAnnotationSessionChanged() {
+    _example.value = null;
     final discussionOpen = _chatOpen;
     setState(() {
       _cancelReadingEvidence();
@@ -537,6 +543,10 @@ class ReadingCompanionState extends State<ReadingCompanion>
   }
 
   bool closeChatForBack({int? switchingToSourceId}) {
+    if (_example.value != null) {
+      _example.value = null;
+      return true;
+    }
     final keepPendingEvidence =
         switchingToSourceId != null &&
         _pendingReadingEvidence?.sourceId == switchingToSourceId;
@@ -566,6 +576,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
 
   /// Opens the host's current conversation, with an optional saved message anchor.
   void openHistoryChat({String? messageId, bool preserveSeed = false}) {
+    _example.value = null;
     _cancelReadingEvidence();
     setState(() {
       _selection = null;
@@ -577,7 +588,35 @@ class ReadingCompanionState extends State<ReadingCompanion>
     widget.onChatVisibilityChanged?.call(true);
   }
 
+  /// Reuse the open discussion's quote, or ask the reader to select one.
+  /// The host only fills a draft. Sending remains an explicit user action.
+  void useReadingExample(String prompt) {
+    if (widget.onExampleDraft == null ||
+        !widget.readingVisible ||
+        widget.originalUnavailable ||
+        prompt.trim().isEmpty) {
+      return;
+    }
+    if (_chatOpen &&
+        (_selection != null ||
+            widget.savedPassageOrigin?.quote.isNotEmpty == true ||
+            widget.savedPassageExcerpt?.isNotEmpty == true)) {
+      widget.onExampleDraft!(prompt);
+      return;
+    }
+    if (_chatOpen) _closeChat();
+    if (_explaining case final selection?) {
+      _openChat(selection);
+      if (mounted) widget.onExampleDraft?.call(prompt);
+      return;
+    }
+    closeReaderPanelForBack();
+    _example.value = prompt;
+  }
+
   void _openChat(_ReaderSelection selection, {String? explanation}) {
+    final example = _example.value;
+    _example.value = null;
     _cancelReadingEvidence();
     final previous = _selection;
     if (explanation != null && widget.onContinueExplanation != null) {
@@ -600,6 +639,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
       _chatOpen = true;
     });
     widget.onChatVisibilityChanged?.call(true);
+    if (example != null) widget.onExampleDraft?.call(example);
   }
 
   void _clearExplanation() {
@@ -1302,6 +1342,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                           library: widget.library,
                           showExplanationOption:
                               widget.onExplainPassage != null,
+                          example: _example,
                           onAsk: (passage, globalRects, explain) {
                             final selection = (
                               passage: passage,
@@ -1335,6 +1376,47 @@ class ReadingCompanionState extends State<ReadingCompanion>
           ),
           if (_explaining case final selection?)
             ..._positionExplanation(constraints, selection),
+          if (!_chatOpen)
+            Positioned(
+              bottom: 12,
+              left: 12,
+              right: 12,
+              child: ValueListenableBuilder<String?>(
+                valueListenable: _example,
+                builder: (context, prompt, _) {
+                  if (prompt == null) return const SizedBox.shrink();
+                  final scheme = monochromeSurfaceScheme(_dark);
+                  return SafeArea(
+                    top: false,
+                    child: Center(
+                      child: Material(
+                        color: scheme.surface,
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(16),
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 16),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  '长按选择原文，再点「提问」',
+                                  style: TextStyle(color: scheme.onSurface),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => _example.value = null,
+                                child: Text('取消', style: TextStyle(color: scheme.onSurface)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           if (_chatOpen) Positioned.fill(child: _discussionPage(context)),
         ],
       ),
@@ -1691,6 +1773,7 @@ class _CompanionDocument extends StatefulWidget {
     required this.library,
     required this.onAsk,
     required this.showExplanationOption,
+    required this.example,
     required this.onReadingTargetChanged,
     required this.onSelectionChanged,
     required this.onAnnotate,
@@ -1714,6 +1797,7 @@ class _CompanionDocument extends StatefulWidget {
   final String bookTitle;
   final void Function(ReadingCompanionPassage, List<Rect>, bool) onAsk;
   final bool showExplanationOption;
+  final ValueListenable<String?> example;
   final ValueChanged<ReaderAnchor> onReadingTargetChanged;
   final VoidCallback onSelectionChanged;
   final ValueChanged<ReadingCompanionPassage> onAnnotate;
@@ -5748,6 +5832,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
         unawaited(_readerPlan(passage.annotationSelection, entry, authorize));
       },
       showExplanation: widget.showExplanationOption,
+      example: widget.example,
       onAsk: (explain) {
         final bounds = _editableSelectionRects(editable, range);
         _collapseReaderTextSelection(editable);
@@ -6884,6 +6969,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                         );
                       },
                       showExplanation: widget.showExplanationOption,
+                      example: widget.example,
                       onAsk: (explain) {
                         final bounds = _editableSelectionRects(
                           editable,
@@ -7243,6 +7329,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
         );
       },
       showExplanation: widget.showExplanationOption,
+      example: widget.example,
       onAnnotate: () => unawaited(withText(ask: false)),
       onPlan: (entry, authorize) => unawaited(
         withText(
@@ -8822,6 +8909,7 @@ Widget _selectionToolbar({
   required void Function(UiExtensionEntry, UiExtensionAuthorize) onPlan,
   required ValueChanged<bool> onAsk,
   required bool showExplanation,
+  required ValueListenable<String?> example,
 }) => _CompanionSelectionToolbar(
   key: ValueKey((above, below)),
   above: above,
@@ -8831,6 +8919,7 @@ Widget _selectionToolbar({
   onPlan: onPlan,
   onAsk: onAsk,
   showExplanation: showExplanation,
+  example: example,
 );
 
 class _CompanionSelectionToolbar extends StatefulWidget {
@@ -8843,6 +8932,7 @@ class _CompanionSelectionToolbar extends StatefulWidget {
     required this.onPlan,
     required this.onAsk,
     required this.showExplanation,
+    required this.example,
   });
 
   final Offset above;
@@ -8852,6 +8942,7 @@ class _CompanionSelectionToolbar extends StatefulWidget {
   final void Function(UiExtensionEntry, UiExtensionAuthorize) onPlan;
   final ValueChanged<bool> onAsk;
   final bool showExplanation;
+  final ValueListenable<String?> example;
 
   @override
   State<_CompanionSelectionToolbar> createState() =>
@@ -8861,6 +8952,28 @@ class _CompanionSelectionToolbar extends StatefulWidget {
 class _CompanionSelectionToolbarState
     extends State<_CompanionSelectionToolbar> {
   bool _ai = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.example.addListener(_useExistingSelection);
+  }
+
+  @override
+  void dispose() {
+    widget.example.removeListener(_useExistingSelection);
+    super.dispose();
+  }
+
+  void _useExistingSelection() {
+    final prompt = widget.example.value;
+    if (prompt == null) return;
+    // This toolbar already represented a live PDF or ebook selection when
+    // the market returned. Reuse the normal passage and location resolver.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.example.value == prompt) widget.onAsk(false);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -8937,16 +9050,19 @@ class _CompanionSelectionToolbarState
             ),
           )
         else
-          MessageSelectionActionCard(
-            primaryLabel: 'AI',
-            primaryAsset: 'assets/icons/chat_note_editor/sparkle.svg',
-            copyFirst: true,
-            dark: dark,
-            onPrimaryAction: widget.showExplanation || pluginChoices
-                ? () => setState(() => _ai = true)
-                : () => widget.onAsk(false),
-            onCopy: widget.onCopy,
-            onAnnotate: widget.onAnnotate,
+          ValueListenableBuilder<String?>(
+            valueListenable: widget.example,
+            builder: (context, prompt, _) => MessageSelectionActionCard(
+              primaryLabel: prompt == null ? 'AI' : '提问',
+              primaryAsset: 'assets/icons/chat_note_editor/sparkle.svg',
+              copyFirst: true,
+              dark: dark,
+              onPrimaryAction: prompt == null && (widget.showExplanation || pluginChoices)
+                  ? () => setState(() => _ai = true)
+                  : () => widget.onAsk(false),
+              onCopy: widget.onCopy,
+              onAnnotate: widget.onAnnotate,
+            ),
           ),
       ],
     );

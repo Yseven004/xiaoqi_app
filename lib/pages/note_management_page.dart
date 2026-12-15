@@ -13,6 +13,7 @@ import '../widgets/add_chat_note_sheet.dart';
 import '../widgets/learning_controls.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/companion_annotation_sheet.dart';
+import '../widgets/note_recycle_dialog.dart';
 import 'ai_note_detail_page.dart';
 import 'note_editor_page.dart';
 import 'photo_note_detail_page.dart';
@@ -223,7 +224,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
             const Divider(height: 1, thickness: .5, indent: 20, endIndent: 20),
             for (final item in [
               ('select', '选择'),
-              ('edit', '编辑'),
               ('pin', note.isPinned ? '取消置顶' : '置顶'),
               ('move', '移动到其他笔记本'),
               ('sources', '来源与引用'),
@@ -252,9 +252,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
       switch (action) {
         case 'select':
           select();
-          return;
-        case 'edit':
-          await _openNote(note);
           return;
         case 'pin':
           await _db.setNotePinned(note.id!, !note.isPinned);
@@ -286,24 +283,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           await _showSources(note);
           break;
         case 'delete':
-          final confirmed = await showLearningDialog<bool>(
-            context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: const Text('移入回收站？'),
-              content: const Text('笔记会保留 30 天。'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, false),
-                  child: const Text('取消'),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, true),
-                  child: const Text('移入回收站'),
-                ),
-              ],
-            ),
-          );
-          if (confirmed == true && revision == _accountRevision.value) {
+          if (await confirmNoteRecycle(context)) {
             await _db.softDelete(note.id!);
           }
           break;

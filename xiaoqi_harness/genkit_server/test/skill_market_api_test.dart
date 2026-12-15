@@ -179,6 +179,60 @@ void main() {
     },
   );
 
+  test(
+    'public submission uses the exact preview and never copies private metadata',
+    () async {
+      final original = record();
+      (original['presentation'] as Map)['display_source'] =
+          'private-file-name.txt';
+      final sync = await call(
+        'POST',
+        '/v1/capabilities/sync',
+        body: {'record': original, 'expected_revision': 0},
+      );
+      expect(sync.$1, 200, reason: jsonEncode(sync.$2));
+      const url = '/v1/skill-market/skill-a/publish';
+      final response = await call('POST', url, body: {'preview': true});
+      expect(response.$1, 200, reason: jsonEncode(response.$2));
+      final data = response.$2;
+      expect(jsonEncode(data), isNot(contains('private-file-name')));
+      expect(store.list('skill-market/'), isEmpty);
+      expect(
+        (await call('POST', url, tenant: 'bob', body: {'preview': true})).$1,
+        400,
+      );
+      expect(
+        (await call(
+          'POST',
+          url,
+          body: {'digest': 'changed', 'confirm_original': true},
+        )).$1,
+        409,
+      );
+      expect((await call('GET', '/v1/market-reviews')).$1, 403);
+      final submission = await call(
+        'POST',
+        url,
+        body: {'digest': data['digest'], 'confirm_original': true},
+      );
+      expect(
+        submission.$2['status'],
+        'published',
+        reason: jsonEncode(submission.$2),
+      );
+      final published = store.list('skill-market/').single.$2;
+      expect(jsonEncode(published.value), isNot(contains('private-file-name')));
+      expect(published.value['reviewed'], isTrue);
+      final result = await call(
+        'POST',
+        '/v1/skill-market/${published.value['id']}/install',
+        tenant: 'bob',
+        body: {'publication_revision': published.revision},
+      );
+      expect(result.$1, 200, reason: jsonEncode(result.$2));
+    },
+  );
+
   test('unlisted links snapshot saved content without publishing it', () async {
     final original = record()..['origin'] = 'local';
     final saved = store.put('cap/alice/skill-a', original, null);

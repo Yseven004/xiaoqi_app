@@ -11,7 +11,13 @@ class McpToolResultAdapter {
   final String tenant;
   final String task;
 
-  Map<String, dynamic> normalize(Map<String, dynamic> result) {
+  /// A device-bound run supplies an inline sink instead of creating a cloud
+  /// artifact. Only metadata is returned to the model in either case.
+  Map<String, dynamic> normalize(
+    Map<String, dynamic> result, {
+    void Function(List<int> bytes, Map<String, dynamic> metadata)?
+    inlineArtifact,
+  }) {
     if (result['isError'] == true) {
       return {
         'status': 'failed',
@@ -31,26 +37,28 @@ class McpToolResultAdapter {
       final hash = sha256.convert(bytes).toString();
       final id =
           'mcp-${sha256.convert(utf8.encode('$mime:$hash')).toString().substring(0, 28)}';
-      final key = 'tenants/$tenant/tasks/$task/artifacts/$id';
-      store.putTaskBlob(key, bytes);
       final artifact = <String, dynamic>{
         'id': id,
         'name': name,
         'media_type': mime,
         'size': bytes.length,
         'sha256': hash,
-        'object_key': key,
       };
-      _record(artifact);
-      artifacts.add({
-        for (final field in ['id', 'name', 'media_type', 'size', 'sha256'])
-          field: artifact[field],
-      });
+      if (inlineArtifact != null) {
+        inlineArtifact(bytes, artifact);
+      } else {
+        final key = 'tenants/$tenant/tasks/$task/artifacts/$id';
+        store.putTaskBlob(key, bytes);
+        _record({...artifact, 'object_key': key});
+      }
+      artifacts.add(artifact);
     }
 
     final blocks = result['content'] ?? result['contents'] ?? const [];
     if (blocks is! List || blocks.length > 256)
       throw const FormatException('MCP 结果结构或内容数量无效');
+    var remaining = 16000;
+    final overflow = <Object?>[];
     for (final block in blocks.whereType<Map>()) {
       final resource = block['resource'] is Map
           ? block['resource'] as Map
@@ -80,25 +88,49 @@ class McpToolResultAdapter {
         );
       } else if (resource['text'] is String) {
         final text = resource['text'] as String;
-        if (block['type'] == 'resource' ||
-            block['uri'] != null ||
-            text.length > 16000) {
+        final resourceFile =
+            block['type'] == 'resource' || block['uri'] != null;
+        if (resourceFile || (text.length > 16000 && blocks.length == 1)) {
           save(utf8.encode(text), mime, 'MCP-${artifacts.length + 1}.txt');
+        } else if (text.length > remaining) {
+          overflow.add({'type': 'text', 'text': text});
         }
-        content.add({
-          'type': 'text',
-          'text': text.length <= 16000
-              ? text
-              : '${text.substring(0, 16000)}\n[完整内容已保存为文件]',
-        });
+        if (remaining > 0) {
+          var end = text.length.clamp(0, remaining);
+          if (end > 0 &&
+              end < text.length &&
+              (text.codeUnitAt(end - 1) & 0xfc00) == 0xd800)
+            end--;
+          content.add({'type': 'text', 'text': text.substring(0, end)});
+          remaining -= end;
+        }
       } else if (block['type'] == 'resource_link') {
-        content.add(Map<String, dynamic>.from(block));
+        final size = jsonEncode(block).length;
+        if (size > remaining) {
+          overflow.add(block);
+        } else {
+          content.add(Map<String, dynamic>.from(block));
+          remaining -= size;
+        }
       } else {
         throw const FormatException('MCP 返回了尚未支持的内容类型');
       }
     }
+    if (overflow.isNotEmpty) {
+      save(
+        utf8.encode(jsonEncode(overflow)),
+        'application/json',
+        'MCP-overflow.json',
+      );
+    }
+    if (overflow.isNotEmpty ||
+        blocks.length == 1 &&
+            blocks.first is Map &&
+            ((blocks.first as Map)['text']?.toString().length ?? 0) > 16000) {
+      content.add({'type': 'text', 'text': '[未展示的完整内容已保存为文件]'});
+    }
     Object? structured = result['structuredContent'];
-    if (structured != null && jsonEncode(structured).length > 16000) {
+    if (structured != null && jsonEncode(structured).length > remaining) {
       save(
         utf8.encode(jsonEncode(structured)),
         'application/json',

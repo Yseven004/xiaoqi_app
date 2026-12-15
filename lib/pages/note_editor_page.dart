@@ -32,6 +32,7 @@ import '../widgets/note_editor_media_layout.dart';
 import '../widgets/note_editor_host.dart';
 import '../widgets/note_editor_selection.dart';
 import '../widgets/note_editor_history_flow.dart';
+import '../widgets/note_recycle_dialog.dart';
 import 'book_sources_page.dart';
 
 enum _SaveState { saving, saved, failed }
@@ -2087,34 +2088,24 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   Future<void> _trash() async {
     final session = _session;
-    final note = session?.note;
-    if (session == null || note?.id == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('移入回收站？'),
-        content: const Text('笔记会在回收站保留 30 天。'),
-        actions: [
-          NoteEditorTextButton(
-            label: '取消',
-            onPressed: () => Navigator.pop(dialogContext, false),
-          ),
-          NoteEditorTextButton(
-            label: '移入回收站',
-            fill: const Color(0xFF9B291F),
-            onPressed: () => Navigator.pop(dialogContext, true),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    if (session == null || _busy || _finishing) return;
+    _unfocusInputs();
+    if (!await _submitAndFlush() || !mounted) return;
+    final note = session.note;
+    if (note.id == null) {
+      AppToast.show(context, '空白笔记未保存，无需移入回收站');
+      return;
+    }
+    if (!await confirmNoteRecycle(context) || !mounted || _finishing) return;
+    _finishing = true;
     try {
-      await _db.softDelete(note!.id!);
+      await _db.softDelete(note.id!);
       await session.discardUnsubmitted();
       if (!mounted) return;
       _allowPop = true;
       Navigator.of(context).pop(NoteEditorResult.deleted(note));
     } catch (error) {
+      _finishing = false;
       if (mounted) AppToast.show(context, _describe(error));
     }
   }
@@ -2283,7 +2274,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (error is StateError) {
       final message = error.message;
       if (message.contains('技能') || message.contains('笔记插件')) {
-        return '请在插件市场安装并启用笔记插件';
+        return '请在「我的」的「官方内置」中检查创建可视化是否已启用';
       }
       if (message.contains('会话')) return '当前没有可用的生成服务会话';
       if (message.contains('账号')) return '账号已切换，请重新生成';

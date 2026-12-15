@@ -25,9 +25,17 @@ import '../services/reading_companion_preferences.dart';
 import '../services/offline_speech_plugin.dart';
 import '../services/speech_recognition_service.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/pi_press_theme.dart';
+import '../widgets/pi_mascot.dart';
+import '../widgets/pi_activity.dart';
 import 'agent_platform_page.dart';
 
 part 'extension_market_details.dart';
+part 'extension_market_dialogs.dart';
+part 'extension_market_connect.dart';
+part 'extension_market_edit.dart';
+part 'extension_market_publish.dart';
+part 'extension_market_reviews.dart';
 part 'extension_market_ui_permissions.dart';
 part 'extension_market_skill_document.dart';
 part 'extension_market_forms.dart';
@@ -138,17 +146,25 @@ Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
   forAgentSetup: true,
 );
 
-enum ExtensionNativeAction { drawing, notes, library, voiceInput }
+enum ExtensionNativeAction {
+  drawing,
+  notes,
+  library,
+  voiceInput,
+  readingExample,
+}
 
 class ExtensionChatRequest {
   const ExtensionChatRequest(
     this.selection, {
     this.prompt = '',
     this.nativeAction,
+    this.startNewChat = false,
   });
   final Map<String, Object?> selection;
   final String prompt;
   final ExtensionNativeAction? nativeAction;
+  final bool startNewChat;
 }
 
 class _MarketEntry {
@@ -174,6 +190,7 @@ class _MarketEntry {
     this.capabilities = const [],
     this.publication,
     this.builtIn = false,
+    this.appearance = const {},
   });
   final String id, name, description, author, category;
   final ExtensionKind kind;
@@ -190,13 +207,49 @@ class _MarketEntry {
   final List<String> aliases, keywords, capabilities;
   final Map<String, dynamic>? publication;
   final bool builtIn;
+  final Map<String, dynamic> appearance;
+  String get appearanceId =>
+      '${builtIn ? 'builtin' : record?.origin ?? 'connection'}:${kind.name}:${record?.id ?? id}';
+
+  _MarketEntry styled(Map<String, dynamic>? changes) {
+    if (changes == null || changes.isEmpty) return this;
+    return _MarketEntry(
+      id: id,
+      kind: kind,
+      author: author,
+      url: url,
+      projectLabel: projectLabel,
+      displayVersion: displayVersion,
+      artworkCatalogId: artworkCatalogId,
+      name: _marketField(changes['title']) ?? name,
+      description: _marketField(changes['short_description']) ?? description,
+      introduction: introduction,
+      record: record,
+      draft: draft,
+      catalog: catalog,
+      connection: connection,
+      examples: examples,
+      category: category,
+      aliases: [...aliases, name],
+      keywords: keywords,
+      capabilities: capabilities,
+      publication: publication,
+      builtIn: builtIn,
+      appearance: changes,
+    );
+  }
+
   String get defaultIcon => switch (kind) {
     ExtensionKind.skill => 'file-text',
     ExtensionKind.plugin when draft?.creationMode == 'mcp' => 'mcp',
     ExtensionKind.plugin => 'extension',
     ExtensionKind.mcp => 'mcp',
   };
-  Map<String, dynamic> get presentation {
+  Map<String, dynamic> get presentation => {
+    ..._originalPresentation,
+    ...appearance,
+  };
+  Map<String, dynamic> get _originalPresentation {
     final publishedId = publication?['curated_capability_id']?.toString();
     if (record case final item?) {
       return marketRecordPresentation(item, fallbackCatalogId: publishedId);
@@ -243,13 +296,22 @@ class _MarketEntry {
       draft != null &&
       record != null &&
       draft!.updatedAt.isAfter(record!.updatedAt);
+  String? get accountConnector {
+    final id = catalog?.id ?? connection?.catalogId;
+    return id == 'feishu' || id == _githubCatalogId ? id : null;
+  }
+
+  bool get needsAccountConnection =>
+      accountConnector != null &&
+      !connectionReady &&
+      connection?.enabled != false;
   bool get usesBearerToken =>
       (connection?.authMode ?? catalog?.authMode) == 'bearer';
   bool get connectionReady =>
       connection?.enabled == true &&
       connection?.isReady == true &&
-      (!usesBearerToken ||
-          (connection!.hasBearerToken && (connection!.toolCount ?? 0) > 0));
+      (connection!.toolCount ?? connection!.tools.length) > 0 &&
+      (!usesBearerToken || connection!.hasBearerToken);
   static bool isPersonalRecord(CapabilityRecord record) =>
       record.origin != 'market';
   static bool isPersonalConnection(McpConnectionRecord connection) =>
@@ -266,6 +328,8 @@ class _MarketEntry {
       : '卸载';
   String? get detailIntroduction {
     final published = record == null ? publication : null;
+    if (appearance.containsKey('introduction'))
+      return _marketField(appearance['introduction']);
     final short = normalizeMarketSummary(description);
     final curated =
         record?.source['curated_capability_id'] ??
@@ -508,11 +572,16 @@ class _MarketEntry {
     final data = connection?.presentation ?? const <String, dynamic>{};
     final catalogId = catalog?.id ?? connection?.catalogId;
     final isGithub = catalogId == 'github-repositories-readonly';
+    final isFeishu = catalogId == 'feishu';
     return _MarketEntry(
       id: connection?.id ?? catalog!.id,
       name: publicListing ? catalog!.name : connection?.name ?? catalog!.name,
       description: marketIntro(
-        isGithub ? '搜索仓库，读取文件、分支和提交。' : catalog?.description ?? '',
+        isGithub
+            ? '查看项目文件和提交记录，读懂最近的代码改动。'
+            : isFeishu
+            ? '在飞书查文档、整理会议记录。'
+            : catalog?.description ?? '',
         shortDescription: data['short_description'],
       ),
       kind: ExtensionKind.mcp,
@@ -520,25 +589,32 @@ class _MarketEntry {
       connection: connection,
       author: isGithub
           ? 'GitHub'
+          : isFeishu
+          ? '飞书'
           : _marketField(data['display_developer']) ??
                 Uri.tryParse(
                   catalog?.repository ?? '',
                 )?.pathSegments.firstOrNull ??
-                (catalog == null ? '你' : ''),
+                (catalog == null
+                    ? Uri.tryParse(connection?.url ?? '')?.host ?? ''
+                    : ''),
       url: catalog?.repository ?? _marketField(data['project_url']),
       displayVersion: _marketField(data['display_version']),
       projectLabel: isGithub
           ? 'GitHub MCP Server'
           : _marketField(data['project_label']),
       examples: isGithub
-          ? const ['搜索阅读笔记相关仓库', '读取仓库的 README', '列出仓库的分支']
+          ? _githubExamples
+          : isFeishu
+          ? _feishuExamples
           : _marketExamples(data['examples']),
       introduction: isGithub
-          ? '连接后可在聊天中搜索 GitHub 仓库，读取仓库文件，查看分支和提交记录。'
-                '此连接使用只读工具。安装后，在连接设置填写 GitHub 访问令牌。'
-                '可访问的仓库和工具以实际授权为准。'
+          ? "连接 GitHub 后，可以让 π 阅读你有权访问的仓库。当前连接为只读。\n\n1. 了解一个项目\n让 π 阅读项目说明和目录，了解项目能做什么、从哪里开始看，以及主要文件放在哪里。\n\n2. 梳理近期改动\n指定仓库和时间范围，让 π 按功能归纳提交记录，再挑出你想深入了解的改动。"
+          : isFeishu
+          ? "登录飞书并授权后，π 会根据当前账号能使用的官方工具帮你处理工作。\n\n1. 从文档里找答案\n说出项目名或文档关键词，找到相关资料后，可以把分散在几份文档里的决定、负责人和截止日期整理到一起。\n\n2. 把结果写回飞书\n如果账号允许创建或编辑文档，可以新建一份周报，也可以指定要更新的文档和段落。需要新权限时再授权。"
           : null,
-      category: 'MCP 服务',
+      category: 'MCP 连接器',
+      aliases: const ['MCP', 'MCP连接器', '连接器'],
       keywords: catalog?.keywords ?? const [],
     );
   }
@@ -566,6 +642,7 @@ class ExtensionMarketPage extends StatefulWidget {
     this.canReturnToComposer = true,
     this.cloud,
     this.shareLink,
+    this.resumedLogin,
     super.key,
   });
   final ExtensionKind initialKind;
@@ -574,6 +651,7 @@ class ExtensionMarketPage extends StatefulWidget {
   final bool canReturnToComposer;
   final CapabilityCloudSync? cloud;
   final CapabilityShareLink? shareLink;
+  final ({String id, int? revision, String owner, int session})? resumedLogin;
   @override
   State<ExtensionMarketPage> createState() => _ExtensionMarketPageState();
 }
@@ -584,6 +662,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   late final _cloud = widget.cloud ?? CapabilityCloudSync.instance;
   final _offlineSpeech = OfflineSpeechPlugin.instance;
   List<CapabilityRecord> _records = [];
+  Map<String, Map<String, dynamic>> _appearance = {};
   List<McpConnectionRecord> _connections = [];
   List<McpCatalogEntry> _catalog = [];
   List<Map<String, dynamic>> _publishedSkills = [];
@@ -602,7 +681,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   late ExtensionKind _kind;
   _MarketScope _scope = _MarketScope.market;
   late bool _officialSelected = widget.initialOfficial;
-  bool _personalSelected = false;
+  final _scroll = ScrollController();
+  _MarketGroup? _fullGroup;
+  double _overviewScroll = 0;
+  String _overviewQuery = '';
   ExtensionKind? _refreshingKind;
   int _refreshRequest = 0;
   double _refreshTurns = 0;
@@ -611,6 +693,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   final Map<ExtensionKind, Set<String>> _publishedIds = {};
   Set<String>? _catalogIds;
   bool _loading = true, _loadingMcp = true;
+  bool _builtinSettingsFailed = false;
   Object? _recordsError, _mcpError;
   int _recordsRequest = 0,
       _mcpRequest = 0,
@@ -628,7 +711,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _kind = widget.initialKind == ExtensionKind.skill
         ? ExtensionKind.skill
         : ExtensionKind.plugin;
-    if (widget.initialInstalled || widget.initialKind == ExtensionKind.mcp) {
+    if (widget.initialOfficial ||
+        widget.initialInstalled ||
+        widget.initialKind == ExtensionKind.mcp) {
       _scope = _MarketScope.mine;
     }
     _search.addListener(_searchChanged);
@@ -641,7 +726,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       unawaited(_reloadDrafts());
     });
     _links = AppLinks().uriLinkStream.listen((uri) {
-      if (uri.toString().contains('mcp') && uri.toString().contains('oauth')) {
+      if (isMarketMcpReturn(uri)) {
         _cloud.invalidateMarketCache('connections');
         unawaited(_reloadMcp());
       }
@@ -650,12 +735,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_reload());
+      unawaited(_loadBuiltinSettings());
       if (_kind == ExtensionKind.plugin) {
-        if (_mcpRequest == 0) unawaited(_reloadMcp());
+        if (_mcpRequest == 0 && widget.resumedLogin == null) {
+          unawaited(_reloadMcp());
+        }
         unawaited(_reloadCatalog());
       }
       unawaited(_reloadSkills());
-      if (widget.shareLink case final link?) {
+      if (widget.resumedLogin case final login?
+          when login.session == _cloud.emailSessionRevision.value) {
+        unawaited(_connect(resumedLogin: login));
+      } else if (widget.shareLink case final link?) {
         unawaited(_openSharedCapability(link));
       }
     });
@@ -696,6 +787,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _refreshNoticeTimer?.cancel();
     _search.removeListener(_searchChanged);
     _search.dispose();
+    _scroll.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
@@ -709,6 +801,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _refreshNoticeTimer?.cancel();
     setState(() {
       _records = [];
+      _appearance = {};
       _connections = [];
       _catalog = [];
       _publishedSkills = [];
@@ -723,9 +816,28 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       _refreshRequest++;
     });
     unawaited(_reload());
+    unawaited(_loadBuiltinSettings());
     unawaited(_reloadMcp());
     unawaited(_reloadCatalog());
     unawaited(_reloadSkills());
+  }
+
+  Future<void> _loadBuiltinSettings() async {
+    final session = _cloud.emailSessionRevision.value;
+    try {
+      if (await _cloud.hasEmailSession &&
+          mounted &&
+          session == _cloud.emailSessionRevision.value) {
+        await _cloud.loadBuiltinSkillSettings();
+      }
+      if (mounted && session == _cloud.emailSessionRevision.value) {
+        setState(() => _builtinSettingsFailed = false);
+      }
+    } catch (_) {
+      if (mounted && session == _cloud.emailSessionRevision.value) {
+        setState(() => _builtinSettingsFailed = true);
+      }
+    }
   }
 
   Future<void> _reloadDrafts() async {
@@ -760,9 +872,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       await store.retireLegacyDrafts(accountEmail: owner ?? '');
       final local = await recordsForOwner();
       final drafts = await store.authoringDrafts(owner);
+      final appearance = await store.marketAppearance(owner);
       if (!mounted || request != _recordsRequest) return;
       setState(() {
         _records = local;
+        _appearance = appearance;
         _authoringDrafts = drafts;
         if (localOnly || local.any((record) => !record.isDeleted)) {
           _loading = false;
@@ -847,6 +961,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Iterable<CapabilityRecord> get _recordsForKind => _records.where(
     (record) =>
         !record.isDeleted &&
+        record.source['curated_capability_id'] != 'conversation-notes' &&
         (record.kind == CapabilityKind.skill) == (_kind == ExtensionKind.skill),
   );
   Iterable<McpConnectionRecord> get _connectionsForKind =>
@@ -873,14 +988,16 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       for (final record in _records)
         if (record.origin == 'local' && record.isDeleted) record.id: record,
     };
-    final drafts = _authoringDrafts.where((draft) {
-      if ((draft.kind == CapabilityKind.skill) !=
-          (_kind == ExtensionKind.skill)) {
-        return false;
-      }
-      final removed = removedWorks[draft.targetCapabilityId ?? draft.id];
-      return removed == null || !_matchesSavedVersion(draft, removed);
-    }).toList(growable: false);
+    final drafts = _authoringDrafts
+        .where((draft) {
+          if ((draft.kind == CapabilityKind.skill) !=
+              (_kind == ExtensionKind.skill)) {
+            return false;
+          }
+          final removed = removedWorks[draft.targetCapabilityId ?? draft.id];
+          return removed == null || !_matchesSavedVersion(draft, removed);
+        })
+        .toList(growable: false);
     final linkedDrafts = <String>{};
     final entries = <_MarketEntry>[];
     for (final record in _recordsForKind.where(_MarketEntry.isPersonalRecord)) {
@@ -905,7 +1022,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             .toList()
       : [
           ..._publishedSkills
-              .where((p) => p['kind'] == 'plugin')
+              .where(
+                (p) =>
+                    p['kind'] == 'plugin' &&
+                    p['curated_capability_id'] != 'conversation-notes',
+              )
               .map((p) => _MarketEntry.fromPublication(p, _records)),
           ..._catalog.map(
             (entry) => _MarketEntry.fromMcp(
@@ -1017,7 +1138,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
-  List<_MarketEntry> _matching(Iterable<_MarketEntry> entries) {
+  List<_MarketEntry> _matching(Iterable<_MarketEntry> source) {
+    final entries = _scope == _MarketScope.mine
+        ? source.map((item) => item.styled(_appearance[item.appearanceId]))
+        : source;
     if (_searchPending) return const [];
     if (_searchQuery.isEmpty) return entries.toList();
     final matches = <(_MarketEntry, int)>[];
@@ -1034,6 +1158,75 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     return matches.map((match) => match.$1).toList();
   }
 
+  Future<void> _addTool() async {
+    final choice = await _marketDialog<_AddTool>(
+      context,
+      (_) => ValueListenableBuilder(
+        valueListenable: _cloud.builtinSkillSettings,
+        builder: (context, settings, _) =>
+            _addMenu(context, canCreate: settings?['create-skill'] != false),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case _AddTool.connect:
+        await _connect();
+      case _AddTool.importTool:
+        await _import();
+      case _AddTool.create:
+        await _startBuiltinChat(context, _builtinById['create-skill']!, _cloud);
+    }
+  }
+
+  Future<void> _connect({
+    String? catalogId,
+    BuildContext? detailContext,
+    McpConnectionRecord? existing,
+    bool login = false,
+    _PendingLogin? resumedLogin,
+  }) async {
+    final result = await _marketDialog<_ConnectionResult>(
+      context,
+      (_) => _ConnectDialog(
+        cloud: _cloud,
+        catalogId: catalogId,
+        existing: existing,
+        login: login,
+        resumedLogin: resumedLogin,
+      ),
+    );
+    if (!mounted) return;
+    await _reloadMcp();
+    if (!mounted || result == null) return;
+    final connected = _connections.where((c) => c.id == result.id).firstOrNull;
+    if (connected == null || !connected.isReady || !connected.enabled) {
+      AppToast.show(context, '连接状态已变化，请重新检查。');
+      return;
+    }
+    if (detailContext != null) {
+      if (!detailContext.mounted ||
+          ModalRoute.isCurrentOf(detailContext) != true)
+        return;
+      Navigator.pop(detailContext);
+    }
+    if (result.prompt case final prompt?) {
+      _chat(_MarketEntry.fromMcp(null, connected), prompt);
+      return;
+    }
+    _clearSearch();
+    setState(() {
+      _scope = _MarketScope.mine;
+      _officialSelected = false;
+      _kind = ExtensionKind.plugin;
+    });
+    _showGroup(
+      connected.catalogId == null
+          ? _MarketGroup.personal
+          : _MarketGroup.installed,
+    );
+    _search.text = connected.name;
+  }
+
   Future<void> _import({
     String? url,
     bool upload = false,
@@ -1046,20 +1239,35 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       barrierDismissible: false,
       barrierColor: marketBarrier,
       builder: (_) => Theme(
-        data: marketTheme(context),
+        data: PiPressTheme.data(marketTheme(context)),
         child: _PackageImportDialog(
           cloud: _cloud,
           url: url,
           upload: upload,
-          skill: _kind == ExtensionKind.skill,
+          skill: update?.kind == CapabilityKind.skill,
           update: update,
         ),
       ),
     );
     if (!mounted) return;
     if (result is CapabilityDraft) await _edit(draft: result);
-    if (result == 'mcp') await _mcpForm();
+    if (result is CapabilityShareLink) {
+      await _openSharedCapability(result);
+      return;
+    }
     if (mounted) await _reload(localOnly: true);
+    if (!mounted || result is! String || update != null) return;
+    final installed = _records.where((r) => r.id == result).firstOrNull;
+    if (installed == null) return;
+    _clearSearch();
+    setState(() {
+      _scope = _MarketScope.mine;
+      _officialSelected = false;
+      _kind = installed.kind == CapabilityKind.skill
+          ? ExtensionKind.skill
+          : ExtensionKind.plugin;
+    });
+    await _open(_MarketEntry.fromRecord(installed));
   }
 
   Future<void> _edit({CapabilityDraft? draft, CapabilityRecord? record}) async {
@@ -1229,8 +1437,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         '云端版本已变化',
         canRetry: false,
       ),
-      _ => _syncAttemptFailures[(record.id, record.currentVersionId)] ??
-          record.syncFailure ?? _draftIssue(entry.draft),
+      _ =>
+        _syncAttemptFailures[(record.id, record.currentVersionId)] ??
+            record.syncFailure ??
+            _draftIssue(entry.draft),
     };
   }
 
@@ -1411,7 +1621,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           entry.record!.cloudRevision > 0) {
         await _cloud.manageInstallation(entry.record!, uninstall: true);
       } else {
-        await CapabilityStore.instance.markDeleted(entry.record!.id, ownerEmail: entry.record!.localOwnerEmail);
+        await CapabilityStore.instance.markDeleted(
+          entry.record!.id,
+          ownerEmail: entry.record!.localOwnerEmail,
+        );
         if (mounted) await _reload(localOnly: true);
         if (await _cloud.hasEmailSession) await _cloud.syncCapabilityRecords();
       }
@@ -1426,22 +1639,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       }
     } finally {
       if (mounted) setState(() => _busyIds.remove(entry.id));
-    }
-  }
-
-  Future<void> _login(_MarketEntry entry) async {
-    if (entry.usesBearerToken) {
-      await _mcpForm(entry.connection);
-      return;
-    }
-    try {
-      final uri = await _cloud.startMcpLogin(entry.connection!.id);
-      if (uri == null ||
-          !await launchUrl(uri, mode: LaunchMode.externalApplication))
-        throw StateError('无法打开授权页面');
-      if (mounted) AppToast.show(context, '请在浏览器完成授权后返回 π');
-    } catch (error) {
-      if (mounted) AppToast.show(context, '授权失败：$error');
     }
   }
 
@@ -1540,6 +1737,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }
 
   Future<void> _open(_MarketEntry entry) async {
+    await _openEntry(entry);
+    if (mounted) await _reload(localOnly: true);
+  }
+
+  Future<void> _openEntry(_MarketEntry entry) async {
     _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
     if ((entry.builtIn ? _builtinById[entry.id] : null) case final item?) {
       final request = await _pushBuiltinDetail(
@@ -1556,7 +1758,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       return;
     }
     await _pushDetails(
-      entry: entry.publication == null ? entry : null,
+      entry: entry.publication == null
+          ? (entry.appearance.isEmpty
+                ? entry
+                : entry.record != null
+                ? _MarketEntry.fromRecord(entry.record!, draft: entry.draft)
+                : _MarketEntry.fromMcp(entry.catalog, entry.connection))
+          : null,
       loadEntry: entry.publication == null
           ? null
           : () async => _MarketEntry.fromPublication(
@@ -1578,6 +1786,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             final showEnabledStatus = enabled && !widget.canReturnToComposer;
             return _UnifiedDetailPage(
               entry: _offlineSpeechEntry,
+              editableCloud: _cloud,
               actionLabel: !installed
                   ? _offlineSpeech.error == null
                         ? '安装'
@@ -1683,10 +1892,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       return _MarketEntry.fromPublication(detail, _records);
     }
     final record = _records
-        .where((r) =>
-            r.id == entry.id &&
-            r.localOwnerEmail == entry.record?.localOwnerEmail &&
-            !r.isDeleted)
+        .where(
+          (r) =>
+              r.id == entry.id &&
+              r.localOwnerEmail == entry.record?.localOwnerEmail &&
+              !r.isDeleted,
+        )
         .firstOrNull;
     if (record == null) return null;
     return _MarketEntry.fromRecord(
@@ -1716,9 +1927,31 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             onEdit: item.editable
                 ? (current) => _edit(record: current.record)
                 : null,
-            onManage: (current) => _mcpForm(current.connection),
+            onManage: (current) => current.accountConnector != null
+                ? _connect(
+                    catalogId: current.accountConnector,
+                    detailContext: detailContext,
+                  )
+                : current.connection?.catalogId == null &&
+                      current.connection != null
+                ? _connect(
+                    existing: current.connection,
+                    detailContext: detailContext,
+                  )
+                : _mcpForm(current.connection),
             onEnable: (current) => _toggle(current, true),
-            onLogin: _login,
+            onLogin: (current) => current.accountConnector != null
+                ? _connect(
+                    catalogId: current.accountConnector,
+                    detailContext: detailContext,
+                  )
+                : current.usesBearerToken
+                ? _mcpForm(current.connection)
+                : _connect(
+                    existing: current.connection,
+                    login: true,
+                    detailContext: detailContext,
+                  ),
             onReconnect: _reconnect,
             syncIssue: _syncIssue,
             onRetrySync: (current) => _retryCapabilitySync(current.record!),
@@ -1792,7 +2025,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             '更新 ${entry.name}',
             '已找到 $label。新工作将使用新版本，正在进行的工作继续使用已绑定版本。',
             '安装更新',
-          ) || !active()) {
+          ) ||
+          !active()) {
         return;
       }
       await _cloud.installMarketSkill(
@@ -1888,10 +2122,34 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   String get _label => _kind == ExtensionKind.skill ? '技能' : '插件';
 
-  bool _isOffline(_MarketEntry entry) => identical(entry, _offlineSpeechEntry);
+  bool _isOffline(_MarketEntry entry) =>
+      entry.id == OfflineSpeechPlugin.id &&
+      entry.artworkCatalogId == OfflineSpeechPlugin.id;
 
   Widget _marketSwitch(_MarketEntry entry) {
-    if (entry.builtIn) return MarketRowSwitch.alwaysOn(name: entry.name);
+    if (entry.builtIn) {
+      if (_builtinById[entry.id]?.action != _BuiltinAction.chat) {
+        return MarketRowSwitch.alwaysOn(name: entry.name);
+      }
+      final settings = _cloud.builtinSkillSettings.value;
+      if (_builtinSettingsFailed) {
+        return marketRowButton('重试', _loadBuiltinSettings);
+      }
+      if (settings == null) return const SizedBox(width: 48, height: 48);
+      if (settings[entry.id] == null) {
+        return const Text(
+          '暂不支持',
+          style: TextStyle(color: marketMuted, fontSize: 13),
+        );
+      }
+      return MarketRowSwitch(
+        name: entry.name,
+        value: settings[entry.id]!,
+        onChanged: _busyIds.contains(entry.id)
+            ? null
+            : (enabled) => _toggle(entry, enabled),
+      );
+    }
     final enabled = _isOffline(entry)
         ? _offlineSpeech.enabled
         : entry.connection?.enabled ?? entry.record?.enabled == true;
@@ -1917,7 +2175,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final session = _cloud.emailSessionRevision.value;
     setState(() => _busyIds.add(entry.id));
     try {
-      if (entry.connection case final connection?) {
+      if (entry.builtIn) {
+        await _cloud.setBuiltinSkillEnabled(entry.id, enabled);
+        if (_cloud.builtinSkillSettings.value?[entry.id] != enabled) {
+          throw StateError('未保存修改');
+        }
+      } else if (entry.connection case final connection?) {
         try {
           await _cloud.setMcpEnabled(connection, enabled);
         } finally {
@@ -1927,7 +2190,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         }
       } else if (entry.record case final record?) {
         await _cloud.manageInstallation(record, enabled: enabled);
-        if (mounted && session == _cloud.emailSessionRevision.value) await _reload();
+        if (mounted && session == _cloud.emailSessionRevision.value)
+          await _reload();
       }
     } catch (_) {
       if (mounted && session == _cloud.emailSessionRevision.value) {
@@ -1945,6 +2209,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   }) {
     final offline = _isOffline(entry);
     final installed = offline ? _offlineSpeech.installed : entry.installed;
+    if (entry.needsAccountConnection) {
+      return marketRowButton(
+        '连接',
+        busy ? null : () => _connect(catalogId: entry.accountConnector),
+      );
+    }
     if (installed && !busy && error == null) {
       return const Padding(
         padding: EdgeInsets.symmetric(horizontal: 8),
@@ -1962,10 +2232,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     );
   }
 
-  Widget _row(
-    _MarketEntry entry, {
-    required bool inMarket,
-  }) {
+  Widget _row(_MarketEntry entry, {required bool inMarket}) {
     final offline = _isOffline(entry);
     final busy =
         _busyIds.contains(_installKey(entry)) ||
@@ -2025,7 +2292,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
     final problem = busy
         ? null
-        : issue?.message ?? error ?? (draftOnly ? _draftIssue(draft)?.message : null);
+        : issue?.message ??
+              error ??
+              (draftOnly ? _draftIssue(draft)?.message : null);
     final connectionStatus = !inMarket && entry.connection != null
         ? (entry.connectionReady ? '已连接' : '待连接')
         : null;
@@ -2113,78 +2382,253 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _search.clear();
   }
 
-  Widget _tabContent() {
-    if (_searchPending) return _skeleton();
-    if (_scope == _MarketScope.mine) return _ownedContent();
-    if (_officialSelected) {
-      final entries = _matching([
+  String _groupTitle(_MarketGroup group) => switch (group) {
+    _MarketGroup.personal => '我的$_label',
+    _MarketGroup.installed => '已安装',
+    _MarketGroup.builtin => '内置$_label',
+    _MarketGroup.agent => AgentSystemComponents.title,
+  };
+
+  void _showGroup(_MarketGroup? group) {
+    _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
+    if (group != null) {
+      _overviewScroll = _scroll.hasClients ? _scroll.offset : 0;
+      _overviewQuery = _search.text;
+    }
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    setState(() => _fullGroup = group);
+    if (group == null) {
+      _search.text = _overviewQuery;
+      _searchDebounce?.cancel();
+      _searchQuery = _overviewQuery.trim();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients && _fullGroup == null) {
+          _scroll.jumpTo(
+            _overviewScroll.clamp(0, _scroll.position.maxScrollExtent),
+          );
+        }
+      });
+    }
+  }
+
+  List<_MarketEntry> _groupEntries(_MarketGroup group) => _matching(
+    switch (group) {
+      _MarketGroup.personal => _personalEntries,
+      _MarketGroup.installed => _installed,
+      _MarketGroup.builtin => [
         for (final item
             in _kind == ExtensionKind.plugin ? _builtinPlugins : _builtinSkills)
           item.entry,
         if (_kind == ExtensionKind.plugin && _offlineSpeech.supported)
           _offlineSpeechEntry,
-      ]);
-      if (_kind == ExtensionKind.plugin &&
-          AgentSystemComponents.matchesSearch(_searchQuery)) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      ],
+      _MarketGroup.agent => const <_MarketEntry>[],
+    },
+  );
+
+  Widget _groupHeader(_MarketGroup group, {required bool more}) =>
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(
           children: [
-            if (entries.isNotEmpty) _list(entries, inMarket: true),
-            Padding(
-              padding: EdgeInsets.only(top: entries.isNotEmpty ? 18 : 0, bottom: 4),
-              child: const Text(
-                AgentSystemComponents.title,
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            Expanded(
+              child: Text(
+                _groupTitle(group),
+                style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            AgentSystemComponents(query: _searchQuery, cloud: _cloud),
+            if (more)
+              TextButton(
+                style: PiPressTheme.buttonStyle(
+                  TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    foregroundColor: marketMuted,
+                  ),
+                ),
+                onPressed: () => _showGroup(group),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('查看全部', style: TextStyle(fontSize: 15)),
+                    Icon(Icons.chevron_right_rounded, size: 18),
+                  ],
+                ),
+              ),
           ],
-        );
-      }
-      return entries.isEmpty ? _noMatch() : _list(entries, inMarket: true);
-    }
-    return _publicContent();
-  }
+        ),
+      );
 
-  Widget _ownedContent() {
-    final installed = !_personalSelected;
-    final entries = _matching(installed ? _installed : _personalEntries);
-    final loading = _loading || _kind == ExtensionKind.plugin && _loadingMcp;
-    if (entries.isNotEmpty) return _list(entries, inMarket: false);
-    if (loading) return _skeleton();
-    final failure =
-        _recordsError ?? (_kind == ExtensionKind.plugin ? _mcpError : null);
-    if (failure != null) {
-      final requiresLogin =
-          failure is StateError && failure.message == '请先登录个人账号';
-      if (requiresLogin) {
-        return marketEmptyState(
-          title: '登录后查看$_label',
-          message: '登录后可以查看已安装和自己创建的$_label。',
-        );
+  Widget _emptyLibrary({bool market = false, double height = 0}) =>
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: math.max(0, height)),
+        child: Center(
+          child: marketEmptyState(
+            leading: PiMascot(
+              homeWidth: 82,
+              activity: PiActivity(pose: market ? PiPose.peek : PiPose.wave),
+            ),
+            title: market ? '市场里还没有$_label' : '还没有$_label',
+            message: market ? '有新的公开作品时会出现在这里。' : '去市场安装，或点右上角「添加」导入或创建。',
+            padding: const EdgeInsets.only(top: 24, bottom: 64),
+          ),
+        ),
+      );
+
+  Widget _mineOverview(int columns, double height) {
+    final groups = _officialSelected
+        ? [
+            _MarketGroup.builtin,
+            if (_kind == ExtensionKind.plugin) _MarketGroup.agent,
+          ]
+        : [_MarketGroup.personal, _MarketGroup.installed];
+    final entries = {for (final group in groups) group: _groupEntries(group)};
+    final counts = {
+      for (final group in groups)
+        group: group == _MarketGroup.agent
+            ? AgentSystemComponents.count(_searchQuery)
+            : entries[group]!.length,
+    };
+    if (counts.values.every((value) => value == 0)) {
+      if (!_officialSelected) {
+        if (_loading || _kind == ExtensionKind.plugin && _loadingMcp) {
+          return _skeleton();
+        }
+        final failure =
+            _recordsError ?? (_kind == ExtensionKind.plugin ? _mcpError : null);
+        if (failure != null) {
+          if (failure is StateError && failure.message == '请先登录个人账号') {
+            return marketEmptyState(
+              title: '登录后查看$_label',
+              message: '登录后可以查看已安装和自己创建的$_label。',
+            );
+          }
+          return marketError('暂时无法加载$_label，请重试。', () async {
+            _cloud.invalidateMarketCache('connections');
+            await Future.wait([
+              _reload(),
+              if (_kind == ExtensionKind.plugin) _reloadMcp(),
+            ]);
+          });
+        }
       }
-      return marketError('暂时无法加载$_label，请重试。', () async {
-        _cloud.invalidateMarketCache('connections');
-        await Future.wait([
-          _reload(),
-          if (_kind == ExtensionKind.plugin) _reloadMcp(),
-        ]);
-      });
+      if (_searchQuery.isNotEmpty) return _noMatch();
     }
-    if (_searchQuery.isNotEmpty) return _noMatch();
-    return marketEmptyState(
-      title: installed ? '还没有安装$_label' : '还没有个人$_label',
-      message: installed ? '从市场安装的$_label会出现在这里。' : '点击右上角「添加」，导入或创建$_label。',
+    groups.removeWhere((g) => counts[g] == 0);
+    if (groups.isEmpty) return _emptyLibrary(height: height);
+    final scaler = MediaQuery.textScalerOf(context);
+    final header = math.max(48.0, scaler.scale(19) * 1.5 + 12);
+    final row =
+        math.max(
+          MarketCatalogRow.minHeight,
+          23.0 + scaler.scale(15) * 1.5 + scaler.scale(13) * 1.3,
+        ) +
+        1;
+    final rows = math.max(
+      groups.length,
+      ((height - header * groups.length - 16 * (groups.length - 1) - 8) / row)
+          .floor(),
+    );
+    final capacities = {
+      for (final group in groups)
+        group: math.max(1, (counts[group]! / columns).ceil()),
+    };
+    // Reserve one whole row for each section, then share unused space.
+    final limits = {for (final group in groups) group: 1};
+    var remaining = rows - groups.length;
+    while (remaining > 0) {
+      final previous = remaining;
+      for (final group in groups) {
+        if (remaining > 0 && limits[group]! < capacities[group]!) {
+          limits[group] = limits[group]! + 1;
+          remaining--;
+        }
+      }
+      if (remaining == previous) break;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final group in groups) ...[
+          if (group != groups.first) const SizedBox(height: 16),
+          _groupHeader(group, more: counts[group]! > limits[group]! * columns),
+          if (group == _MarketGroup.agent)
+            AgentSystemComponents(
+              query: _searchQuery,
+              cloud: _cloud,
+              limit: limits[group]! * columns,
+            )
+          else
+            _list(
+              entries[group]!.take(limits[group]! * columns).toList(),
+              inMarket: _officialSelected,
+            ),
+        ],
+      ],
     );
   }
 
-  Widget _publicContent() {
+  Widget _contentSliver(BuildContext context, double contentWidth) {
+    Widget box(Widget child) => SliverToBoxAdapter(child: child);
+    if (_searchPending) return box(_skeleton());
+    final columns =
+        MarketGrid.usesTwoColumns(
+          context,
+          contentWidth,
+          MarketGrid.defaultMinTwoColumnWidth,
+        )
+        ? 2
+        : 1;
+    final group = _fullGroup;
+    if (_scope == _MarketScope.mine && group == null) {
+      return SliverLayoutBuilder(
+        builder: (context, constraints) => box(
+          _mineOverview(
+            columns,
+            constraints.viewportMainAxisExtent -
+                constraints.precedingScrollExtent,
+          ),
+        ),
+      );
+    }
+    if (group == _MarketGroup.agent) {
+      return box(
+        AgentSystemComponents.matchesSearch(_searchQuery)
+            ? AgentSystemComponents(query: _searchQuery, cloud: _cloud)
+            : _noMatch(),
+      );
+    }
+    final entries = group == null
+        ? _matching(_publicEntries)
+        : _groupEntries(group);
+    if (entries.isEmpty) {
+      return box(
+        group == null
+            ? _emptyPublicContent()
+            : _searchQuery.isNotEmpty
+            ? _noMatch()
+            : _emptyLibrary(),
+      );
+    }
+    return SliverList.builder(
+      itemCount: (entries.length / columns).ceil(),
+      itemBuilder: (context, index) => _list(
+        entries.sublist(
+          index * columns,
+          math.min((index + 1) * columns, entries.length),
+        ),
+        inMarket: group == null || group == _MarketGroup.builtin,
+      ),
+    );
+  }
+
+  Widget _emptyPublicContent() {
     final plugin = _kind == ExtensionKind.plugin;
     final publicEntries = _publicEntries;
-    final entries = _matching(publicEntries);
     final failed = _skillsError != null || plugin && _catalogError != null;
     final loading = _loadingSkills || plugin && _loadingCatalog;
-    if (entries.isNotEmpty) return _list(entries, inMarket: true);
     if (loading && publicEntries.isEmpty) return _skeleton();
     if (failed && publicEntries.isEmpty) {
       return Column(
@@ -2202,7 +2646,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       );
     }
     if (_searchQuery.isNotEmpty) return _noMatch();
-    return marketEmptyState(title: '市场里还没有$_label', message: '有新的公开作品时会出现在这里。');
+    return _emptyLibrary(market: true);
   }
 
   Future<void> _deleteDraft(CapabilityDraft draft) async {
@@ -2219,7 +2663,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       await _reload(localOnly: true);
       if (!active()) return;
       AppToast.show(context, '草稿已删除');
-      if (draft.cloudOwnerEmail != null && await _cloud.hasEmailSession && active()) {
+      if (draft.cloudOwnerEmail != null &&
+          await _cloud.hasEmailSession &&
+          active()) {
         try {
           await _cloud.syncDraftDeletion(draft);
         } catch (_) {
@@ -2376,7 +2822,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Widget _categoryStrip() {
     final inMarket = _scope == _MarketScope.market;
-    final secondary = inMarket ? _officialSelected : _personalSelected;
+    final secondary = _officialSelected;
     final notice = _refreshNotice;
     return Row(
       children: [
@@ -2389,13 +2835,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        _category(inMarket ? '新品推荐' : '已安装', !secondary, false),
-                        const SizedBox(width: 6),
-                        _category(
-                          inMarket ? '官方内置' : '我的$_label',
-                          secondary,
-                          true,
-                        ),
+                        if (inMarket)
+                          _category('新品推荐', true, false)
+                        else ...[
+                          _category('个人', !secondary, false),
+                          const SizedBox(width: 6),
+                          _category('官方内置', secondary, true),
+                        ],
                       ],
                     ),
                   ),
@@ -2437,25 +2883,23 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Widget _category(String label, bool selected, bool secondary) => Semantics(
     selected: selected,
     child: TextButton(
-      style: TextButton.styleFrom(
-        foregroundColor: selected ? marketInk : marketMuted,
-        backgroundColor: selected
-            ? const Color(0xFFF0F0F0)
-            : Colors.transparent,
-        minimumSize: const Size(0, 30),
-        tapTargetSize: MaterialTapTargetSize.padded,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        shape: const StadiumBorder(),
+      style: PiPressTheme.buttonStyle(
+        TextButton.styleFrom(
+          foregroundColor: selected ? marketInk : marketMuted,
+          backgroundColor: selected
+              ? const Color(0xFFF0F0F0)
+              : Colors.transparent,
+          minimumSize: const Size(0, 30),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          shape: const StadiumBorder(),
+        ),
       ),
       onPressed: () {
         _searchFocus.unfocus(disposition: UnfocusDisposition.scope);
-        setState(() {
-          if (_scope == _MarketScope.market) {
-            _officialSelected = secondary;
-          } else {
-            _personalSelected = secondary;
-          }
-        });
+        if (_scope == _MarketScope.mine) {
+          setState(() => _officialSelected = secondary);
+        }
       },
       child: Text(
         label,
@@ -2494,16 +2938,18 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         ),
       );
       final add = FilledButton(
-        style: FilledButton.styleFrom(
-          backgroundColor: const Color(0xFF151515),
-          foregroundColor: Colors.white,
-          minimumSize: Size(wide ? 78 : 64, 40),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+        style: PiPressTheme.buttonStyle(
+          FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF151515),
+            foregroundColor: Colors.white,
+            minimumSize: Size(wide ? 78 : 64, 40),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
           ),
         ),
-        onPressed: () => _edit(),
+        onPressed: _addTool,
         child: const Text('添加', style: TextStyle(fontSize: 16)),
       );
       if (wide) {
@@ -2552,38 +2998,117 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       // Personal connections and installed catalog connections share this view.
       return Scaffold(
         appBar: AppBar(title: const Text('MCP 连接')),
-        body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
-          ListTile(title: const Text('添加连接'), trailing: const Icon(Icons.add),
-            onTap: () => _mcpForm()),
-          if (_loadingMcp) _skeleton()
-          else if (_mcpError != null)
-            ListTile(title: const Text('暂时无法读取当前账号的连接'), trailing: TextButton(onPressed: _reloadMcp, child: const Text('重试')))
-          else if (_connections.isEmpty)
-            const ListTile(title: Text('当前账号没有 MCP 连接'))
-          else _list([for (final entry in _entries) if (entry.connection != null) entry], inMarket: false),
-        ])),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              ListTile(
+                title: const Text('添加连接'),
+                trailing: const Icon(Icons.add),
+                onTap: () => _connect(),
+              ),
+              if (_loadingMcp)
+                _skeleton()
+              else if (_mcpError != null)
+                ListTile(
+                  title: const Text('暂时无法读取当前账号的连接'),
+                  trailing: TextButton(
+                    onPressed: _reloadMcp,
+                    child: const Text('重试'),
+                  ),
+                )
+              else if (_connections.isEmpty)
+                const ListTile(title: Text('当前账号没有 MCP 连接'))
+              else
+                _list([
+                  for (final entry in _entries)
+                    if (entry.connection != null) entry,
+                ], inMarket: false),
+            ],
+          ),
+        ),
       );
     }
-    return Theme(
-    data: marketTheme(context),
-    child: MarketInputFocusScope(
-      child: MarketFrame(
-        children: [
-          _topBar(),
-          const SizedBox(height: 8),
-          _scopeTabs(),
-          const SizedBox(height: 12),
-          _searchField(),
-          const SizedBox(height: 8),
-          _categoryStrip(),
-          const SizedBox(height: 10),
-          _tabContent(),
-        ],
+    return PopScope<ExtensionChatRequest>(
+      canPop: _fullGroup == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _fullGroup != null) _showGroup(null);
+      },
+      child: Theme(
+        data: PiPressTheme.data(marketTheme(context)),
+        child: MarketInputFocusScope(
+          child: Scaffold(
+            body: SafeArea(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1040),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final inset = constraints.maxWidth <= 600 ? 20.0 : 32.0;
+                      return CustomScrollView(
+                        controller: _scroll,
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(inset, 14, inset, 10),
+                            sliver: SliverToBoxAdapter(
+                              child: Column(
+                                children: [
+                                  if (_fullGroup case final group?)
+                                    Row(
+                                      children: [
+                                        marketIconButton(
+                                          'back',
+                                          '返回',
+                                          () => _showGroup(null),
+                                        ),
+                                        Expanded(
+                                          child: Text(
+                                            _groupTitle(group),
+                                            style: const TextStyle(
+                                              fontSize: 21,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  else ...[
+                                    _topBar(),
+                                    const SizedBox(height: 8),
+                                    _scopeTabs(),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  _searchField(),
+                                  if (_fullGroup == null) ...[
+                                    const SizedBox(height: 8),
+                                    _categoryStrip(),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(inset, 0, inset, 12),
+                            sliver: _contentSliver(
+                              context,
+                              constraints.maxWidth - 2 * inset,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
-    ),
     );
   }
 }
+
+enum _MarketGroup { personal, installed, builtin, agent }
 
 enum _MarketScope { market, mine }
 

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:yaml/yaml.dart';
 
+import 'builtin_capability_skills.dart';
 import 'capability_import_service.dart';
 import 'skill_market.dart';
 import 'package_dependencies.dart';
@@ -16,6 +17,7 @@ class SelectedSkills {
     this.tenant,
     Object? selections, {
     bool discover = false,
+    String query = '',
     bool allowUnavailable = false,
     Iterable<String> excludedIds = const [],
     List workBindings = const [],
@@ -46,11 +48,18 @@ class SelectedSkills {
     if (discover) {
       final pinnedParents = selectedParents;
       final retired = OfficialPackageRetirements(store);
-      for (final (_, document) in store.list('cap/$tenant/', limit: 500)) {
+      for (final document in _candidates(store, tenant, query, workBindings)) {
+        if (entries.length >= 128) break;
         final record = document.value;
         final id = record['id']?.toString() ?? '';
+        final pinnedVersion = workBindings
+            .whereType<Map>()
+            .where((binding) => binding['id'] == id)
+            .firstOrNull?['version_id'];
         if (record['enabled'] == false ||
             record['deleted_at'] != null ||
+            (pinnedVersion == null &&
+                BuiltinSkillPreferences.isLegacyNotes(record)) ||
             retired.isRetiredInstallation(record) ||
             excludedIds.contains(id) ||
             pinnedParents.contains(id) ||
@@ -60,25 +69,62 @@ class SelectedSkills {
           final candidate = SelectedSkills(store, tenant, [
             {
               'id': id,
-              'version_id':
-                  workBindings
-                      .whereType<Map>()
-                      .where((binding) => binding['id'] == id)
-                      .firstOrNull?['version_id'] ??
-                  record['current_version_id'],
+              'version_id': pinnedVersion ?? record['current_version_id'],
             },
           ]);
           for (final entry in candidate.entries.values) {
             if (entries.length >= 128) break;
-            final metadata = candidate._metadata(entry);
-            if (metadata['disable-model-invocation'] == true) continue;
-            entries.putIfAbsent(entry['id']!, () => entry);
+            final index = candidate._index(entry);
+            if (index.metadata['disable-model-invocation'] == true) continue;
+            final alias = entry['id']!;
+            entries.putIfAbsent(alias, () => entry);
+            _indexes[alias] = index;
           }
         } on Object {
           // An invalid installed candidate cannot disable healthy capabilities.
           unavailableIds.add(id);
         }
       }
+    }
+  }
+
+  // Rank lightweight summaries before reading any archive. Scan by cursor
+  // so an exact match is discoverable even beyond the first page of installs.
+  static Iterable<StoredDocument> _candidates(
+    CloudStore store,
+    String tenant,
+    String query,
+    List workBindings,
+  ) sync* {
+    final pinned = <String>{
+      for (final binding in workBindings.whereType<Map>())
+        if (binding['id'] is String) 'cap/$tenant/${binding['id']}',
+    };
+    final text = query.toLowerCase();
+    final matches = <(int, int, String)>[];
+    final fallback = <String>[];
+    for (final (key, terms) in store.enabledCapabilityHints(tenant)) {
+      if (pinned.contains(key)) continue;
+      var score = 0;
+      if (text.isNotEmpty) {
+        for (final term in terms) {
+          final word = term.toLowerCase().trim();
+          if (word.length > score && text.contains(word)) score = word.length;
+        }
+      }
+      if (score > 0) {
+        matches.add((score, matches.length, key));
+      } else {
+        fallback.add(key);
+      }
+    }
+    matches.sort(
+      (a, b) => a.$1 == b.$1 ? a.$2.compareTo(b.$2) : b.$1.compareTo(a.$1),
+    );
+    for (final key
+        in pinned.followedBy(matches.map((e) => e.$3)).followedBy(fallback)) {
+      final doc = store.get(key);
+      if (doc != null) yield doc;
     }
   }
 
@@ -131,7 +177,7 @@ class SelectedSkills {
       };
       if (allowUnavailable) {
         try {
-          _metadata(entry);
+          _index(entry);
         } on Object {
           _unavailable(
             id,
@@ -152,6 +198,11 @@ class SelectedSkills {
   final unavailableIds = <String>[];
   final unavailableSelections = <Map<String, String>>[];
   final _packages = <String, Map<String, List<int>>>{};
+  final _indexes = <String, ({Map metadata, List<String> paths})>{};
+  static final _header = RegExp(r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)');
+  static final _script = RegExp(
+    r'^scripts/.+\.(?:py|js|mjs|cjs|ts|mts|sh|bash)$',
+  );
 
   bool hasCapabilityClaim(
     String capability,
@@ -202,37 +253,81 @@ class SelectedSkills {
     });
   }
 
-  Map _metadata(Map<String, String> entry) {
-    // Validate before staging so one corrupt or missing package cannot abort
-    // healthy components. This reads only a tenant-bound immutable package.
+  // SKILL.md is the authoritative source for disable-model-invocation.
+  // Keep only the header and safe paths. In particular do not inflate or
+  // retain scripts, binary assets and sibling components during discovery.
+  ({Map metadata, List<String> paths}) _index(Map<String, String> entry) {
     _assertCurrent(entry);
-    final package = _packages.putIfAbsent(
-      entry['artifact_key']!,
-      () => store.getImmutable(entry['artifact_key']!),
-    );
-    final files = CapabilityImportService.subtree(package, entry['root']!);
-    final content = utf8.decode(files['SKILL.md'] ?? const []);
-    final header = RegExp(
-      r'^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)',
-    ).firstMatch(content);
-    final metadata = header == null ? null : loadYaml(header.group(1)!);
-    if (metadata is! Map) throw const FormatException('技能缺少有效 YAML 信息');
-    return metadata;
+    return _indexes.putIfAbsent(entry['id']!, () {
+      final prefix = entry['root']!.isEmpty ? '' : '${entry['root']}/';
+      final paths = <String>[];
+      final files = store.getImmutable(
+        entry['artifact_key']!,
+        select: (path) {
+          if (!path.startsWith(prefix)) return false;
+          final relative = CapabilityImportService.safePath(
+            path.substring(prefix.length),
+          );
+          if (relative == 'SKILL.md') return true;
+          if (!relative.startsWith('.xiaoqi/') &&
+              relative != CapabilityImportService.sourceExecutablesPath) {
+            paths.add(relative);
+          }
+          return false;
+        },
+      );
+      final content = utf8.decode(files['${prefix}SKILL.md'] ?? const []);
+      final header = _header.firstMatch(content);
+      final metadata = header == null ? null : loadYaml(header.group(1)!);
+      if (metadata is! Map) throw const FormatException('技能缺少有效 YAML 信息');
+      return (metadata: metadata, paths: paths..sort());
+    });
   }
 
-  Map metadata(Map<String, String> entry) => Map.from(_metadata(entry));
+  Map metadata(Map<String, String> entry) => Map.from(_index(entry).metadata);
+
+  bool hasScripts(Map<String, String> entry) =>
+      _index(entry).paths.any(_script.hasMatch);
+
+  /// Stage a description for Genkit's scan. The explicit preloader or the
+  /// use_skill guard requests the body only after validating the binding.
+  String document(Map<String, String> entry, {required bool includeBody}) {
+    final bound = resolve({'skill_id': entry['id']});
+    final alias = bound['id']!;
+    final description = jsonEncode("${bound['description']}（${bound['name']}）");
+    final catalog = '---\nname: $alias\ndescription: $description\n---\n';
+    if (!includeBody) return catalog;
+    final content = utf8.decode(resource(bound, 'SKILL.md') ?? const []);
+    final header = _header.firstMatch(content);
+    if (header == null) throw const FormatException('技能缺少 YAML 信息');
+    final paths = _index(bound).paths;
+    return '$catalog${content.substring(header.end)}\n\n技能内部 ID：$alias\n'
+        '已安装资源：${paths.join('、')}\n'
+        '使用 read_skill_resource 读取资料；使用 execute_skill_script 执行已安装脚本。';
+  }
+
+  List<int>? resource(Map entry, String path) {
+    final bound = resolve({'skill_id': entry['id']});
+    final relative = CapabilityImportService.safePath(path);
+    final key = bound['root']!.isEmpty
+        ? relative
+        : '${bound['root']}/$relative';
+    final artifact = bound['artifact_key']!;
+    return (_packages[artifact] ??
+        store.getImmutable(artifact, select: (path) => path == key))[key];
+  }
 
   String namespace(Map<String, String> entry) {
     _assertCurrent(entry);
-    final package = _packages.putIfAbsent(
-      entry['artifact_key']!,
-      () => store.getImmutable(entry['artifact_key']!),
-    );
-    for (final path in [
+    const manifests = [
       'plugin.json',
       '.claude-plugin/plugin.json',
       '.codex-plugin/plugin.json',
-    ]) {
+    ];
+    final key = entry['artifact_key']!;
+    final package =
+        _packages[key] ?? store.getImmutable(key, select: manifests.contains);
+    for (final path in manifests) {
       final bytes = package[path];
       if (bytes == null) continue;
       final manifest = jsonDecode(utf8.decode(bytes));

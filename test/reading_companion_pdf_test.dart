@@ -171,13 +171,18 @@ void main() {
     await tester.runAsync(() => file.writeAsString(_samplePdf()));
     final reply = ValueNotifier('');
     addTearDown(reply.dispose);
+    final reader = GlobalKey<ReadingCompanionState>();
+    final passages = <ReadingCompanionPassage>[];
+    final drafts = <String>[];
 
     await tester.pumpWidget(
       MaterialApp(
         home: ReadingCompanion(
+          key: reader,
           bookId: 1,
           library: _PdfLibrary(file.path),
-          onPassageOpened: (_) {},
+          onPassageOpened: passages.add,
+          onExampleDraft: drafts.add,
           loadPreferredSourceId: (bookId) async {
             expect(bookId, 1);
             return 2;
@@ -430,6 +435,17 @@ void main() {
       ),
       findsOneWidget,
     );
+    reader.currentState!.useReadingExample('解释我选中的文字。');
+    await tester.pumpAndSettle();
+    expect(drafts, ['解释我选中的文字。']);
+    expect(passages.single.sourceId, 2);
+    expect(passages.single.text, isNotEmpty);
+    expect(
+      find.byKey(const ValueKey('companion-discussion-quote')),
+      findsOneWidget,
+    );
+    reader.currentState!.closeChatForBack();
+    await tester.pumpAndSettle();
 
     await tester.tap(ebook);
     await tester.pumpAndSettle();
@@ -472,6 +488,33 @@ void main() {
       findsOneWidget,
     );
 
+    reader.currentState!.useReadingExample('结合上下文举例。');
+    await tester.pumpAndSettle();
+    expect(find.text('长按选择原文，再点「提问」'), findsOneWidget);
+    expect(drafts, hasLength(1));
+    final highlighted = tester.state<EditableTextState>(
+      find
+          .descendant(
+            of: find.byType(ReflowDocumentPager),
+            matching: find.byType(EditableText).hitTestable(),
+          )
+          .first,
+    );
+    final position = highlighted.renderEditable.getLocalRectForCaret(
+      const TextPosition(offset: 2),
+    );
+    await tester.longPressAt(
+      highlighted.renderEditable.localToGlobal(position.center),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提问'));
+    await tester.pumpAndSettle();
+    expect(drafts.last, '结合上下文举例。');
+    expect(find.text('长按选择原文，再点「提问」'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('companion-discussion-quote')),
+      findsOneWidget,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();

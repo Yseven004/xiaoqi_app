@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../pages/extension_market_page.dart';
+import '../../../widgets/pi_press_theme.dart';
 import '../data/capability_cloud_sync.dart';
 import '../data/capability_models.dart';
 import 'market_ui.dart';
@@ -28,7 +29,7 @@ Future<bool?> showAgentCapabilityApproval(
     barrierDismissible: false,
     barrierColor: marketBarrier,
     builder: (dialogContext) => Theme(
-      data: marketTheme(context),
+      data: PiPressTheme.data(marketTheme(context)),
       child: MarketDialog(
         title: title,
         actions: [
@@ -133,7 +134,13 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
   final endpoint = _value(connection['url']);
   final name = _text(connection['name'], 'MCP 服务器');
   try {
-    final records = await _freshConnections(sync);
+    final records = catalogId == 'pi-private-api' && id.startsWith('pi-api-')
+        ? [
+            McpConnectionRecord.fromJson(
+              (await sync.testMcpConnection(id))['connection'],
+            ),
+          ]
+        : await _freshConnections(sync);
     if (!isCurrent() || !context.mounted) return null;
     final matches = records.where(
       (record) => id.isNotEmpty
@@ -152,10 +159,19 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
                     _https(existing.url) != _https(endpoint))))) {
       throw StateError('连接已变化，请返回任务重新选择');
     }
+    if (catalogId == 'pi-private-api' &&
+        (existing == null ||
+            existing.catalogId != catalogId ||
+            _https(existing.url) != _https(endpoint) ||
+            !id.startsWith('pi-api-'))) {
+      throw StateError('授权目标已变化，请返回任务重新确认');
+    }
     if (_ready(existing)) return existing;
 
-    final authMode = existing?.authMode ?? _text(connection['auth_mode']);
     final officialCatalogId = existing?.catalogId ?? catalogId;
+    final authMode = officialCatalogId == 'github-repositories-readonly'
+        ? 'oauth'
+        : existing?.authMode ?? _text(connection['auth_mode']);
     if (officialCatalogId.isNotEmpty &&
         (authMode == 'oauth' || authMode.isEmpty || authMode == 'none')) {
       final result = await showDialog<McpConnectionRecord>(
@@ -164,7 +180,7 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
         barrierDismissible: false,
         barrierColor: marketBarrier,
         builder: (_) => Theme(
-          data: marketTheme(context),
+          data: PiPressTheme.data(marketTheme(context)),
           child: _AgentCatalogSetup(
             cloud: sync,
             name: existing?.name ?? name,
@@ -274,7 +290,14 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
   Future<void> _verify() async {
     final known = _connection;
     if (known == null || !_active) return;
-    final checked = (await _freshConnections(widget.cloud))
+    final records = widget.catalogId == 'pi-private-api'
+        ? [
+            McpConnectionRecord.fromJson(
+              (await widget.cloud.testMcpConnection(known.id))['connection'],
+            ),
+          ]
+        : await _freshConnections(widget.cloud);
+    final checked = records
         .where(
           (record) =>
               record.id == known.id &&
@@ -327,7 +350,8 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
       _connection = known;
       if (_ready(known)) {
         await _verify();
-      } else if (known.authMode == 'oauth') {
+      } else if (known.authMode == 'oauth' ||
+          known.catalogId == 'github-repositories-readonly') {
         final authorization = await widget.cloud.startMcpLogin(known.id);
         if (!_active) return;
         if (authorization == null || _https(authorization.toString()) == null) {
@@ -343,7 +367,7 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
           if (_active) setState(() => _status = '无法打开授权页面，请重试');
           return;
         }
-        if (_active) setState(() => _status = '在浏览器完成授权后返回小栖。');
+        if (_active) setState(() => _status = '在浏览器完成授权后返回 π。');
       } else {
         await widget.cloud.testMcpConnection(known.id);
         await _verify();
@@ -379,7 +403,13 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
       ),
     ],
     children: [
-      Text(widget.oauth ? '打开服务商页面授权。连接就绪后继续原任务。' : '核对连接是否可用，连接就绪后继续原任务。'),
+      Text(
+        widget.catalogId == 'pi-private-api'
+            ? '登录后回到 π 核对要发送的内容。随时可以告诉 π「断开这个工具的连接」。'
+            : widget.oauth
+            ? '打开服务商页面授权。连接就绪后继续原任务。'
+            : '核对连接是否可用，连接就绪后继续原任务。',
+      ),
       if (_status != null)
         Padding(
           padding: const EdgeInsets.only(top: 10),

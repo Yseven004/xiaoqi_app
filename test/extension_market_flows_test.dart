@@ -1,0 +1,1261 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xiaoqi_app/config/release.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
+import 'package:xiaoqi_app/pages/extension_market_page.dart';
+import 'package:xiaoqi_app/widgets/pi_mascot.dart';
+
+const _skill = {
+  'kind': 'skill',
+  'id': 'review',
+  'name': '书摘复习卡',
+  'description': '用书摘复习',
+  'cloud_revision': 1,
+  'current_version_id': 'v1',
+  'versions': [
+    {'id': 'v1', 'content': '# 复习卡'},
+  ],
+  'presentation': {
+    'examples': ['选一句话做一道题。'],
+    'introduction': '写下一个问题。',
+  },
+};
+
+Future<void> _open(
+  WidgetTester tester, {
+  Map<String, dynamic>? Function(http.Request request)? respond,
+  ValueChanged<ExtensionChatRequest?>? returned,
+  Size size = const Size(740, 960),
+  Uri? coldReturn,
+  Map<String, dynamic>? pendingLogin,
+  List<String>? launchedUrls,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues({
+    'xiaoqi.capabilities.device_token.v1': 'test-token',
+    'xiaoqi.auth.method.v1': 'email',
+    'xiaoqi.auth.email.v1': 'reader@example.test',
+  });
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(
+    const MethodChannel('com.llfbandit.app_links/events'),
+    (_) async => null,
+  );
+  if (launchedUrls != null) {
+    const launchChannel = MethodChannel('plugins.flutter.io/url_launcher');
+    messenger.setMockMethodCallHandler(launchChannel, (call) async {
+      launchedUrls.add((call.arguments as Map)['url'] as String);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(launchChannel, null));
+  }
+  final mock = MockClient((request) async {
+    final value =
+        respond?.call(request) ??
+        switch (request.url.path) {
+          '/health' => {
+            'release_id': releaseId,
+            'api_contract_version': apiContractVersion,
+            'capability_market_v2': true,
+            'capability_retained_versions': true,
+            'capability_mcp_visibility': true,
+          },
+          '/v1/capabilities' => {
+            'items': [_skill],
+          },
+          '/v1/builtin-skill-settings' => {
+            'settings': {'create-skill': true},
+          },
+          _ => {'items': []},
+        };
+    return http.Response(
+      jsonEncode(value),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+  });
+  addTearDown(mock.close);
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final cloud = CapabilityCloudSync.forTesting(mock);
+  if (pendingLogin != null) {
+    await CapabilityStore.instance.rememberMcpLogin(
+      'reader@example.test',
+      McpConnectionRecord.fromJson(pendingLogin),
+    );
+  }
+  final page = coldReturn == null
+      ? ExtensionMarketPage(cloud: cloud)
+      : (await marketForMcpReturn(coldReturn, cloud: cloud))!;
+  final app = MaterialApp(
+    debugShowCheckedModeBanner: false,
+    home: Scaffold(
+      body: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async {
+            final value = await Navigator.of(context)
+                .push<ExtensionChatRequest>(
+                  MaterialPageRoute(builder: (_) => page),
+                );
+            returned?.call(value);
+          },
+          child: const Text('打开市场'),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpWidget(app);
+  await tester.tap(find.text('打开市场'));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets(
+    'only the add menu uses a compact centered layout across tablet and phone',
+    (tester) async {
+      await _open(tester);
+      void checkButton(String label) {
+        final ink = tester.widget<InkWell>(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(InkWell))
+              .first,
+        );
+        expect(
+          ink.overlayColor!.resolve({WidgetState.pressed}),
+          Colors.transparent,
+        );
+        expect(
+          ink.overlayColor!.resolve({WidgetState.hovered}),
+          Colors.transparent,
+        );
+        expect(
+          ink.overlayColor!.resolve({WidgetState.focused})?.a,
+          greaterThan(0),
+        );
+        expect(ink.splashFactory, NoSplash.splashFactory);
+      }
+
+      checkButton('添加');
+      await _tap(tester, find.text('添加'));
+      final dialogTheme = Theme.of(tester.element(find.text('导入插件或技能')));
+      expect(dialogTheme.splashFactory, NoSplash.splashFactory);
+      expect(dialogTheme.highlightColor, Colors.transparent);
+      Finder panel() => find
+          .descendant(of: find.byType(Dialog), matching: find.byType(Stack))
+          .first;
+      for (final (width, height, dialogWidth) in [
+        (800.0, 1280.0, 336.0),
+        (360.0, 720.0, 328.0),
+      ]) {
+        tester.view.physicalSize = Size(width, height);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(panel()).width, dialogWidth);
+        expect(tester.getSize(panel()).height, closeTo(261, 1));
+        expect(tester.getCenter(panel()), Offset(width / 2, height / 2));
+        for (final (label, size) in [
+          ('MCP连接器接入', 29.5),
+          ('导入插件或技能', 29.5),
+          ('让 π 帮我创建', 31.5),
+        ]) {
+          final tile = tester.widget<ListTile>(
+            find.widgetWithText(ListTile, label),
+          );
+          final icon = tester.getSize(find.byWidget(tile.leading!));
+          expect(icon.height, size);
+          // The document asset keeps its 48 × 56 viewBox.
+          final aspect = label == '导入插件或技能' ? 48 / 56 : 1.0;
+          expect(icon.width, closeTo(size * aspect, 0.01));
+          expect((tile.title! as Text).style?.fontSize, 18);
+          expect((tile.trailing! as Icon).size, 22);
+        }
+        final options = ['MCP连接器接入', '导入插件或技能', '让 π 帮我创建']
+            .map(
+              (label) => tester.getRect(find.widgetWithText(ListTile, label)),
+            )
+            .toList();
+        expect(options[0].height, greaterThanOrEqualTo(48));
+        expect(
+          options[1].center.dy - options[0].center.dy,
+          closeTo(options[2].center.dy - options[1].center.dy, 0.1),
+        );
+      }
+      tester.view.physicalSize = const Size(800, 1280);
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('导入插件或技能'));
+      expect(tester.getSize(panel()).width, 432);
+      checkButton('选择文件');
+      checkButton('粘贴链接');
+    },
+  );
+  testWidgets(
+    'detail and editor retain cloud examples and left-aligned adjacent metadata',
+    (tester) async {
+      await _open(tester, size: const Size(800, 1280));
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('MarkItDown'));
+      final clouds = find.byKey(
+        const ValueKey('capability-example-cloud-motion'),
+      );
+      void checkLayout(String button, String title) {
+        expect(find.text('操作示例'), findsOneWidget);
+        expect(
+          tester.getCenter(find.text(title)).dx,
+          closeTo(tester.view.physicalSize.width / 2, 0.5),
+        );
+        expect(
+          tester.getSize(find.widgetWithText(FilledButton, button)).height,
+          48,
+        );
+        expect(
+          (tester.widget<Image>(clouds).image as AssetImage).assetName,
+          'assets/images/market_example_clouds.webp',
+        );
+        for (final (label, value) in [
+          ('开发者', find.text('Microsoft')),
+          ('版本', find.text('MarkItDown 0.1.9')),
+          ('链接', find.byIcon(Icons.language)),
+        ]) {
+          final dx =
+              tester.getTopLeft(value).dx -
+              tester.getTopRight(find.text(label)).dx;
+          expect(dx, closeTo(12, 0.5));
+        }
+      }
+
+      checkLayout('选择文件', '插件详情');
+      expect(TickerMode.valuesOf(tester.element(clouds)).enabled, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(TickerMode.valuesOf(tester.element(clouds)).enabled, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(TickerMode.valuesOf(tester.element(clouds)).enabled, isTrue);
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('编辑'));
+      checkLayout('保存修改', '编辑插件');
+      tester.view.physicalSize = const Size(360, 720);
+      await tester.pumpAndSettle();
+      checkLayout('保存修改', '编辑插件');
+      await _tap(tester, find.byTooltip('编辑示例 1'));
+      expect(find.byType(TextField), findsOneWidget);
+      await _tap(tester, find.text('取消'));
+      checkLayout('选择文件', '插件详情');
+    },
+  );
+  testWidgets(
+    'the detail menu retains its original size and focus without touch or mouse overlays',
+    (tester) async {
+      await _open(tester, size: const Size(768, 1024));
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('技能'));
+      await _tap(tester, find.text('书摘复习卡'));
+      for (final size in [const Size(768, 1024), const Size(360, 720)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        final trigger = find.byTooltip('更多操作');
+        final button = find
+            .ancestor(of: trigger, matching: find.byType(IconButton))
+            .first;
+        final style = tester.widget<IconButton>(button).style!;
+        expect(tester.getSize(button), const Size.square(48));
+        expect(style.splashFactory, NoSplash.splashFactory);
+        for (final state in [WidgetState.pressed, WidgetState.hovered]) {
+          expect(style.overlayColor!.resolve({state}), Colors.transparent);
+        }
+        expect(
+          style.overlayColor!.resolve({WidgetState.focused})!.a,
+          greaterThan(0),
+        );
+        await _tap(tester, trigger);
+        final edit = find.text('编辑');
+        final row = find.ancestor(
+          of: edit,
+          matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
+        );
+        expect(tester.getSize(row), const Size(176, 48));
+        final actual = tester
+            .renderObject<RenderParagraph>(edit)
+            .text
+            .style!
+            .fontSize;
+        expect(
+          actual,
+          Theme.of(tester.element(edit)).textTheme.labelLarge!.fontSize,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+  testWidgets(
+    'phone and tablet details retain the original text sizes and only inherit system scaling',
+    (tester) async {
+      await _open(tester);
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('ISBN 扫描器'));
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final width in [360.0, 680.0, 800.0]) {
+        tester.view.physicalSize = Size(width, 1280);
+        for (final scale in [1.0, 1.2]) {
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          await tester.pumpAndSettle();
+          for (final (label, sp) in [
+            ('插件详情', 20.0),
+            ('ISBN 扫描器', 22.0),
+            ('扫一扫书背的条码', 14.0),
+            ('操作示例', 19.0),
+            ('给家里的纸质书建目录时', 15.0),
+            ('整理书架时', 15.0),
+            ('去知识库扫描', 17.0),
+          ]) {
+            final paragraph = tester.renderObject<RenderParagraph>(
+              find.textContaining(label),
+            );
+            expect(paragraph.text.style!.fontSize, sp, reason: label);
+            expect(
+              paragraph.textScaler.scale(sp),
+              closeTo(sp * scale, 0.01),
+              reason: label,
+            );
+          }
+        }
+      }
+    },
+  );
+  testWidgets(
+    'a restored Super Notes example sends its exact prompt and built-in identity',
+    (tester) async {
+      ExtensionChatRequest? result;
+      await _open(
+        tester,
+        returned: (value) => result = value,
+        respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+            ? {
+                'settings': {'conversation-notes': true},
+              }
+            : null,
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('超级笔记'));
+      const prompt = '帮我列一份两天一夜的露营清单，按用途分类，存成笔记。';
+      expect(find.text('在聊天中使用'), findsOneWidget);
+      final pill = find
+          .ancestor(of: find.text(prompt), matching: find.byType(InkWell))
+          .first;
+      expect(tester.widget<InkWell>(pill).customBorder, isA<StadiumBorder>());
+      await _tap(tester, find.text(prompt));
+      expect(result?.prompt, prompt);
+      expect(result?.selection['type'], 'builtin_skill');
+      expect(result?.selection['id'], 'conversation-notes');
+    },
+  );
+
+  testWidgets(
+    'empty personal library shows π, full group can return, search reaches collapsed items',
+    (tester) async {
+      await _open(tester, size: const Size(390, 745));
+      expect(find.text('官方内置'), findsNothing);
+      await _tap(tester, find.text('我的'));
+      expect(find.text('个人'), findsOneWidget);
+      expect(find.text('我的插件'), findsNothing);
+      expect(find.text('已安装'), findsNothing);
+      expect(find.byType(PiMascot), findsOneWidget);
+      expect(find.text('查看全部'), findsNothing);
+      await _tap(tester, find.text('官方内置'));
+      expect(find.text('超级笔记'), findsOneWidget);
+      expect(find.text('Agent 系统组件'), findsOneWidget);
+      expect(find.text('查看全部'), findsNWidgets(2));
+      await _tap(tester, find.text('查看全部').first);
+      expect(find.text('Agent 系统组件'), findsNothing);
+      expect(find.text('内置插件'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Agent 系统组件'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '审核');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('安全审核'), findsOneWidget);
+      await _tap(tester, find.text('安全审核'));
+      expect(find.byType(ExtensionMarketPage), findsOneWidget);
+      await _tap(tester, find.byTooltip('清除搜索'));
+      await _tap(tester, find.text('技能'));
+      expect(find.text('Find Skills'), findsOneWidget);
+      expect(find.text('创建技能'), findsNothing);
+    },
+  );
+  for (final personal in [false, true]) {
+    for (final installed in [false, true]) {
+      testWidgets(
+        'personal=$personal and installed=$installed only show populated groups',
+        (tester) async {
+          await _open(
+            tester,
+            respond: (request) => request.url.path != '/v1/capabilities'
+                ? null
+                : {
+                    'items': [
+                      if (personal) {..._skill, 'origin': 'github'},
+                      if (installed)
+                        {
+                          ..._skill,
+                          'id': 'market-id',
+                          'name': '来自市场',
+                          'origin': 'market',
+                        },
+                    ],
+                  },
+          );
+          await _tap(tester, find.text('技能'));
+          await _tap(tester, find.text('我的'));
+          expect(find.text('我的技能'), personal ? findsOneWidget : findsNothing);
+          expect(find.text('已安装'), installed ? findsOneWidget : findsNothing);
+          expect(
+            find.byType(PiMascot),
+            personal || installed ? findsNothing : findsOneWidget,
+          );
+          if (personal && installed) {
+            expect(
+              tester.getTopLeft(find.text('我的技能')).dy,
+              lessThan(tester.getTopLeft(find.text('已安装')).dy),
+            );
+          }
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'repository resolution waits for the selected host and never posts source as a service',
+    (tester) async {
+      final requests = <Map>[];
+      const endpoint = 'https://tools.example.test/mcp';
+      const repo = 'https://github.com/example/tool';
+      await _open(
+        tester,
+        respond: (request) {
+          if (request.url.path != '/v1/mcp/connection-tests') return null;
+          final body = jsonDecode(request.body) as Map;
+          requests.add(body);
+          if (body.containsKey('repository_url')) {
+            return {
+              'remotes': [if (body['repository_url'] == repo) endpoint],
+            };
+          }
+          return {'status': 'needs_login', 'auth_mode': 'bearer'};
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('MCP连接器接入'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://github.com/example/source',
+      );
+      await _tap(tester, find.text('继续'));
+      expect(find.textContaining('仓库没有声明'), findsOneWidget);
+      expect(find.text('此服务需要访问令牌'), findsNothing);
+      await tester.enterText(find.byType(TextField).last, repo);
+      await _tap(tester, find.text('继续'));
+      expect(requests.last, {'repository_url': repo});
+      expect(requests, hasLength(2));
+      await _tap(tester, find.text(endpoint));
+      expect(requests.last['url'], endpoint);
+      expect(requests.last.containsKey('bearer_token'), isFalse);
+      expect(find.text('访问令牌'), findsOneWidget);
+    },
+  );
+
+  for (final catalogId in ['github-repositories-readonly', 'feishu']) {
+    testWidgets('market connects $catalogId by account without a token form', (
+      tester,
+    ) async {
+      final launched = <String>[];
+      final name = catalogId == 'feishu' ? '飞书' : 'GitHub MCP';
+      final catalog = {
+        'id': catalogId,
+        'name': name,
+        'status': 'verified',
+        'auth_mode': 'oauth',
+      };
+      await _open(
+        tester,
+        launchedUrls: launched,
+        respond: (req) => switch (req.url.path) {
+          '/v1/mcp/catalog' => {
+            'items': [catalog],
+          },
+          '/v1/mcp/installations' => {
+            'connection': {
+              ...catalog,
+              'id': 'known',
+              'catalog_id': catalogId,
+              'url': 'https://service.example/mcp',
+              'status': 'needs_login',
+            },
+          },
+          '/v1/mcp/installations/known/login' => {
+            'auth_url': 'https://login.example.test/authorize',
+          },
+          _ => null,
+        },
+      );
+      expect(find.text('新品推荐'), findsOneWidget);
+      expect(tester.widget<Text>(find.text('新品推荐')).style!.fontSize, 14);
+      if (catalogId == 'feishu') {
+        await _tap(tester, find.text('连接'));
+      } else {
+        await _tap(tester, find.text(name));
+        await _tap(tester, find.text('连接$name'));
+      }
+      expect(launched, ['https://login.example.test/authorize']);
+      expect(find.text('登录并授权'), findsOneWidget);
+      expect(find.textContaining('令牌'), findsNothing);
+      await _tap(tester, find.text('取消'));
+    });
+  }
+
+  testWidgets(
+    'add offers a single creation path and rejects unsafe links before checking',
+    (tester) async {
+      ExtensionChatRequest? value;
+      await _open(tester, returned: (request) => value = request);
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('导入插件或技能'));
+      expect(find.text('选择文件'), findsOneWidget);
+      await _tap(tester, find.text('粘贴链接'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        'http://github.com/vendor/apple',
+      );
+      await _tap(tester, find.text('继续'));
+      expect(find.textContaining('填写公开 GitHub'), findsOneWidget);
+      await _tap(tester, find.byTooltip('关闭'));
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('MCP连接器接入'));
+      expect(find.text('连接飞书'), findsNothing);
+      expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://example.test/mcp?query=1',
+      );
+      await _tap(tester, find.text('继续'));
+      expect(find.textContaining('去掉网址中的参数'), findsOneWidget);
+      expect(find.text('访问令牌'), findsNothing);
+      await _tap(tester, find.byTooltip('关闭'));
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('让 π 帮我创建'));
+      expect(value?.selection['id'], 'create-skill');
+      expect(value?.startNewChat, isTrue);
+      expect(value?.prompt, isEmpty);
+    },
+  );
+  testWidgets(
+    'one focused detail field at a time, private settings remain local and can be reset',
+    (tester) async {
+      await _open(tester);
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('超级笔记'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('编辑'));
+      expect(find.text('更换图标'), findsOneWidget);
+      expect(find.byTooltip('编辑开发者'), findsNothing);
+      await _tap(tester, find.byTooltip('编辑名称'));
+      await tester.enterText(find.byType(TextField), '我的摘录');
+      await _tap(tester, find.byTooltip('编辑简介'));
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('我的摘录'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '整理我的摘录');
+      await _tap(tester, find.text('保存修改'));
+      expect(find.text('我的摘录'), findsOneWidget);
+      expect(find.text('超级笔记'), findsOneWidget);
+      final store = CapabilityStore.instance;
+      expect(await store.marketAppearance('someone@example.test'), isEmpty);
+      final saved = await store.marketAppearance('reader@example.test');
+      expect(saved.values.single.keys.toSet(), {'title', 'short_description'});
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('编辑'));
+      await _tap(tester, find.text('恢复默认'));
+      await _tap(tester, find.text('保存修改'));
+      expect(find.text('我的摘录'), findsNothing);
+      expect(await store.marketAppearance('reader@example.test'), isEmpty);
+    },
+  );
+  testWidgets(
+    'link inspection detects a skill from the plugin tab and waits before installing',
+    (tester) async {
+      final calls = <Map>[];
+      await _open(
+        tester,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/capabilities/imports':
+              calls.add(jsonDecode(request.body) as Map);
+              return {'id': 'check'};
+            case '/v1/capabilities/import-jobs/check':
+              return {
+                'status': 'completed',
+                'inspection': {
+                  'id': 'inspected',
+                  'candidates': [
+                    {
+                      'kind': 'skill',
+                      'id': 'A',
+                      'name': '专注学习',
+                      'status': 'supported',
+                      'presentation': {
+                        'display_developer': '例子作者',
+                        'short_description': '按科目分组',
+                        'introduction': '根据课程表整理复习内容',
+                      },
+                      'permissions': ['读取已选课程表'],
+                    },
+                  ],
+                },
+              };
+            case '/v1/capabilities/install':
+              calls.add(jsonDecode(request.body) as Map);
+              return {'id': 'install'};
+            case '/v1/capabilities/import-jobs/install':
+              return {
+                'status': 'completed',
+                'record': {
+                  ..._skill,
+                  'id': 'test-upload',
+                  'name': '专注学习',
+                  'origin': 'github',
+                },
+              };
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('导入插件或技能'));
+      await _tap(tester, find.text('粘贴链接'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://github.com/author/sample',
+      );
+      await _tap(tester, find.text('继续'));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(calls, [
+        {'url': 'https://github.com/author/sample'},
+      ]);
+      expect(find.text('例子作者 · 技能'), findsOneWidget);
+      expect(find.text('读取已选课程表'), findsOneWidget);
+      await _tap(tester, find.text('查看详情'));
+      expect(find.text('根据课程表整理复习内容'), findsOneWidget);
+      await _tap(tester, find.text('添加到我的技能'));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(calls.last, {'inspection_id': 'inspected', 'candidate_id': 'A'});
+      expect(find.text('技能详情'), findsOneWidget);
+      expect(find.text('在聊天中使用'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'custom connection verifies actual tools and sends selected connection to composer',
+    (tester) async {
+      var saved = false;
+      final addresses = <String>[];
+      ExtensionChatRequest? result;
+      const service = {
+        'id': 'test-id',
+        'url': 'https://reader.example.test/mcp',
+        'name': '读书会',
+        'presentation': {
+          'examples': ['给我列出可以访问的读书会项目。'],
+        },
+        'status': 'ready',
+        'tool_count': 1,
+        'enabled': true,
+      };
+      await _open(
+        tester,
+        returned: (value) => result = value,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connection-tests':
+              addresses.add((jsonDecode(request.body) as Map)['url'] as String);
+              return {
+                'server_name': '读书会',
+                'tool_count': 1,
+                'presentation': {
+                  'examples': ['预览时的临时示例'],
+                },
+              };
+            case '/v1/mcp/connections':
+              if (request.method == 'POST') {
+                final data = jsonDecode(request.body) as Map;
+                addresses.add(data['url'] as String);
+                expect(data['name'], '读书会');
+                expect(data.containsKey('presentation'), isFalse);
+                expect(data['bearer_token'], isNull);
+                saved = true;
+                return {'connection': service};
+              }
+              return {
+                'items': [if (saved) service],
+              };
+            case '/v1/mcp/connections/test-id/test':
+              return {'connection_id': 'test-id', 'tool_count': 1};
+            case '/v1/mcp/connections/test-id/tools':
+              return {
+                'tools': [
+                  {'name': 'list_projects'},
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('MCP连接器接入'));
+      expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://READER.Example.TEST:443/mcp',
+      );
+      await _tap(tester, find.text('继续'));
+      expect(addresses, [service['url'], service['url']]);
+      expect(find.text('已连接读书会'), findsOneWidget);
+      expect(find.text('查看我的插件'), findsOneWidget);
+      expect(result, isNull);
+      await _tap(tester, find.text('带入聊天'));
+      expect(result?.selection['type'], 'mcp');
+      expect(result?.selection['id'], 'test-id');
+      expect(result?.prompt, '给我列出可以访问的读书会项目。');
+    },
+  );
+
+  testWidgets(
+    'official skill saves only one modified prompt, not defaults, and restores it',
+    (tester) async {
+      await _open(tester);
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('技能'));
+      await _tap(tester, find.text('Find Skills'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('编辑'));
+      await _tap(tester, find.byTooltip('编辑示例 2'));
+      await tester.enterText(find.byType(TextField), '帮我查找能整理讲义的工具。');
+      await _tap(tester, find.text('保存修改'));
+      final store = CapabilityStore.instance;
+      expect(
+        (await store.marketAppearance('reader@example.test')).values.single,
+        {
+          'example_overrides': {'1': '帮我查找能整理讲义的工具。'},
+        },
+      );
+      expect(find.textContaining('能整理讲义的工具'), findsOneWidget);
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('编辑'));
+      await _tap(tester, find.text('恢复默认'));
+      await _tap(tester, find.text('保存修改'));
+      expect(await store.marketAppearance('reader@example.test'), isEmpty);
+      expect(find.textContaining('能整理讲义的工具'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Feishu requires a real tool directory and filters prompts by authorized tools',
+    (tester) async {
+      var visible = false;
+      const feishu = {
+        'id': 'feishu',
+        'name': '飞书',
+        'status': 'verified',
+        'auth_mode': 'oauth',
+      };
+      const connection = {
+        'id': 'connected',
+        'catalog_id': 'feishu',
+        'name': '飞书',
+        'url': 'https://feishu.example.test/mcp',
+        'auth_mode': 'oauth',
+        'status': 'ready',
+        'tool_count': 1,
+      };
+      await _open(
+        tester,
+        respond: (request) => switch (request.url.path) {
+          '/v1/mcp/catalog' => {
+            'items': [feishu],
+          },
+          '/v1/mcp/connections' => {
+            'items': [connection],
+          },
+          '/v1/mcp/connections/connected/test' => {
+            'connection_id': 'connected',
+            'tool_count': 1,
+          },
+          '/v1/mcp/connections/connected/tools' => {
+            'tools': [
+              if (visible) {'name': 'search-doc'},
+            ],
+          },
+          _ => null,
+        },
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('飞书'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('连接设置'));
+      expect(find.text('带入聊天'), findsNothing);
+      expect(find.textContaining('还没有可用工具'), findsOneWidget);
+      visible = true;
+      await _tap(tester, find.text('检查连接'));
+      expect(find.text('查看已安装'), findsOneWidget);
+      expect(find.text('带入聊天'), findsOneWidget);
+      expect(find.textContaining('新建「读书会筹备」'), findsNothing);
+      await _tap(tester, find.text('查看已安装'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('已安装'), findsOneWidget);
+      expect(find.text('我的插件'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Feishu checks a saved directory live and allows reauthorization without relaying OAuth data',
+    (tester) async {
+      final launched = <String>[];
+      var revision = 7, checks = 0;
+      var working = false;
+      await _open(
+        tester,
+        launchedUrls: launched,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connections':
+              return {
+                'items': [
+                  {
+                    'id': 'connected',
+                    'name': '飞书',
+                    'catalog_id': 'feishu',
+                    'url': 'https://feishu.example.test/mcp',
+                    'auth_mode': 'oauth',
+                    'status': 'ready',
+                    'revision': revision,
+                    'tool_count': 1,
+                  },
+                ],
+              };
+            case '/v1/mcp/connections/connected/test':
+              checks++;
+              return {
+                'connection_id': 'connected',
+                'tool_count': working ? 1 : 0,
+              };
+            case '/v1/mcp/installations/connected/login':
+              return {'auth_url': 'https://login.example.test/authorize'};
+            case '/v1/mcp/connections/connected/tools':
+              return {
+                'tools': [
+                  {'name': 'search-doc'},
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('飞书'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('连接设置'));
+      expect(checks, 1);
+      expect(find.text('带入聊天'), findsNothing);
+      await _tap(tester, find.text('重新授权'));
+      expect(launched, ['https://login.example.test/authorize']);
+      final store = CapabilityStore.instance;
+      expect(await store.pendingMcpLogin('reader@example.test'), (
+        id: 'connected',
+        revision: 7,
+      ));
+      expect(await store.pendingMcpLogin('other@example.test'), isNull);
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'com.llfbandit.app_links/events',
+        const StandardMethodCodec().encodeSuccessEnvelope(
+          'xiaoqi://mcp/oauth?status=success&id=other',
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('尚未收到新的授权'), findsOneWidget);
+      expect(find.text('带入聊天'), findsNothing);
+      working = true;
+      revision++;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('已连接飞书'), findsOneWidget);
+      expect(await store.pendingMcpLogin('reader@example.test'), isNull);
+      expect(find.text('重新授权'), findsOneWidget);
+      expect(checks, 1);
+    },
+  );
+
+  testWidgets(
+    'custom connection requesting OAuth opens login and cancel clears account hint',
+    (tester) async {
+      final launched = <String>[];
+      Map? submitted;
+      await _open(
+        tester,
+        launchedUrls: launched,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connection-tests':
+              return {'status': 'needs_login', 'auth_mode': 'oauth'};
+            case '/v1/mcp/connections':
+              if (request.method != 'POST') return {'items': []};
+              submitted = jsonDecode(request.body) as Map;
+              return {
+                'connection': {
+                  'id': 'custom-auth',
+                  'name': '读书会',
+                  'revision': 1,
+                  'url': 'https://reader.example.test/mcp',
+                  'auth_mode': 'oauth',
+                  'status': 'needs_login',
+                },
+              };
+            case '/v1/mcp/installations/custom-auth/login':
+              return {'auth_url': 'https://login.example.test/authorize'};
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('MCP连接器接入'));
+      expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://READER.example.TEST:443/mcp',
+      );
+      await _tap(tester, find.text('继续'));
+      expect(submitted?['url'], 'https://reader.example.test/mcp');
+      expect(submitted?['auth_mode'], 'oauth');
+      expect(submitted?['bearer_token'], isNull);
+      expect(launched, ['https://login.example.test/authorize']);
+      expect(find.text('登录并授权'), findsOneWidget);
+      final store = CapabilityStore.instance;
+      expect(await store.pendingMcpLogin('reader@example.test'), (
+        id: 'custom-auth',
+        revision: 1,
+      ));
+      await _tap(tester, find.text('取消'));
+      expect(await store.pendingMcpLogin('reader@example.test'), isNull);
+      expect(find.text('带入聊天'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'cold OAuth return uses account-local target and server tools, ignoring link identity',
+    (tester) async {
+      const service = {
+        'id': 'intended',
+        'name': '读书会',
+        'auth_mode': 'oauth',
+        'url': 'https://reader.example.test/mcp',
+        'revision': 4,
+        'status': 'ready',
+        'tool_count': 1,
+      };
+      ExtensionChatRequest? result;
+      final tools = <String>[];
+      await _open(
+        tester,
+        pendingLogin: {...service, 'status': 'needs_login', 'revision': 3},
+        coldReturn: Uri.parse('xiaoqi://mcp/oauth?id=other&status=success'),
+        returned: (value) => result = value,
+        respond: (request) {
+          if (request.url.path == '/v1/mcp/connections') {
+            return {
+              'items': [
+                {...service, 'id': 'other', 'name': '其他'},
+                service,
+              ],
+            };
+          }
+          if (request.url.path.endsWith('/tools')) {
+            tools.add(request.url.path);
+            return {
+              'tools': [
+                {'name': 'list_projects'},
+              ],
+            };
+          }
+          return null;
+        },
+      );
+      expect(find.text('已连接读书会'), findsOneWidget);
+      expect(tools, ['/v1/mcp/connections/intended/tools']);
+      expect(
+        await CapabilityStore.instance.pendingMcpLogin('reader@example.test'),
+        isNull,
+      );
+      expect(isMarketMcpReturn(Uri.parse('https://mcp/oauth')), isFalse);
+      expect(isMarketMcpReturn(Uri.parse('xiaoqi://mcp/oauth/fake')), isFalse);
+      await _tap(tester, find.text('带入聊天'));
+      expect(result?.selection['id'], 'intended');
+    },
+  );
+
+  testWidgets(
+    'failed discovery after authorization retries the saved connection without another login',
+    (tester) async {
+      const service = {
+        'id': 'retry',
+        'name': '读书会',
+        'auth_mode': 'oauth',
+        'url': 'https://reader.example.test/mcp',
+      };
+      var checked = false;
+      final launched = <String>[];
+      await _open(
+        tester,
+        pendingLogin: {...service, 'status': 'needs_login', 'revision': 1},
+        coldReturn: Uri.parse('xiaoqi://mcp/oauth?status=complete'),
+        launchedUrls: launched,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connections':
+              return {
+                'items': [
+                  {
+                    ...service,
+                    'revision': checked ? 3 : 2,
+                    'status': checked ? 'ready' : 'failed',
+                    'tool_count': checked ? 1 : 0,
+                  },
+                ],
+              };
+            case '/v1/mcp/connections/retry/test':
+              checked = true;
+              return {'connection_id': 'retry', 'tool_count': 1};
+            case '/v1/mcp/connections/retry/tools':
+              return {
+                'tools': [
+                  {'name': 'list_projects'},
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      expect(find.textContaining('暂时无法获取工具'), findsOneWidget);
+      expect(find.text('带入聊天'), findsNothing);
+      await _tap(tester, find.text('检查连接'));
+      expect(find.text('已连接读书会'), findsOneWidget);
+      expect(launched, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'creator switch controls both chat entry points and never re-enables implicitly',
+    (tester) async {
+      final requests = <Map>[];
+      var enabled = true;
+      ExtensionChatRequest? returned;
+      await _open(
+        tester,
+        returned: (value) => returned = value,
+        respond: (request) {
+          if (request.url.path != '/v1/builtin-skill-settings') return null;
+          if (request.method == 'PUT') {
+            final body = jsonDecode(request.body) as Map;
+            requests.add(body);
+            enabled = body['enabled'] as bool;
+          }
+          return {
+            'settings': {'create-skill': enabled, 'conversation-notes': true},
+          };
+        },
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      final toggle = find.bySemanticsLabel('启用创建工具');
+      await _tap(tester, toggle);
+      expect(requests, [
+        {'id': 'create-skill', 'enabled': false},
+      ]);
+      await _tap(tester, find.text('添加'));
+      expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, '让 π 帮我创建'))
+            .enabled,
+        isFalse,
+      );
+      await _tap(tester, find.byTooltip('关闭'));
+      await _tap(tester, find.text('创建工具'));
+      expect(find.text('已停用'), findsOneWidget);
+      expect(requests, hasLength(1));
+      expect(returned, isNull);
+    },
+  );
+
+  testWidgets(
+    'older service never receives unsupported built-in notes request',
+    (tester) async {
+      ExtensionChatRequest? returned;
+      await _open(tester, returned: (value) => returned = value);
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('超级笔记'));
+      expect(find.text('当前服务暂不支持'), findsOneWidget);
+      expect(find.text('在聊天中使用'), findsNothing);
+      expect(returned, isNull);
+    },
+  );
+
+  testWidgets(
+    'imported work requires private authorship proof and manual review',
+    (tester) async {
+      final calls = <Map>[];
+      await _open(
+        tester,
+        respond: (request) {
+          if (request.url.path == '/v1/capabilities') {
+            return {
+              'items': [
+                {..._skill, 'origin': 'github'},
+              ],
+            };
+          }
+          if (!request.url.path.endsWith('/skill-market/review/publish')) {
+            return null;
+          }
+          calls.add(jsonDecode(request.body) as Map);
+          if (calls.last['preview'] == true) {
+            return {
+              'preview': {
+                'name': '书摘复习卡',
+                'author': '本人',
+                'description': '通用复习',
+              },
+              'digest': 'preview-id',
+            };
+          }
+          return {'status': 'pending_review'};
+        },
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('技能'));
+      await _tap(tester, find.text('书摘复习卡'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('发布到市场'));
+      await _tap(tester, find.text('提交审核'));
+      expect(find.textContaining('500 字内'), findsOneWidget);
+      expect(calls, [
+        {'preview': true},
+      ]);
+      await tester.enterText(
+        find.byKey(const ValueKey('authorship-proof')),
+        '本人原创课程项目',
+      );
+      await _tap(tester, find.text('提交审核'));
+      expect(calls.last, {
+        'confirm_original': true,
+        'digest': 'preview-id',
+        'authorship_proof': '本人原创课程项目',
+      });
+      expect(find.text('已提交审核'), findsOneWidget);
+    },
+  );
+
+  testWidgets('reopening a rejected submission preserves the private version', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      respond: (request) {
+        if (!request.url.path.endsWith('/skill-market/review/publish')) {
+          return null;
+        }
+        expect(jsonDecode(request.body), {'preview': true});
+        return {
+          'status': 'rejected',
+          'digest': 'denied',
+          'preview': {'name': '书摘复习卡'},
+        };
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('技能'));
+    await _tap(tester, find.text('书摘复习卡'));
+    await _tap(tester, find.byTooltip('更多操作'));
+    await _tap(tester, find.text('发布到市场'));
+    expect(find.text('审核未通过'), findsOneWidget);
+    expect(find.text('提交审核'), findsNothing);
+    expect(find.textContaining('仍为个人使用'), findsOneWidget);
+  });
+
+  testWidgets('publish requires explicit submit bound to preview digest', (
+    tester,
+  ) async {
+    final requests = <Map>[];
+    await _open(
+      tester,
+      respond: (request) {
+        if (!request.url.path.endsWith('/skill-market/review/publish')) {
+          return null;
+        }
+        requests.add(jsonDecode(request.body) as Map);
+        return requests.last['preview'] == true
+            ? {
+                'preview': {
+                  'name': '书摘复习卡',
+                  'author': '本人',
+                  'description': '通用复习',
+                  'permissions': ['读取选中的书摘'],
+                  'files': {'SKILL.md': '公开内容'},
+                },
+                'digest': 'checked',
+              }
+            : {'status': 'pending_review'};
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('技能'));
+    await _tap(tester, find.text('书摘复习卡'));
+    await _tap(tester, find.byTooltip('更多操作'));
+    await _tap(tester, find.text('发布到市场'));
+    expect(requests, [
+      {'preview': true},
+    ]);
+    await _tap(tester, find.text('预览公开内容'));
+    expect(find.text('读取选中的书摘'), findsOneWidget);
+    expect(requests, hasLength(1));
+    await _tap(tester, find.text('提交审核'));
+    expect(requests.last, {'digest': 'checked', 'confirm_original': true});
+    expect(find.text('已提交审核'), findsOneWidget);
+    expect(find.text('已发布到市场'), findsNothing);
+  });
+}

@@ -10,6 +10,7 @@ import '../services/database_service.dart';
 import '../widgets/action_chip.dart';
 import '../widgets/ai_analyze_button.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/note_recycle_dialog.dart';
 import 'ai_analysis_result_page.dart';
 
 class PhotoNoteDetailPage extends StatefulWidget {
@@ -114,43 +115,7 @@ class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
   }
 
   Future<void> _onDelete() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          backgroundColor: AppColors.card,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          title: const Text(
-            '确定删除这条笔记吗？',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          content: const Text(
-            '删除后无法恢复',
-            style: TextStyle(fontSize: 14, color: AppColors.hint),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消',
-                  style: TextStyle(color: AppColors.textSecondary)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('删除',
-                  style: TextStyle(color: AppColors.error)),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (confirmed == true) {
+    if (await confirmNoteRecycle(context)) {
       try {
         await _db.softDelete(_note.id!);
         debugPrint('[XiaoQi] PhotoDetail: 软删除笔记 id=${_note.id}');
@@ -158,7 +123,7 @@ class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
       } catch (e) {
         debugPrint('[XiaoQi] PhotoDetail: 删除失败: $e');
         if (mounted) {
-          AppToast.show(context, '删除失败，请重试');
+          AppToast.show(context, '移入回收站失败，请重试');
         }
       }
     }
@@ -184,7 +149,11 @@ class _PhotoNoteDetailPageState extends State<PhotoNoteDetailPage> {
             children: [
               const Text('笔记详情', style: TextStyle(fontSize: 16)),
               const SizedBox(width: 12),
-              InlineActionChip(label: '删除', onTap: _onDelete, isDelete: true),
+              InlineActionChip(
+                label: '移入回收站',
+                onTap: _onDelete,
+                isDelete: true,
+              ),
             ],
           ),
         ),

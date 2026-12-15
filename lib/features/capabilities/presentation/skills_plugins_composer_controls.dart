@@ -9,6 +9,7 @@ import '../../../widgets/app_toast.dart';
 import '../../../widgets/composer_action_capsule.dart';
 import '../../../widgets/home_composer_menu.dart';
 import '../../../widgets/home_composer_sources.dart';
+import '../../../widgets/pi_press_theme.dart';
 import '../data/capability_models.dart';
 import '../data/capability_cloud_sync.dart';
 import '../data/capability_store.dart';
@@ -78,7 +79,8 @@ class SkillsPluginsComposerControls extends StatefulWidget {
 enum _ComposerMenu { task, tools, sources }
 
 // Keep existing menu instances alive across a Flutter hot reload.
-typedef SkillsPluginsComposerControlsState = _SkillsPluginsComposerControlsState;
+typedef SkillsPluginsComposerControlsState =
+    _SkillsPluginsComposerControlsState;
 
 class _SkillsPluginsComposerControlsState
     extends State<SkillsPluginsComposerControls> {
@@ -262,8 +264,20 @@ class _SkillsPluginsComposerControlsState
     }
   }
 
-  void _selectCreateSkill() {
+  Future<void> _selectCreateSkill() async {
     _closeMenu();
+    if (widget.isSignedIn) {
+      try {
+        await _cloud.requireBuiltinSkillEnabled(
+          ComposerQuickAction.createSkill.id,
+          ComposerQuickAction.createSkill.label,
+        );
+      } on StateError catch (error) {
+        if (mounted) AppToast.show(context, error.message.toString());
+        return;
+      }
+      if (!mounted || !widget.isSignedIn) return;
+    }
     widget.onCapabilitySelected({
       'type': 'builtin_skill',
       'id': ComposerQuickAction.createSkill.id,
@@ -313,7 +327,10 @@ class _SkillsPluginsComposerControlsState
     _menuPortal.show();
     if (menu != _ComposerMenu.task) unawaited(_loadRecent());
     if (menu == _ComposerMenu.tools) {
-      if (widget.isSignedIn) unawaited(_refreshMcpConnections());
+      if (widget.isSignedIn) {
+        unawaited(_refreshMcpConnections());
+        _cloud.loadBuiltinSkillSettings().ignore();
+      }
       unawaited(_refresh());
     }
   }
@@ -375,17 +392,25 @@ class _SkillsPluginsComposerControlsState
     widget.onSearchFocusChanged?.call(focused);
   }
 
-  ComposerMenuItem _quick(
-    ComposerQuickAction action,
-    VoidCallback select,
-  ) => ComposerMenuItem(
-    id: action.id,
-    title: action.label,
-    detail: action.summary,
-    showFullDetail: true,
-    art: SizedBox.square(dimension: 32, child: action.buildIcon()),
-    select: select,
-  );
+  ComposerMenuItem _quick(ComposerQuickAction action, VoidCallback select) {
+    final settings = _cloud.builtinSkillSettings.value;
+    final disabled = switch (action) {
+      ComposerQuickAction.createSkill => settings?['create-skill'] == false,
+      ComposerQuickAction.visualize =>
+        settings?['conversation-notes'] == false ||
+            settings?[noteVisualizationSkillId] == false,
+      _ => false,
+    };
+    return ComposerMenuItem(
+      id: action.id,
+      title: action.label,
+      detail: action.summary,
+      showFullDetail: true,
+      quickActionDisabled: disabled,
+      art: SizedBox.square(dimension: 32, child: action.buildIcon()),
+      select: select,
+    );
+  }
 
   String _description(Map<String, dynamic> presentation, String fallback) {
     final short = presentation['short_description']?.toString().trim() ?? '';
@@ -461,60 +486,73 @@ class _SkillsPluginsComposerControlsState
         );
       case _ComposerMenu.tools:
         final available = _records.where(
-          (r) => r.enabled && r.syncState == CapabilitySyncState.synced,
+          (r) =>
+              r.enabled &&
+              r.syncState == CapabilitySyncState.synced &&
+              !(r.origin == 'market' &&
+                  r.source['curated_capability_id'] == 'conversation-notes'),
         );
         final connections = _mcpConnections.where((c) => c.enabled);
-        return ComposerMenuPanel(
-          host: host,
-          title: '快捷操作',
-          groups: [
-            ComposerMenuGroup('快捷操作', [
-              _quick(ComposerQuickAction.createSkill, _selectCreateSkill),
-              _quick(ComposerQuickAction.visualize, _selectVisualization),
-              _quick(ComposerQuickAction.drawing, () {
-                _closeMenu();
-                widget.onDrawingSelected();
-              }),
-            ]),
-            for (final kind in CapabilityKind.values)
-              ComposerMenuGroup(
-                kind == CapabilityKind.skill ? '技能' : '插件',
-                frequentMenuItems(
-                  available.where((r) => r.kind == kind).map(_record),
+        return ValueListenableBuilder(
+          valueListenable: _cloud.builtinSkillSettings,
+          builder: (context, _, _) => ComposerMenuPanel(
+            host: host,
+            title: '快捷操作',
+            groups: [
+              ComposerMenuGroup('快捷操作', [
+                _quick(ComposerQuickAction.createSkill, _selectCreateSkill),
+                _quick(ComposerQuickAction.visualize, _selectVisualization),
+                _quick(ComposerQuickAction.drawing, () {
+                  _closeMenu();
+                  widget.onDrawingSelected();
+                }),
+              ]),
+              for (final kind in CapabilityKind.values)
+                ComposerMenuGroup(
+                  kind == CapabilityKind.skill ? '技能' : '插件',
+                  frequentMenuItems(
+                    available.where((r) => r.kind == kind).map(_record),
+                    _recent,
+                  ),
+                ),
+              ComposerMenuGroup('连接器', [
+                ...frequentMenuItems(
+                  connections.where((c) => c.isReady).map(_connection),
                   _recent,
                 ),
-              ),
-            ComposerMenuGroup('连接器', [
-              ...frequentMenuItems(
-                connections.where((c) => c.isReady).map(_connection),
-                _recent,
-              ),
-              ...connections.where((c) => !c.isReady).map(_connection),
-            ]),
-          ],
-          status: [
-            if (_recordsFailed && !_loadingRecords)
-              TextButton(onPressed: _refresh, child: const Text('读取工具失败，点击重试')),
-            if (_mcpLoadError != null && !_loadingMcp)
-              TextButton(
-                onPressed: _refreshMcpConnections,
-                child: const Text('读取连接器失败，点击重试'),
-              ),
-            if (!widget.isSignedIn && widget.onRequestLogin != null)
-              TextButton(
-                onPressed: () {
-                  _closeMenu();
-                  unawaited(widget.onRequestLogin!());
-                },
-                child: const Text('登录后可使用连接器'),
-              ),
-          ],
-          footer: [
-            ComposerMenuAction('添加工具', PhosphorIconsRegular.plus, () {
-              _closeMenu();
-              widget.onOpenMarket();
-            }, more: true),
-          ],
+                ...connections.where((c) => !c.isReady).map(_connection),
+              ]),
+            ],
+            status: [
+              if (_recordsFailed && !_loadingRecords)
+                TextButton(
+                  style: PiPressTheme.buttonStyle(),
+                  onPressed: _refresh,
+                  child: const Text('读取工具失败，点击重试'),
+                ),
+              if (_mcpLoadError != null && !_loadingMcp)
+                TextButton(
+                  style: PiPressTheme.buttonStyle(),
+                  onPressed: _refreshMcpConnections,
+                  child: const Text('读取连接器失败，点击重试'),
+                ),
+              if (!widget.isSignedIn && widget.onRequestLogin != null)
+                TextButton(
+                  style: PiPressTheme.buttonStyle(),
+                  onPressed: () {
+                    _closeMenu();
+                    unawaited(widget.onRequestLogin!());
+                  },
+                  child: const Text('登录后可使用连接器'),
+                ),
+            ],
+            footer: [
+              ComposerMenuAction('添加工具', PhosphorIconsRegular.plus, () {
+                _closeMenu();
+                widget.onOpenMarket();
+              }, more: true),
+            ],
+          ),
         );
     }
   }

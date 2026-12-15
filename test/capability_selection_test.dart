@@ -5,7 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xiaoqi_app/config/release.dart';
+import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/note_visualization_selection.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_inline_label.dart';
@@ -16,7 +20,7 @@ import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation
 
 void main() {
   testWidgets(
-    'visualization pins the installed child and renders its own skill artwork',
+    'built-in visualization supersedes old installed packages and keeps its artwork',
     (tester) async {
       FlutterSecureStorage.setMockInitialValues({
         'xiaoqi.capabilities.device_token.v1': 'fixture-token',
@@ -61,17 +65,75 @@ void main() {
           installed,
         ]),
       });
-      final selection = await noteVisualizationSelection();
-      expect(selection, containsPair('id', 'installed-notes'));
-      expect(selection, containsPair('version_id', 'v3'));
-      expect(selection, containsPair('component_id', 'visual-child'));
+      final settings = <String, bool>{
+        'conversation-notes': true,
+        noteVisualizationSkillId: true,
+      };
+      final client = MockClient((request) async {
+        if (request.url.path == '/health') {
+          return http.Response(
+            jsonEncode({
+              'release_id': releaseId,
+              'api_contract_version': apiContractVersion,
+            }),
+            200,
+          );
+        }
+        expect(request.method, 'GET');
+        expect(request.url.path, '/v1/builtin-skill-settings');
+        return http.Response(jsonEncode({'settings': settings}), 200);
+      });
+      addTearDown(client.close);
+      final cloud = CapabilityCloudSync.forTesting(client);
+      final selection = await noteVisualizationSelection(cloud: cloud);
+      settings['conversation-notes'] = false;
+      await expectLater(
+        noteVisualizationSelection(cloud: cloud),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('超级笔记'),
+          ),
+        ),
+      );
+      settings['conversation-notes'] = true;
+      settings[noteVisualizationSkillId] = false;
+      await expectLater(
+        noteVisualizationSelection(cloud: cloud),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('创建可视化'),
+          ),
+        ),
+      );
+      settings.clear();
+      await expectLater(
+        noteVisualizationSelection(cloud: cloud),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('暂不支持'),
+          ),
+        ),
+      );
+      expect(selection, {
+        'type': 'builtin_skill',
+        'id': 'note-visualize',
+        'name': '创建可视化',
+      });
       final controller = CapabilityTagTextController()
         ..insertCapability(selection);
       addTearDown(controller.dispose);
       final execution = CapabilityTagTextController.executionMetadata(
         controller.messageMetadata()!,
       );
-      expect(execution['component_id'], 'visual-child');
+      expect(execution['id'], 'note-visualize');
+      expect(execution.containsKey('version_id'), isFalse);
+      expect(execution.containsKey('component_id'), isFalse);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -142,7 +204,7 @@ void main() {
       final label = tester.widget<CapabilityInlineLabel>(
         find.byType(CapabilityInlineLabel),
       );
-      expect((label.name, label.role), ('创建技能', '技能'));
+      expect((label.name, label.role), ('创建工具', '插件'));
       expect(
         find.byWidgetPredicate((widget) {
           if (widget is! SvgPicture) return false;
@@ -152,7 +214,7 @@ void main() {
         }),
         findsOneWidget,
       );
-      expect(CapabilityTagTextController.submittedLabels('', old), ['创建技能']);
+      expect(CapabilityTagTextController.submittedLabels('', old), ['创建工具']);
     }
   });
 
@@ -591,7 +653,7 @@ void main() {
     final controller = CapabilityTagTextController()..text = '处理材料';
     addTearDown(controller.dispose);
     for (final (id, name, fixedColor) in [
-      ('create-skill', '创建技能', null),
+      ('create-skill', '创建工具', null),
       ('create-image', '创建图像', const Color(0xFF19498D)),
     ]) {
       final sample = fixedColor == null

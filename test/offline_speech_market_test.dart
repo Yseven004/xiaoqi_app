@@ -61,8 +61,10 @@ void main() {
         file.closeSync();
       }
 
-      await tester.binding.setSurfaceSize(const Size(340, 920));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(340, 920);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
       await tester.runAsync(OfflineSpeechPlugin.instance.load);
       final cloud = MockClient((request) async {
         final body = switch (request.url.path) {
@@ -125,6 +127,13 @@ void main() {
       await tester.tap(find.text('打开市场'));
       await tester.pumpAndSettle();
 
+      Future<void> filterSpeech() async {
+        await tester.enterText(find.byType(TextField), '离线');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+      }
+
+      await filterSpeech();
       final speech = find.text(OfflineSpeechPlugin.title);
       final row = find.byKey(const ValueKey(OfflineSpeechPlugin.id));
       final toggle = find.descendant(of: row, matching: find.byType(Switch));
@@ -150,9 +159,9 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tapText('新品推荐');
+      await tapText('市场');
       expect(speech, findsNothing);
-      await tapText('官方内置');
+      await tapText('我的');
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       await tapText(OfflineSpeechPlugin.title);
@@ -171,7 +180,7 @@ void main() {
       expect(find.text('去语音输入'), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tapText('我的');
+      await tapText('个人');
       expect(OfflineSpeechPlugin.instance.enabled, isTrue);
       expect(tester.widget<Switch>(toggle).value, isTrue);
       await tester.tap(toggle);
@@ -180,14 +189,19 @@ void main() {
       expect(OfflineSpeechPlugin.instance.installed, isTrue);
       expect(find.byType(ExtensionMarketPage), findsOneWidget);
 
-      await tapText('市场');
+      await tapText('官方内置');
+      await filterSpeech();
       expect(tester.widget<Switch>(toggle).value, isFalse);
       final widths = <double>[];
       for (final name in [OfflineSpeechPlugin.title, 'GitHub MCP']) {
-        if (name == 'GitHub MCP') await tapText('新品推荐');
+        if (name == 'GitHub MCP') {
+          await tester.tap(find.byTooltip('清除搜索'));
+          await tester.pumpAndSettle();
+          await tapText('市场');
+        }
         await tapText(name);
         if (name == OfflineSpeechPlugin.title) {
-          expect(find.text('使用示例'), findsNothing);
+          expect(find.text('操作示例'), findsOneWidget);
           expect(find.text('启用'), findsOneWidget);
         }
         await tester.tap(find.byTooltip('更多操作'));
@@ -212,7 +226,8 @@ void main() {
       }
       expect(widths, [176, 176]);
 
-      await tapText('官方内置');
+      await tapText('我的');
+      await filterSpeech();
       await OfflineSpeechPlugin.instance.uninstall(voiceInUse: () => true);
       await tester.pump();
       expect(toggle, findsOneWidget);
@@ -242,7 +257,7 @@ void main() {
         findsOneWidget,
       );
       expect(toggle, findsNothing);
-      await tapText('我的');
+      await tapText('个人');
       expect(speech, findsNothing);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),

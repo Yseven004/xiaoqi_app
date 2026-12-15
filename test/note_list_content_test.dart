@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_quill/flutter_quill.dart'
+    show FlutterQuillLocalizations;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:xiaoqi_app/models/note_editor_document.dart';
+import 'package:xiaoqi_app/pages/note_editor_page.dart';
 import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/note_editor_backend.dart';
@@ -18,7 +20,7 @@ void main() {
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
-    db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
+    db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
     service.useDatabaseForTesting(db);
     await service.createForTesting(db);
   });
@@ -28,14 +30,263 @@ void main() {
     await db.close();
   });
 
-  Future<int> seed({String title = '', String body = '', String delta = ''}) =>
-      db.insert('notes', {
-        'title': title,
-        'content': body,
-        'content_delta': delta,
-        'created_at': stamp,
-        'updated_at': stamp,
+  Future<int> seed({
+    String title = '',
+    String body = '',
+    String delta = '',
+    int? notebookId,
+  }) => db.insert('notes', {
+    'notebook_id': ?notebookId,
+    'title': title,
+    'content': body,
+    'content_delta': delta,
+    'created_at': stamp,
+    'updated_at': stamp,
+  });
+
+  Future<void> waitFor(WidgetTester tester, Finder finder) async {
+    for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(finder, findsWidgets);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  void expectRed(String label) {
+    final text = find.text(label).evaluate().single.widget as Text;
+    expect(text.style?.color, Colors.red.shade800);
+  }
+
+  test(
+    'recycle rolls back an entire stale batch and respects account boundaries',
+    () async {
+      final own = await seed(title: '自己的');
+      final other = await seed(title: '另一账号');
+      await db.update(
+        'notes',
+        {'private_account_scope': 'other-account'},
+        where: 'id=?',
+        whereArgs: [other],
+      );
+      await expectLater(
+        service.softDeleteNotes([own, other]),
+        throwsStateError,
+      );
+      expect((await db.query('notes', where: 'is_deleted=1')), isEmpty);
+      expect(await db.query('note_recycle_batches'), isEmpty);
+      expect(await db.query('note_recycle_items'), isEmpty);
+      final ids = [own];
+      final batch = db.batch();
+      for (int i = 0; i < 400; i++) {
+        batch.insert('notes', {
+          'title': '第$i条',
+          'created_at': stamp,
+          'updated_at': stamp,
+        });
+      }
+      ids.addAll((await batch.commit()).cast<int>());
+      await expectLater(
+        service.softDeleteNotes([...ids, -1]),
+        throwsStateError,
+      );
+      expect(await service.queryDeletedNotes(), isEmpty);
+      expect(await db.query('note_recycle_batches'), isEmpty);
+      expect(await service.softDeleteNotes([...ids, own]), ids.length);
+      expect(await db.query('note_recycle_batches'), hasLength(1));
+      expect(await db.query('note_recycle_items'), hasLength(ids.length));
+      await service.restoreNotes(ids);
+      expect(await service.queryAllNotes(), hasLength(ids.length));
+      expect(await db.query('note_recycle_items'), isEmpty);
+      await service.permanentlyDeleteNotes([own]);
+      expect(await service.getNoteById(own), isNotNull);
+    },
+  );
+
+  testWidgets(
+    'search plus notebook filter recycles only 8 matches out of 100',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final book = (await tester.runAsync(() async {
+        final book = await service.createNotebook(name: '摘录');
+        final batch = db.batch();
+        for (int i = 0; i < 100; i++) {
+          batch.insert('notes', {
+            'title': i < 9 ? '读书$i' : '无关$i',
+            'notebook_id': i == 8 ? 1 : book,
+            'created_at': stamp,
+            'updated_at': stamp,
+          });
+        }
+        await batch.commit();
+        return book;
+      }))!;
+      await tester.pumpWidget(
+        MaterialApp(home: NoteManagementPage(initialNotebookId: book)),
+      );
+      await waitFor(tester, find.text('无关99'));
+      await tap(tester, find.byTooltip('搜索笔记'));
+      await tester.enterText(find.byType(TextField), '读书');
+      await tester.pumpAndSettle();
+      await tap(tester, find.byTooltip('笔记操作').first);
+      expect(find.text('编辑'), findsNothing);
+      expectRed('移入回收站');
+      await tap(tester, find.text('选择'));
+      await waitFor(tester, find.text('已选 1'));
+      expectRed('移入回收站');
+      await tap(tester, find.text('全选'));
+      expect(find.text('已选 8'), findsOneWidget);
+      expectRed('清空');
+      await tap(tester, find.text('清空'));
+      expect(find.text('将搜索到的 8 条笔记移入回收站？'), findsOneWidget);
+      final dialog = find.byType(AlertDialog);
+      final actions = find.descendant(
+        of: dialog,
+        matching: find.byType(InkWell),
+      );
+      final buttons = tester.widgetList<InkWell>(actions);
+      expect(buttons, hasLength(2));
+      for (final button in buttons) {
+        expect(button.splashFactory, NoSplash.splashFactory);
+        expect(
+          button.overlayColor?.resolve({WidgetState.pressed}),
+          Colors.transparent,
+        );
+      }
+      await tap(tester, find.descendant(of: dialog, matching: find.text('取消')));
+      expect(find.text('已选 8'), findsOneWidget);
+      expect(await tester.runAsync(service.queryDeletedNotes), isEmpty);
+      await tap(tester, find.text('清空'));
+      await tap(
+        tester,
+        find.descendant(of: dialog, matching: find.text('移入回收站')),
+      );
+      await waitFor(tester, find.text('没有找到笔记'));
+      await tester.runAsync(() async {
+        final deleted = await service.queryDeletedNotes();
+        expect(
+          deleted.map((n) => n.title),
+          unorderedEquals(List.generate(8, (i) => '读书$i')),
+        );
+        final active = await service.queryAllNotes();
+        expect(active, hasLength(92));
+        expect(active.map((n) => n.title), contains('读书8'));
+        await service.restoreNotes(deleted.map((n) => n.id!));
+        expect(await service.queryAllNotes(), hasLength(100));
       });
+    },
+  );
+
+  testWidgets(
+    'partial selection recycles only checked notes and keeps notebook editing',
+    (tester) async {
+      await tester.runAsync(() async {
+        final id = await service.createNotebook(name: '可编辑的本子');
+        await seed(title: '保留', notebookId: id);
+        await seed(title: '选中', notebookId: id);
+      });
+      await tester.pumpWidget(const MaterialApp(home: NoteManagementPage()));
+      await waitFor(tester, find.text('选中'));
+      await tester.longPress(find.text('选中'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('选择'));
+      await waitFor(tester, find.text('已选 1'));
+      await tap(tester, find.text('移入回收站'));
+      expect(find.text('将选中的 1 条笔记移入回收站？'), findsOneWidget);
+      await tap(
+        tester,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('移入回收站'),
+        ),
+      );
+      await waitFor(tester, find.byTooltip('笔记操作'));
+      await tester.runAsync(() async {
+        expect((await service.queryDeletedNotes()).single.title, '选中');
+        expect((await service.queryAllNotes()).single.title, '保留');
+      });
+      await tester.longPress(find.text('可编辑的本子').first);
+      await tester.pumpAndSettle();
+      expect(find.text('编辑'), findsOneWidget);
+      expectRed('移入回收站');
+      await tap(tester, find.text('编辑'));
+      await waitFor(tester, find.text('编辑笔记本'));
+    },
+  );
+
+  testWidgets(
+    'failed recycle keeps the selection for retry, then restores from trash',
+    (tester) async {
+      await tester.runAsync(() async {
+        await seed(title: '甲');
+        await seed(title: '乙');
+        await db.execute(
+          '''CREATE TRIGGER fail_recycle BEFORE INSERT ON note_recycle_items
+          BEGIN SELECT RAISE(ABORT, 'injected failure'); END''',
+        );
+      });
+      await tester.pumpWidget(const MaterialApp(home: NoteManagementPage()));
+      await waitFor(tester, find.text('乙'));
+      await tester.longPress(find.text('乙'));
+      await tester.pumpAndSettle();
+      await tap(tester, find.text('选择'));
+      await waitFor(tester, find.text('已选 1'));
+      await tap(tester, find.text('全选'));
+      await tap(tester, find.text('清空'));
+      await tap(tester, find.text('移入回收站'));
+      await waitFor(tester, find.text('操作未完成，请重试'));
+      expect(find.text('已选 2'), findsOneWidget);
+      await tester.runAsync(() async {
+        expect(await service.queryDeletedNotes(), isEmpty);
+        await db.execute('DROP TRIGGER fail_recycle');
+      });
+      await tap(tester, find.text('清空'));
+      await tap(tester, find.text('移入回收站'));
+      await waitFor(tester, find.text('还没有笔记'));
+      await tap(tester, find.text('全部'));
+      await tap(tester, find.text('回收站'));
+      await waitFor(tester, find.text('乙'));
+      final row = find.ancestor(
+        of: find.text('乙'),
+        matching: find.byType(ListTile),
+      );
+      await tap(
+        tester,
+        find.descendant(
+          of: row,
+          matching: find.byType(PopupMenuButton<String>),
+        ),
+      );
+      expectRed('彻底删除');
+      await tap(tester, find.text('恢复'));
+      await waitFor(tester, find.text('甲'));
+      await tester.runAsync(() async {
+        expect((await service.queryDeletedNotes()).single.title, '甲');
+        expect((await service.queryAllNotes()).single.title, '乙');
+      });
+    },
+  );
+
+  testWidgets('tapping a text note still opens the editor', (tester) async {
+    await tester.runAsync(() => seed(title: '可以编辑'));
+    await tester.pumpWidget(
+      const MaterialApp(
+        localizationsDelegates: [FlutterQuillLocalizations.delegate],
+        home: NoteManagementPage(),
+      ),
+    );
+    await waitFor(tester, find.text('可以编辑'));
+    await tap(tester, find.text('可以编辑'));
+    await waitFor(tester, find.byType(NoteEditorPage));
+  });
 
   test(
     'flush and close an editor with only whitespace without inserting',

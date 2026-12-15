@@ -319,7 +319,8 @@ void main() {
 
       final settings = (await call(ownerToken)).$2['settings'] as Map;
       expect(settings['find-skills'], isTrue);
-      expect(settings.containsKey('note-visualize'), isFalse);
+      expect(settings['note-visualize'], isTrue);
+      expect(settings['conversation-notes'], isTrue);
       expect(settings.containsKey('organize-reading-notes'), isFalse);
       expect(
         (await call(ownerToken, {'id': 'find-skills', 'enabled': false})).$1,
