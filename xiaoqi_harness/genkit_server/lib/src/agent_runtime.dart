@@ -2430,11 +2430,6 @@ class GenkitXiaoqiAgentRuntime
         rawCapability['type'] == 'action' &&
         rawCapability['id'] == 'create-image';
     final hasAnnotationImages = request['annotation_groups'] != null;
-    final rawVisualOperation = hasAnnotationImages
-        ? RegExp(r'(生图|生成.{0,8}(图|图片)|画.{0,8}(图|图片)|制作.{0,8}(海报|插画))')
-        : RegExp(
-            r'(生图|图片|图像|海报|插画|画.{0,8}(图|图片)|生成.{0,8}(图|图片)|视觉.{0,8}(笔记|学习|海报|图文)|图文笔记)',
-          );
     final hasOnlySubmittedItems =
         hasCurrentTurnText && latestUserText.trim().isEmpty;
     final needsSpecialIntentRouting =
@@ -2443,7 +2438,13 @@ class GenkitXiaoqiAgentRuntime
                 taskMaterials.any((item) => item['kind'] == 'image')) ||
             request['current_action'] != null ||
             request['target_artifact_id'] != null ||
-            rawVisualOperation.hasMatch(latestUserText));
+            needsVisualIntentRouting(
+              latestUserText,
+              hasAnnotationImages: hasAnnotationImages,
+              selectedSkills: selectedSkills.explicitIds
+                  .map((id) => selectedSkills.entries[id])
+                  .nonNulls,
+            ));
     final introducingCapability =
         hasOnlySubmittedItems &&
         rawCapability is Map &&

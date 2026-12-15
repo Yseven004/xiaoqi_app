@@ -79,8 +79,16 @@ Future<void> main(List<String> args) async {
       ? '请用技能检索三个不同来源并用纯文字说明。'
       : scenario == 'text-only-shell'
       ? '请用 Shell 处理任务资料并返回纯文字，不需要图片或文件。'
+      // Exercise special scope resolution with a real image reference.
+      // A negative output constraint alone stays on the direct Agent path.
+      : scenario.startsWith('text-only-intent-') || userOnlyCommand
+      ? '请用纯文字整理这张图片中的材料，不需要生成图片或文件。'
       : textOnly
       ? '请用纯文字整理这段材料，不需要图片或文件。'
+      : scenario == 'implicit'
+      ? '把这段科学知识做成两页配图学习卡'
+      : scenario == 'explicit'
+      ? '请用已选扩展整理这段资料，做成两页学习卡'
       : '请整理成两页视觉学习笔记';
   DockerCodeExecutionService? codeExecutor;
   final networkScenario = scenario.startsWith('text-only-network-');

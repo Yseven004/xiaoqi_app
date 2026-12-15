@@ -750,6 +750,7 @@ void main() {
           );
           if (scenario.startsWith('text-only-intent-'))
             expect(classifierCalls, 2);
+          if (scenario == 'text-only') expect(classifierCalls, 0);
           if (scenario == 'text-only-intent-unavailable') {
             expect(requests, isEmpty);
             expect(result['generated'], 0);
@@ -1243,6 +1244,13 @@ void main() {
               jsonEncode(result['events']),
               contains('read_skill_resource'),
             );
+            if (scenario == 'explicit' || scenario == 'implicit') {
+              expect(classifierCalls, 1);
+              expect(
+                jsonEncode(requests.first['tools']),
+                contains('generate_image'),
+              );
+            }
             if (scenario == 'explicit')
               expect(
                 jsonEncode(requests.first['messages']),

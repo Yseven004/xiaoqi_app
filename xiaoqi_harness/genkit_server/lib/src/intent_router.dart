@@ -3,6 +3,46 @@ import 'dart:convert';
 import 'turn_contract.dart';
 import 'execution_limits.dart';
 
+/// Only chooses the existing scope check. A catalog entry cannot grant image
+/// permission, and unselected entries must not route ordinary chat through it.
+bool needsVisualIntentRouting(
+  String text, {
+  required bool hasAnnotationImages,
+  required Iterable<Map<String, String>> selectedSkills,
+}) {
+  if (hasAnnotationImages) {
+    return RegExp(
+      r'(生图|生成.{0,8}(图|图片)|画.{0,8}(图|图片)|制作.{0,8}(海报|插画))',
+    ).hasMatch(text);
+  }
+  // A negative output constraint alone is not a request to inspect or create
+  // an image. Keep other references (and the original request) intact.
+  final visualText = text.replaceAll(
+    RegExp(r'(?:不需要|无需|不用|不要)(?:生成|制作|添加|附上)?(?:图片|配图|插画|海报|图像|生图)'),
+    '',
+  );
+  if (RegExp(
+    r'(生图|图片|图像|海报|插画|配图|画.{0,8}(图|图片)|生成.{0,8}(图|图片)|视觉.{0,8}(笔记|学习|海报|图文)|图文笔记)',
+  ).hasMatch(visualText)) {
+    return true;
+  }
+  if (selectedSkills.isEmpty ||
+      TurnContract.forbidsImages(text) ||
+      !RegExp(
+        r'做成|制作|生成|整理成|设计|绘制|创作|做一张|\b(?:make|create|design|generate)\b',
+        caseSensitive: false,
+      ).hasMatch(text)) {
+    return false;
+  }
+  final visualOutput = RegExp(
+    r'配图|图文|图片|图像|海报|插画|绘图|生图|\b(?:illustrated|images?|illustrations?|posters?)\b',
+    caseSensitive: false,
+  );
+  return selectedSkills.any(
+    (skill) => visualOutput.hasMatch(skill['description'] ?? ''),
+  );
+}
+
 /// The classifier has no execution tools. Only catalog metadata and recent
 /// user context are supplied; skill bodies cannot grant themselves permission.
 Future<TurnContract> routeTurnIntent({

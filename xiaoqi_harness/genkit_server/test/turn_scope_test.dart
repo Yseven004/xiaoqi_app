@@ -16,6 +16,26 @@ void main() {
   late Directory directory;
   late CloudStore store;
   test(
+    'visual routing distinguishes requested output from text-only constraints',
+    () {
+      bool routes(String text, {bool selected = false}) =>
+          needsVisualIntentRouting(
+            text,
+            hasAnnotationImages: false,
+            selectedSkills: [
+              if (selected) {'description': '将文章做成包含真实图片的学习卡'},
+            ],
+          );
+      expect(routes('帮这段介绍配图'), isTrue);
+      expect(routes('做成一张学习卡'), isFalse);
+      expect(routes('做成一张学习卡', selected: true), isTrue);
+      expect(routes('你好', selected: true), isFalse);
+      expect(routes('整理成纯文字，不需要图片或文件', selected: true), isFalse);
+      expect(routes('把这张图片整理成纯文字，不需要配图'), isTrue);
+    },
+  );
+
+  test(
     'ordinary text uses direct Agent scope without enabling image output',
     () {
       final scope = TurnContract.forDirectAgentTurn(
