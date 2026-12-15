@@ -87,6 +87,10 @@ void main() {
     final other = await save('other', '其他账号技能', 'other@example.com');
     await store.applyRemote(ready.copyWith(cloudRevision: 1));
     await store.applyRemote(other.copyWith(cloudRevision: 1));
+    // Imported skills are opt-in. Visibility must not bypass ownership or sync.
+    await store.cacheMenuOverrides(owner, {
+      for (final record in [ready, pending, other]) 'cap:${record.id}',
+    });
 
     final controller = TextEditingController();
     final focus = FocusNode();

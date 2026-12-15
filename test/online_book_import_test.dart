@@ -20,6 +20,7 @@ import 'package:xiaoqi_app/services/companion_pdf_reflow.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/online_book_import.dart';
 import 'package:xiaoqi_app/services/online_book_search.dart';
+import 'package:xiaoqi_app/services/source_document_loader.dart';
 
 List<int> _minimalEpub({String passage = '测试正文。', bool withCover = false}) {
   final coverMeta = withCover ? '<meta name="cover" content="front"/>' : '';
@@ -548,7 +549,10 @@ void main() {
         displayName: 'art.epub',
         format: 'epub',
       );
-      await link();
+      final imported = await link();
+      // Join the import's EPUB worker before teardown can remove its cache.
+      final reader = await SourceDocumentLoader.openEpubReader(imported.source);
+      await reader.updates.drain<void>();
       final saved = (await library.getBook(id))!;
       expect(await File(saved.coverPath).readAsBytes(), bytes);
       await db.update(
