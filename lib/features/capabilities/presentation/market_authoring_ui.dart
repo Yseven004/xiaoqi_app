@@ -17,6 +17,21 @@ String marketRecordIntro(CapabilityRecord record) => marketIntro(
   curatedId: record.source['curated_capability_id'],
 );
 
+const mcpMarketDescriptions = {
+  'github-repositories-readonly': '查看项目文件和提交记录，读懂最近的代码改动。',
+  'feishu': '在飞书查文档、整理会议记录。',
+};
+
+String marketMcpIntro(
+  McpConnectionRecord? connection,
+  McpCatalogEntry? catalog,
+) => marketIntro(
+  mcpMarketDescriptions[catalog?.id ?? connection?.catalogId] ??
+      catalog?.description ??
+      '',
+  shortDescription: connection?.presentation['short_description'],
+);
+
 String marketIntro(
   String source, {
   Object? curatedId,
@@ -28,7 +43,7 @@ String marketIntro(
   if (supplied.isNotEmpty && supplied.characters.length <= marketSummaryLimit) {
     return supplied;
   }
-  if (curatedId == 'conversation-notes') return '只需对话，让π帮你做笔记并整理进笔记本';
+  if (curatedId == superNotesId) return superNotesIntro;
   final text = normalizeMarketSummary(source);
   if (text.isEmpty) return '暂未提供简介';
   if (text.characters.length <= marketSummaryLimit) return text;

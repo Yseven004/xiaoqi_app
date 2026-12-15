@@ -110,6 +110,7 @@ class _InstalledCapabilityInlineLabelState
   CapabilityCloudSync get _cloud => CapabilityCloudSync.instance;
   Map<String, Object?> get _selection => widget.selection;
   String get _kind => switch (_selection['type']) {
+    'builtin_skill' when _selection['id'] == superNotesId => 'plugin',
     'skill' || 'builtin_skill' => 'skill',
     'action' when isBuiltinSkillCreator(_selection) => 'skill',
     'plugin' when _selection['component_id'] != null => 'skill',

@@ -8,6 +8,7 @@ enum PiPose {
   stack,
   wink,
   wave,
+  box,
   peek,
   read,
   code,

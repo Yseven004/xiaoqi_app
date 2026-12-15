@@ -18,6 +18,7 @@ enum ComposerQuickAction {
     '技能',
     '把复杂的文字变成直观的图解，帮你轻松理解',
   ),
+  superNotes(superNotesId, superNotesName, '插件', superNotesIntro),
   drawing('drawing', drawingDisplayName, '绘图', '把难以用文字表达的想法画给 AI 看');
 
   const ComposerQuickAction(
@@ -58,6 +59,6 @@ enum ComposerQuickAction {
         )
       : CapabilityArtwork(
           catalogId: _catalogId,
-          kind: this == drawing ? 'plugin' : 'skill',
+          kind: this == superNotes || this == drawing ? 'plugin' : 'skill',
         );
 }

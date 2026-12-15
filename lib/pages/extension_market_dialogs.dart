@@ -24,7 +24,7 @@ class _ToolDialog extends StatelessWidget {
   const _ToolDialog({
     this.title,
     this.subtitle,
-    this.compact = false,
+    this.addMenu = false,
     this.busy = false,
     this.problem,
     this.actions,
@@ -34,7 +34,7 @@ class _ToolDialog extends StatelessWidget {
   final String? title, subtitle, problem;
   final List<Widget> children;
   final Widget? actions;
-  final bool busy, compact;
+  final bool busy, addMenu;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -48,12 +48,17 @@ class _ToolDialog extends StatelessWidget {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: compact ? 336 : 432),
+          constraints: BoxConstraints(maxWidth: addMenu ? 488 : 432),
           child: Stack(
             children: [
               SingleChildScrollView(
-                padding: compact
-                    ? const EdgeInsets.fromLTRB(20, 22, 20, 14)
+                padding: addMenu
+                    ? EdgeInsets.fromLTRB(
+                        MediaQuery.sizeOf(context).width < 500 ? 18 : 32,
+                        28,
+                        MediaQuery.sizeOf(context).width < 500 ? 18 : 32,
+                        22,
+                      )
                     : const EdgeInsets.fromLTRB(22, 30, 22, 24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -63,12 +68,14 @@ class _ToolDialog extends StatelessWidget {
                       Semantics(
                         header: true,
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 22),
+                          padding: addMenu
+                              ? const EdgeInsets.only(right: 48)
+                              : const EdgeInsets.symmetric(horizontal: 22),
                           child: Text(
                             title!,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 22,
+                            textAlign: addMenu ? TextAlign.start : TextAlign.center,
+                            style: TextStyle(
+                              fontSize: addMenu ? 25 : 22,
                               fontWeight: FontWeight.w700,
                               height: 1.32,
                             ),
@@ -88,7 +95,7 @@ class _ToolDialog extends StatelessWidget {
                       ),
                     ],
                     if (title != null && children.isNotEmpty)
-                      SizedBox(height: compact ? 14 : 24),
+                      const SizedBox(height: 24),
                     ...children,
                     if (problem != null) ...[
                       const SizedBox(height: 14),
@@ -112,8 +119,8 @@ class _ToolDialog extends StatelessWidget {
                 ),
               ),
               Positioned(
-                top: 2,
-                right: 2,
+                top: addMenu ? 20 : 2,
+                right: addMenu ? 18 : 2,
                 child: IconButton(
                   tooltip: '关闭',
                   icon: const Icon(
@@ -283,53 +290,58 @@ Widget _linkInput(
   ),
 );
 
-Widget _addMenu(BuildContext context, {required bool canCreate}) => _ToolDialog(
-  title: '添加工具',
-  compact: true,
-  children: [
-    for (final (idx, option) in _AddTool.values.indexed) ...[
-      if (idx > 0) const Divider(height: 1, color: marketLine),
-      ListTile(
-        enabled: option != _AddTool.create || canCreate,
-        subtitle: option == _AddTool.create && !canCreate
-            ? const Text('请先在「我的 → 官方内置」中启用创建工具')
-            : null,
-        onTap: () => Navigator.pop(context, option),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        horizontalTitleGap: 10.5,
-        minLeadingWidth: 31.5,
-        leading: switch (option) {
-          _AddTool.connect => marketIcon('mcp', size: 29.5),
-          _AddTool.importTool => marketIcon(
-            'upload-document',
-            size: 29.5,
-            color: marketInk,
+Widget _addMenu(BuildContext context, {required bool canCreate}) {
+  // Match the shared composer-create.svg outline across all three actions.
+  const outline = Color(0xFF554D73);
+  final narrow = MediaQuery.sizeOf(context).width < 500;
+  final iconSize = narrow ? 34.0 : 44.0;
+  return _ToolDialog(
+    title: '添加工具',
+    addMenu: true,
+    children: [
+      for (final option in _AddTool.values)
+        ListTile(
+          enabled: option != _AddTool.create || canCreate,
+          subtitle: option == _AddTool.create && !canCreate
+              ? const Text('请先在「我的 → 官方内置」中启用创建工具')
+              : null,
+          onTap: () => Navigator.pop(context, option),
+          contentPadding: EdgeInsets.zero,
+          minTileHeight: narrow ? 74 : 92,
+          horizontalTitleGap: narrow ? 14 : 24,
+          minLeadingWidth: iconSize,
+          leading: SvgPicture.asset(
+            switch (option) {
+              _AddTool.connect =>
+                'assets/icons/extension_market/detail/add-mcp.svg',
+              _AddTool.importTool =>
+                'assets/icons/extension_market/detail/import-tool.svg',
+              _AddTool.create => 'assets/icons/composer-create.svg',
+            },
+            theme: const SvgTheme(currentColor: outline),
+            width: iconSize,
+            height: iconSize,
+            errorBuilder: (_, _, _) => Icon(
+              switch (option) {
+                _AddTool.connect => Icons.hub_outlined,
+                _AddTool.importTool => Icons.upload_file_rounded,
+                _AddTool.create => Icons.extension_outlined,
+              },
+              color: outline,
+              size: iconSize,
+            ),
           ),
-          _AddTool.create => SvgPicture.string(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" '
-            'fill="none" stroke="#191919" stroke-width="2.6" '
-            'stroke-linecap="round" stroke-linejoin="round">'
-            '<path d="M26.5 14h-3a5.5 5.5 0 1 0-10 0H7a3 3 0 0 0-3 3'
-            'v6.5a5.5 5.5 0 1 1 0 10V40a3 3 0 0 0 3 3'
-            'h6.5a5.5 5.5 0 1 1 10 0H30a3 3 0 0 0 3-3'
-            'v-6.5a5.5 5.5 0 1 0 0-10V20.5"/>'
-            '<path stroke-width="2.3" d="M39 1.8Q40 8 46.2 9Q40 10 39 16.2'
-            'Q38 10 31.8 9Q38 8 39 1.8Z"/></svg>',
-            width: 31.5,
-            height: 31.5,
+          title: Text(switch (option) {
+            _AddTool.connect => '接入 MCP 连接器',
+            _AddTool.importTool => '导入插件或技能',
+            _AddTool.create => '让 π 帮我创建',
+          }, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          trailing: const Icon(
+            Icons.chevron_right,
+            size: 22,
+            color: marketMuted,
           ),
-        },
-        title: Text(switch (option) {
-          _AddTool.connect => 'MCP连接器接入',
-          _AddTool.importTool => '导入插件或技能',
-          _AddTool.create => '让 π 帮我创建',
-        }, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-        trailing: const Icon(
-          Icons.chevron_right_rounded,
-          size: 22,
-          color: marketMuted,
         ),
-      ),
     ],
-  ],
-);
+  );
+}

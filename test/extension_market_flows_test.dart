@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -129,8 +130,255 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  const catalog = {
+    'id': 'feishu',
+    'name': '飞书',
+    'status': 'verified',
+    'auth_mode': 'oauth',
+  };
+  const pending = {
+    'name': '飞书',
+    'auth_mode': 'oauth',
+    'catalog_id': 'feishu',
+    'id': 'pending',
+    'status': 'needs_login',
+    'url': 'https://service.example/mcp',
+    'revision': 1,
+  };
+
   testWidgets(
-    'only the add menu uses a compact centered layout across tablet and phone',
+    'two-column market shows only the connect action for fresh and unfinished MCPs',
+    (tester) async {
+      await _open(
+        tester,
+        size: const Size(800, 1280),
+        respond: (request) => switch (request.url.path) {
+          '/v1/mcp/catalog' => {
+            'items': [
+              {
+                ...catalog,
+                'id': 'github-repositories-readonly',
+                'name': 'GitHub MCP',
+              },
+              catalog,
+            ],
+          },
+          '/v1/mcp/connections' => {
+            'items': [pending],
+          },
+          _ => null,
+        },
+      );
+      expect(
+        tester.getCenter(find.text('GitHub MCP')).dy,
+        tester.getCenter(find.text('飞书')).dy,
+      );
+      expect(find.text('连接'), findsNWidgets(2));
+      for (final status in ['待连接', '未连接', '待授权']) {
+        expect(find.textContaining(status), findsNothing);
+      }
+      await _tap(tester, find.text('我的'));
+      expect(find.text('还没有插件'), findsOneWidget);
+      expect(find.text('飞书'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a broken connection remains manageable until uninstall, never after a new failed attempt',
+    (tester) async {
+      var deleted = false;
+      var reinstalled = false;
+      await _open(
+        tester,
+        respond: (req) {
+          switch (req.url.path) {
+            case '/v1/mcp/catalog':
+              return {
+                'items': [catalog],
+              };
+            case '/v1/mcp/connections':
+              return {
+                'items': [
+                  if (!deleted)
+                    {...pending, 'status': 'failed', 'has_connected': true},
+                  if (reinstalled) {...pending, 'id': 'new'},
+                ],
+              };
+            case '/v1/mcp/connections/pending':
+              expect(req.method, 'DELETE');
+              deleted = true;
+              return {'ok': true};
+            case '/v1/mcp/installations':
+              reinstalled = true;
+              return {
+                'connection': {...pending, 'id': 'new'},
+              };
+            default:
+              return null;
+          }
+        },
+      );
+      expect(find.text('重新连接'), findsOneWidget);
+      await _tap(tester, find.text('我的'));
+      expect(find.text('重新连接'), findsOneWidget);
+      expect(find.text('在飞书查文档、整理会议记录。'), findsOneWidget);
+      await _tap(tester, find.text('飞书'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      await _tap(tester, find.text('卸载'));
+      await _tap(tester, find.text('卸载'));
+      expect(deleted, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('飞书'), findsNothing);
+      await _tap(tester, find.text('市场'));
+      await _tap(tester, find.text('连接'));
+      await _tap(tester, find.text('取消'));
+      await _tap(tester, find.text('我的'));
+      expect(reinstalled, isTrue);
+      expect(find.text('还没有插件'), findsOneWidget);
+      expect(find.text('飞书'), findsNothing);
+    },
+  );
+
+  test(
+    'a delayed legacy read cannot restore success after uninstall',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({
+        'xiaoqi.capabilities.device_token.v1': 'test-token',
+        'xiaoqi.auth.method.v1': 'email',
+        'xiaoqi.auth.email.v1': 'reader@example.test',
+      });
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var reinstalled = false;
+      final client = MockClient((request) async {
+        http.Response json(Map value) => http.Response(
+          jsonEncode(value),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+        if (request.url.path == '/health') {
+          return json({
+            'release_id': releaseId,
+            'api_contract_version': apiContractVersion,
+          });
+        }
+        if (request.method == 'DELETE') return json({'ok': true});
+        if (!started.isCompleted) {
+          started.complete();
+          await release.future;
+          return json({
+            'items': [
+              {...pending, 'status': 'ready', 'tool_count': 2},
+            ],
+          });
+        }
+        return json({
+          'items': [if (reinstalled) pending],
+        });
+      });
+      addTearDown(client.close);
+      final cloud = CapabilityCloudSync.forTesting(client);
+      final oldRead = cloud.listMcpConnections();
+      await started.future;
+      await cloud.deleteMcpConnection('pending');
+      expect(await cloud.listMcpConnections(), isEmpty);
+      release.complete();
+      expect(await oldRead, isEmpty);
+      reinstalled = true;
+      cloud.invalidateMarketCache('connections');
+      expect((await cloud.listMcpConnections()).single.hasConnected, isFalse);
+    },
+  );
+
+  test(
+    'legacy success evidence is scoped to owner and connection instance',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = CapabilityStore.instance;
+      final first = {
+        ...pending,
+        'status': 'ready',
+        'tool_count': 1,
+        'created_at': 'a',
+      };
+      final failed = {...pending, 'status': 'failed', 'created_at': 'a'};
+      Future<McpConnectionRecord> read(String owner, Map item) async =>
+          (await store.legacyMcpConnections(owner, [item])).single;
+      expect((await read('a', first)).isUsable, isTrue);
+      expect((await read('a', failed)).hasConnected, isTrue);
+      expect(
+        (await read('a', {...failed, 'has_connected': false})).hasConnected,
+        isFalse,
+      );
+      await read('a', first);
+      expect((await read('b', failed)).hasConnected, isFalse);
+      expect(
+        (await read('a', {...failed, 'created_at': 'b'})).hasConnected,
+        isFalse,
+      );
+      await read('a', first);
+      await store.legacyMcpConnections('a', []);
+      expect((await read('a', failed)).hasConnected, isFalse);
+    },
+  );
+
+  testWidgets(
+    'MCP visibility changes keep connection, credentials and market status intact',
+    (tester) async {
+      final writes = <Map>[];
+      final overrides = <String>{};
+      await _open(
+        tester,
+        respond: (req) {
+          if (req.method != 'GET') {
+            expect(req.url.path, '/v1/builtin-skill-settings');
+            final body = jsonDecode(req.body) as Map;
+            writes.add(body);
+            if (body['visible'] == false) {
+              overrides.remove(body['menu_item']);
+            } else {
+              overrides.add(body['menu_item'] as String);
+            }
+          }
+          return switch (req.url.path) {
+            '/v1/mcp/catalog' => {
+              'items': [catalog],
+            },
+            '/v1/mcp/connections' => {
+              'items': [
+                {...pending, 'status': 'ready', 'tool_count': 1},
+              ],
+            },
+            '/v1/builtin-skill-settings' => {
+              'settings': {},
+              'menu_overrides': overrides.toList(),
+            },
+            _ => null,
+          };
+        },
+      );
+      expect(find.text('已连接'), findsOneWidget);
+      await _tap(tester, find.text('我的'));
+      final toggle = find.bySemanticsLabel('在工具弹窗显示飞书');
+      await _tap(tester, toggle);
+      expect(writes, [
+        {'menu_item': 'mcp:pending', 'visible': true},
+      ]);
+      expect(find.text('飞书'), findsOneWidget);
+      await _tap(tester, find.text('市场'));
+      await _tap(tester, find.text('已连接'));
+      await _tap(tester, find.byTooltip('更多操作'));
+      expect(find.text('停用'), findsNothing);
+      await _tap(tester, find.text('从工具弹窗隐藏'));
+      expect(writes.last, {'menu_item': 'mcp:pending', 'visible': false});
+      expect(overrides, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'the add menu leaves space for three actions on tablet and phone',
     (tester) async {
       await _open(tester);
       void checkButton(String label) {
@@ -163,36 +411,34 @@ void main() {
           .descendant(of: find.byType(Dialog), matching: find.byType(Stack))
           .first;
       for (final (width, height, dialogWidth) in [
-        (800.0, 1280.0, 336.0),
+        (800.0, 1280.0, 488.0),
         (360.0, 720.0, 328.0),
       ]) {
         tester.view.physicalSize = Size(width, height);
         await tester.pumpAndSettle();
         expect(tester.getSize(panel()).width, dialogWidth);
-        expect(tester.getSize(panel()).height, closeTo(261, 1));
+        expect(tester.getSize(panel()).height, greaterThanOrEqualTo(328));
         expect(tester.getCenter(panel()), Offset(width / 2, height / 2));
-        for (final (label, size) in [
-          ('MCP连接器接入', 29.5),
-          ('导入插件或技能', 29.5),
-          ('让 π 帮我创建', 31.5),
-        ]) {
+        const labels = ['接入 MCP 连接器', '导入插件或技能', '让 π 帮我创建'];
+        expect(
+          tester.widget<Text>(find.text('添加工具')).textAlign,
+          TextAlign.start,
+        );
+        for (final label in labels) {
           final tile = tester.widget<ListTile>(
             find.widgetWithText(ListTile, label),
           );
           final icon = tester.getSize(find.byWidget(tile.leading!));
-          expect(icon.height, size);
-          // The document asset keeps its 48 × 56 viewBox.
-          final aspect = label == '导入插件或技能' ? 48 / 56 : 1.0;
-          expect(icon.width, closeTo(size * aspect, 0.01));
+          expect(icon, Size.square(width < 500 ? 34 : 44));
           expect((tile.title! as Text).style?.fontSize, 18);
           expect((tile.trailing! as Icon).size, 22);
         }
-        final options = ['MCP连接器接入', '导入插件或技能', '让 π 帮我创建']
+        final options = labels
             .map(
               (label) => tester.getRect(find.widgetWithText(ListTile, label)),
             )
             .toList();
-        expect(options[0].height, greaterThanOrEqualTo(48));
+        expect(options[0].height, greaterThanOrEqualTo(width < 500 ? 74 : 92));
         expect(
           options[1].center.dy - options[0].center.dy,
           closeTo(options[2].center.dy - options[1].center.dy, 0.1),
@@ -467,7 +713,7 @@ void main() {
         },
       );
       await _tap(tester, find.text('添加'));
-      await _tap(tester, find.text('MCP连接器接入'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
       await tester.enterText(
         find.byType(TextField).last,
         'https://github.com/example/source',
@@ -552,7 +798,7 @@ void main() {
       expect(find.textContaining('填写公开 GitHub'), findsOneWidget);
       await _tap(tester, find.byTooltip('关闭'));
       await _tap(tester, find.text('添加'));
-      await _tap(tester, find.text('MCP连接器接入'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
       expect(find.text('连接飞书'), findsNothing);
       expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
       await tester.enterText(
@@ -734,7 +980,7 @@ void main() {
         },
       );
       await _tap(tester, find.text('添加'));
-      await _tap(tester, find.text('MCP连接器接入'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
       expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
       await tester.enterText(
         find.byType(TextField).last,
@@ -953,7 +1199,7 @@ void main() {
         },
       );
       await _tap(tester, find.text('添加'));
-      await _tap(tester, find.text('MCP连接器接入'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
       expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
       await tester.enterText(
         find.byType(TextField).last,
@@ -1079,45 +1325,38 @@ void main() {
   );
 
   testWidgets(
-    'creator switch controls both chat entry points and never re-enables implicitly',
+    'hiding a builtin leaves add and chat actions enabled on an older service',
     (tester) async {
-      final requests = <Map>[];
-      var enabled = true;
+      final writes = <String>[];
       ExtensionChatRequest? returned;
       await _open(
         tester,
         returned: (value) => returned = value,
         respond: (request) {
-          if (request.url.path != '/v1/builtin-skill-settings') return null;
-          if (request.method == 'PUT') {
-            final body = jsonDecode(request.body) as Map;
-            requests.add(body);
-            enabled = body['enabled'] as bool;
-          }
-          return {
-            'settings': {'create-skill': enabled, 'conversation-notes': true},
-          };
+          if (request.method != 'GET') writes.add(request.url.path);
+          return null;
         },
       );
       await _tap(tester, find.text('我的'));
       await _tap(tester, find.text('官方内置'));
-      final toggle = find.bySemanticsLabel('启用创建工具');
-      await _tap(tester, toggle);
-      expect(requests, [
-        {'id': 'create-skill', 'enabled': false},
-      ]);
+      await _tap(tester, find.bySemanticsLabel('在工具弹窗显示创建工具'));
+      expect(
+        await CapabilityStore.instance.menuOverrides('reader@example.test'),
+        {'builtin:create-skill'},
+      );
       await _tap(tester, find.text('添加'));
       expect(
         tester
             .widget<ListTile>(find.widgetWithText(ListTile, '让 π 帮我创建'))
             .enabled,
-        isFalse,
+        isTrue,
       );
       await _tap(tester, find.byTooltip('关闭'));
       await _tap(tester, find.text('创建工具'));
-      expect(find.text('已停用'), findsOneWidget);
-      expect(requests, hasLength(1));
-      expect(returned, isNull);
+      expect(find.text('已停用'), findsNothing);
+      await _tap(tester, find.text('在聊天中使用'));
+      expect(returned?.selection['id'], 'create-skill');
+      expect(writes, isEmpty);
     },
   );
 

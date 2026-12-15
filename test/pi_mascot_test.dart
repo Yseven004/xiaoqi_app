@@ -24,7 +24,7 @@ void main() {
   test(
     'all approved animations decode with the canvas used for alignment',
     () async {
-      expect(PiPose.values, hasLength(26));
+      expect(PiPose.values, hasLength(27));
       for (final pose in PiPose.values) {
         final bytes = await rootBundle.load(pose.asset);
         final codec = await ui.instantiateImageCodec(
@@ -43,6 +43,7 @@ void main() {
         codec.dispose();
         if (pose == PiPose.cloud) expect(elapsed.inMilliseconds, 7600);
         if (pose == PiPose.found) expect(elapsed.inMilliseconds, 2080);
+        if (pose == PiPose.box) expect(elapsed.inMilliseconds, 5600);
       }
     },
   );

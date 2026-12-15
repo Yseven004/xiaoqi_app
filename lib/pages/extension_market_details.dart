@@ -8,6 +8,7 @@ class _MarketDetailPage extends StatefulWidget {
     required this.onRemove,
     required this.onManage,
     required this.onEnable,
+    required this.onSetVisible,
     required this.onLogin,
     required this.onReconnect,
     required this.refresh,
@@ -38,6 +39,7 @@ class _MarketDetailPage extends StatefulWidget {
       onEnable,
       onLogin,
       onReconnect;
+  final Future<void> Function(_MarketEntry, bool) onSetVisible;
   final Future<void> Function(_MarketEntry)? onEdit,
       onCopyLink,
       onCheckUpdate,
@@ -151,7 +153,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       await _perform(widget.onManage);
       return;
     }
-    if (!_entry.installed && !_entry.builtIn) {
+    if (!_entry.installed && !_entry.builtIn && _entry.connection == null) {
       final prepare = widget.prepareInstall;
       if (prepare != null && !await prepare(_entry)) return;
       if (!mounted || _busy) return;
@@ -178,7 +180,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             : '重试'
       : _entry.needsAccountConnection
       ? '连接${_entry.name}'
-      : !_entry.installed && !_entry.builtIn
+      : !_entry.installed && !_entry.builtIn && _entry.connection == null
       ? '安装'
       : _entry.connection?.enabled == false || _entry.record?.enabled == false
       ? '启用'
@@ -215,8 +217,21 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     return [
       if (_entry.editable && edit != null && _entry.hasNewerDraft)
         _DetailMenuAction('继续编辑草稿', 'edit', () => _perform(edit)),
-      if (hasConnection)
+      if (hasConnection && _entry.installed && _entry.connection!.enabled)
         _DetailMenuAction('连接设置', 'gear', () => _perform(widget.onManage)),
+      if (widget.cloud.menuOverrides.value case final overrides?
+          when _entry.installed && _entry.connection?.enabled == true)
+        _DetailMenuAction(
+          !toolMenuVisible(_entry.menuKey, overrides) ? '在工具弹窗显示' : '从工具弹窗隐藏',
+          !toolMenuVisible(_entry.menuKey, overrides) ? 'show' : 'hide',
+          () async {
+            await widget.onSetVisible(
+              _entry,
+              !toolMenuVisible(_entry.menuKey, overrides),
+            );
+            if (mounted) setState(() {});
+          },
+        ),
       if (_entry.record?.isServerInstallation == true && check != null)
         _DetailMenuAction('检查更新', 'refresh', () => _perform(check)),
       if (_entry.supportsVersionManagement(widget.retainedVersions()) &&
@@ -259,7 +274,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
           destructive: true,
         ),
       ],
-      if (_entry.installed &&
+      if ((_entry.installed || hasConnection) &&
           !_entry.builtIn &&
           !(_entry.draft != null && _entry.awaitingSync))
         _DetailMenuAction(
@@ -714,6 +729,11 @@ class _DetailMenuState extends State<_DetailMenu> {
                   child: switch (action.icon) {
                     'refresh' => const Icon(Icons.refresh_rounded, size: 20),
                     'history' => const Icon(Icons.history_rounded, size: 20),
+                    'show' => const Icon(Icons.visibility_outlined, size: 20),
+                    'hide' => const Icon(
+                      Icons.visibility_off_outlined,
+                      size: 20,
+                    ),
                     'publish' => const Icon(
                       Icons.ios_share_rounded,
                       size: 20,
@@ -1450,7 +1470,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
                                 color: widget.connected
-                                    ? const Color(0xFF008579)
+                                    ? const Color(0xFF20AB60)
                                     : marketMuted,
                               ),
                               child: const SizedBox.square(dimension: 7),

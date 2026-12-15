@@ -92,9 +92,9 @@ class _BuiltinCapability {
 
 const _builtinPlugins = <_BuiltinCapability>[
   _BuiltinCapability(
-    'conversation-notes',
-    '超级笔记',
-    '只需对话，让π帮你做笔记并整理进笔记本',
+    superNotesId,
+    superNotesName,
+    superNotesIntro,
     '对话笔记',
     examples: [
       '帮我记下一个读书方法。每读完一章，合上书，凭记忆写下三个要点。',
@@ -251,7 +251,7 @@ const _builtinSkills = <_BuiltinCapability>[
   _BuiltinCapability(
     'find-skills',
     'Find Skills',
-    '说出想完成的任务，让 π 帮你寻找合适的技能、插件或连接器。',
+    findSkillsIntro,
     '扩展发现',
     examples: [
       '帮我找能整理 Zotero 文献的工具，列出各自需要的权限。',
@@ -275,7 +275,7 @@ const _builtinSkills = <_BuiltinCapability>[
   _BuiltinCapability(
     'skill-installer',
     'Skill Installer',
-    '在聊天中安装、更新和管理自己的技能与插件。',
+    skillInstallerIntro,
     '扩展管理',
     examples: [
       '列出我装过的插件，把已停用的单独列出来。',

@@ -54,13 +54,14 @@ void main() {
     String path, {
     Object? body,
     bool auth = true,
+    String deviceToken = token,
   }) => api.router.call(
     Request(
       method,
       Uri.parse('http://localhost$path'),
       headers: {
         'x-xiaoqi-contract': apiContractVersion,
-        if (auth) 'authorization': 'Bearer $token',
+        if (auth) 'authorization': 'Bearer $deviceToken',
         if (body != null) 'content-type': 'application/json',
       },
       body: body == null ? null : jsonEncode(body),
@@ -76,6 +77,110 @@ void main() {
     }
     fail('import job did not finish');
   }
+
+  test(
+    'menu changes follow the account without disabling or revising tools',
+    () async {
+      const path = '/v1/builtin-skill-settings';
+      for (final (key, tenant, email) in [
+        ('tablet', 'alice', 'owner@example.com'),
+        ('other', 'alice', 'other@example.com'),
+        ('foreign', 'bob', 'owner@example.com'),
+      ]) {
+        store.put('device/${sha256.convert(utf8.encode(key))}', {
+          'tenant_id': tenant,
+          'device_id': key,
+          'auth_method': 'email',
+          'account_email': email,
+        }, null);
+      }
+      final cap = store.put('cap/alice/demo', {
+        'id': 'demo',
+        'kind': 'plugin',
+        'enabled': true,
+        'versions': [],
+      }, null);
+      final mcp = store.put('mcp/alice/demo', {
+        'id': 'demo',
+        'enabled': true,
+        'status': 'ready',
+        'tool_count': 1,
+        'activation_id': 'unchanged',
+      }, null);
+      Future<List> read(String device) async {
+        final response = await call('GET', path, deviceToken: device);
+        expect(response.statusCode, 200);
+        final result = jsonDecode(await response.readAsString());
+        expect(result['settings']['conversation-notes'], isTrue);
+        expect(result['settings']['note-visualize'], isTrue);
+        return result['menu_overrides'] as List;
+      }
+
+      Future<void> change(String device, String item, bool visible) async {
+        final response = await call(
+          'PUT',
+          path,
+          deviceToken: device,
+          body: {'menu_item': item, 'visible': visible},
+        );
+        expect(response.statusCode, 200);
+      }
+
+      expect(await read('tablet'), isEmpty);
+      await change(token, 'builtin:conversation-notes', false);
+      await change('tablet', 'cap:demo', true);
+      await change(token, 'mcp:demo', true);
+      await change(token, 'mcp:demo', true);
+      expect(await read('tablet'), [
+        'builtin:conversation-notes',
+        'cap:demo',
+        'mcp:demo',
+      ]);
+      expect(await read('other'), isEmpty);
+      expect(await read('foreign'), isEmpty);
+      expect(store.get('cap/alice/demo')!.revision, cap.revision);
+      expect(store.get('mcp/alice/demo')!.revision, mcp.revision);
+      expect(store.get('mcp/alice/demo')!.value['activation_id'], 'unchanged');
+      for (final body in [
+        {
+          'menu_item': 'builtin:conversation-notes',
+          'visible': true,
+          'enabled': false,
+        },
+        {'menu_item': 'mcp:../demo', 'visible': true},
+        {'menu_item': 'cap:nonexistent', 'visible': true},
+        {'menu_item': 'builtin:invalid', 'visible': true},
+      ]) {
+        expect((await call('PUT', path, body: body)).statusCode, 400);
+      }
+      expect(
+        (await call(
+          'PUT',
+          path,
+          deviceToken: 'foreign',
+          body: {'menu_item': 'cap:demo', 'visible': true},
+        )).statusCode,
+        400,
+      );
+      expect((await call('GET', path, auth: false)).statusCode, 401);
+      await change('tablet', 'builtin:conversation-notes', true);
+      expect(await read(token), ['cap:demo', 'mcp:demo']);
+      expect(
+        (await call(
+          'DELETE',
+          '/v1/capabilities/demo?expected_revision=${cap.revision}',
+        )).statusCode,
+        200,
+      );
+      expect(await read(token), ['mcp:demo']);
+      expect(
+        (await call('DELETE', '/v1/mcp/connections/demo')).statusCode,
+        200,
+      );
+      expect(await read('tablet'), isEmpty);
+      expect(store.list('tool-menu/'), isEmpty);
+    },
+  );
 
   test(
     'the built-in notes switch inherits and follows legacy visibility and uninstall',

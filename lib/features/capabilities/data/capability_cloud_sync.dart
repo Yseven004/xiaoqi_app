@@ -317,6 +317,18 @@ class CapabilityCloudSync {
   final Map<String, Object> _marketValues = {};
   final Map<String, DateTime> _marketReadAt = {};
   final Map<String, Future<Object>> _marketRequests = {};
+  int _mcpListRevision = 0;
+  // UI only. Never include menu preferences in a capability or Agent request.
+  final _menuOverrides = ValueNotifier<Set<String>?>(null);
+  ValueListenable<Set<String>?> get menuOverrides => _menuOverrides;
+  bool? _syncsToolMenu;
+  bool get syncsToolMenu => _syncsToolMenu == true;
+
+  Future<void> setToolVisible(String item, bool visible) =>
+      _queueBuiltinSkillSettings(
+        change: {'menu_item': item, 'visible': visible},
+      );
+
   final _builtinSkillSettings = ValueNotifier<Map<String, bool>?>(null);
   ValueListenable<Map<String, bool>?> get builtinSkillSettings =>
       _builtinSkillSettings;
@@ -337,7 +349,7 @@ class CapabilityCloudSync {
     return read;
   }
 
-  // Resolve the switch against this account before adding a chat label. A
+  // Check actual server availability independently of toolbar visibility. A
   // missing id is also significant when the service has been rolled back.
   Future<void> requireBuiltinSkillEnabled(String id, String name) async {
     final session = _emailSessionRevision.value;
@@ -387,10 +399,33 @@ class CapabilityCloudSync {
     if (session != _emailSessionRevision.value) {
       throw StateError('账号已切换，请重新打开详情');
     }
-    final token = await _requireToken();
-    if (session != _emailSessionRevision.value) {
-      throw StateError('账号已切换，请重新打开详情');
+    final item = change?['menu_item'];
+    final store = CapabilityStore.instance;
+    final owner = await capabilityOwnerEmail;
+    _checkCapabilitySession(session);
+    if (owner == null) throw StateError('请先登录个人账号');
+    if (_menuOverrides.value == null) {
+      final cached = await store
+          .menuOverrides(owner)
+          .onError((_, _) => <String>{});
+      _checkCapabilitySession(session);
+      _menuOverrides.value = Set.unmodifiable(cached);
     }
+    if (item is String && _syncsToolMenu == false) {
+      // A server without menu_overrides only understands actual enable/disable.
+      final next = {..._menuOverrides.value!};
+      if (change!['visible'] == defaultMenuTools.contains(item)) {
+        next.remove(item);
+      } else {
+        next.add(item);
+      }
+      await store.cacheMenuOverrides(owner, next);
+      _checkCapabilitySession(session);
+      _menuOverrides.value = Set.unmodifiable(next);
+      return;
+    }
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
     final uri = Uri.parse('$_baseUrl/builtin-skill-settings');
     final result = _checked(
       await (change == null
@@ -410,12 +445,34 @@ class CapabilityCloudSync {
         raw.entries.any((e) => e.key is! String || e.value is! bool)) {
       throw const FormatException('内置技能设置回复无效');
     }
+    final overrides = result['menu_overrides'];
+    if (overrides != null &&
+        (overrides is! List || overrides.any((id) => id is! String))) {
+      throw const FormatException('工具显示设置回复无效');
+    }
+    _syncsToolMenu = overrides != null;
+    if (item is String &&
+        (overrides == null ||
+            overrides.contains(item) !=
+                (change!['visible'] != defaultMenuTools.contains(item)))) {
+      throw StateError('未能保存工具显示设置');
+    }
+    if (overrides is List) {
+      final next = Set<String>.unmodifiable(overrides.cast<String>());
+      final previous = _menuOverrides.value!;
+      if (next.length != previous.length || !next.containsAll(previous)) {
+        _menuOverrides.value = next;
+        await store.cacheMenuOverrides(owner, next).catchError((Object _) {});
+        _checkCapabilitySession(session);
+      }
+    }
     _builtinSkillSettings.value = Map<String, bool>.unmodifiable(
       Map<String, bool>.from(raw),
     );
   }
 
   void invalidateMarketCache([String? collection]) {
+    if (collection == null || collection == 'connections') _mcpListRevision++;
     if (collection == null) {
       _marketValues.clear();
       _marketReadAt.clear();
@@ -1189,6 +1246,8 @@ class CapabilityCloudSync {
       );
       invalidateMarketCache();
       _marketToken = null;
+      _syncsToolMenu = null;
+      _menuOverrides.value = null;
       _builtinSkillSettings.value = null;
     } finally {
       _changingEmailSession = false;
@@ -1253,6 +1312,8 @@ class CapabilityCloudSync {
       }
     } finally {
       _changingEmailSession = false;
+      _syncsToolMenu = null;
+      _menuOverrides.value = null;
       _builtinSkillSettings.value = null;
       _emailSessionRevision.value++;
       _uiExtensionsRevision.value++;
@@ -2729,6 +2790,8 @@ class CapabilityCloudSync {
 
   Future<List<McpConnectionRecord>> listMcpConnections() =>
       _marketRead('connections', (token) async {
+        final session = _emailSessionRevision.value;
+        final revision = _mcpListRevision;
         final value = _checked(
           await _client
               .get(
@@ -2737,9 +2800,21 @@ class CapabilityCloudSync {
               )
               .timeout(const Duration(seconds: 20)),
         );
-        return (value['items'] as List? ?? const [])
-            .map(McpConnectionRecord.fromJson)
-            .toList(growable: false);
+        final items = value['items'] as List? ?? const [];
+        final needsHistory =
+            items.isEmpty ||
+            items.any(
+              (item) => item is Map && !item.containsKey('has_connected'),
+            );
+        final owner = needsHistory ? await capabilityOwnerEmail : null;
+        _checkCapabilitySession(session);
+        // Never restore a removed connection from a read that began before
+        // uninstall or reauthorization. Reuse the newer request or cache.
+        if (revision != _mcpListRevision) return listMcpConnections();
+        if (owner != null) {
+          return CapabilityStore.instance.legacyMcpConnections(owner, items);
+        }
+        return items.map(McpConnectionRecord.fromJson).toList(growable: false);
       }, ttl: const Duration(seconds: 30));
 
   Future<List<McpCatalogEntry>> listMcpCatalog() =>
@@ -2838,16 +2913,20 @@ class CapabilityCloudSync {
 
   Future<Map<String, dynamic>> testMcpConnection(String id) async {
     final token = await _requireToken();
-    return _checked(
-      await _client
-          .post(
-            Uri.parse(
-              '$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}/test',
-            ),
-            headers: _headers(token),
-          )
-          .timeout(const Duration(seconds: 45)),
-    );
+    try {
+      return _checked(
+        await _client
+            .post(
+              Uri.parse(
+                '$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}/test',
+              ),
+              headers: _headers(token),
+            )
+            .timeout(const Duration(seconds: 45)),
+      );
+    } finally {
+      invalidateMarketCache('connections');
+    }
   }
 
   Future<List<Map<String, dynamic>>> readMcpTools(

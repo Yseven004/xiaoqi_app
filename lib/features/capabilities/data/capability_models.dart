@@ -2,7 +2,21 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+const defaultMenuTools = {
+  'builtin:create-skill',
+  'builtin:note-visualize',
+  'builtin:conversation-notes',
+};
+
+bool toolMenuVisible(String key, Set<String> overrides) =>
+    defaultMenuTools.contains(key) != overrides.contains(key);
+
 const createSkillDisplayName = '创建工具';
+const superNotesId = 'conversation-notes';
+const superNotesName = '超级笔记';
+const superNotesIntro = '只需对话，让π帮你做笔记并整理进笔记本';
+const findSkillsIntro = '说出想完成的任务，让 π 帮你寻找合适的技能、插件或连接器。';
+const skillInstallerIntro = '在聊天中安装、更新和管理自己的技能与插件。';
 const noteVisualizationSkillId = 'note-visualize';
 const noteVisualizationDisplayName = '创建可视化';
 
@@ -172,6 +186,7 @@ class McpConnectionRecord {
     required this.name,
     required this.url,
     required this.hasBearerToken,
+    this.previouslyConnected = false,
     this.catalogId,
     this.version,
     this.status = McpInstallationState.ready,
@@ -189,6 +204,7 @@ class McpConnectionRecord {
   final String name;
   final String url;
   final bool hasBearerToken;
+  final bool previouslyConnected;
   final bool enabled;
   final int? revision;
   final String? catalogId;
@@ -203,6 +219,12 @@ class McpConnectionRecord {
 
   bool get isReady => status == McpInstallationState.ready;
   bool get needsLogin => status == McpInstallationState.needsLogin;
+  bool get hasVerifiedTools =>
+      isReady &&
+      (toolCount ?? tools.length) > 0 &&
+      (authMode != 'bearer' || hasBearerToken);
+  bool get isUsable => enabled && hasVerifiedTools;
+  bool get hasConnected => previouslyConnected || hasVerifiedTools;
 
   factory McpConnectionRecord.fromJson(Object? raw) {
     if (raw is! Map) throw const FormatException('MCP 连接器格式无效');
@@ -211,11 +233,12 @@ class McpConnectionRecord {
       name: raw['name']?.toString() ?? '',
       url: raw['url']?.toString() ?? '',
       hasBearerToken: raw['has_bearer_token'] == true,
+      previouslyConnected: raw['has_connected'] == true,
       enabled: raw['enabled'] != false,
       revision: raw['revision'] as int?,
       catalogId: raw['catalog_id']?.toString(),
       version: raw['version']?.toString(),
-      status: _mcpState(raw['status']),
+      status: _mcpState(raw['status'], fallback: McpInstallationState.failed),
       authMode: raw['auth_mode']?.toString() ?? 'none',
       toolCount: (raw['tool_count'] as num?)?.toInt(),
       error: raw['error']?.toString(),
@@ -233,13 +256,17 @@ class McpConnectionRecord {
   }
 }
 
-McpInstallationState _mcpState(Object? value) => switch (value?.toString()) {
+McpInstallationState _mcpState(
+  Object? value, {
+  McpInstallationState fallback = McpInstallationState.ready,
+}) => switch (value?.toString()) {
+  'ready' => McpInstallationState.ready,
   'installing' => McpInstallationState.installing,
   'needs_login' => McpInstallationState.needsLogin,
   'connecting' => McpInstallationState.connecting,
   'failed' => McpInstallationState.failed,
   'unsupported' => McpInstallationState.unsupported,
-  _ => McpInstallationState.ready,
+  _ => fallback,
 };
 
 class CapabilityVersion {
@@ -510,9 +537,9 @@ class CapabilityRecord {
           : const {},
       packageRequirements: raw['package_requirements'] is List
           ? (raw['package_requirements'] as List)
-              .whereType<Map>()
-              .map((row) => Map<String, dynamic>.from(row))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((row) => Map<String, dynamic>.from(row))
+                .toList(growable: false)
           : const [],
       keywords: raw['keywords'] is List
           ? (raw['keywords'] as List).whereType<String>().toList()

@@ -43,6 +43,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
     this.trailingControl,
     this.onReturnToAddMenu,
     this.onCloseMenu,
+    this.cloud,
     super.key,
   });
 
@@ -70,6 +71,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   /// With a parent add menu, keep the same portal but omit the home toolbar.
   final VoidCallback? onReturnToAddMenu;
   final VoidCallback? onCloseMenu;
+  final CapabilityCloudSync? cloud;
 
   @override
   State<SkillsPluginsComposerControls> createState() =>
@@ -84,7 +86,7 @@ typedef SkillsPluginsComposerControlsState =
 
 class _SkillsPluginsComposerControlsState
     extends State<SkillsPluginsComposerControls> {
-  final _cloud = CapabilityCloudSync.instance;
+  late final _cloud = widget.cloud ?? CapabilityCloudSync.instance;
   final _store = CapabilityStore.instance;
   final _menuPortal = OverlayPortalController();
   _ComposerMenu? _menu;
@@ -119,6 +121,7 @@ class _SkillsPluginsComposerControlsState
 
   List<CapabilityRecord> _records = const [];
   List<McpConnectionRecord> _mcpConnections = const [];
+  Map<String, McpCatalogEntry> _mcpCatalog = const {};
   bool _savingDraft = false;
   bool _deletingDraft = false;
   bool _loadingMcp = false;
@@ -264,24 +267,29 @@ class _SkillsPluginsComposerControlsState
     }
   }
 
-  Future<void> _selectCreateSkill() async {
+  Future<void> _selectBuiltin(String id, String name) async {
+    final revision = _cloud.emailSessionRevision.value;
     _closeMenu();
     if (widget.isSignedIn) {
       try {
-        await _cloud.requireBuiltinSkillEnabled(
-          ComposerQuickAction.createSkill.id,
-          ComposerQuickAction.createSkill.label,
-        );
+        await _cloud.requireBuiltinSkillEnabled(id, name);
       } on StateError catch (error) {
         if (mounted) AppToast.show(context, error.message.toString());
         return;
       }
-      if (!mounted || !widget.isSignedIn) return;
+      if (!mounted ||
+          !widget.isSignedIn ||
+          revision != _cloud.emailSessionRevision.value) {
+        return;
+      }
+    }
+    if (id == 'find-skills' || id == 'skill-installer') {
+      unawaited(_recordUse('builtin:$id'));
     }
     widget.onCapabilitySelected({
       'type': 'builtin_skill',
-      'id': ComposerQuickAction.createSkill.id,
-      'name': ComposerQuickAction.createSkill.label,
+      'id': id,
+      'name': name,
     });
   }
 
@@ -301,7 +309,7 @@ class _SkillsPluginsComposerControlsState
   Future<void> _selectVisualization() async {
     _closeMenu();
     try {
-      final selection = await noteVisualizationSelection();
+      final selection = await noteVisualizationSelection(cloud: _cloud);
       if (mounted) widget.onCapabilitySelected(selection);
     } on StateError catch (error) {
       if (mounted) AppToast.show(context, error.message.toString());
@@ -338,18 +346,35 @@ class _SkillsPluginsComposerControlsState
   Future<void> _refreshMcpConnections() async {
     final request = ++_mcpRequest;
     setState(() {
+      _mcpConnections = const [];
+      _mcpCatalog = const {};
       _loadingMcp = true;
       _mcpLoadError = null;
     });
     try {
-      final items = await _cloud.listMcpConnections();
+      _cloud.invalidateMarketCache('connections');
+      final items = (await _cloud.listMcpConnections())
+          .where((connection) => connection.isUsable)
+          .toList(growable: false);
       if (!mounted || request != _mcpRequest) return;
       setState(() {
         _mcpConnections = items;
         _loadingMcp = false;
       });
+      if (items.any(
+        (c) =>
+            c.catalogId != null &&
+            !mcpMarketDescriptions.containsKey(c.catalogId),
+      )) {
+        final catalog = await _cloud.listMcpCatalog();
+        if (mounted && request == _mcpRequest) {
+          setState(
+            () => _mcpCatalog = {for (final item in catalog) item.id: item},
+          );
+        }
+      }
     } catch (error) {
-      if (!mounted || request != _mcpRequest) return;
+      if (!mounted || request != _mcpRequest || !_loadingMcp) return;
       setState(() {
         _mcpLoadError = error.toString();
         _loadingMcp = false;
@@ -358,12 +383,7 @@ class _SkillsPluginsComposerControlsState
   }
 
   void _selectMcp(McpConnectionRecord connection) {
-    if (!connection.isReady) {
-      _showStatus(
-        connection.needsLogin ? '打开插件详情，在连接设置中完成授权' : '打开插件详情，检查连接状态',
-      );
-      return;
-    }
+    if (!connection.isUsable || !_mcpConnections.contains(connection)) return;
     unawaited(_recordUse('mcp:${connection.id}'));
     _closeMenu();
     widget.onCapabilitySelected({
@@ -392,32 +412,25 @@ class _SkillsPluginsComposerControlsState
     widget.onSearchFocusChanged?.call(focused);
   }
 
-  ComposerMenuItem _quick(ComposerQuickAction action, VoidCallback select) {
-    final settings = _cloud.builtinSkillSettings.value;
-    final disabled = switch (action) {
-      ComposerQuickAction.createSkill => settings?['create-skill'] == false,
-      ComposerQuickAction.visualize =>
-        settings?['conversation-notes'] == false ||
-            settings?[noteVisualizationSkillId] == false,
-      _ => false,
-    };
-    return ComposerMenuItem(
-      id: action.id,
-      title: action.label,
-      detail: action.summary,
-      showFullDetail: true,
-      quickActionDisabled: disabled,
-      art: SizedBox.square(dimension: 32, child: action.buildIcon()),
-      select: select,
-    );
-  }
+  ComposerMenuItem _quick(ComposerQuickAction action, [VoidCallback? select]) =>
+      ComposerMenuItem(
+        id: action.id,
+        title: action.label,
+        detail: action.summary,
+        showFullDetail: true,
+        art: SizedBox.square(dimension: 32, child: action.buildIcon()),
+        select: select ?? () => _selectBuiltin(action.id, action.label),
+      );
 
-  String _description(Map<String, dynamic> presentation, String fallback) {
-    final short = presentation['short_description']?.toString().trim() ?? '';
-    return (short.isNotEmpty ? short : fallback)
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
+  ComposerMenuItem _builtinSkill(String id, String name, String intro) =>
+      ComposerMenuItem(
+        id: 'builtin:$id',
+        title: name,
+        detail: intro,
+        keywords: id == 'find-skills' ? '查找技能 搜索插件' : '安装技能 管理插件',
+        art: CapabilityArtwork(catalogId: id, kind: 'skill', size: 30),
+        select: () => _selectBuiltin(id, name),
+      );
 
   ComposerMenuItem _record(CapabilityRecord record) => ComposerMenuItem(
     id: record.id,
@@ -436,17 +449,7 @@ class _SkillsPluginsComposerControlsState
     id: 'mcp:${c.id}',
     title: c.name,
     keywords: 'MCP 连接器 ${c.catalogId ?? ""}',
-    detail: switch (c.status) {
-      McpInstallationState.ready => _description(
-        c.presentation,
-        c.tools.firstOrNull?['description']?.toString() ?? '使用${c.name}提供的工具',
-      ),
-      McpInstallationState.needsLogin => '待授权',
-      McpInstallationState.installing => '安装中',
-      McpInstallationState.connecting => '连接中',
-      McpInstallationState.failed => '连接失败',
-      McpInstallationState.unsupported => '暂不支持',
-    },
+    detail: marketMcpIntro(c, _mcpCatalog[c.catalogId]),
     art: CapabilityArtwork(
       presentation: marketConnectionPresentation(c),
       kind: 'mcp',
@@ -485,74 +488,106 @@ class _SkillsPluginsComposerControlsState
           reopen: () => _openMenu(_ComposerMenu.sources),
         );
       case _ComposerMenu.tools:
-        final available = _records.where(
-          (r) =>
-              r.enabled &&
-              r.syncState == CapabilitySyncState.synced &&
-              !(r.origin == 'market' &&
-                  r.source['curated_capability_id'] == 'conversation-notes'),
-        );
-        final connections = _mcpConnections.where((c) => c.enabled);
-        return ValueListenableBuilder(
-          valueListenable: _cloud.builtinSkillSettings,
-          builder: (context, _, _) => ComposerMenuPanel(
-            host: host,
-            title: '快捷操作',
-            groups: [
-              ComposerMenuGroup('快捷操作', [
-                _quick(ComposerQuickAction.createSkill, _selectCreateSkill),
-                _quick(ComposerQuickAction.visualize, _selectVisualization),
-                _quick(ComposerQuickAction.drawing, () {
-                  _closeMenu();
-                  widget.onDrawingSelected();
-                }),
-              ]),
-              for (final kind in CapabilityKind.values)
-                ComposerMenuGroup(
-                  kind == CapabilityKind.skill ? '技能' : '插件',
-                  frequentMenuItems(
-                    available.where((r) => r.kind == kind).map(_record),
-                    _recent,
-                  ),
-                ),
-              ComposerMenuGroup('连接器', [
-                ...frequentMenuItems(
-                  connections.where((c) => c.isReady).map(_connection),
-                  _recent,
-                ),
-                ...connections.where((c) => !c.isReady).map(_connection),
-              ]),
-            ],
-            status: [
-              if (_recordsFailed && !_loadingRecords)
-                TextButton(
-                  style: PiPressTheme.buttonStyle(),
-                  onPressed: _refresh,
-                  child: const Text('读取工具失败，点击重试'),
-                ),
-              if (_mcpLoadError != null && !_loadingMcp)
-                TextButton(
-                  style: PiPressTheme.buttonStyle(),
-                  onPressed: _refreshMcpConnections,
-                  child: const Text('读取连接器失败，点击重试'),
-                ),
-              if (!widget.isSignedIn && widget.onRequestLogin != null)
-                TextButton(
-                  style: PiPressTheme.buttonStyle(),
-                  onPressed: () {
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            _cloud.builtinSkillSettings,
+            _cloud.menuOverrides,
+          ]),
+          builder: (context, _) {
+            final settings = _cloud.builtinSkillSettings.value;
+            final overrides = _cloud.menuOverrides.value;
+            bool shown(String key) => widget.isSignedIn
+                ? overrides != null && toolMenuVisible(key, overrides)
+                : defaultMenuTools.contains(key);
+            bool builtin(String id) =>
+                shown('builtin:$id') &&
+                (settings == null || settings[id] == true);
+            final available = _records.where(
+              (r) =>
+                  r.enabled &&
+                  shown('cap:${r.id}') &&
+                  r.syncState == CapabilitySyncState.synced &&
+                  !(r.origin == 'market' &&
+                      r.source['curated_capability_id'] == superNotesId),
+            );
+            final connections = _mcpConnections.where(
+              (c) => shown('mcp:${c.id}'),
+            );
+            return ComposerMenuPanel(
+              host: host,
+              title: '快捷操作',
+              groups: [
+                ComposerMenuGroup('快捷操作', [
+                  if (builtin('create-skill'))
+                    _quick(ComposerQuickAction.createSkill),
+                  if (builtin(noteVisualizationSkillId) &&
+                      settings?[superNotesId] != false)
+                    _quick(ComposerQuickAction.visualize, _selectVisualization),
+                  if (builtin(superNotesId))
+                    _quick(ComposerQuickAction.superNotes),
+                  _quick(ComposerQuickAction.drawing, () {
                     _closeMenu();
-                    unawaited(widget.onRequestLogin!());
-                  },
-                  child: const Text('登录后可使用连接器'),
-                ),
-            ],
-            footer: [
-              ComposerMenuAction('添加工具', PhosphorIconsRegular.plus, () {
-                _closeMenu();
-                widget.onOpenMarket();
-              }, more: true),
-            ],
-          ),
+                    widget.onDrawingSelected();
+                  }),
+                ]),
+                for (final kind in CapabilityKind.values)
+                  ComposerMenuGroup(
+                    kind == CapabilityKind.skill ? '技能' : '插件',
+                    frequentMenuItems([
+                      if (kind == CapabilityKind.skill && settings != null) ...[
+                        if (builtin('find-skills'))
+                          _builtinSkill(
+                            'find-skills',
+                            'Find Skills',
+                            findSkillsIntro,
+                          ),
+                        if (builtin('skill-installer'))
+                          _builtinSkill(
+                            'skill-installer',
+                            'Skill Installer',
+                            skillInstallerIntro,
+                          ),
+                      ],
+                      ...available.where((r) => r.kind == kind).map(_record),
+                    ], _recent),
+                  ),
+                if (connections.isNotEmpty)
+                  ComposerMenuGroup(
+                    '连接器',
+                    frequentMenuItems(connections.map(_connection), _recent),
+                  ),
+              ],
+              status: [
+                if (_recordsFailed && !_loadingRecords)
+                  TextButton(
+                    style: PiPressTheme.buttonStyle(),
+                    onPressed: _refresh,
+                    child: const Text('读取工具失败，点击重试'),
+                  ),
+                if (_mcpLoadError != null && !_loadingMcp)
+                  TextButton(
+                    style: PiPressTheme.buttonStyle(),
+                    onPressed: _refreshMcpConnections,
+                    child: const Text('读取连接器失败，点击重试'),
+                  ),
+                if (!widget.isSignedIn && widget.onRequestLogin != null)
+                  TextButton(
+                    style: PiPressTheme.buttonStyle(),
+                    onPressed: () {
+                      _closeMenu();
+                      unawaited(widget.onRequestLogin!());
+                    },
+                    child: const Text('登录后可使用连接器'),
+                  ),
+              ],
+              footer: [
+                ComposerMenuAction('添加工具', PhosphorIconsRegular.plus, () {
+                  _closeMenu();
+                  widget.onOpenMarket();
+                }, more: true),
+              ],
+            );
+          },
         );
     }
   }

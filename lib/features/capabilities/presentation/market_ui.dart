@@ -300,16 +300,18 @@ class MarketRowSwitch extends StatelessWidget {
     required this.name,
     required this.value,
     required this.onChanged,
+    this.menuOnly = false,
     super.key,
   }) : _alwaysOn = false;
 
   const MarketRowSwitch.alwaysOn({required this.name, super.key})
     : value = true,
       onChanged = null,
+      menuOnly = false,
       _alwaysOn = true;
 
   final String name;
-  final bool value, _alwaysOn;
+  final bool value, _alwaysOn, menuOnly;
   final ValueChanged<bool>? onChanged;
 
   @override
@@ -341,7 +343,10 @@ class MarketRowSwitch extends StatelessWidget {
             excludeSemantics: true,
             child: toggle,
           )
-        : Semantics(label: '启用$name', child: toggle);
+        : Semantics(
+            label: menuOnly ? '在工具弹窗显示$name' : '启用$name',
+            child: toggle,
+          );
   }
 }
 

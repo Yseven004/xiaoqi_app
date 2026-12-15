@@ -105,6 +105,35 @@ class CapabilityStore {
   String _loginKey(String owner) =>
       'pi.mcp.login.v1.${sha256.convert(utf8.encode(owner.trim().toLowerCase()))}';
 
+  // Servers predating has_connected clear the tool count on failure. Remember
+  // only previously verified instances, never a grant, token or raw endpoint.
+  Future<List<McpConnectionRecord>> legacyMcpConnections(
+    String owner,
+    List<Object?> items,
+  ) => _writeStore(() async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'pi.mcp.verified.v1.${sha256.convert(utf8.encode(owner))}';
+    final previous = prefs.getStringList(key)?.toSet() ?? <String>{};
+    final current = <String>{};
+    final records = <McpConnectionRecord>[];
+    for (final raw in items) {
+      if (raw is! Map) throw const FormatException('MCP 连接器格式无效');
+      final identity = jsonEncode([raw['id'], raw['created_at'], raw['url']]);
+      final fingerprint = sha256.convert(utf8.encode(identity)).toString();
+      final connection = McpConnectionRecord.fromJson(
+        !raw.containsKey('has_connected') && previous.contains(fingerprint)
+            ? {...raw, 'has_connected': true}
+            : raw,
+      );
+      if (connection.hasConnected) current.add(fingerprint);
+      records.add(connection);
+    }
+    if (previous.length != current.length || !previous.containsAll(current)) {
+      await prefs.setStringList(key, current.toList());
+    }
+    return records;
+  });
+
   Future<void> rememberMcpLogin(String owner, McpConnectionRecord connection) =>
       _writeStore(() async {
         final prefs = await SharedPreferences.getInstance();
@@ -152,6 +181,28 @@ class CapabilityStore {
   // Local labels and examples never enter a package, share link or publication.
   String _appearanceKey(String owner) =>
       'pi.market.appearance.v1.${sha256.convert(utf8.encode(owner.trim().toLowerCase()))}';
+
+  String _toolMenuKey(String owner) =>
+      'pi.tool-menu.overrides.v1.${sha256.convert(utf8.encode(owner))}';
+
+  Future<Set<String>> menuOverrides(String owner) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = _toolMenuKey(owner);
+    final saved = prefs.getStringList(key);
+    if (saved != null) return saved.toSet();
+    final legacy = prefs.getStringList(
+      key.replaceFirst('.overrides.', '.hidden.'),
+    );
+    return defaultMenuTools.intersection(legacy?.toSet() ?? <String>{});
+  }
+
+  Future<void> cacheMenuOverrides(String owner, Set<String> overrides) =>
+      _writeStore(() async {
+        final prefs = await SharedPreferences.getInstance();
+        final key = _toolMenuKey(owner);
+        final saved = await prefs.setStringList(key, overrides.toList());
+        if (!saved) throw StateError('未能保存工具显示设置');
+      });
 
   Future<Map<String, Map<String, dynamic>>> marketAppearance(
     String? owner,

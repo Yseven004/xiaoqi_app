@@ -52,7 +52,6 @@ class ComposerMenuItem {
     required this.select,
     this.detail = '',
     this.showFullDetail = false,
-    this.quickActionDisabled = false,
     this.keywords = '',
     this.contextLabel = '',
     this.selected = false,
@@ -63,7 +62,6 @@ class ComposerMenuItem {
   });
   final String id, title, detail, keywords;
   final bool showFullDetail;
-  final bool quickActionDisabled;
   final String contextLabel;
   final Widget art;
   final VoidCallback select;
@@ -473,7 +471,11 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     final keyboard = _searching && inset > 0;
     final bottom = keyboard ? inset + 12 : h - anchor.top + 8;
     final safe = h - bottom - media.viewPadding.top - 4;
-    final cap = math.min(h * .35, math.max(0.0, h * .5 - bottom));
+    // Allow a fourth shortcut while keeping the composer in the lower half.
+    final maxHeight = widget.title == '快捷操作' && !_searching
+        ? math.min(520.0, h * .41)
+        : h * .35;
+    final cap = math.min(maxHeight, math.max(0.0, h * .5 - bottom));
     final available = math.max(0.0, safe - (_searching ? 58 : 0));
     final height = math.min(available, keyboard || cap < 100 ? h * .35 : cap);
     if (anchor.isEmpty || safe < 1) return const SizedBox.shrink();
@@ -598,7 +600,6 @@ class _ItemRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme;
-    final disabled = item.quickActionDisabled;
     final open = item.children != null || item.status != null;
     return Container(
       margin: nested ? const EdgeInsets.only(left: 32) : EdgeInsets.zero,
@@ -612,7 +613,6 @@ class _ItemRow extends StatelessWidget {
           Expanded(
             child: Semantics(
               selected: item.selected,
-              enabled: disabled ? false : null,
               button: true,
               child: Material(
                 color: item.selected
@@ -620,7 +620,7 @@ class _ItemRow extends StatelessWidget {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(10),
                 child: InkWell(
-                  onTap: disabled ? null : item.select,
+                  onTap: item.select,
                   onLongPress: item.longPress == null
                       ? null
                       : () => item.longPress!(context),
@@ -635,11 +635,7 @@ class _ItemRow extends StatelessWidget {
                             child: SizedBox(
                               width: nested ? 22 : 40,
                               height: nested ? 22 : 36,
-                              child: Center(
-                                child: disabled
-                                    ? Opacity(opacity: .45, child: item.art)
-                                    : item.art,
-                              ),
+                              child: Center(child: item.art),
                             ),
                           ),
                           SizedBox(width: nested ? 10 : 12),
@@ -655,9 +651,7 @@ class _ItemRow extends StatelessWidget {
                                     fontWeight: nested
                                         ? FontWeight.w400
                                         : FontWeight.w500,
-                                    color: disabled
-                                        ? color.onSurface.withValues(alpha: .45)
-                                        : color.onSurface,
+                                    color: color.onSurface,
                                   ),
                                 );
                                 final description =
@@ -665,7 +659,7 @@ class _ItemRow extends StatelessWidget {
                                     ? item.contextLabel
                                     : item.detail;
                                 if (description.isEmpty) return title;
-                                final summary = Text(
+                                final detail = Text(
                                   description,
                                   maxLines: item.showFullDetail
                                       ? null
@@ -679,26 +673,10 @@ class _ItemRow extends StatelessWidget {
                                     fontSize: 14,
                                     height: 1.3,
                                     color: color.onSurface.withValues(
-                                      alpha: disabled ? .35 : .69,
+                                      alpha: .69,
                                     ),
                                   ),
                                 );
-                                final detail = disabled
-                                    ? Row(
-                                        children: [
-                                          Flexible(child: summary),
-                                          const SizedBox(width: 8),
-                                          const Text(
-                                            '已停用',
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              height: 1.3,
-                                              color: Color(0xFFC63732),
-                                            ),
-                                          ),
-                                        ],
-                                      )
-                                    : summary;
                                 if (box.maxWidth <
                                     MediaQuery.textScalerOf(
                                       context,

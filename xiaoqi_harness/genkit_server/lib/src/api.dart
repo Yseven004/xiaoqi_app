@@ -71,6 +71,7 @@ import 'book_metadata_service.dart';
 import 'book_search_plugin.dart';
 import 'book_search_service.dart';
 import 'builtin_capability_skills.dart';
+import 'tool_menu_preferences.dart';
 import 'reading_discussion_summaries.dart';
 import 'reading_book_evidence.dart';
 import 'public_agent_process.dart';
@@ -1129,7 +1130,16 @@ class XiaoqiApi {
         '/v1/mcp/connections/<id>',
         (request, id) => _authenticated(request, (device) async {
           try {
-            McpConnectionService(store).delete(device.tenant, id);
+            store.writeTransaction(() {
+              McpConnectionService(store).delete(device.tenant, id);
+              if (device.annotationAccount case final account?) {
+                ToolMenuPreferences(
+                  store,
+                  device.tenant,
+                  account,
+                ).setVisible('mcp:$id', false);
+              }
+            });
             return _json({'ok': true});
           } on FormatException catch (error) {
             return _error(error.message, 400);
@@ -5049,6 +5059,13 @@ class XiaoqiApi {
         final saved = CapabilityInstallationState(
           store,
         ).change(device.tenant, safeId, expected, uninstall: true);
+        if (device.annotationAccount case final account?) {
+          ToolMenuPreferences(
+            store,
+            device.tenant,
+            account,
+          ).setVisible('cap:$safeId', false);
+        }
         BuiltinSkillPreferences(
           store,
           device.tenant,
@@ -6380,17 +6397,31 @@ class XiaoqiApi {
     final account = device.annotationAccount;
     if (account == null) return _error('请先登录个人账号', 403);
     final settings = BuiltinSkillPreferences(store, device.tenant, account);
+    final menu = ToolMenuPreferences(store, device.tenant, account);
     try {
       if (request.method == 'PUT') {
         final body = await _body(request, 1024);
-        final id = body['id'];
-        final enabled = body['enabled'];
-        if (id is! String || enabled is! bool) {
-          throw const FormatException('缺少内置技能标识或状态');
+        if (body.containsKey('menu_item') || body.containsKey('visible')) {
+          final item = body['menu_item'];
+          final visible = body['visible'];
+          if (body.length != 2 || item is! String || visible is! bool) {
+            throw const FormatException('工具显示设置无效');
+          }
+          menu.setVisible(item, visible);
+        } else {
+          // Older clients still send runtime enablement changes.
+          final id = body['id'];
+          final enabled = body['enabled'];
+          if (id is! String || enabled is! bool) {
+            throw const FormatException('缺少内置技能标识或状态');
+          }
+          settings.setEnabled(id, enabled);
         }
-        settings.setEnabled(id, enabled);
       }
-      return _json({'settings': settings.read()});
+      return _json({
+        'settings': settings.read(),
+        'menu_overrides': menu.overrides,
+      });
     } on FormatException catch (error) {
       return _error(error.message, 400);
     } on RevisionConflict {

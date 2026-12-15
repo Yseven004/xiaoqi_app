@@ -7,6 +7,7 @@ import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
 import 'package:xiaoqi_genkit_server/src/note_device_tools.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+import 'package:xiaoqi_genkit_server/src/tool_menu_preferences.dart';
 
 void main() {
   late Directory root;
@@ -103,7 +104,17 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  test('loads the exact selected plugin component version from the server', () {
+  test('hidden builtins remain discoverable and selected versions stay pinned', () async {
+    final menu = ToolMenuPreferences(store, 'tenant-a', 'account-a');
+    menu.setVisible('builtin:conversation-notes', false);
+    menu.setVisible('cap:example-skill', false);
+    final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
+    final staged = await stageBuiltinCapabilitySkills(
+      root,
+      enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
+    );
+    expect(File('$staged/conversation-notes/SKILL.md').existsSync(), isTrue);
+    expect(settings.enabled('note-visualize'), isTrue);
     final selected = SelectedSkills(store, 'tenant-a', [
       {
         'id': 'example-skill',
