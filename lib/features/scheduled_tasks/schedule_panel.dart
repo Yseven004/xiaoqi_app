@@ -2,7 +2,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/cupertino.dart' show CupertinoPicker;
 import 'package:flutter/material.dart';
 import '../../widgets/learning_glyph.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
 
 /// Retain the material, clip and backdrop across all steps of the editor.
 class ScheduleSurface extends StatelessWidget {
@@ -10,7 +10,7 @@ class ScheduleSurface extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     final width = MediaQuery.sizeOf(context).width;
     final constrained =
         MediaQuery.sizeOf(context).height -
@@ -134,7 +134,7 @@ class SchedulePanel extends StatelessWidget {
   final bool compact;
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
 
     return LayoutBuilder(
       builder: (_, bounds) {
@@ -163,7 +163,7 @@ class SchedulePanel extends StatelessWidget {
                     icon: LearningGlyph(
                       Mark.back,
                       size: l.tablet ? 21 : 19,
-                      color: scheduleInk,
+                      color: piPageInk,
                     ),
                   ),
                 Expanded(
@@ -178,7 +178,7 @@ class SchedulePanel extends StatelessWidget {
                   icon: LearningGlyph(
                     Mark.close,
                     size: l.tablet ? 17 : 15,
-                    color: scheduleInk,
+                    color: piPageInk,
                   ),
                 ),
               ],
@@ -302,7 +302,7 @@ class ScheduleField extends StatelessWidget {
   final bool forward, expanded;
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     final pad = l.tablet ? 17.0 : 13.0;
     return InkWell(
       onTap: tap == null
@@ -351,7 +351,7 @@ class ScheduleField extends StatelessWidget {
                   child: LearningGlyph(
                     forward ? Mark.right : Mark.down,
                     size: l.tablet ? 17 : 14,
-                    color: scheduleInk,
+                    color: piPageInk,
                   ),
                 ),
               ],
@@ -391,7 +391,7 @@ class _TimeState extends State<ScheduleTimeWheel> {
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     final extent =
         MediaQuery.textScalerOf(context).scale(l.rowTitle) * 1.35 + 16;
     Widget wheel(bool hours) {
@@ -433,7 +433,7 @@ class _TimeState extends State<ScheduleTimeWheel> {
                       style: l.type(
                         l.rowTitle,
                         bold: i == value,
-                        color: i == value ? scheduleInk : scheduleSecondary,
+                        color: i == value ? piPageInk : piPageSecondary,
                       ),
                     ),
                   ),

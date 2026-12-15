@@ -9,7 +9,7 @@ import '../../widgets/login_input_focus.dart';
 import '../../widgets/notebook_cover.dart';
 import '../../widgets/pi_press_theme.dart';
 import 'schedule_art.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
 import 'schedule_panel.dart';
 import 'scheduled_task.dart';
 import 'scheduled_tasks.dart';
@@ -130,7 +130,7 @@ class _MaterialsState extends State<ScheduleMaterials>
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     final query = _query.text.trim().toLowerCase();
     final emptyFiles = _files && !_hasFiles;
     final byId = {for (final b in _books) b.id!: b};
@@ -227,8 +227,8 @@ class _MaterialsState extends State<ScheduleMaterials>
         ],
       ),
       actions: [
-        ScheduleButton('取消', widget.back, secondary: true),
-        ScheduleButton(
+        PiPageButton('取消', widget.back, secondary: true),
+        PiPageButton(
           _selection.isEmpty ? '完成' : '允许同步',
           _reading ? null : () => widget.commit(_selection),
         ),
@@ -238,10 +238,10 @@ class _MaterialsState extends State<ScheduleMaterials>
 
   bool get _hasFiles => _selection.any((m) => m.notebook == null);
 
-  Widget _search(ScheduleLayout l) => Row(
+  Widget _search(PiPageLayout l) => Row(
     children: [
       Expanded(
-        child: ScheduleSearch(
+        child: PiPageSearch(
           controller: _query,
           focus: _focus,
           hint: _files ? '搜索文本文件' : '搜索笔记本',
@@ -255,7 +255,7 @@ class _MaterialsState extends State<ScheduleMaterials>
           tooltip: '继续添加文件',
           onPressed: _reading ? null : _pickFile,
           icon: Icon(Icons.add_rounded, size: l.tablet ? 26 : 23),
-          color: scheduleInk,
+          color: piPageInk,
           style: IconButton.styleFrom(
             backgroundColor: const Color(0x90ffffff),
             side: const BorderSide(color: Colors.white),
@@ -270,7 +270,7 @@ class _MaterialsState extends State<ScheduleMaterials>
   );
 
   Widget _list(
-    ScheduleLayout l,
+    PiPageLayout l,
     List<ScheduleMaterial> entries,
     Map<int, Notebook> byId,
     double listHeight,
@@ -286,7 +286,7 @@ class _MaterialsState extends State<ScheduleMaterials>
             _reading ? '正在读取…' : _fileError!,
             style: _reading
                 ? l.secondary
-                : l.type(l.caption, color: scheduleRed),
+                : l.type(l.caption, color: piPageRed),
           ),
         if (!_files && _failed)
           TextButton(
@@ -336,7 +336,7 @@ class _MaterialsState extends State<ScheduleMaterials>
     ),
   );
 
-  Widget _entry(ScheduleLayout l, ScheduleMaterial m, Notebook? book) {
+  Widget _entry(PiPageLayout l, ScheduleMaterial m, Notebook? book) {
     bool matches(ScheduleMaterial s) =>
         m.notebook == null ? s == m : s.notebook == m.notebook;
     final selected = _selection.any(matches);
@@ -387,7 +387,7 @@ class _MaterialsState extends State<ScheduleMaterials>
               Icon(
                 selected ? Icons.check_circle : Icons.circle_outlined,
                 size: l.tablet ? 23 : 20,
-                color: selected ? scheduleBlue : const Color(0xff888a90),
+                color: selected ? piPageBlue : const Color(0xff888a90),
               ),
             ],
           ),
@@ -405,7 +405,7 @@ class _ChooseFile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     return Stack(
       children: [
         Positioned.fill(
@@ -453,7 +453,7 @@ class _ChooseFile extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   error!,
-                  style: l.type(l.caption, color: scheduleRed),
+                  style: l.type(l.caption, color: piPageRed),
                   textAlign: TextAlign.center,
                 ),
               ],

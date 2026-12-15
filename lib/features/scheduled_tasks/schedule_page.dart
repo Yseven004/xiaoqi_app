@@ -11,7 +11,8 @@ import '../../widgets/app_toast.dart';
 import '../../widgets/login_input_focus.dart';
 import '../../widgets/pi_press_theme.dart';
 import 'schedule_editor.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
+import '../../widgets/pi_pixel_scene.dart';
 import 'schedule_panel.dart';
 import 'schedule_art.dart';
 import '../../widgets/learning_glyph.dart';
@@ -42,14 +43,87 @@ enum _Sort {
 }
 
 class ScheduleFollowUp {
-  const ScheduleFollowUp(this.result, this.question);
+  const ScheduleFollowUp(this.result, this.question, this.active);
   final ScheduledResult result;
   final String question;
+  final bool Function() active;
+}
+
+typedef ScheduleFollowHandler = Future<void> Function(ScheduleFollowUp follow);
+
+/// Route immediately, even when the local account database is still opening.
+class ScheduleEntry extends StatefulWidget {
+  const ScheduleEntry({super.key, required this.load, required this.onFollow});
+  final Future<ScheduledTasks?> Function() load;
+  final Future<void> Function(ScheduledTasks, ScheduleFollowUp) onFollow;
+  @override
+  State<ScheduleEntry> createState() => _ScheduleEntryState();
+}
+
+class _ScheduleEntryState extends State<ScheduleEntry> {
+  late Future<ScheduledTasks?> loading = widget.load();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<ScheduledTasks?>(
+    future: loading,
+    builder: (context, state) {
+      final waiting = state.connectionState != ConnectionState.done;
+      final store = state.data;
+      if (!waiting && store != null) {
+        return ScheduledTasksPage(
+          store: store,
+          onFollow: (follow) => widget.onFollow(store, follow),
+        );
+      }
+      return PiPressTheme(
+        child: Scaffold(
+          backgroundColor: Colors.white,
+          appBar: piPageHeader(context, '定时任务'),
+          body: PiPageBody(
+            child: CustomScrollView(
+              slivers: [
+                if (waiting)
+                  const SliverToBoxAdapter(
+                    child: PiListSkeleton(groups: 2, search: true),
+                  )
+                else
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _ReadFailure(
+                      onRetry: () {
+                        final next = widget.load();
+                        setState(() {
+                          loading = next;
+                        });
+                      },
+                      reason: state.hasError ? '请稍后再试' : '请登录账号后重试',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _ReadFailure extends StatelessWidget {
+  const _ReadFailure({required this.onRetry, this.reason = '请稍后再试'});
+  final VoidCallback onRetry;
+  final String reason;
+  @override
+  Widget build(BuildContext context) => PiPageStateView(
+    title: '暂时无法读取定时任务',
+    art: const PiPixelScene(PiScene.reconnect),
+    description: Text(reason),
+    action: PiPageButton('重新读取', onRetry, outlined: true),
+  );
 }
 
 class ScheduledTasksPage extends StatefulWidget {
-  const ScheduledTasksPage({super.key, required this.store});
+  const ScheduledTasksPage({super.key, required this.store, this.onFollow});
   final ScheduledTasks store;
+  final ScheduleFollowHandler? onFollow;
   @override
   State<ScheduledTasksPage> createState() => _ScheduledTasksPageState();
 }
@@ -116,7 +190,8 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
     return list;
   }
 
-  void _follow(ScheduleFollowUp data) {
+  Future<void> _follow(ScheduleFollowUp data) async {
+    if (widget.onFollow case final handle?) return handle(data);
     if (!mounted) return;
     final page = ModalRoute.of(context);
     final nav = Navigator.of(context);
@@ -135,35 +210,22 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
     );
   }
 
-  Future<void> _openResult(ScheduledResult r) async {
-    try {
-      final full = await store.read(r);
-      if (!mounted) return;
-      await Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => PiPressTheme(
-            child: _ReportPage(result: full, store: store, onFollow: _follow),
-          ),
-        ),
-      );
-    } catch (_) {
-      if (mounted) AppToast.show(context, '读取报告失败，请重试');
-    }
-  }
+  Future<void> _openResult(BuildContext source, ScheduledResult r) =>
+      openScheduleReport(source, store, r, _follow);
 
-  Widget _filter(BuildContext context) => ScheduleMenu<Object>(
+  Widget _filter(BuildContext context) => PiPageMenu<Object>(
     tooltip: '筛选和排序',
     filter: true,
+    grouped: true,
     active: status != _Status.all || sort != _Sort.standard,
     items: [
-      scheduleMenuTitle(context, '状态'),
+      piMenuTitle(context, '状态'),
       for (final v in _Status.values)
-        scheduleItem(context, v, v.label, selected: status == v),
-      const PopupMenuDivider(),
-      scheduleMenuTitle(context, '排序方式'),
+        piMenuItem(context, v, v.label, selected: status == v),
+      piMenuDivider,
+      piMenuTitle(context, '排序方式'),
       for (final v in _Sort.values)
-        scheduleItem(context, v, v.label, selected: sort == v),
+        piMenuItem(context, v, v.label, selected: sort == v),
     ],
     onSelected: (choice) => setState(() {
       if (choice is _Status) status = choice;
@@ -180,283 +242,273 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
     }
   }
 
+  bool _refreshing = false;
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await store.tick();
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  void _clearSearch() {
+    focus.unfocus();
+    setState(() {
+      search.clear();
+      status = _Status.all;
+    });
+  }
+
   @override
-  Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
-    return PiPressTheme(
-      child: Scaffold(
-        backgroundColor: Colors.white,
-        appBar: scheduleHeader(
-          context,
-          '定时任务',
-          actions: [ScheduleButton('新建', _create, add: true)],
-        ),
-        body: _Body(
-          child: ListenableBuilder(
-            listenable: store,
-            builder: (ctx, _) {
-              final items = filtered;
-              final empty = !store.tasks.any((t) => !t.cancelled);
-              final pending = store.tasks.any(
-                (t) => t.cancelled && store.status[t.id] != null,
-              );
-              final reports = store.recent;
-              return Column(
-                children: [
-                  _SearchRow(
+  Widget build(BuildContext context) => PiPressTheme(
+    child: ListenableBuilder(
+      listenable: store,
+      builder: (ctx, _) {
+        final l = PiPageLayout(ctx);
+        final hasTasks = store.tasks.any((task) => !task.cancelled);
+        final pending = store.tasks.any(
+          (t) => t.cancelled && store.status[t.id] != null,
+        );
+        final reports = store.recent;
+        final empty = !hasTasks && reports.isEmpty;
+        final items = filtered;
+        final updating = _refreshing
+            ? Semantics(
+                liveRegion: true,
+                child: Text('正在更新…', style: l.secondary),
+              )
+            : null;
+        return Scaffold(
+          backgroundColor: Colors.white,
+          appBar: piPageHeader(
+            ctx,
+            '定时任务',
+            actions: [if (!empty) PiPageButton('新建', _create, add: true)],
+          ),
+          body: PiPageBody(
+            child: Column(
+              children: [
+                if (hasTasks)
+                  PiSearchRow(
                     search: search,
                     focus: focus,
                     hint: '搜索任务',
                     changed: () => setState(() {}),
                     filter: _filter(ctx),
                   ),
-                  if (store.storageError case final error?)
-                    _Notice(error, onTap: store.tick),
-                  if (pending) _Notice('联网后将撤销同步和对外操作授权', onTap: store.tick),
-                  Expanded(
-                    child: RefreshIndicator(
-                      onRefresh: store.tick,
-                      child: CustomScrollView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        slivers: [
-                          if (empty && store.storageError == null)
-                            if (reports.isEmpty)
-                              const SliverFillRemaining(
-                                hasScrollBody: false,
-                                child: _EmptyTasks(),
-                              )
-                            else
-                              const SliverToBoxAdapter(
-                                child: _EmptyTasks(compact: true),
-                              )
-                          else if (!empty) ...[
-                            const SliverToBoxAdapter(child: _Section('我的任务')),
-                            if (items.isEmpty)
-                              SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: EdgeInsets.symmetric(
-                                    vertical: l.gap,
+                if (!empty && store.storageError != null)
+                  _Notice(store.storageError!, onTap: _refresh),
+                if (pending) _Notice('联网后将撤销同步和对外操作授权', onTap: _refresh),
+                Expanded(
+                  child: RefreshIndicator.noSpinner(
+                    onRefresh: _refresh,
+                    child: CustomScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      slivers: [
+                        if (empty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: store.storageError != null
+                                ? _ReadFailure(onRetry: _refresh)
+                                : PiPageStateView(
+                                    art: const PiPixelScene(PiScene.setClock),
+                                    title: '创建第一个定时任务',
+                                    description: const Text('比如，让 π 每周日整理读书笔记'),
+                                    action: PiPageButton(
+                                      '新建定时任务',
+                                      _create,
+                                      add: true,
+                                    ),
                                   ),
-                                  child: Center(
+                          ),
+                        if (hasTasks && items.isEmpty)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                vertical: l.tablet ? 72 : 38,
+                              ),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    '没有符合条件的任务',
+                                    style: l.type(l.rowTitle, bold: true),
+                                  ),
+                                  TextButton(
+                                    onPressed: _clearSearch,
                                     child: Text(
-                                      '没有符合条件的任务',
-                                      style: l.secondary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            SliverList.builder(
-                              itemCount: items.length,
-                              itemBuilder: (_, i) {
-                                final t = items[i];
-                                return _TaskRow(
-                                  key: ValueKey(t.id),
-                                  task: t,
-                                  store: store,
-                                  onTap: () => _openPlan(t.id),
-                                );
-                              },
-                            ),
-                          ],
-                          if (reports.isNotEmpty) ...[
-                            SliverToBoxAdapter(
-                              child: _Section(
-                                '最近结果',
-                                trailing: TextButton(
-                                  style: PiPressTheme.buttonStyle(
-                                    TextButton.styleFrom(
-                                      padding: EdgeInsets.zero,
-                                      foregroundColor: scheduleSecondary,
-                                    ),
-                                  ),
-                                  onPressed: () => Navigator.push(
-                                    ctx,
-                                    MaterialPageRoute<void>(
-                                      builder: (_) => PiPressTheme(
-                                        child: _ResultsPage(
-                                          store: store,
-                                          onOpen: _openResult,
-                                        ),
+                                      status == _Status.all ? '清除搜索' : '清除筛选条件',
+                                      style: l.normal.copyWith(
+                                        color: piPageSecondary,
+                                        decoration: TextDecoration.underline,
                                       ),
                                     ),
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        '查看全部',
-                                        style: l.type(
-                                          l.body,
-                                          color: scheduleSecondary,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      LearningGlyph(
-                                        Mark.right,
-                                        size: l.tablet ? 18 : 14,
-                                      ),
-                                    ],
-                                  ),
-                                ),
+                                  ?updating,
+                                ],
                               ),
                             ),
-                            SliverList.builder(
-                              itemCount: reports.length.clamp(0, 3),
-                              itemBuilder: (_, i) {
-                                final r = reports[i];
-                                return _ReportRow(
-                                  key: ValueKey('recent-${r.taskId}-${r.due}'),
-                                  result: r,
-                                  now: store.now,
-                                  mode: _ResultMode.recent,
-                                  onTap: () => _openResult(r),
-                                );
-                              },
-                            ),
-                          ],
-                          if (!empty || reports.isNotEmpty)
-                            const SliverToBoxAdapter(
-                              child: SizedBox(height: 24),
-                            ),
+                          ),
+                        if (items.isNotEmpty) ...[
+                          SliverToBoxAdapter(
+                            child: PiSection('我的任务', trailing: updating),
+                          ),
+                          SliverList.builder(
+                            itemCount: items.length,
+                            itemBuilder: (_, i) {
+                              final t = items[i];
+                              return _TaskRow(
+                                key: ValueKey(t.id),
+                                task: t,
+                                store: store,
+                                onTap: () => _openPlan(t.id),
+                              );
+                            },
+                          ),
                         ],
-                      ),
+                        if (reports.isNotEmpty) ...[
+                          SliverToBoxAdapter(
+                            child: PiSection(
+                              '最近结果',
+                              trailing: !hasTasks && updating != null
+                                  ? updating
+                                  : TextButton(
+                                      style: PiPressTheme.buttonStyle(
+                                        TextButton.styleFrom(
+                                          padding: EdgeInsets.zero,
+                                          foregroundColor: piPageSecondary,
+                                        ),
+                                      ),
+                                      onPressed: () => Navigator.push(
+                                        ctx,
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => PiPressTheme(
+                                            child: _ResultsPage(
+                                              store: store,
+                                              onOpen: _openResult,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text('查看全部', style: l.secondary),
+                                          const SizedBox(width: 3),
+                                          LearningGlyph(
+                                            Mark.right,
+                                            size: l.tablet ? 15 : 13,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                            ),
+                          ),
+                          SliverList.builder(
+                            itemCount: reports.length.clamp(0, 3),
+                            itemBuilder: (_, i) {
+                              final r = reports[i];
+                              return _ReportRow(
+                                key: ValueKey('recent-${r.taskId}-${r.due}'),
+                                result: r,
+                                now: store.now,
+                                mode: _ResultMode.recent,
+                                onTap: () => _openResult(context, r),
+                              );
+                            },
+                          ),
+                        ],
+                        if (!empty)
+                          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                      ],
                     ),
                   ),
-                ],
-              );
-            },
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Body extends StatelessWidget {
-  const _Body({required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 980),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: ScheduleLayout(context).gutter,
-          ),
-          child: child,
-        ),
-      ),
+        );
+      },
     ),
   );
 }
 
-class _Section extends StatelessWidget {
-  const _Section(this.title, {this.trailing});
-  final String title;
-  final Widget? trailing;
-  @override
-  Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
-    return Padding(
-      padding: EdgeInsets.only(
-        top: l.tablet ? 23 : 14,
-        bottom: l.tablet ? 10 : 3,
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: l.tablet ? 44 : 40),
-        child: Row(
-          children: [
-            Expanded(child: Text(title, style: l.heading)),
-            ?trailing,
-          ],
+Future<void> openScheduleReport(
+  BuildContext context,
+  ScheduledTasks store,
+  ScheduledResult r,
+  ScheduleFollowHandler onFollow,
+) async {
+  final origin = ModalRoute.of(context);
+  try {
+    final full = await store.read(r);
+    // The source may have been popped or another tap may have opened a report.
+    if (!context.mounted || origin?.isCurrent != true) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => PiPressTheme(
+          child: _ReportPage(result: full, store: store, onFollow: onFollow),
         ),
       ),
     );
+  } catch (_) {
+    if (context.mounted && origin?.isCurrent == true) {
+      AppToast.show(context, '读取报告失败，请重试');
+    }
   }
 }
 
-class _SearchRow extends StatelessWidget {
-  const _SearchRow({
-    required this.search,
-    required this.focus,
-    required this.hint,
-    required this.changed,
-    required this.filter,
+/// Local reference on the first question. No report content in chat metadata.
+class ScheduleReportLink extends StatelessWidget {
+  const ScheduleReportLink({
+    super.key,
+    required this.store,
+    required this.conversation,
+    required this.onFollow,
   });
-  final TextEditingController search;
-  final FocusNode focus;
-  final String hint;
-  final VoidCallback changed;
-  final Widget filter;
+  final ScheduledTasks store;
+  final String conversation;
+  final ScheduleFollowHandler onFollow;
   @override
-  Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
-    return Padding(
-      padding: EdgeInsets.only(top: l.tablet ? 11 : 6),
-      child: Row(
-        children: [
-          Expanded(
-            child: ScheduleSearch(
-              controller: search,
-              focus: focus,
-              hint: hint,
-              changed: changed,
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (ctx, _) {
+      final r = store.linkedReport(conversation);
+      if (r == null) return const SizedBox.shrink();
+      return Semantics(
+        button: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => openScheduleReport(ctx, store, r, onFollow),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox.square(
+                  dimension: 26,
+                  child: FittedBox(child: ScheduleArt.report()),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    r.reportTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PiPageLayout(ctx).secondary,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const LearningGlyph(Mark.right, size: 14),
+              ],
             ),
           ),
-          SizedBox(width: l.tablet ? 14 : 6),
-          filter,
-        ],
-      ),
-    );
-  }
-}
-
-class _EmptyTasks extends StatelessWidget {
-  const _EmptyTasks({this.compact = false});
-  final bool compact;
-  @override
-  Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
-    return Center(
-      child: Padding(
-        padding: EdgeInsets.only(
-          top: compact ? 30 : 16,
-          bottom: compact ? 0 : MediaQuery.sizeOf(context).height * .11,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (compact)
-              const SizedBox(
-                height: 120,
-                child: FittedBox(child: ScheduleArt.sleep()),
-              )
-            else
-              const ScheduleArt.sleep(),
-            SizedBox(
-              height: compact
-                  ? 16
-                  : l.tablet
-                  ? 38
-                  : 24,
-            ),
-            Text(
-              '还没有定时任务',
-              style: l.type(compact ? l.section : l.title, bold: true),
-            ),
-            SizedBox(height: l.tablet ? 16 : 10),
-            Text(
-              '点右上角「新建」，让 π 按时帮你做事。',
-              style: l.type(l.body, color: scheduleSecondary),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+      );
+    },
+  );
 }
 
 class _Notice extends StatelessWidget {
@@ -466,7 +518,7 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      Expanded(child: Text(text, style: ScheduleLayout(context).secondary)),
+      Expanded(child: Text(text, style: PiPageLayout(context).secondary)),
       TextButton(onPressed: onTap, child: const Text('重试')),
     ],
   );
@@ -519,65 +571,26 @@ class _TaskRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
-    final next = _next(store, task);
-    final narrow =
-        MediaQuery.sizeOf(context).width < 480 ||
-        MediaQuery.textScalerOf(context).scale(l.body) > 25 ||
-        next.length > 12;
-    return InkWell(
+    final next = task.rule.next(store.now);
+    final state =
+        store.status[task.id] ??
+        (!task.enabled
+            ? '已暂停'
+            : next == 0
+            ? '已结束'
+            : '${_when(next, store.now, upcoming: true, onlyDate: true)}执行');
+    return PiListRow(
       onTap: onTap,
-      child: Container(
-        constraints: BoxConstraints(minHeight: l.tablet ? 90 : 74),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: scheduleLine)),
-        ),
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          children: [
-            ScheduleArt.clock(task.rule.beijingMinute, paused: !task.enabled),
-            SizedBox(width: l.tablet ? 23 : 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (store.unseenTasks.contains(task.id))
-                        const SemanticsDot(),
-                      Expanded(
-                        child: Text(
-                          task.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: l.type(
-                            l.rowTitle,
-                            bold: true,
-                            color: task.enabled
-                                ? scheduleInk
-                                : scheduleSecondary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    [task.rule.label, if (narrow) next].join(' · '),
-                    style: l.type(l.tablet ? 17 : 14, color: scheduleSecondary),
-                  ),
-                ],
-              ),
-            ),
-            if (!narrow) ...[
-              const SizedBox(width: 12),
-              Text(next, style: l.type(l.body, color: scheduleSecondary)),
-              SizedBox(width: l.tablet ? 22 : 8),
-            ],
-            _TaskMenu(task: task, store: store),
-          ],
-        ),
+      leading: ScheduleArt.clock(
+        task.rule.beijingMinute,
+        paused: !task.enabled,
       ),
+      leadingBadge: store.unseenTasks.contains(task.id)
+          ? const SemanticsDot()
+          : null,
+      title: task.title,
+      subtitle: '${task.rule.label} · $state',
+      trailing: _TaskMenu(task: task, store: store),
     );
   }
 }
@@ -626,45 +639,29 @@ class _TaskMenu extends StatelessWidget {
   final bool detail;
   @override
   Widget build(BuildContext context) {
-    final edge = ScheduleLayout(context).tablet ? 21.0 : 19.0;
-    return ScheduleMenu<String>(
+    return PiPageMenu<String>(
       tooltip: '任务操作',
       items: [
-        if (!detail)
-          scheduleItem(
-            context,
-            'edit',
-            '编辑',
-            icon: Icon(Icons.edit_outlined, size: edge, color: scheduleInk),
-          ),
-        scheduleItem(
+        if (!detail) piMenuItem(context, 'edit', '编辑', icon: Mark.pencil),
+        piMenuItem(
           context,
           'toggle',
           task.enabled ? '暂停' : '恢复',
-          icon: Icon(
-            task.enabled
-                ? Icons.pause_circle_outline
-                : Icons.play_circle_outline,
-            size: edge,
-            color: scheduleInk,
-          ),
+          icon: task.enabled ? Mark.pauseCircle : Mark.playCircle,
         ),
         if (detail && task.materials.isNotEmpty)
-          scheduleItem(context, 'materials', '撤销资料授权并暂停'),
+          piMenuItem(context, 'materials', '撤销资料授权并暂停'),
         if (detail && task.reader != null)
-          scheduleItem(context, 'reader', '撤销查询授权并暂停'),
+          piMenuItem(context, 'reader', '撤销查询授权并暂停'),
         if (detail && task.action != null)
-          scheduleItem(context, 'action', '撤销对外操作并暂停'),
-        const PopupMenuDivider(),
-        scheduleItem(
+          piMenuItem(context, 'action', '撤销对外操作并暂停'),
+        piMenuDivider,
+        piMenuItem(
           context,
           'cancel',
           '取消定时任务',
           danger: true,
-          icon: CustomPaint(
-            size: Size.square(edge),
-            painter: const _CancelIcon(),
-          ),
+          icon: Mark.cancelSchedule,
         ),
       ],
       onSelected: (action) async {
@@ -695,50 +692,13 @@ class _TaskMenu extends StatelessWidget {
   }
 }
 
-class _CancelIcon extends CustomPainter {
-  const _CancelIcon();
-  @override
-  void paint(Canvas c, Size size) {
-    c.scale(size.width / 24);
-    final line = Paint()
-      ..color = scheduleRed
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.55;
-    c.drawRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTRB(1.5, 3.5, 22.5, 22.5),
-        const Radius.circular(3),
-      ),
-      line,
-    );
-    c.drawPath(
-      Path()
-        ..moveTo(7, 1)
-        ..lineTo(7, 6)
-        ..moveTo(17, 1)
-        ..lineTo(17, 6)
-        ..moveTo(2, 9)
-        ..lineTo(22, 9)
-        ..moveTo(9.5, 13)
-        ..lineTo(14.5, 18)
-        ..moveTo(9.5, 18)
-        ..lineTo(14.5, 13),
-      line,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_CancelIcon old) => false;
-}
-
 Future<void> _cancel(
   BuildContext context,
   ScheduledTask task,
   ScheduledTasks store, {
   bool close = false,
 }) async {
-  final l = ScheduleLayout(context);
+  final l = PiPageLayout(context);
   final ok = await showDialog<bool>(
     context: context,
     barrierColor: const Color(0x76000000),
@@ -794,13 +754,13 @@ Future<void> _cancel(
                   spacing: 12,
                   runSpacing: 6,
                   children: [
-                    ScheduleButton(
+                    PiPageButton(
                       '返回',
                       () => Navigator.pop(ctx),
                       secondary: true,
                       plain: true,
                     ),
-                    ScheduleButton(
+                    PiPageButton(
                       '取消任务',
                       () => Navigator.pop(ctx, true),
                       danger: true,
@@ -832,6 +792,9 @@ Future<void> _cancel(
   }
 }
 
+typedef _OpenReport =
+    void Function(BuildContext source, ScheduledResult result);
+
 class _PlanPage extends StatelessWidget {
   const _PlanPage({
     required this.id,
@@ -840,11 +803,11 @@ class _PlanPage extends StatelessWidget {
   });
   final String id;
   final ScheduledTasks store;
-  final ValueChanged<ScheduledResult> onOpen;
+  final _OpenReport onOpen;
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     return ListenableBuilder(
       listenable: store,
       builder: (ctx, _) {
@@ -856,7 +819,7 @@ class _PlanPage extends StatelessWidget {
         final name = short.isEmpty ? task.title : short;
         return Scaffold(
           backgroundColor: Colors.white,
-          appBar: scheduleHeader(
+          appBar: piPageHeader(
             ctx,
             '任务详情',
             actions: [
@@ -867,7 +830,7 @@ class _PlanPage extends StatelessWidget {
               _TaskMenu(task: task, store: store, detail: true),
             ],
           ),
-          body: _Body(
+          body: PiPageBody(
             child: ListView(
               children: [
                 SizedBox(height: l.gap),
@@ -892,7 +855,7 @@ class _PlanPage extends StatelessWidget {
                           const SizedBox(height: 5),
                           Text(
                             task.rule.label,
-                            style: l.type(l.body, color: scheduleSecondary),
+                            style: l.type(l.body, color: piPageSecondary),
                           ),
                         ],
                       ),
@@ -901,7 +864,7 @@ class _PlanPage extends StatelessWidget {
                       label: '启用任务',
                       child: Switch.adaptive(
                         value: task.enabled,
-                        activeTrackColor: scheduleBlue,
+                        activeTrackColor: piPageBlue,
                         onChanged: (_) => _toggle(ctx, store, task),
                       ),
                     ),
@@ -938,7 +901,7 @@ class _PlanPage extends StatelessWidget {
                   _DetailField('只读查询', reader.label),
                 if (task.action case final action?)
                   _DetailField('对外操作', '${action.label}\n${action.details}'),
-                _Section(
+                PiSection(
                   '历史结果',
                   trailing: IconButton(
                     tooltip: '搜索历史结果',
@@ -973,12 +936,12 @@ class _DetailField extends StatelessWidget {
   final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     return InkWell(
       onTap: onTap,
       child: Container(
         decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: scheduleLine)),
+          border: Border(bottom: BorderSide(color: piPageLine)),
         ),
         padding: EdgeInsets.symmetric(vertical: l.tablet ? 17 : 14),
         child: Row(
@@ -1013,59 +976,29 @@ class _ReportRow extends StatelessWidget {
   final _ResultMode mode;
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
     final r = result;
-    final instant = beijingTime(r.due);
-    final date = _when(r.due, now, onlyDate: true);
-    final title = r.reportTitle;
-    final subtitle = switch (mode) {
-      _ResultMode.history => _when(r.due, now),
-      _ResultMode.all => [
-        if (title != r.title) r.title,
-        date == '今天' || date == '昨天' ? _time(instant) : date,
-      ].join(' · '),
-      _ResultMode.recent => [
-        date,
-        if (r.excerpt.isNotEmpty) r.excerpt,
-      ].join(' · '),
-    };
-    return InkWell(
+    final extra = r.success ? r.title : r.excerpt;
+    return PiListRow(
       onTap: onTap,
-      child: Container(
-        constraints: BoxConstraints(minHeight: l.tablet ? 84 : 72),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: scheduleLine)),
-        ),
-        padding: EdgeInsets.symmetric(vertical: l.tablet ? 16 : 12),
-        child: Row(
-          children: [
-            const ScheduleArt.report(),
-            SizedBox(width: l.tablet ? 15 : 11),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: l.type(l.tablet ? 19 : 15, bold: true),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    r.success ? subtitle : '执行失败 · $subtitle',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: l.secondary,
-                  ),
-                ],
-              ),
-            ),
-            if (!r.read && mode != _ResultMode.recent) const SemanticsDot(),
-            const SizedBox(width: 6),
-            LearningGlyph(Mark.right, size: l.tablet ? 20 : 16),
-          ],
-        ),
+      title: r.reportTitle,
+      leading: const ScheduleArt.report(),
+      status: r.success ? null : '执行失败',
+      subtitle: [
+        _when(r.due, now),
+        if (extra.isNotEmpty &&
+            extra != r.reportTitle &&
+            (!r.success || mode != _ResultMode.history))
+          extra,
+      ].join(' · '),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!r.read && mode != _ResultMode.recent) const SemanticsDot(),
+          LearningGlyph(
+            Mark.right,
+            size: PiPageLayout(context).tablet ? 16 : 14,
+          ),
+        ],
       ),
     );
   }
@@ -1080,11 +1013,11 @@ class SemanticsDot extends StatelessWidget {
       padding: const EdgeInsets.all(6),
       child: DecoratedBox(
         decoration: const BoxDecoration(
-          color: scheduleBlue,
+          color: piPageBlue,
           shape: BoxShape.circle,
         ),
         child: SizedBox.square(
-          dimension: ScheduleLayout(context).tablet ? 11 : 7,
+          dimension: PiPageLayout(context).tablet ? 11 : 7,
         ),
       ),
     ),
@@ -1111,7 +1044,7 @@ class _ResultsPage extends StatefulWidget {
   const _ResultsPage({required this.store, required this.onOpen, this.taskId});
   final ScheduledTasks store;
   final String? taskId;
-  final ValueChanged<ScheduledResult> onOpen;
+  final _OpenReport onOpen;
   @override
   State<_ResultsPage> createState() => _ResultsPageState();
 }
@@ -1147,22 +1080,22 @@ class _ResultsPageState extends State<_ResultsPage>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.white,
-    appBar: scheduleHeader(context, widget.taskId == null ? '全部结果' : '历史结果'),
-    body: _Body(
+    appBar: piPageHeader(context, widget.taskId == null ? '全部结果' : '历史结果'),
+    body: PiPageBody(
       child: Column(
         children: [
-          _SearchRow(
+          PiSearchRow(
             search: search,
             focus: focus,
             hint: '搜索结果',
             changed: _change,
-            filter: ScheduleMenu<_ResultFilter>(
+            filter: PiPageMenu<_ResultFilter>(
               tooltip: '筛选结果',
               filter: true,
               active: filter != _ResultFilter.all,
               items: [
                 for (final v in _ResultFilter.values)
-                  scheduleItem(context, v, v.label, selected: v == filter),
+                  piMenuItem(context, v, v.label, selected: v == filter),
               ],
               onSelected: (v) => setState(() => filter = v),
             ),
@@ -1197,7 +1130,7 @@ class _History extends StatefulWidget {
   final String query;
   final _ResultFilter filter;
   final bool grouped;
-  final ValueChanged<ScheduledResult> onOpen;
+  final _OpenReport onOpen;
   @override
   State<_History> createState() => _HistoryState();
 }
@@ -1245,7 +1178,9 @@ class _HistoryState extends State<_History> {
     future: rows,
     builder: (ctx, state) {
       if (state.hasError) return _Notice('暂时无法读取报告', onTap: _reload);
-      if (!state.hasData) return const SizedBox(height: 60);
+      if (!state.hasData) {
+        return const SingleChildScrollView(child: PiListSkeleton());
+      }
       final results = state.data!.where(widget.filter.matches).toList();
       if (results.isEmpty) {
         return Padding(
@@ -1254,7 +1189,7 @@ class _HistoryState extends State<_History> {
             widget.query.isNotEmpty || widget.filter != _ResultFilter.all
                 ? '没有符合条件的结果'
                 : '还没有执行结果',
-            style: ScheduleLayout(ctx).secondary,
+            style: PiPageLayout(ctx).secondary,
           ),
         );
       }
@@ -1275,13 +1210,13 @@ class _HistoryState extends State<_History> {
           final row = _ReportRow(
             result: r,
             mode: widget.grouped ? _ResultMode.all : _ResultMode.history,
-            onTap: () => widget.onOpen(r),
+            onTap: () => widget.onOpen(context, r),
             now: now,
           );
           if (!widget.grouped || (i > 0 && group(i) == group(i - 1))) {
             return row;
           }
-          return Column(children: [_Section(group(i)), row]);
+          return Column(children: [PiSection(group(i)), row]);
         },
       );
     },
@@ -1296,16 +1231,214 @@ class _ReportPage extends StatefulWidget {
   });
   final ScheduledResult result;
   final ScheduledTasks store;
-  final ValueChanged<ScheduleFollowUp> onFollow;
+  final ScheduleFollowHandler onFollow;
   @override
   State<_ReportPage> createState() => _ReportPageState();
 }
 
 class _ReportPageState extends State<_ReportPage>
     with WidgetsBindingObserver, LoginInputFocus {
-  final input = TextEditingController();
+  late final input = TextEditingController(
+    text: widget.store.questionDraft(widget.result),
+  );
   final focus = FocusNode();
-  bool _saving = false, _asking = false;
+  bool _saving = false;
+
+  Future<void> _send() async {
+    final question = input.text.trim();
+    if (_saving || question.isEmpty) return;
+    focus.unfocus();
+    setState(() => _saving = true);
+    final route = ModalRoute.of(context);
+    try {
+      await widget.onFollow(
+        ScheduleFollowUp(
+          report,
+          question,
+          () => mounted && route?.isCurrent == true,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        e is ScheduleException ? e.message : '暂时无法追问，问题已保留',
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _delete() async {
+    if (_saving) return;
+    focus.unfocus();
+    setState(() => _saving = true);
+    final success = report.success;
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        barrierColor: const Color(0x73000000),
+        builder: (ctx) => PiPressTheme(
+          child: ScheduleSurface(
+            child: SchedulePanel(
+              title: success ? '删除本期报告？' : '删除这条失败记录？',
+              close: () => Navigator.pop(ctx),
+              content: Text(
+                success
+                    ? '将删除本机上的这期报告和附件，无法恢复。定时任务、笔记和聊天不受影响。'
+                    : '只删除本机上的这条记录，删除后无法恢复。',
+                style: PiPageLayout(ctx).normal,
+              ),
+              actions: [
+                PiPageButton('取消', () => Navigator.pop(ctx), secondary: true),
+                PiPageButton(
+                  '删除',
+                  () => Navigator.pop(ctx, true),
+                  danger: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (!mounted || ok != true) return;
+      await widget.store.deleteResult(report);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+    } catch (_) {
+      if (mounted) AppToast.show(context, '删除未完成，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Widget _failure(ScheduledResult r, ScheduledTask? task, PiPageLayout l) {
+    final auth = r.content.contains('授权');
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: piPageHeader(
+        context,
+        '执行记录',
+        actions: [
+          IconButton(
+            tooltip: '删除本次记录',
+            onPressed: _saving ? null : _delete,
+            icon: const LearningGlyph(Mark.trash, color: piPageInk, size: 24),
+          ),
+        ],
+      ),
+      body: PiPageBody(
+        child: CustomScrollView(
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: PiPageStateView(
+                art: const PiPixelScene(PiScene.paperJam),
+                title: '这次没有生成报告',
+                description: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('${r.title} · ${_when(r.due, widget.store.now)}'),
+                    const SizedBox(height: 14),
+                    Text(r.content, style: l.normal),
+                  ],
+                ),
+                action: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PiPageButton(
+                      '复制失败原因',
+                      _saving ? null : () => _action('复制', Rect.zero),
+                      outlined: true,
+                    ),
+                    if (task != null && !task.cancelled && auth)
+                      TextButton(
+                        onPressed: _saving
+                            ? null
+                            : () => editScheduledTask(
+                                context,
+                                widget.store,
+                                existing: task,
+                              ),
+                        child: Text('重新授权', style: l.normal),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _composer(PiPageLayout l) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(24),
+      borderSide: const BorderSide(color: Color(0xffdcdce0)),
+    );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(l.gutter, 8, l.gutter, 16),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: const [
+            BoxShadow(
+              blurRadius: 5,
+              offset: Offset(0, 2),
+              color: Color(0x10000000),
+            ),
+          ],
+        ),
+        child: TextField(
+          controller: input,
+          focusNode: focus,
+          readOnly: _saving,
+          style: l.normal,
+          cursorColor: piPageInk,
+          minLines: 1,
+          maxLines: 5,
+          onTapOutside: (_) => focus.unfocus(),
+          onChanged: (value) {
+            widget.store.keepQuestion(report, value);
+            setState(() {});
+          },
+          decoration: InputDecoration(
+            hintText: '追问这期结果',
+            hintStyle: l.type(l.body, color: piPageSecondary),
+            isDense: true,
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.fromLTRB(18, 13, 8, 13),
+            enabledBorder: border,
+            focusedBorder: border,
+            suffixIcon: IconButton(
+              tooltip: '发送追问',
+              onPressed: _saving || input.text.trim().isEmpty ? null : _send,
+              icon: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: _saving || input.text.trim().isEmpty
+                      ? const Color(0xffcbcbcd)
+                      : piPageInk,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.arrow_upward_rounded,
+                  color: Colors.white,
+                  size: 21,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   late ScheduledResult report = widget.result;
   String? _progress;
 
@@ -1320,7 +1453,7 @@ class _ReportPageState extends State<_ReportPage>
       switch (action) {
         case '复制':
           await Clipboard.setData(ClipboardData(text: r.content));
-          message = '已复制';
+          message = r.success ? '已复制' : '已复制失败原因';
         case '分享':
           await SharePlus.instance.share(
             ShareParams(
@@ -1353,15 +1486,15 @@ class _ReportPageState extends State<_ReportPage>
                   close: () => Navigator.pop(ctx),
                   content: Text(
                     'π 会使用当前任务设置和最近同步的资料。生成成功后，本期报告和附件会被替换。原聊天和下次运行时间不变。',
-                    style: ScheduleLayout(ctx).normal,
+                    style: PiPageLayout(ctx).normal,
                   ),
                   actions: [
-                    ScheduleButton(
+                    PiPageButton(
                       '取消',
                       () => Navigator.pop(ctx),
                       secondary: true,
                     ),
-                    ScheduleButton('重新生成', () => Navigator.pop(ctx, true)),
+                    PiPageButton('重新生成', () => Navigator.pop(ctx, true)),
                   ],
                 ),
               ),
@@ -1465,7 +1598,7 @@ class _ReportPageState extends State<_ReportPage>
                 ),
                 Padding(
                   padding: const EdgeInsets.all(12),
-                  child: ScheduleButton(
+                  child: PiPageButton(
                     '关闭',
                     () => Navigator.pop(ctx),
                     secondary: true,
@@ -1497,29 +1630,34 @@ class _ReportPageState extends State<_ReportPage>
   Widget build(BuildContext context) {
     final r = report;
     final t = widget.store.byId(r.taskId);
-    final l = ScheduleLayout(context);
-    final contentStyle = l.type(l.tablet ? 19 : 15).copyWith(height: 1.6);
+    final l = PiPageLayout(context);
+    if (!r.success) return _failure(r, t, l);
+    final contentStyle = l.type(l.rowTitle).copyWith(height: 1.65);
     return Scaffold(
       backgroundColor: Colors.white,
-      appBar: scheduleHeader(
+      appBar: piPageHeader(
         context,
         '报告详情',
         actions: [
           IconButton(
             tooltip: '复制报告',
             onPressed: _saving ? null : () => _action('复制', Rect.zero),
-            icon: Icon(
-              Icons.copy_outlined,
-              color: scheduleInk,
-              size: l.tablet ? 24 : 20,
+            icon: LearningGlyph(
+              Mark.copy,
+              color: piPageInk,
+              size: l.tablet ? 27 : 25,
             ),
           ),
           Builder(
-            builder: (button) => ScheduleMenu<String>(
+            builder: (button) => PiPageMenu<String>(
               tooltip: '报告操作',
               enabled: !_saving,
               onSelected: (v) {
-                if (v == '保存为 Markdown') {
+                if (v == '删除本期报告') {
+                  _delete();
+                  return;
+                }
+                if (v == '导出 Markdown') {
                   _export();
                   return;
                 }
@@ -1528,25 +1666,21 @@ class _ReportPageState extends State<_ReportPage>
               },
               items: [
                 for (final (name, icon) in [
-                  ('复制', Icons.copy_outlined),
-                  if (r.success) ...[
-                    ('分享', Icons.ios_share_outlined),
-                    ('保存到笔记', Icons.note_add_outlined),
-                    ('导出 PDF', Icons.picture_as_pdf_outlined),
-                    ('保存为 Markdown', Icons.file_download_outlined),
-                  ],
-                  if (widget.store.canRegenerate(r)) ('重新生成', Icons.refresh),
+                  ('分享', Mark.share),
+                  ('保存到笔记', Mark.note),
+                  ('导出 PDF', Mark.file),
+                  ('导出 Markdown', Mark.code),
+                  if (widget.store.canRegenerate(r)) ('重新生成', Mark.regenerate),
                 ])
-                  scheduleItem(
-                    context,
-                    name,
-                    name,
-                    icon: Icon(
-                      icon,
-                      size: l.tablet ? 21 : 19,
-                      color: scheduleInk,
-                    ),
-                  ),
+                  piMenuItem(context, name, name, icon: icon),
+                piMenuDivider,
+                piMenuItem(
+                  context,
+                  '删除本期报告',
+                  '删除本期报告',
+                  danger: true,
+                  icon: Mark.trash,
+                ),
               ],
             ),
           ),
@@ -1564,20 +1698,19 @@ class _ReportPageState extends State<_ReportPage>
                     children: [
                       Text(
                         r.reportTitle,
-                        style: l.type(l.tablet ? 32 : 24, bold: true),
+                        style: l.type(l.title + 2, bold: true),
                       ),
                       const SizedBox(height: 10),
                       Text(
                         [
                           if (r.reportTitle != r.title) r.title,
                           _when(r.due, widget.store.now),
-                          if (!r.success) '执行失败',
                         ].join(' · '),
-                        style: l.type(l.body, color: scheduleSecondary),
+                        style: l.type(l.body, color: piPageSecondary),
                       ),
                       if (r.synced case final ts?)
                         Text('资料已同步至 ${stampText(ts)}', style: l.secondary),
-                      Divider(height: l.tablet ? 58 : 36, color: scheduleLine),
+                      Divider(height: l.tablet ? 58 : 36, color: piPageLine),
                       MarkdownBody(
                         data: r.reportBody,
                         styleSheet:
@@ -1595,7 +1728,7 @@ class _ReportPageState extends State<_ReportPage>
                         sizedImageBuilder: (_) => const Text('外部图片未加载'),
                       ),
                       if (r.notebooks.isNotEmpty) ...[
-                        const Divider(height: 36, color: scheduleLine),
+                        const Divider(height: 36, color: piPageLine),
                         Text('本期笔记本', style: l.heading),
                         for (final book in r.notebooks.entries)
                           ListTile(
@@ -1610,13 +1743,13 @@ class _ReportPageState extends State<_ReportPage>
                             trailing: const Icon(
                               Icons.chevron_right,
                               size: 18,
-                              color: scheduleSecondary,
+                              color: piPageSecondary,
                             ),
                             onTap: () => _openNotebook(book.key),
                           ),
                       ],
                       if (r.attachments.isNotEmpty) ...[
-                        const Divider(height: 36, color: scheduleLine),
+                        const Divider(height: 36, color: piPageLine),
                         Text('本期附件', style: l.heading),
                         for (final f in r.attachments)
                           ListTile(
@@ -1648,20 +1781,6 @@ class _ReportPageState extends State<_ReportPage>
                             ),
                           ),
                       ],
-                      if (!r.success && t != null && !t.cancelled)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            onPressed: () => editScheduledTask(
-                              context,
-                              widget.store,
-                              existing: t,
-                            ),
-                            child: Text(
-                              r.content.contains('授权') ? '重新授权' : '检查设置和授权',
-                            ),
-                          ),
-                        ),
                     ],
                   ),
                 ),
@@ -1669,82 +1788,8 @@ class _ReportPageState extends State<_ReportPage>
                   Padding(
                     padding: const EdgeInsets.all(18),
                     child: Text(progress, style: l.secondary),
-                  )
-                else if (r.success && !_asking)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(l.gutter, 10, l.gutter, 16),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: l.tablet ? 50 : 48,
-                      child: FilledButton(
-                        style: PiPressTheme.buttonStyle(
-                          FilledButton.styleFrom(
-                            backgroundColor: Colors.black,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          0,
-                        ),
-                        onPressed: _saving
-                            ? null
-                            : () {
-                                setState(() => _asking = true);
-                                focus.requestFocus();
-                              },
-                        child: Text(
-                          '继续与 π 对话',
-                          style: TextStyle(
-                            fontSize: l.body,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else if (r.success)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(l.gutter, 10, l.gutter, 16),
-                    child: TextField(
-                      controller: input,
-                      style: l.normal,
-                      cursorColor: scheduleBlue,
-                      focusNode: focus,
-                      minLines: 1,
-                      maxLines: 5,
-                      onChanged: (_) => setState(() {}),
-                      onTapOutside: (_) => focus.unfocus(),
-                      decoration: InputDecoration(
-                        hintText: '追问这期结果',
-                        helperMaxLines: 2,
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                          borderSide: const BorderSide(color: scheduleBlue),
-                        ),
-                        prefixIcon: IconButton(
-                          tooltip: '收起追问',
-                          onPressed: () {
-                            focus.unfocus();
-                            setState(() => _asking = false);
-                          },
-                          icon: const Icon(Icons.expand_more),
-                        ),
-                        helperText: '发送时，π 会参考这期报告的相关摘录。',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                        suffixIcon: IconButton(
-                          tooltip: '发送追问',
-                          onPressed: _saving || input.text.trim().isEmpty
-                              ? null
-                              : () => widget.onFollow(
-                                  ScheduleFollowUp(r, input.text.trim()),
-                                ),
-                          icon: const Icon(Icons.arrow_upward),
-                        ),
-                      ),
-                    ),
                   ),
+                _composer(l),
               ],
             ),
           ),

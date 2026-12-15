@@ -1,8 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import '../../widgets/pi_activity.dart';
-import '../../widgets/pi_mascot.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
 
 class ScheduleArt extends StatelessWidget {
   const ScheduleArt.clock(
@@ -16,11 +14,6 @@ class ScheduleArt extends StatelessWidget {
       minute = 0,
       paused = false,
       large = false;
-  const ScheduleArt.sleep({super.key})
-    : kind = 2,
-      minute = 540,
-      paused = false,
-      large = false;
   const ScheduleArt.addFile({super.key})
     : kind = 3,
       minute = 0,
@@ -30,51 +23,11 @@ class ScheduleArt extends StatelessWidget {
   final bool paused, large;
   @override
   Widget build(BuildContext context) {
-    final wide = ScheduleLayout(context).tablet;
-    if (kind == 2) {
-      // The home mascot includes clear space on both sides of its frame.
-      // Anchor its feet and the clock to the same baseline.
-      const body = 146.0;
-      return SizedBox(
-        width: wide ? 230 : 164,
-        height: wide ? 174 : 124,
-        child: FittedBox(
-          child: SizedBox(
-            width: 232,
-            height: 176,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Positioned(
-                  left: 81 - body * 384 / 286,
-                  bottom: 0,
-                  child: ExcludeSemantics(
-                    child: IgnorePointer(
-                      child: PiMascot(
-                        homeWidth: body,
-                        activity: PiActivity(pose: PiPose.sleep),
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: 0,
-                  bottom: 1,
-                  child: CustomPaint(
-                    size: const Size.square(85),
-                    painter: _Art(this),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
+    final wide = PiPageLayout(context).tablet;
     final size = switch (kind) {
-      0 => Size.square(large ? (wide ? 76 : 58) : (wide ? 54 : 40)),
+      0 => Size.square(large ? (wide ? 76 : 58) : (wide ? 40 : 34)),
       3 => Size.square(wide ? 68 : 56),
-      _ => Size.square(wide ? 45 : 33),
+      _ => Size.square(wide ? 40 : 34),
     };
     return SizedBox.fromSize(
       size: size,
@@ -94,14 +47,18 @@ class _Art extends CustomPainter {
   @override
   void paint(Canvas c, Size size) {
     const ink = Color(0xff211f20), cream = Color(0xfffff9ef);
-    final blue = art.paused ? const Color(0xffbbbbbb) : const Color(0xff91c8ed);
+    final blue = art.paused ? const Color(0xffcccccc) : const Color(0xff3894c9);
     final gold = art.paused ? const Color(0xffdddddd) : const Color(0xffffce78);
     Paint line(double w) => Paint()
       ..style = PaintingStyle.stroke
-      ..color = ink
+      ..color = art.paused
+          ? const Color(0xffb9b9bb)
+          : art.kind == 1
+          ? const Color(0xffab9d88)
+          : ink
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
-      ..strokeWidth = w * (art.kind == 2 ? 1 : .84);
+      ..strokeWidth = w * (art.kind == 1 ? .55 : .84);
     void shape(Path p, Color color, [double width = 1.25]) {
       c.drawPath(p, Paint()..color = color);
       c.drawPath(p, line(width));
@@ -175,8 +132,8 @@ class _Art extends CustomPainter {
       c.scale(size.width / 32);
       shape(
         Path()
-          ..moveTo(4, 6)
-          ..lineTo(9, 1)
+          ..moveTo(4, 3)
+          ..quadraticBezierTo(4, 1, 6, 1)
           ..lineTo(22, 1)
           ..lineTo(28, 7)
           ..lineTo(28, 29)
@@ -196,12 +153,10 @@ class _Art extends CustomPainter {
       );
       for (int i = 0; i < 3; i++) {
         c.drawRect(
-          Rect.fromLTWH(9 + i * 5, 15 - i * 3, 3.5, 5 + i * 3),
+          Rect.fromLTWH(9 + i * 5, 20 - i * 3, 3.5, 6 + i * 3),
           Paint()..color = blue,
         );
       }
-      c.drawLine(const Offset(9, 24), const Offset(23, 24), line(.8));
-      c.drawLine(const Offset(9, 27), const Offset(16, 27), line(.8));
       return;
     }
     c.scale(size.width / 40);

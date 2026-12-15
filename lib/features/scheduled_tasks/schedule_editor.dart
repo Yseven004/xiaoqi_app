@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../widgets/learning_glyph.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
 import 'schedule_materials.dart';
 import 'schedule_panel.dart';
 import '../../services/home_chat_model_preferences.dart';
@@ -289,7 +289,7 @@ class _EditorState extends State<_Editor>
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     return PopScope<bool>(
       canPop: !_saving && _step == _Step.main && _expanded == null,
       onPopInvokedWithResult: (didPop, _) {
@@ -355,7 +355,7 @@ class _EditorState extends State<_Editor>
     _go(_Step.advanced);
   }
 
-  Widget _main(ScheduleLayout l) {
+  Widget _main(PiPageLayout l) {
     final verb = widget.existing == null ? '创建' : '保存';
     final timeOpen = _expanded == _Inline.time;
     final dateOpen = _expanded == _Inline.date;
@@ -369,17 +369,11 @@ class _EditorState extends State<_Editor>
         '生成内容',
         _image ? '一张图片' : '文字报告',
         tap: (anchor) async {
-          final image = await scheduleDropdown(
+          final image = await piDropdown(
             anchor,
             {false: '文字报告', true: '一张图片'},
             _image,
-            icon: (v) => v
-                ? LearningGlyph(Mark.image, size: l.body + 4)
-                : Icon(
-                    Icons.description_outlined,
-                    size: l.body + 5,
-                    color: scheduleInk,
-                  ),
+            icon: (v) => v ? Mark.image : Mark.file,
           );
           if (!mounted || image == null) return;
           if (image &&
@@ -426,7 +420,7 @@ class _EditorState extends State<_Editor>
             },
             decoration: InputDecoration(
               hintText: '想让 π 定时做什么？',
-              hintStyle: l.type(l.body, color: scheduleSecondary),
+              hintStyle: l.type(l.body, color: piPageSecondary),
               enabledBorder: outline,
               border: outline,
               focusedBorder: outline.copyWith(
@@ -449,7 +443,7 @@ class _EditorState extends State<_Editor>
               '重复',
               rule.repeatLabel,
               tap: (anchor) async {
-                final v = await scheduleDropdown(anchor, {
+                final v = await piDropdown(anchor, {
                   for (final r in ScheduleRepeat.values) r: r.title,
                 }, _repeat);
                 if (v != null && mounted) {
@@ -466,7 +460,7 @@ class _EditorState extends State<_Editor>
                 '星期',
                 weekdayNames[_weekday - 1],
                 tap: (anchor) async {
-                  final v = await scheduleDropdown(anchor, {
+                  final v = await piDropdown(anchor, {
                     for (var i = 1; i <= 7; i++) i: weekdayNames[i - 1],
                   }, _weekday);
                   if (v != null && mounted) setState(() => _weekday = v);
@@ -544,8 +538,8 @@ class _EditorState extends State<_Editor>
         ],
       ),
       actions: [
-        ScheduleButton('取消', _saving ? null : _close, secondary: true),
-        ScheduleButton(
+        PiPageButton('取消', _saving ? null : _close, secondary: true),
+        PiPageButton(
           _saving
               ? '正在保存'
               : _action != null && _enabled
@@ -559,7 +553,7 @@ class _EditorState extends State<_Editor>
     );
   }
 
-  Widget _advanced(ScheduleLayout l) {
+  Widget _advanced(PiPageLayout l) {
     final levels = {
       for (final v in HomeChatReasoningLevel.values) v.name: v.label,
     };
@@ -575,7 +569,7 @@ class _EditorState extends State<_Editor>
               '思考强度',
               levels[_reasoning] ?? '默认',
               tap: (anchor) async {
-                final v = await scheduleDropdown(anchor, levels, _reasoning);
+                final v = await piDropdown(anchor, levels, _reasoning);
                 if (v != null && mounted) setState(() => _reasoning = v);
               },
             ),
@@ -615,11 +609,11 @@ class _EditorState extends State<_Editor>
           ]),
         ],
       ),
-      actions: [ScheduleButton('完成', _back)],
+      actions: [PiPageButton('完成', _back)],
     );
   }
 
-  Widget _confirm(ScheduleLayout l) {
+  Widget _confirm(PiPageLayout l) {
     final a = _action!;
     final send =
         a.arguments.containsValue('{{报告}}') &&
@@ -647,8 +641,8 @@ class _EditorState extends State<_Editor>
         ],
       ),
       actions: [
-        ScheduleButton('取消', _back, secondary: true),
-        ScheduleButton(
+        PiPageButton('取消', _back, secondary: true),
+        PiPageButton(
           _saving
               ? '正在保存'
               : send
@@ -661,14 +655,13 @@ class _EditorState extends State<_Editor>
   }
 }
 
-Widget _notice(ScheduleLayout l, String message, {bool error = false}) =>
-    Padding(
-      padding: EdgeInsets.only(top: l.gap * .65),
-      child: Text(
-        message,
-        style: error ? l.type(l.caption, color: scheduleRed) : l.secondary,
-      ),
-    );
+Widget _notice(PiPageLayout l, String message, {bool error = false}) => Padding(
+  padding: EdgeInsets.only(top: l.gap * .65),
+  child: Text(
+    message,
+    style: error ? l.type(l.caption, color: piPageRed) : l.secondary,
+  ),
+);
 
 class _ToolList extends StatefulWidget {
   const _ToolList({
@@ -698,7 +691,7 @@ class _ToolListState extends State<_ToolList> {
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     final (title, empty) = switch (widget.kind) {
       _Step.actions => ('选择操作', '没有支持提前授权的操作，请先连接可用的插件。'),
       _Step.readers => ('选择只读查询', '请先连接支持只读查询的插件。'),
@@ -759,7 +752,7 @@ class _ToolListState extends State<_ToolList> {
           ]);
         },
       ),
-      actions: [ScheduleButton('取消', widget.back, secondary: true)],
+      actions: [PiPageButton('取消', widget.back, secondary: true)],
     );
   }
 }
@@ -828,7 +821,7 @@ class _ActionFormState extends State<_ActionForm>
 
   @override
   Widget build(BuildContext context) {
-    final l = ScheduleLayout(context);
+    final l = PiPageLayout(context);
     return SchedulePanel(
       title: '对外操作',
       back: widget.back,
@@ -868,8 +861,8 @@ class _ActionFormState extends State<_ActionForm>
         ],
       ),
       actions: [
-        ScheduleButton('取消', widget.back, secondary: true),
-        ScheduleButton('确认范围', confirm),
+        PiPageButton('取消', widget.back, secondary: true),
+        PiPageButton('确认范围', confirm),
       ],
     );
   }

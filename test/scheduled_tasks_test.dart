@@ -25,8 +25,8 @@ import 'package:xiaoqi_app/models/book_library_query.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 import 'package:xiaoqi_app/widgets/learning_glyph.dart';
-import 'package:xiaoqi_app/widgets/pi_activity.dart';
-import 'package:xiaoqi_app/widgets/pi_mascot.dart';
+import 'package:xiaoqi_app/widgets/pi_pixel_scene.dart';
+import 'package:xiaoqi_app/widgets/pi_page.dart';
 
 class _Library extends Fake implements BookLibraryService {
   @override
@@ -240,8 +240,7 @@ void main() {
     }))!;
     await tester.pumpWidget(MaterialApp(home: ScheduledTasksPage(store: s)));
     await tester.pumpAndSettle();
-    expect(find.text('每天 10:15'), findsOneWidget);
-    expect(find.text('今天 10:15'), findsOneWidget);
+    expect(find.text('每天 10:15 · 今天执行'), findsOneWidget);
     expect(tester.widget<ScheduleArt>(find.byType(ScheduleArt)).minute, 615);
     Future<void> tap(Finder item) async {
       await tester.ensureVisible(item);
@@ -365,7 +364,16 @@ void main() {
       expect((await store.read(first)).content, '本机报告');
       request = (_, _) async => {'content': '# 新版\n\n- 要点一\n- 要点二'};
       final result = await store.regenerate(first, job.revision);
-      expect(result.conversation, isNull);
+      expect(result.conversation, 'old');
+      expect(store.linkedReport('old')?.reportTitle, '新版');
+      expect(
+        (await store.excerptsForConversation('old', '要点')).join(),
+        contains('要点二'),
+      );
+      await expectLater(
+        store.deleteResult(first),
+        throwsA(isA<ScheduleException>()),
+      );
       expect(result.content, contains('新版'));
       expect(reportPdfRows(result).last.cells.single.single.text, '• 要点二');
       await store.tick();
@@ -375,6 +383,83 @@ void main() {
       await store.tick();
       expect((await store.history()).length, 2);
       expect(calls.length, 4);
+    });
+
+    test('删除一期清理附件、来源和本机引用，回滚和重开均保留其他期次与调度', () async {
+      final plan = task();
+      await store.save(plan);
+      now = day(15);
+      await store.tick();
+      final old = await store.read(store.recent.single);
+      await store.attachConversation(old, 'thread');
+      final r = await store.read(old);
+      store.keepQuestion(r, '还没发送');
+      now = day(16);
+      await store.tick();
+      final args = [r.taskId, r.due];
+      await store.db.rawInsert(
+        "INSERT INTO report_notebooks VALUES (?,?,1,'原笔记本')",
+        args,
+      );
+      await store.db.rawInsert(
+        "INSERT INTO report_files VALUES (?,?,0,0,'text/plain',1,'hash',X'01')",
+        args,
+      );
+      await store.db.execute(
+        "CREATE TRIGGER fail_delete BEFORE DELETE ON report_files BEGIN SELECT RAISE(ABORT,'rollback'); END",
+      );
+      await expectLater(
+        store.deleteResult(r),
+        throwsA(isA<DatabaseException>()),
+      );
+      expect(await store.history(), hasLength(2));
+      expect(store.linkedReport('thread'), isNotNull);
+      await store.db.execute('DROP TRIGGER fail_delete');
+      active = false;
+      await expectLater(store.deleteResult(r), throwsStateError);
+      active = true;
+      await store.deleteResult(r);
+      expect(await store.db.query('report_files'), isEmpty);
+      expect(await store.db.query('report_notebooks'), isEmpty);
+      expect(store.linkedReport('thread'), isNull);
+      expect(store.questionDraft(r), isEmpty);
+      expect(await store.excerptsForConversation('thread', '摘要'), isEmpty);
+      expect(store.recent.single.due, ms(16));
+      expect(store.unseenTasks, contains(plan.id));
+      await store.db.close();
+      store.dispose();
+      store = await open('one');
+      expect((await store.history()).single.due, ms(16));
+      final latest = await store.read(store.recent.single);
+      await store.deleteResult(latest);
+      await store.tick();
+      expect(store.recent, isEmpty);
+      expect(store.tasks.single.enabled, isTrue);
+      expect(calls, hasLength(2));
+      now = day(17);
+      await store.tick();
+      expect(store.recent.single.due, ms(17));
+    });
+
+    test('重新生成期间删除本期，不允许迟到结果复活', () async {
+      final plan = task();
+      await store.save(plan);
+      now = day(15);
+      await store.tick();
+      final r = await store.read(store.recent.single);
+      final started = Completer<void>();
+      final finish = Completer<Map<String, dynamic>>();
+      request = (op, input) {
+        started.complete();
+        return finish.future;
+      };
+      final inFlight = store.regenerate(r, plan.revision);
+      await started.future;
+      await store.deleteResult(r);
+      finish.complete({'content': '晚到的内容'});
+      await expectLater(inFlight, throwsA(isA<ScheduleException>()));
+      expect(await store.history(), isEmpty);
+      expect(store.tasks.single.enabled, isTrue);
     });
 
     test('重新生成期间取消任务，拒绝迟到响应和重复请求', () async {
@@ -645,6 +730,148 @@ void main() {
     });
   });
 
+  testWidgets('像素场景播放动作，开启减少动态效果时恢复并停留在首帧', (tester) async {
+    Future<void> show(bool reduced) => tester.pumpWidget(
+      MediaQuery(
+        data: MediaQueryData(disableAnimations: reduced),
+        child: const PiPixelScene(PiScene.setClock),
+      ),
+    );
+    CustomPainter pose() =>
+        tester.widget<CustomPaint>(find.byType(CustomPaint)).painter!;
+    await show(false);
+    final first = pose();
+    const delay = Duration(milliseconds: 1500);
+    await tester.pump(delay);
+    expect(pose().shouldRepaint(first), isTrue);
+    await show(true);
+    expect(pose().shouldRepaint(first), isFalse);
+    await tester.pump(delay);
+    expect(pose().shouldRepaint(first), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('首次读取静态占位、失败重试以及减少动画的空状态', (tester) async {
+    final first = Completer<ScheduledTasks?>();
+    final retry = Completer<ScheduledTasks?>();
+    var calls = 0;
+    final store = (await tester.runAsync(() async {
+      final s = ScheduledTasks(
+        db: await databaseFactoryFfi.openDatabase(
+          inMemoryDatabasePath,
+          options: OpenDatabaseOptions(singleInstance: false),
+        ),
+        checkActive: () {},
+        automatic: false,
+        request: (_, _) async => {},
+      );
+      await s.initialize();
+      return s;
+    }))!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: ScheduleEntry(
+            load: () => calls++ == 0 ? first.future : retry.future,
+            onFollow: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(PiListSkeleton), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    first.completeError(StateError('读取失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂时无法读取定时任务'), findsOneWidget);
+    expect(
+      tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
+      PiScene.reconnect,
+    );
+    await tester.tap(find.text('重新读取'));
+    await tester.pump();
+    expect(find.byType(PiListSkeleton), findsOneWidget);
+    retry.complete(store);
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.text('新建定时任务'), findsOneWidget);
+    expect(
+      tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
+      PiScene.setClock,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() async {
+      await store.db.close();
+      store.dispose();
+    });
+  });
+
+  testWidgets('从全部结果返回后不再弹出迟到的详情，删除失败记录保留任务', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var now = day(14, 0);
+    final store = (await tester.runAsync(() async {
+      final s = ScheduledTasks(
+        db: await databaseFactoryFfi.openDatabase(
+          inMemoryDatabasePath,
+          options: OpenDatabaseOptions(singleInstance: false),
+        ),
+        automatic: false,
+        clock: () => now,
+        request: (_, _) async => throw const ScheduleException('生成失败'),
+        checkActive: () {},
+      );
+      await s.initialize();
+      await s.save(task());
+      now = day(15);
+      await s.tick();
+      return s;
+    }))!;
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.35)),
+          child: child!,
+        ),
+        home: ScheduledTasksPage(store: store),
+      ),
+    );
+    await tester.tap(find.text('查看全部'));
+    await _waitFor(tester, find.text('今天'));
+    expect(store.recent.single.read, isFalse);
+    await tester.tap(find.byType(PiListRow).first);
+    await tester.pageBack();
+    for (var i = 0; i < 100 && !store.recent.single.read; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(store.recent.single.read, isTrue);
+    expect(find.text('执行记录'), findsNothing);
+    await tester.tap(_recent);
+    await _waitFor(tester, find.text('执行记录'));
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('复制失败原因'), findsOneWidget);
+    expect(
+      tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
+      PiScene.paperJam,
+    );
+    await tester.tap(find.byTooltip('删除本次记录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('删除'));
+    await _waitFor(tester, find.text('我的任务'));
+    expect(store.recent, isEmpty);
+    expect(store.tasks.single.enabled, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('侧栏定时任务入口无按压灰底，同组旧入口不受影响', (tester) async {
     var opens = 0;
     final unread = ValueNotifier(true);
@@ -712,26 +939,39 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(_recent);
-    final copy = find.byTooltip('报告操作');
-    for (var i = 0; i < 100 && copy.evaluate().isEmpty; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await tester.pumpAndSettle();
+    final actions = find.byTooltip('报告操作');
+    await _waitFor(tester, actions);
     _expectQuiet(
       find.byWidgetPredicate((w) => w is LearningGlyph && w.mark == Mark.more),
     );
-    await tester.tap(copy);
+    await tester.tap(actions);
     await tester.pumpAndSettle();
-    for (final name in ['复制', '分享', '保存到笔记', '重新生成', '导出 PDF']) {
-      _expectQuiet(find.text(name));
+    expect(find.text('复制'), findsNothing);
+    for (final (label, mark) in [
+      ('分享', Mark.share),
+      ('保存到笔记', Mark.note),
+      ('导出 PDF', Mark.file),
+      ('导出 Markdown', Mark.code),
+      ('重新生成', Mark.regenerate),
+      ('删除本期报告', Mark.trash),
+    ]) {
+      final item = find.widgetWithText(PopupMenuItem<String>, label);
+      final glyph = find.descendant(
+        of: item,
+        matching: find.byType(LearningGlyph),
+      );
+      expect(tester.widget<LearningGlyph>(glyph).mark, mark);
+      _expectQuiet(glyph);
     }
-    _expectQuiet(find.byIcon(Icons.file_download_outlined));
     await tester.tapAt(const Offset(2, 2));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('继续与 π 对话'));
+    expect(find.text('继续与 π 对话'), findsNothing);
+    expect(find.text('收起追问'), findsNothing);
+    expect(find.textContaining('发送时，π'), findsNothing);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isFalse,
+    );
     await tester.pumpAndSettle();
     expect(find.text('追问这期结果'), findsOneWidget);
     expect(store.recent.single.conversation, isNull);
@@ -794,8 +1034,8 @@ void main() {
       await tester.tap(find.text('进入'));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<PiMascot>(find.byType(PiMascot)).activity.pose,
-        PiPose.sleep,
+        tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
+        PiScene.setClock,
       );
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
@@ -842,7 +1082,17 @@ void main() {
       final atStart = tester.getSize(menuMaterial);
       await tester.pumpAndSettle();
       expect(tester.getSize(menuMaterial), atStart);
-      expect(atStart.width, device == 'tablet' ? 206 : 180);
+      expect(atStart.width, closeTo(size.width == 768 ? 249.6 : 184, .1));
+      expect(
+        tester.getTopRight(menuMaterial).dx,
+        closeTo(tester.getTopRight(find.byTooltip('筛选和排序')).dx, .1),
+      );
+      expect(
+        tester
+            .getSize(find.widgetWithText(PopupMenuItem<Object>, '已开启'))
+            .height,
+        greaterThanOrEqualTo(48),
+      );
       await tester.tapAt(const Offset(2, 2));
       await tester.pumpAndSettle();
       await tester.tap(find.text('每日阅读简报').first);
@@ -913,17 +1163,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.ensureVisible(_recent);
       await tester.tap(_recent);
-      for (
-        var i = 0;
-        i < 100 && find.byTooltip('报告操作').evaluate().isEmpty;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      await tester.pumpAndSettle();
+      await _waitFor(tester, find.byTooltip('报告操作'));
       await tester.tap(find.byTooltip('报告操作'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('重新生成'));
@@ -932,7 +1172,13 @@ void main() {
       expect(find.text('重新生成这期报告？'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('继续与 π 对话'));
+      expect(find.text('继续与 π 对话'), findsNothing);
+      expect(find.text('收起追问'), findsNothing);
+      expect(find.textContaining('发送时，π'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isFalse,
+      );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '能给第二个观点举个例子吗？');
       await tester.pumpAndSettle();
@@ -1085,7 +1331,7 @@ void main() {
     expect(committed!.single.text, '阅读记录');
   });
   for (final hasReports in [false, true]) {
-    testWidgets('取消最后一个任务后显示睡眠 π，保留报告 $hasReports', (tester) async {
+    testWidgets('取消最后一个任务只在无历史时显示调闹钟的 π，保留报告 $hasReports', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1129,14 +1375,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('报告仍保存'), findsNothing);
       await tester.tap(find.text('取消任务'));
-      await _waitFor(tester, find.text('还没有定时任务'));
+      await _waitFor(tester, find.text(hasReports ? '最近结果' : '创建第一个定时任务'));
       expect(s.tasks.single.cancelled, isTrue);
       await tester.pumpWidget(const SizedBox());
       await open();
       expect(
-        find.byWidgetPredicate((w) => w is ScheduleArt && w.kind == 2),
-        findsOneWidget,
+        find.byType(PiPixelScene),
+        hasReports ? findsNothing : findsOneWidget,
       );
+      expect(find.text('新建'), hasReports ? findsOneWidget : findsNothing);
+      expect(find.byType(PiPageSearch), findsNothing);
+      expect(find.byTooltip('筛选和排序'), findsNothing);
       expect(find.text('我的任务'), findsNothing);
       expect(find.textContaining('已取消'), findsNothing);
       expect(find.textContaining('报告只保存'), findsNothing);
@@ -1207,7 +1456,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await tap('新建');
+    await tap('新建定时任务');
     await tester.enterText(find.byType(TextField).last, '发送今日读书简报');
     await tester.pump();
     await tap('高级设置');
@@ -1294,7 +1543,10 @@ void main() {
     await tester.enterText(find.byType(TextField), '别的任务');
     await tester.pumpAndSettle();
     expect(find.text('没有符合条件的任务'), findsOneWidget);
-    expect(find.text('还没有定时任务'), findsNothing);
+    expect(find.text('创建第一个定时任务'), findsNothing);
+    expect(find.text('我的任务'), findsNothing);
+    expect(find.byType(PiPixelScene), findsNothing);
+    expect(find.text('清除搜索'), findsOneWidget);
     await tester.tap(find.byTooltip('清除搜索'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(s.tasks.single.title));
@@ -1335,7 +1587,7 @@ void main() {
     });
   });
 
-  testWidgets('手机窄屏可筛选、打开创建弹窗和取消，不创建记录', (tester) async {
+  testWidgets('手机窄屏空状态可打开创建弹窗和取消，不创建记录', (tester) async {
     tester.view.physicalSize = const Size(360, 720);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -1355,23 +1607,16 @@ void main() {
       MaterialApp(home: ScheduledTasksPage(store: store!)),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(ScheduleArt), findsOneWidget);
-    expect(find.text('还没有定时任务'), findsOneWidget);
-    _expectQuiet(
-      find.byWidgetPredicate((w) => w is LearningGlyph && w.mark == Mark.sort),
+    expect(find.byType(PiPixelScene), findsOneWidget);
+    expect(find.text('创建第一个定时任务'), findsOneWidget);
+    expect(find.byTooltip('筛选和排序'), findsNothing);
+    _expectQuiet(find.text('新建定时任务'));
+    await tester.tap(find.text('新建定时任务'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: find.byType(Dialog), matching: find.text('新建定时任务')),
+      findsOneWidget,
     );
-    _expectQuiet(find.text('新建'));
-    await tester.tap(find.byTooltip('筛选和排序'));
-    await tester.pumpAndSettle();
-    expect(find.text('最近更新'), findsOneWidget);
-    _expectQuiet(find.text('已暂停'));
-    await tester.tap(find.text('已暂停'));
-    await tester.pump();
-    await tester.tapAt(const Offset(2, 2));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('新建'));
-    await tester.pumpAndSettle();
-    expect(find.text('新建定时任务'), findsOneWidget);
     expect(find.text('创建'), findsOneWidget);
     expect(find.text('通知'), findsNothing);
     _expectQuiet(find.text('取消'));

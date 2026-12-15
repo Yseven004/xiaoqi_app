@@ -147,7 +147,35 @@ class ScheduledTasks extends ChangeNotifier {
   Timer? _alarm;
   final _refreshAt = <String, int>{};
   final _sending = <String, Future<void>>{};
-  final _linkedChats = <String>{};
+  // Lightweight references only. Report bodies remain in the account DB.
+  final _linkedChats = <String, ScheduledResult>{};
+  final _questions = <(String, int), String>{};
+
+  ScheduledResult? linkedReport(String conversation) =>
+      _linkedChats[conversation];
+  String questionDraft(ScheduledResult r) =>
+      _questions[(r.taskId, r.due)] ?? '';
+  void keepQuestion(ScheduledResult r, String text) {
+    if (_disposed) return;
+    if (text.isEmpty) {
+      _questions.remove((r.taskId, r.due));
+    } else {
+      _questions[(r.taskId, r.due)] = text;
+    }
+  }
+
+  void _indexReport(ScheduledResult r, String conversation) {
+    _linkedChats[conversation] = ScheduledResult(
+      taskId: r.taskId,
+      due: r.due,
+      title: r.reportTitle,
+      conversation: conversation,
+      content: '',
+      success: true,
+      read: true,
+    );
+  }
+
   String? storageError;
 
   static Future<ScheduledTasks?> open() async {
@@ -199,12 +227,13 @@ class ScheduledTasks extends ChangeNotifier {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS reports_chat ON reports(conversation) WHERE conversation IS NOT NULL',
     );
-    final links = await db.query(
-      'reports',
-      columns: ['conversation'],
-      where: 'conversation IS NOT NULL',
+    final links = await db.rawQuery(
+      'SELECT $_summary FROM reports WHERE conversation IS NOT NULL AND success=1',
     );
-    _linkedChats.addAll(links.map((row) => row['conversation']! as String));
+    _check();
+    for (final row in links) {
+      _indexReport(ScheduledResult.fromRow(row), row['conversation'] as String);
+    }
     await _refresh();
   }
 
@@ -217,6 +246,8 @@ class ScheduledTasks extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _questions.clear();
+    _linkedChats.clear();
     _alarm?.cancel();
     closeClient?.call();
     unread.dispose();
@@ -371,13 +402,54 @@ class ScheduledTasks extends ChangeNotifier {
     String conversation,
   ) async {
     _check();
-    await db.update(
+    final updated = await db.update(
       'reports',
       {'conversation': conversation},
-      where: 'task=? AND due=?',
-      whereArgs: [r.taskId, r.due],
+      where:
+          'task=? AND due=? AND success=1 AND content=? AND '
+          '${r.conversation == null ? "conversation IS NULL" : "conversation=?"}',
+      whereArgs: [r.taskId, r.due, r.content, ?r.conversation],
     );
-    _linkedChats.add(conversation);
+    _check();
+    if (updated != 1) throw const ScheduleException('报告已变更，请重新打开');
+    if (r.conversation != conversation) _linkedChats.remove(r.conversation);
+    _indexReport(r, conversation);
+    notifyListeners();
+  }
+
+  /// Keep the original task, last_due, source material and conversation intact.
+  Future<void> deleteResult(ScheduledResult r) async {
+    _check();
+    final args = [r.taskId, r.due];
+    await db.transaction((tx) async {
+      _check();
+      final deleted = await tx.delete(
+        'reports',
+        where: 'task=? AND due=? AND success=? AND content=?',
+        whereArgs: [...args, r.success ? 1 : 0, r.content],
+      );
+      if (deleted != 1) throw const ScheduleException('记录已变更，请重新打开');
+      for (final table in ['report_files', 'report_notebooks']) {
+        await tx.delete(table, where: 'task=? AND due=?', whereArgs: args);
+      }
+      _check();
+    });
+    _check();
+    _linkedChats.removeWhere(
+      (_, entry) => entry.taskId == r.taskId && entry.due == r.due,
+    );
+    _questions.remove((r.taskId, r.due));
+    recent = recent
+        .where((item) => item.taskId != r.taskId || item.due != r.due)
+        .toList();
+    try {
+      await _refresh();
+    } on Object {
+      if (!_disposed) {
+        storageError = '记录已删除，列表暂时无法更新';
+        notifyListeners();
+      }
+    }
   }
 
   /// Use the existing transient device-context transport. No report body
@@ -386,7 +458,7 @@ class ScheduledTasks extends ChangeNotifier {
     String conversation,
     String question,
   ) async {
-    if (!_linkedChats.contains(conversation)) return const [];
+    if (!_linkedChats.containsKey(conversation)) return const [];
     _check();
     final matches = await db.query(
       'reports',
@@ -798,7 +870,12 @@ class ScheduledTasks extends ChangeNotifier {
       _check();
       if (!_current(t)) throw const ScheduleException('任务已更新');
       await _generate(t, r.due, replace: r);
-      return await read(r);
+      final result = await read(r);
+      if (result.conversation case final id?) {
+        _indexReport(result, id);
+        notifyListeners();
+      }
+      return result;
     } finally {
       _regenerating.remove(t.id);
     }
@@ -855,7 +932,6 @@ class ScheduledTasks extends ChangeNotifier {
             'synced': synced,
             'seen': 1,
             'announced': 1,
-            'conversation': null,
           },
           where:
               'task=? AND due=? AND content=? AND EXISTS(SELECT 1 FROM plans WHERE id=? AND revision=?)',

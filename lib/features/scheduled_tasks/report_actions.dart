@@ -5,7 +5,7 @@ import '../../models/note.dart';
 import '../../services/database_service.dart';
 import '../../widgets/notebook_cover.dart';
 import '../../widgets/pi_press_theme.dart';
-import 'schedule_controls.dart';
+import '../../widgets/pi_page.dart';
 import 'schedule_panel.dart';
 import 'scheduled_task.dart';
 import 'scheduled_tasks.dart';
@@ -66,7 +66,7 @@ Future<bool> saveReportNote(
   store.checkActive();
   if (!context.mounted) return false;
   final available = books.where((b) => b.id != null && b.isActive).toList();
-  final l = ScheduleLayout(context);
+  final l = PiPageLayout(context);
   final id = await showDialog<int>(
     context: context,
     barrierColor: const Color(0x73000000),
@@ -93,7 +93,7 @@ Future<bool> saveReportNote(
               ),
           ]),
           actions: [
-            ScheduleButton('取消', () => Navigator.pop(ctx), secondary: true),
+            PiPageButton('取消', () => Navigator.pop(ctx), secondary: true),
           ],
         ),
       ),

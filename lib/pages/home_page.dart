@@ -1292,6 +1292,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     unawaited(_loadAttachments(conversation.id));
   }
 
+  Iterable<HomeChatAttachment> _restorableAttachments(String raw) =>
+      (jsonDecode(raw) as List)
+          .map(HomeChatAttachment.fromJson)
+          .where((item) => item.exists);
+
   Future<void> _loadAttachments(String conversationId) async {
     if (await _loadAnnotationDraft(conversationId)) return;
     final preferences = await SharedPreferences.getInstance();
@@ -1305,11 +1310,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     try {
-      final decoded = jsonDecode(raw) as List<dynamic>;
-      final restored = decoded
-          .map(HomeChatAttachment.fromJson)
-          .where((item) => item.exists)
-          .toList(growable: false);
+      final restored = _restorableAttachments(raw).toList(growable: false);
       if (_conversation?.id == conversationId) {
         setState(() {
           _attachments = [
@@ -3636,6 +3637,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _sendMessage({
     VoidCallback? onQueued,
     bool allowSchedule = true,
+    Future<void> Function()? beforeQueue,
   }) async {
     if (_isSelectingAnswerVersion || _isSelectingQuestionVersion) {
       _showReplyError('版本正在保存，请稍后发送');
@@ -3895,6 +3897,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) setState(() => _isPreparingToSend = false);
     }
     if (!mounted || !sameAccount() || _conversation?.id != current.id) return;
+    if (beforeQueue != null) {
+      setState(() => _isPreparingToSend = true);
+      try {
+        await beforeQueue();
+      } finally {
+        if (mounted) setState(() => _isPreparingToSend = false);
+      }
+      if (!mounted || !sameAccount() || _conversation?.id != current.id) return;
+    }
     if (isAnnotationBatch) annotationTaskId ??= CapabilityCloudSync.newTaskId();
     _dismissComposerFocus();
     _setComposerExpanded(false);
@@ -11607,6 +11618,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       fit: StackFit.expand,
       children: [
         _ConversationMessages(
+          reportLink: _reportLink(),
           revealInBook: revealInBook,
           readingEvidence: _streamingReadingEvidence,
           seed: seed,
@@ -12042,7 +12054,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _dismissComposerFocus();
   }
 
-  Future<void> _openScheduledStorage() async {
+  Future<void> _openScheduledStorage({bool reportErrors = false}) async {
     final epoch = ++_scheduleAccountEpoch;
     final old = _scheduledTasks;
     if (old != null) {
@@ -12061,56 +12073,192 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       store.foreground(state == null || state == AppLifecycleState.resumed);
     } on Object {
       // An inaccessible account directory must not block ordinary chat.
+      if (reportErrors) rethrow;
     }
+  }
+
+  Widget? _reportLink() {
+    final store = _scheduledTasks;
+    final id = _conversation?.id;
+    if (store == null || id == null || store.linkedReport(id) == null) {
+      return null;
+    }
+    return ScheduleReportLink(
+      store: store,
+      conversation: id,
+      onFollow: (follow) => _followSchedule(store, follow),
+    );
   }
 
   Future<void> _showSchedules() async {
     _dismissComposerFocus();
-    if (_scheduledTasks == null) await _openScheduledStorage();
-    if (!mounted) return;
-    final store = _scheduledTasks;
-    if (store == null) {
-      AppToast.show(context, '请登录账号后重新打开定时任务');
-      return;
-    }
-    final follow = await Navigator.push<ScheduleFollowUp>(
+    final existing = _scheduledTasks;
+    await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ScheduledTasksPage(store: store)),
+      MaterialPageRoute<void>(
+        builder: (_) {
+          if (existing != null) {
+            return ScheduledTasksPage(
+              store: existing,
+              onFollow: (follow) => _followSchedule(existing, follow),
+            );
+          }
+          return ScheduleEntry(
+            load: () async {
+              if (_scheduledTasks == null) {
+                await _openScheduledStorage(reportErrors: true);
+              }
+              return _scheduledTasks;
+            },
+            onFollow: _followSchedule,
+          );
+        },
+      ),
     );
-    bool active() => mounted && identical(_scheduledTasks, store);
-    if (follow == null || !active()) return;
-    if (_readingCompanionOpen) _closeReadingCompanion();
-    if (_readingCompanionOpen) return;
-    final id = follow.result.conversation;
+  }
+
+  /// Inspect the destination before switching. Never paste into an unfinished
+  /// message, a pending turn, a voice recording or an annotation draft.
+  Future<void> _checkReportDestination(AiConversationRecord? target) async {
+    const busy = ScheduleException('π 正在回答，请稍后再发。问题已保留');
+    const draft = ScheduleException('这段聊天里还有草稿，请先处理。追问已保留');
+    if (_isPreparingToSend ||
+        _isSelectingAnswerVersion ||
+        _isSelectingQuestionVersion ||
+        _isDeletingReply ||
+        _savingMessageEdit) {
+      throw busy;
+    }
+    if (_voicePanelVisible || _editingQuestion != null) throw draft;
+    if (target == null) return;
+    final id = target.id;
+    final current = _conversation?.id == id;
+    final pending = _pendingCapabilityTask(target);
+    if ((current && (_isGenerating || _isContinuingReply)) ||
+        pending?.agentTaskPending == true ||
+        target.latestUserMessage?.agentClarification?['status'] == 'paused') {
+      throw busy;
+    }
+    final cached = _conversationDrafts[id];
+    if ((current && _reportComposerOccupied) ||
+        (!current &&
+            (cached?.value.text.isNotEmpty == true || cached?.tag != null))) {
+      throw draft;
+    }
+    // Attachment and annotation drafts can still be loading when the route
+    // is opened. Check the same keys used by the composer restore path.
+    await _annotationSaveQueue.catchError((Object _) {});
+    final scope = await _currentDrawingAccountScope();
+    final prefs = await SharedPreferences.getInstance();
+    final attachments = prefs.getString('home-chat-draft-attachments:$id');
+    final notes = prefs.getString('home-chat-annotations:$scope:$id');
+    if (attachments != null && _restorableAttachments(attachments).isNotEmpty) {
+      throw draft;
+    }
+    if (notes != null) {
+      final data = jsonDecode(notes);
+      if (data is List && data.isNotEmpty ||
+          data is Map &&
+              (data['pending'] != null ||
+                  (data['annotations'] as List?)?.isNotEmpty == true ||
+                  (data['images'] as List?)?.isNotEmpty == true)) {
+        throw draft;
+      }
+    }
+  }
+
+  bool get _reportComposerOccupied =>
+      _composerController.messageText.isNotEmpty ||
+      _composerController.messageMetadata() != null ||
+      _attachments.isNotEmpty ||
+      _annotations.isNotEmpty ||
+      _pendingAnnotationBatch != null ||
+      _editingQuestion != null ||
+      _agentClarification.value != null;
+
+  Future<void> _followSchedule(
+    ScheduledTasks store,
+    ScheduleFollowUp follow,
+  ) async {
+    final home = ModalRoute.of(context);
+    final nav = Navigator.of(context);
     final origin = _conversation?.id;
+    const changed = ScheduleException('会话已变化，请重新打开报告');
+    void check() {
+      if (!mounted ||
+          !identical(_scheduledTasks, store) ||
+          !follow.active() ||
+          home?.isActive != true) {
+        throw changed;
+      }
+      store.checkActive();
+    }
+
+    check();
+    final id = follow.result.conversation;
+    final previous = id == null
+        ? null
+        : (_conversation?.id == id
+              ? _conversation
+              : await _historyService.get(id));
+    check();
+    await _checkReportDestination(previous);
+    check();
+    if (_conversation?.id != origin) throw changed;
+    if (_readingCompanionOpen) _closeReadingCompanion();
+    if (_readingCompanionOpen) throw changed;
+    if (previous == null) {
+      await _startNewConversation();
+    } else if (previous.id != _conversation?.id) {
+      await _selectSidebarConversation(previous);
+    }
+    check();
+    final current = _conversation;
+    if (current == null ||
+        (previous == null ? current.id == origin : current.id != previous.id)) {
+      throw changed;
+    }
+    if (_reportComposerOccupied ||
+        _isGenerating ||
+        _isPreparingToSend ||
+        _pendingCapabilityTask(current)?.agentTaskPending == true) {
+      throw const ScheduleException('请先处理这段聊天中的消息，追问已保留');
+    }
+    bool queued = false;
+    _composerController.setMessage(follow.question, null, isExplicit: false);
     try {
-      final previous = id == null ? null : await _historyService.get(id);
-      if (!active() || _conversation?.id != origin) return;
-      if (previous != null) {
-        await _selectSidebarConversation(previous);
-      } else {
-        await _startNewConversation();
+      await _sendMessage(
+        allowSchedule: false,
+        beforeQueue: () async {
+          check();
+          if (_conversation?.id != current.id ||
+              _composerController.messageText != follow.question ||
+              _attachments.isNotEmpty ||
+              _annotations.isNotEmpty ||
+              _isGenerating) {
+            throw changed;
+          }
+          await store.attachConversation(follow.result, current.id);
+          check();
+        },
+        onQueued: () {
+          queued = true;
+          store.keepQuestion(follow.result, '');
+          if (home?.isActive == true && follow.active()) {
+            nav.popUntil((route) => route == home);
+          }
+        },
+      );
+      if (!queued) throw const ScheduleException('未能发送，追问已保留');
+    } finally {
+      if (!queued &&
+          mounted &&
+          identical(_scheduledTasks, store) &&
+          _conversation?.id == current.id &&
+          _composerController.messageText == follow.question &&
+          _composerController.messageMetadata() == null) {
+        _composerController.setMessage('', null, isExplicit: false);
       }
-      if (!mounted || !active() || _conversation == null) return;
-      final current = _conversation!.id;
-      if (previous != null ? previous.id != current : origin == current) return;
-      bool busy() =>
-          _composerController.messageText.trim().isNotEmpty ||
-          _composerController.messageMetadata() != null ||
-          _attachments.isNotEmpty ||
-          _annotations.isNotEmpty ||
-          _isGenerating ||
-          _isPreparingToSend;
-      if (busy()) {
-        AppToast.show(context, '这段聊天还有草稿或正在回答，请处理后再追问');
-        return;
-      }
-      await store.attachConversation(follow.result, current);
-      if (!active() || _conversation?.id != current || busy()) return;
-      _composerController.setMessage(follow.question, null, isExplicit: false);
-      await _sendMessage(allowSchedule: false);
-    } catch (_) {
-      if (mounted && active()) AppToast.show(context, '暂时无法追问，请重试');
     }
   }
 
@@ -15811,6 +15959,7 @@ class _ScrollToBottomRingPainter extends CustomPainter {
 
 class _ConversationMessages extends StatefulWidget {
   const _ConversationMessages({
+    this.reportLink,
     this.revealInBook,
     required this.readingEvidence,
     this.seed,
@@ -15866,6 +16015,7 @@ class _ConversationMessages extends StatefulWidget {
   final void Function(AiConversationRecord, AiConversationMessage) onResultSeen;
   final List<Map<String, Object?>> liveQuestionSubmissions;
   final Future<bool> Function(String, String) onSendMcpAppMessage;
+  final Widget? reportLink;
   final int presentationRevision;
   final String? targetMessageId;
   final List<AiConversationMessage> messages;
@@ -17774,6 +17924,19 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     );
   }
 
+  Widget _withReportLink(AiConversationMessage message, Widget content) {
+    final link = widget.reportLink;
+    if (link == null ||
+        widget.messages.where((m) => m.isUser).firstOrNull?.id != message.id) {
+      return content;
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [link, content],
+    );
+  }
+
   Widget _userMessage(BuildContext context, AiConversationMessage message) {
     final presentation = _presentation(message);
     return Padding(
@@ -17840,18 +18003,21 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                       horizontal: 16,
                       vertical: 10,
                     ),
-                    child: _messageSelection(
+                    child: _withReportLink(
                       message,
-                      'user:${message.id}:${message.text.hashCode}',
-                      CapabilityMessageText(
-                        message: presentation.text,
-                        metadata: presentation.capability,
-                        textStyle: TextStyle(
-                          color: Theme.of(context).brightness == Brightness.dark
-                              ? Theme.of(context).colorScheme.onSurface
-                              : const Color(0xFF24272C),
-                          fontSize: 16,
-                          height: 1.5,
+                      _messageSelection(
+                        message,
+                        'user:${message.id}:${message.text.hashCode}',
+                        CapabilityMessageText(
+                          message: presentation.text,
+                          metadata: presentation.capability,
+                          textStyle: TextStyle(
+                            color: Theme.of(context).brightness == Brightness.dark
+                                ? Theme.of(context).colorScheme.onSurface
+                                : const Color(0xFF24272C),
+                            fontSize: 16,
+                            height: 1.5,
+                          ),
                         ),
                       ),
                     ),
