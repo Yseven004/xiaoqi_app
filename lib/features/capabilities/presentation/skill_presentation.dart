@@ -38,7 +38,6 @@ String? marketCatalogIconPath(String? id) => switch (id) {
   'create-skill' => 'assets/icons/composer-create.svg',
   noteVisualizationSkillId => 'assets/icons/composer-visual.svg',
   'drawing-board' => 'assets/icons/composer-draw.svg',
-  'feishu' ||
   'reading-companion' ||
   'online-book-search' ||
   'isbn-scanner' ||

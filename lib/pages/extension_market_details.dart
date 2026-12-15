@@ -9,8 +9,6 @@ class _MarketDetailPage extends StatefulWidget {
     required this.onManage,
     required this.onEnable,
     required this.onSetVisible,
-    required this.onLogin,
-    required this.onReconnect,
     required this.refresh,
     required this.retainedVersions,
     required this.onChat,
@@ -36,9 +34,7 @@ class _MarketDetailPage extends StatefulWidget {
   final Future<void> Function(_MarketEntry) onInstall,
       onRemove,
       onManage,
-      onEnable,
-      onLogin,
-      onReconnect;
+      onEnable;
   final Future<void> Function(_MarketEntry, bool) onSetVisible;
   final Future<void> Function(_MarketEntry)? onEdit,
       onCopyLink,
@@ -126,11 +122,6 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     }
   }
 
-  bool get _requiresLogin =>
-      ((_entry.usesBearerToken || _entry.connection?.authMode == 'oauth') &&
-          !_entry.connectionReady) ||
-      _entry.connection?.needsLogin == true;
-
   Future<void> _use([String prompt = '']) async {
     if (_busy) return;
     if (_entry.awaitingSync) {
@@ -149,7 +140,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       await _perform(widget.onEnable);
       return;
     }
-    if (_entry.needsAccountConnection) {
+    if (_entry.needsMcpConnection) {
       await _perform(widget.onManage);
       return;
     }
@@ -158,17 +149,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       if (prepare != null && !await prepare(_entry)) return;
       if (!mounted || _busy) return;
       await _perform(widget.onInstall);
-      if (!mounted || !_entry.installed || prompt.isEmpty) return;
+      if (!mounted || (_entry.connection == null && !_entry.installed)) return;
+      if (prompt.isEmpty) return;
     }
-    if (_requiresLogin) {
-      final usesDialog = !_entry.usesBearerToken;
-      await _perform(widget.onLogin);
-      if (usesDialog) return;
-      if (!mounted || !_entry.connectionReady || prompt.isEmpty) return;
-    } else if (_entry.connection != null && !_entry.connectionReady) {
-      await _perform(widget.onReconnect);
-      if (!mounted || !_entry.connectionReady || prompt.isEmpty) return;
-    }
+    if (_entry.connection != null && !_entry.connectionReady) return;
     widget.onChat(_entry, prompt);
   }
 
@@ -178,14 +162,18 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
             : widget.syncIssue(_entry)?.canRetry == false
             ? '查看问题'
             : '重试'
-      : _entry.needsAccountConnection
-      ? '连接${_entry.name}'
+      : _entry.needsMcpConnection
+      ? (_entry.installed
+            ? '重新连接'
+            : _entry.connection?.status == McpInstallationState.failed
+            ? '重试'
+            : '连接${_entry.name}')
       : !_entry.installed && !_entry.builtIn && _entry.connection == null
-      ? '安装'
+      ? _entry.kind == ExtensionKind.mcp
+            ? '连接${_entry.name}'
+            : '安装'
       : _entry.connection?.enabled == false || _entry.record?.enabled == false
       ? '启用'
-      : _requiresLogin
-      ? (_entry.usesBearerToken ? '设置访问令牌' : '登录授权')
       : _entry.connection != null && !_entry.connectionReady
       ? '重新连接'
       : '在聊天中使用';
@@ -193,11 +181,12 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   String get _status => switch (_entry.connection?.status) {
     _ when _entry.connection?.enabled == false => '已停用',
     McpInstallationState.ready when _entry.connectionReady => '已连接',
-    McpInstallationState.ready => '待连接',
+    McpInstallationState.ready => '未连接',
     McpInstallationState.needsLogin
-        when _entry.accountConnector == null && _entry.usesBearerToken =>
+        when _entry.accountConnector == null &&
+            _entry.connection?.authMode == 'bearer' =>
       '待配置',
-    McpInstallationState.needsLogin => '待授权',
+    McpInstallationState.needsLogin => _entry.installed ? '授权失效' : '未连接',
     McpInstallationState.installing => '安装中',
     McpInstallationState.connecting => '连接中',
     McpInstallationState.failed => '连接失败',

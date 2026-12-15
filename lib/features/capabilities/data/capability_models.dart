@@ -123,6 +123,17 @@ enum McpInstallationState {
   unsupported,
 }
 
+/// The catalog describes choices. A saved connection's auth_mode describes
+/// the credential it actually uses. Older hosts advertise only one method.
+Set<String> mcpAuthMethods(Map raw) {
+  final methods = raw['auth_methods'];
+  return {
+    for (final method in methods is List ? methods : [raw['auth_mode']])
+      if (method == 'oauth' || method == 'bearer' || method == 'none')
+        method as String,
+  };
+}
+
 class McpCatalogEntry {
   const McpCatalogEntry({
     required this.id,
@@ -133,6 +144,8 @@ class McpCatalogEntry {
     required this.authMode,
     required this.status,
     this.repository,
+    this.url,
+    this.authMethods = const {},
     this.iconAsset = 'assets/icons/capabilities/mcp_connector.svg',
     this.package,
     this.packageVersion,
@@ -148,13 +161,16 @@ class McpCatalogEntry {
   final String authMode;
   final McpInstallationState status;
   final String? repository;
+  final String? url;
+  final Set<String> authMethods;
   final String iconAsset;
   final String? package;
   final String? packageVersion;
   final String? reason;
   final List<String> keywords;
 
-  bool get requiresLogin => authMode == 'oauth';
+  bool get requiresLogin =>
+      authMethods.contains('oauth') || authMode == 'oauth';
 
   factory McpCatalogEntry.fromJson(Object? raw) {
     if (raw is! Map) throw const FormatException('MCP 工具清单格式无效');
@@ -167,6 +183,8 @@ class McpCatalogEntry {
       authMode: raw['auth_mode']?.toString() ?? 'none',
       status: _mcpState(raw['status']),
       repository: raw['repository']?.toString(),
+      url: raw['url']?.toString(),
+      authMethods: mcpAuthMethods(raw),
       iconAsset:
           raw['icon_asset']?.toString() ??
           'assets/icons/capabilities/mcp_connector.svg',
@@ -193,6 +211,7 @@ class McpConnectionRecord {
     this.authMode = 'none',
     this.enabled = true,
     this.revision,
+    this.attemptId,
     this.toolCount,
     this.error,
     this.icon = const {'icon_asset': 'mcp', 'icon_data': ''},
@@ -207,6 +226,7 @@ class McpConnectionRecord {
   final bool previouslyConnected;
   final bool enabled;
   final int? revision;
+  final String? attemptId;
   final String? catalogId;
   final String? version;
   final McpInstallationState status;
@@ -236,6 +256,7 @@ class McpConnectionRecord {
       previouslyConnected: raw['has_connected'] == true,
       enabled: raw['enabled'] != false,
       revision: raw['revision'] as int?,
+      attemptId: raw['oauth_attempt_id'] as String?,
       catalogId: raw['catalog_id']?.toString(),
       version: raw['version']?.toString(),
       status: _mcpState(raw['status'], fallback: McpInstallationState.failed),

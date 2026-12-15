@@ -71,7 +71,7 @@ List<String> _approvalDetails(Map details) {
     if (previous.isNotEmpty) '当前版本  $previous',
     if (version.isNotEmpty) '目标版本  $version',
     if (status.isNotEmpty) '可用性  $status',
-    if (details['auth_mode'] == 'oauth') '需要在服务商页面登录授权。',
+    if (details['auth_mode'] == 'oauth') '选择账号授权时，会打开服务商的登录页面。',
     if (warnings is List)
       for (final warning in warnings.whereType<String>().take(8))
         _text(warning),
@@ -103,16 +103,56 @@ Uri? _https(String value) {
       : null;
 }
 
-bool _ready(McpConnectionRecord? record) =>
-    record != null &&
-    record.enabled &&
-    record.isReady &&
-    (record.authMode != 'bearer' || record.hasBearerToken) &&
-    (record.toolCount ?? 0) > 0;
+const _privateApi = 'pi-private-api';
+final _privateId = RegExp(r'^pi-api-[a-f0-9]{64}$');
+final _connectionId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
 
-Future<List<McpConnectionRecord>> _freshConnections(CapabilityCloudSync cloud) {
-  cloud.invalidateMarketCache('connections');
-  return cloud.listMcpConnections();
+Uri _endpoint(String value) {
+  final uri = _https(value);
+  if (uri == null || uri.hasQuery || uri.port != 443) {
+    throw StateError('缺少有效的 HTTPS 服务地址，请返回任务重新选择');
+  }
+  return uri;
+}
+
+void _checkTarget(
+  McpConnectionRecord record, {
+  required String id,
+  required String catalogId,
+  required Uri? endpoint,
+}) {
+  final actual = _endpoint(record.url);
+  if (!_connectionId.hasMatch(record.id) ||
+      _privateId.hasMatch(record.id) ||
+      record.catalogId == _privateApi ||
+      (id.isNotEmpty && record.id != id) ||
+      (catalogId.isNotEmpty && record.catalogId != catalogId) ||
+      (endpoint != null && actual != endpoint)) {
+    throw StateError('连接已变化，请返回任务重新选择');
+  }
+}
+
+// The agent checks tool_count on resume. A saved draft is never sufficient.
+bool _ready(McpConnectionRecord record) =>
+    record.isUsable && (record.toolCount ?? 0) > 0;
+
+// Private REST authorizations have a separate store. Never send MCP
+// discovery, installation or token requests to those endpoints.
+Future<McpConnectionRecord> _privateStatus(
+  CapabilityCloudSync cloud,
+  String id,
+  Uri endpoint,
+) async {
+  final result = await cloud.testMcpConnection(id);
+  final record = McpConnectionRecord.fromJson(result['connection']);
+  if (record.id != id ||
+      record.catalogId != _privateApi ||
+      record.authMode != 'oauth' ||
+      _endpoint(record.url) != endpoint ||
+      !record.enabled) {
+    throw StateError('授权目标已变化，请返回任务重新确认');
+  }
+  return record;
 }
 
 Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
@@ -131,49 +171,16 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
 
   final id = _value(connection['id']);
   final catalogId = _value(connection['catalog_id']);
-  final endpoint = _value(connection['url']);
+  final url = _value(connection['url']);
   final name = _text(connection['name'], 'MCP 服务器');
   try {
-    final records = catalogId == 'pi-private-api' && id.startsWith('pi-api-')
-        ? [
-            McpConnectionRecord.fromJson(
-              (await sync.testMcpConnection(id))['connection'],
-            ),
-          ]
-        : await _freshConnections(sync);
-    if (!isCurrent() || !context.mounted) return null;
-    final matches = records.where(
-      (record) => id.isNotEmpty
-          ? record.id == id
-          : catalogId.isNotEmpty && record.catalogId == catalogId,
-    );
-    final existing = matches.firstOrNull;
-    if (existing?.enabled == false) {
-      throw StateError('连接已停用，请先到插件市场启用');
-    }
-    if (matches.length > 1 ||
-        (id.isNotEmpty && existing == null) ||
-        (existing != null &&
-            ((catalogId.isNotEmpty && existing.catalogId != catalogId) ||
-                (endpoint.isNotEmpty &&
-                    _https(existing.url) != _https(endpoint))))) {
-      throw StateError('连接已变化，请返回任务重新选择');
-    }
-    if (catalogId == 'pi-private-api' &&
-        (existing == null ||
-            existing.catalogId != catalogId ||
-            _https(existing.url) != _https(endpoint) ||
-            !id.startsWith('pi-api-'))) {
-      throw StateError('授权目标已变化，请返回任务重新确认');
-    }
-    if (_ready(existing)) return existing;
-
-    final officialCatalogId = existing?.catalogId ?? catalogId;
-    final authMode = officialCatalogId == 'github-repositories-readonly'
-        ? 'oauth'
-        : existing?.authMode ?? _text(connection['auth_mode']);
-    if (officialCatalogId.isNotEmpty &&
-        (authMode == 'oauth' || authMode.isEmpty || authMode == 'none')) {
+    if (catalogId == _privateApi) {
+      if (!_privateId.hasMatch(id)) {
+        throw StateError('授权目标已变化，请返回任务重新确认');
+      }
+      final status = await _privateStatus(sync, id, _endpoint(url));
+      if (!isCurrent() || !context.mounted) return null;
+      if (_ready(status)) return status;
       final result = await showDialog<McpConnectionRecord>(
         context: context,
         requestFocus: false,
@@ -181,13 +188,9 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
         barrierColor: marketBarrier,
         builder: (_) => Theme(
           data: PiPressTheme.data(marketTheme(context)),
-          child: _AgentCatalogSetup(
+          child: _PrivateApiLogin(
             cloud: sync,
-            name: existing?.name ?? name,
-            catalogId: officialCatalogId,
-            endpoint: _https(existing?.url ?? endpoint),
-            connection: existing,
-            oauth: authMode == 'oauth',
+            connection: status,
             isCurrent: isCurrent,
           ),
         ),
@@ -195,23 +198,55 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
       return isCurrent() ? result : null;
     }
 
-    final uri = _https(existing?.url ?? endpoint);
-    if (uri == null) {
+    if ((id.isNotEmpty &&
+            (!_connectionId.hasMatch(id) || _privateId.hasMatch(id))) ||
+        (catalogId.isNotEmpty && !_connectionId.hasMatch(catalogId))) {
+      throw StateError('连接编号无效，请返回任务重新选择');
+    }
+    final requested = url.isEmpty ? null : _endpoint(url);
+    if (id.isEmpty && catalogId.isEmpty && requested == null) {
       throw StateError('缺少有效的 MCP 服务器地址');
     }
-    final saved = await showAgentMcpConnectionSettings(
+    sync.invalidateMarketCache('connections');
+    final records = await sync.listMcpConnections();
+    if (!isCurrent() || !context.mounted) return null;
+    final matches = records.where((record) {
+      if (id.isNotEmpty) return record.id == id;
+      if (catalogId.isNotEmpty) return record.catalogId == catalogId;
+      return _https(record.url) == requested;
+    });
+    final existing = matches.firstOrNull;
+    if (matches.length > 1 || (id.isNotEmpty && existing == null)) {
+      throw StateError('连接已变化，请返回任务重新选择');
+    }
+    if (existing != null) {
+      _checkTarget(existing, id: id, catalogId: catalogId, endpoint: requested);
+      if (!existing.enabled) {
+        throw StateError('连接已停用，请先到插件市场启用');
+      }
+      if (_ready(existing)) return existing;
+    }
+    final endpoint = existing == null ? requested : _endpoint(existing.url);
+    final catalog =
+        existing?.catalogId ?? (catalogId.isEmpty ? null : catalogId);
+    final saved = await showMcpAuthorization(
       context,
       cloud: sync,
       name: existing?.name ?? name,
-      url: uri.toString(),
-      connection: existing,
-      stillActive: isCurrent,
+      endpoint: endpoint,
+      catalogId: catalog,
+      existing: existing,
+      isCurrent: isCurrent,
     );
     if (saved == null || !isCurrent()) return null;
-    if (saved.id.isEmpty ||
-        !_ready(saved) ||
-        _https(saved.url) != uri ||
-        (existing != null && saved.id != existing.id)) {
+    _checkTarget(
+      saved,
+      id: existing?.id ?? id,
+      catalogId: catalog ?? '',
+      endpoint: endpoint,
+    );
+    if (!_ready(saved) ||
+        (existing != null && saved.catalogId != existing.catalogId)) {
       throw StateError('连接尚未就绪，请检查连接设置后重试');
     }
     return saved;
@@ -224,31 +259,23 @@ Future<McpConnectionRecord?> showAgentCapabilityMcpSetup(
   }
 }
 
-class _AgentCatalogSetup extends StatefulWidget {
-  const _AgentCatalogSetup({
+class _PrivateApiLogin extends StatefulWidget {
+  const _PrivateApiLogin({
     required this.cloud,
-    required this.name,
-    required this.catalogId,
-    required this.endpoint,
-    required this.oauth,
     required this.isCurrent,
-    this.connection,
+    required this.connection,
   });
 
   final CapabilityCloudSync cloud;
-  final String name, catalogId;
-  final Uri? endpoint;
-  final bool oauth;
   final bool Function() isCurrent;
-  final McpConnectionRecord? connection;
+  final McpConnectionRecord connection;
 
   @override
-  State<_AgentCatalogSetup> createState() => _AgentCatalogSetupState();
+  State<_PrivateApiLogin> createState() => _PrivateApiLoginState();
 }
 
-class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
+class _PrivateApiLoginState extends State<_PrivateApiLogin>
     with WidgetsBindingObserver {
-  late McpConnectionRecord? _connection = widget.connection;
   bool _busy = false, _awaitingLogin = false, _checkQueued = false;
   String? _status;
   StreamSubscription<Uri>? _links;
@@ -288,32 +315,19 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
   }
 
   Future<void> _verify() async {
-    final known = _connection;
-    if (known == null || !_active) return;
-    final records = widget.catalogId == 'pi-private-api'
-        ? [
-            McpConnectionRecord.fromJson(
-              (await widget.cloud.testMcpConnection(known.id))['connection'],
-            ),
-          ]
-        : await _freshConnections(widget.cloud);
-    final checked = records
-        .where(
-          (record) =>
-              record.id == known.id &&
-              record.catalogId == widget.catalogId &&
-              _https(record.url) == _https(known.url),
-        )
-        .firstOrNull;
+    final known = widget.connection;
+    final checked = await _privateStatus(
+      widget.cloud,
+      known.id,
+      _endpoint(known.url),
+    );
     if (!mounted || !widget.isCurrent()) return;
     if (_ready(checked)) {
       Navigator.pop(context, checked);
       return;
     }
     setState(() {
-      _status = checked?.needsLogin == true
-          ? '授权尚未完成。请在浏览器确认后返回。'
-          : '连接尚未就绪。请检查连接后重试。';
+      _status = checked.needsLogin ? '授权尚未完成。请在浏览器确认后返回。' : '连接尚未就绪。请检查连接后重试。';
     });
   }
 
@@ -336,43 +350,26 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
       _status = null;
     });
     try {
-      final known =
-          _connection ?? await widget.cloud.installMcp(widget.catalogId);
-      final endpoint = _https(known.url);
+      final authorization = await widget.cloud.startMcpLogin(
+        widget.connection.id,
+      );
       if (!_active) return;
-      if (known.id.isEmpty ||
-          known.catalogId != widget.catalogId ||
-          endpoint == null ||
-          (widget.endpoint != null && widget.endpoint != endpoint)) {
-        setState(() => _status = '连接已变化，请返回任务重新选择');
+      if (authorization == null || _https(authorization.toString()) == null) {
+        setState(() => _status = '授权页面不可用，请重试');
         return;
       }
-      _connection = known;
-      if (_ready(known)) {
-        await _verify();
-      } else if (known.authMode == 'oauth' ||
-          known.catalogId == 'github-repositories-readonly') {
-        final authorization = await widget.cloud.startMcpLogin(known.id);
-        if (!_active) return;
-        if (authorization == null || _https(authorization.toString()) == null) {
-          setState(() => _status = '授权页面不可用，请重试');
-          return;
-        }
-        _awaitingLogin = true;
-        if (!await launchUrl(
-          authorization,
-          mode: LaunchMode.externalApplication,
-        )) {
-          _awaitingLogin = false;
-          if (_active) setState(() => _status = '无法打开授权页面，请重试');
-          return;
-        }
-        if (_active) setState(() => _status = '在浏览器完成授权后返回 π。');
-      } else {
-        await widget.cloud.testMcpConnection(known.id);
-        await _verify();
+      _awaitingLogin = true;
+      if (!await launchUrl(
+        authorization,
+        mode: LaunchMode.externalApplication,
+      )) {
+        _awaitingLogin = false;
+        if (_active) setState(() => _status = '无法打开授权页面，请重试');
+        return;
       }
+      if (_active) setState(() => _status = '在浏览器完成授权后返回 π。');
     } catch (_) {
+      _awaitingLogin = false;
       if (_active) setState(() => _status = '无法连接服务器，请重试');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -385,7 +382,7 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
 
   @override
   Widget build(BuildContext context) => MarketDialog(
-    title: '连接 ${widget.name}',
+    title: '连接 ${widget.connection.name}',
     canClose: !_busy,
     leadingAction: _awaitingLogin
         ? marketDialogButton('检查连接', _busy ? null : _check)
@@ -393,23 +390,13 @@ class _AgentCatalogSetupState extends State<_AgentCatalogSetup>
     actions: [
       marketDialogButton('取消', _busy ? null : () => Navigator.pop(context)),
       marketDialogButton(
-        _busy
-            ? '正在检查…'
-            : widget.oauth
-            ? '登录授权'
-            : '连接',
+        _busy ? '正在检查…' : '登录授权',
         _busy ? null : _connect,
         primary: true,
       ),
     ],
     children: [
-      Text(
-        widget.catalogId == 'pi-private-api'
-            ? '登录后回到 π 核对要发送的内容。随时可以告诉 π「断开这个工具的连接」。'
-            : widget.oauth
-            ? '打开服务商页面授权。连接就绪后继续原任务。'
-            : '核对连接是否可用，连接就绪后继续原任务。',
-      ),
+      const Text('登录后回到 π 核对要发送的内容。随时可以告诉 π「断开这个工具的连接」。'),
       if (_status != null)
         Padding(
           padding: const EdgeInsets.only(top: 10),

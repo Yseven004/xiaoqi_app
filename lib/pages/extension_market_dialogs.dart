@@ -24,6 +24,8 @@ class _ToolDialog extends StatelessWidget {
   const _ToolDialog({
     this.title,
     this.subtitle,
+    this.leading,
+    this.onClose,
     this.addMenu = false,
     this.busy = false,
     this.problem,
@@ -33,12 +35,41 @@ class _ToolDialog extends StatelessWidget {
 
   final String? title, subtitle, problem;
   final List<Widget> children;
-  final Widget? actions;
+  final Widget? leading, actions;
+  final VoidCallback? onClose;
   final bool busy, addMenu;
+
+  Widget _heading(BuildContext context) {
+    final compact = leading != null && MediaQuery.sizeOf(context).width < 420;
+    final heading = Text(
+      title!,
+      textAlign: addMenu ? TextAlign.start : TextAlign.center,
+      style: TextStyle(
+        fontSize: compact
+            ? 20
+            : addMenu
+            ? 25
+            : 22,
+        fontWeight: FontWeight.w700,
+        height: 1.32,
+      ),
+    );
+    if (leading == null) return heading;
+    return Row(
+      children: [
+        leading!,
+        SizedBox(width: compact ? 10 : 14),
+        Expanded(child: heading),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
+    canPop: !busy && onClose == null,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && !busy) onClose?.call();
+    },
     child: MarketInputFocusScope(
       child: Dialog(
         backgroundColor: Colors.white,
@@ -71,15 +102,7 @@ class _ToolDialog extends StatelessWidget {
                           padding: addMenu
                               ? const EdgeInsets.only(right: 48)
                               : const EdgeInsets.symmetric(horizontal: 22),
-                          child: Text(
-                            title!,
-                            textAlign: addMenu ? TextAlign.start : TextAlign.center,
-                            style: TextStyle(
-                              fontSize: addMenu ? 25 : 22,
-                              fontWeight: FontWeight.w700,
-                              height: 1.32,
-                            ),
-                          ),
+                          child: _heading(context),
                         ),
                       ),
                     if (subtitle != null) ...[
@@ -91,7 +114,9 @@ class _ToolDialog extends StatelessWidget {
                           fontSize: 15,
                           height: 1.5,
                         ),
-                        textAlign: TextAlign.center,
+                        textAlign: leading == null
+                            ? TextAlign.center
+                            : TextAlign.start,
                       ),
                     ],
                     if (title != null && children.isNotEmpty)
@@ -128,7 +153,9 @@ class _ToolDialog extends StatelessWidget {
                     size: 20,
                     color: Color(0xFF8D8E96),
                   ),
-                  onPressed: busy ? null : () => Navigator.pop(context),
+                  onPressed: busy
+                      ? null
+                      : onClose ?? () => Navigator.pop(context),
                 ),
               ),
             ],
@@ -145,14 +172,23 @@ Widget _dialogActions(
   String right,
   VoidCallback? onRight, {
   bool busy = false,
+  bool auth = false,
 }) {
   Widget button(String label, VoidCallback? onTap, bool primary) =>
       FilledButton(
         onPressed: onTap,
         style: PiPressTheme.buttonStyle(
           FilledButton.styleFrom(
-            backgroundColor: primary ? Colors.black : _paleBlue,
-            foregroundColor: primary ? Colors.white : _blue,
+            backgroundColor: primary
+                ? Colors.black
+                : auth
+                ? const Color(0xFFDAE9FF)
+                : _paleBlue,
+            foregroundColor: primary
+                ? Colors.white
+                : auth
+                ? marketInk
+                : _blue,
             minimumSize: const Size(0, 48),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
             shape: RoundedRectangleBorder(
@@ -171,8 +207,9 @@ Widget _dialogActions(
       );
   return LayoutBuilder(
     builder: (context, bounds) {
-      final secondary = button(left, onLeft, false);
       final primary = button(right, onRight, true);
+      if (auth && left.isEmpty) return primary;
+      final secondary = button(left, onLeft, false);
       if (bounds.maxWidth <
           MediaQuery.textScalerOf(context).scale(16) *
                   (left.length + right.length + 2) +

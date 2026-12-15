@@ -14,6 +14,7 @@ import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
+import 'package:xiaoqi_app/widgets/pi_activity.dart';
 import 'package:xiaoqi_app/widgets/pi_mascot.dart';
 
 const _skill = {
@@ -39,6 +40,7 @@ Future<void> _open(
   Size size = const Size(740, 960),
   Uri? coldReturn,
   Map<String, dynamic>? pendingLogin,
+  String? pendingAttemptId,
   List<String>? launchedUrls,
 }) async {
   SharedPreferences.setMockInitialValues({});
@@ -82,7 +84,7 @@ Future<void> _open(
         };
     return http.Response(
       jsonEncode(value),
-      200,
+      value['_status'] as int? ?? 200,
       headers: {'content-type': 'application/json; charset=utf-8'},
     );
   });
@@ -96,6 +98,7 @@ Future<void> _open(
     await CapabilityStore.instance.rememberMcpLogin(
       'reader@example.test',
       McpConnectionRecord.fromJson(pendingLogin),
+      attemptId: pendingAttemptId,
     );
   }
   final page = coldReturn == null
@@ -131,20 +134,65 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 
 void main() {
   const catalog = {
-    'id': 'feishu',
-    'name': '飞书',
+    'id': 'docs',
+    'name': '云文档',
+    'description': '搜索并阅读已授权的文档。',
     'status': 'verified',
     'auth_mode': 'oauth',
   };
   const pending = {
-    'name': '飞书',
+    'name': '云文档',
     'auth_mode': 'oauth',
-    'catalog_id': 'feishu',
+    'catalog_id': 'docs',
     'id': 'pending',
     'status': 'needs_login',
     'url': 'https://service.example/mcp',
     'revision': 1,
   };
+
+  testWidgets(
+    'legacy catalog and ready installations omit only the retired built-in',
+    (tester) async {
+      await _open(
+        tester,
+        respond: (req) => switch (req.url.path) {
+          '/v1/mcp/catalog' => {
+            'items': [
+              {...catalog, 'id': 'feishu', 'name': '飞书'},
+              catalog,
+            ],
+          },
+          '/v1/mcp/connections' => {
+            'items': [
+              {
+                ...pending,
+                'name': '飞书',
+                'catalog_id': 'feishu',
+                'status': 'ready',
+                'tool_count': 1,
+                'has_connected': true,
+              },
+              {
+                ...pending,
+                'id': 'custom',
+                'name': '自建飞书',
+                'catalog_id': null,
+                'status': 'ready',
+                'tool_count': 1,
+                'has_connected': true,
+              },
+            ],
+          },
+          _ => null,
+        },
+      );
+      expect(find.text('飞书'), findsNothing);
+      expect(find.text('云文档'), findsOneWidget);
+      await _tap(tester, find.text('我的'));
+      expect(find.text('飞书'), findsNothing);
+      expect(find.text('自建飞书'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'two-column market shows only the connect action for fresh and unfinished MCPs',
@@ -171,7 +219,7 @@ void main() {
       );
       expect(
         tester.getCenter(find.text('GitHub MCP')).dy,
-        tester.getCenter(find.text('飞书')).dy,
+        tester.getCenter(find.text('云文档')).dy,
       );
       expect(find.text('连接'), findsNWidgets(2));
       for (final status in ['待连接', '未连接', '待授权']) {
@@ -179,9 +227,54 @@ void main() {
       }
       await _tap(tester, find.text('我的'));
       expect(find.text('还没有插件'), findsOneWidget);
-      expect(find.text('飞书'), findsNothing);
+      expect(find.text('云文档'), findsNothing);
     },
   );
+
+  testWidgets('first login failure can retry without adding a personal row', (
+    tester,
+  ) async {
+    var saved = false;
+    var attempts = 0;
+    await _open(
+      tester,
+      respond: (req) {
+        switch (req.url.path) {
+          case '/v1/mcp/catalog':
+            return {
+              'items': [catalog],
+            };
+          case '/v1/mcp/connections':
+            return {
+              'items': [if (saved) pending],
+            };
+          case '/v1/mcp/installations':
+            saved = true;
+            return {'connection': pending};
+          case '/v1/mcp/installations/pending/login':
+            attempts++;
+            return {};
+          default:
+            return null;
+        }
+      },
+    );
+    await _tap(tester, find.text('连接'));
+    expect(find.textContaining('未取得有效的授权页面'), findsOneWidget);
+    await _tap(tester, find.text('取消'));
+    expect(find.text('待连接'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+    await _tap(tester, find.text('重试'));
+    expect(attempts, 2);
+    await _tap(tester, find.text('取消'));
+    await _tap(tester, find.text('我的'));
+    expect(find.text('云文档'), findsNothing);
+    expect(find.text('还没有插件'), findsOneWidget);
+    expect(
+      tester.widget<PiMascot>(find.byType(PiMascot)).activity.pose,
+      PiPose.box,
+    );
+  });
 
   testWidgets(
     'a broken connection remains manageable until uninstall, never after a new failed attempt',
@@ -221,24 +314,62 @@ void main() {
       expect(find.text('重新连接'), findsOneWidget);
       await _tap(tester, find.text('我的'));
       expect(find.text('重新连接'), findsOneWidget);
-      expect(find.text('在飞书查文档、整理会议记录。'), findsOneWidget);
-      await _tap(tester, find.text('飞书'));
+      expect(find.text('搜索并阅读已授权的文档。'), findsOneWidget);
+      await _tap(tester, find.text('云文档'));
       await _tap(tester, find.byTooltip('更多操作'));
       await _tap(tester, find.text('卸载'));
       await _tap(tester, find.text('卸载'));
       expect(deleted, isTrue);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('飞书'), findsNothing);
+      expect(find.text('云文档'), findsNothing);
       await _tap(tester, find.text('市场'));
       await _tap(tester, find.text('连接'));
       await _tap(tester, find.text('取消'));
       await _tap(tester, find.text('我的'));
       expect(reinstalled, isTrue);
       expect(find.text('还没有插件'), findsOneWidget);
-      expect(find.text('飞书'), findsNothing);
+      expect(find.text('云文档'), findsNothing);
     },
   );
+
+  test('signing out during a contract check stops an MCP uninstall', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': 'reader@example.test',
+    });
+    final checking = Completer<void>();
+    final release = Completer<void>();
+    final deleted = <String>[];
+    final client = MockClient((request) async {
+      if (request.method == 'DELETE') deleted.add(request.url.path);
+      if (request.url.path == '/health') {
+        checking.complete();
+        await release.future;
+      }
+      return http.Response(
+        jsonEncode({
+          'release_id': releaseId,
+          'api_contract_version': apiContractVersion,
+        }),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    });
+    addTearDown(client.close);
+    final cloud = CapabilityCloudSync.forTesting(client);
+    final result = expectLater(
+      cloud.deleteMcpConnection('pending'),
+      throwsStateError,
+    );
+    await checking.future;
+    await cloud.signOut();
+    release.complete();
+    await result;
+    expect(deleted, ['/v1/auth/session']);
+  });
 
   test(
     'a delayed legacy read cannot restore success after uninstall',
@@ -361,12 +492,12 @@ void main() {
       );
       expect(find.text('已连接'), findsOneWidget);
       await _tap(tester, find.text('我的'));
-      final toggle = find.bySemanticsLabel('在工具弹窗显示飞书');
+      final toggle = find.bySemanticsLabel('在工具弹窗显示云文档');
       await _tap(tester, toggle);
       expect(writes, [
         {'menu_item': 'mcp:pending', 'visible': true},
       ]);
-      expect(find.text('飞书'), findsOneWidget);
+      expect(find.text('云文档'), findsOneWidget);
       await _tap(tester, find.text('市场'));
       await _tap(tester, find.text('已连接'));
       await _tap(tester, find.byTooltip('更多操作'));
@@ -732,17 +863,407 @@ void main() {
     },
   );
 
-  for (final catalogId in ['github-repositories-readonly', 'feishu']) {
-    testWidgets('market connects $catalogId by account without a token form', (
+  const github = {
+    'id': 'github-repositories-readonly',
+    'name': 'GitHub MCP',
+    'status': 'verified',
+    'url': 'https://api.githubcopilot.com/mcp/x/repos/readonly',
+    'auth_mode': 'oauth',
+    'auth_methods': ['oauth'],
+  };
+
+  for (final source in ['market', 'repository', 'endpoint']) {
+    testWidgets(
+      'GitHub starts sign-in directly from $source, even for an older draft',
+      (tester) async {
+        final launched = <String>[];
+        final writes = <String>[];
+        await _open(
+          tester,
+          launchedUrls: launched,
+          respond: (req) {
+            if (req.method != 'GET') writes.add(req.url.path);
+            return switch (req.url.path) {
+              '/v1/mcp/catalog' => {
+                'items': [
+                  {
+                    ...github,
+                    'auth_methods': source == 'market'
+                        ? ['oauth']
+                        : ['oauth', 'bearer'],
+                  },
+                ],
+              },
+              '/v1/mcp/connections' => {
+                'items': [
+                  {
+                    ...pending,
+                    'name': github['name'],
+                    'catalog_id': github['id'],
+                    'url': github['url'],
+                    'auth_mode': 'bearer',
+                  },
+                ],
+              },
+              '/v1/mcp/installations/pending/login' => {
+                'auth_url':
+                    'https://github.com/login/oauth/authorize?state=test',
+              },
+              _ => null,
+            };
+          },
+        );
+        if (source == 'market') {
+          await _tap(tester, find.text('连接'));
+        } else {
+          await _tap(tester, find.text('添加'));
+          await _tap(tester, find.text('接入 MCP 连接器'));
+          await tester.enterText(
+            find.byType(TextField).last,
+            source == 'repository'
+                ? 'https://github.com/github/github-mcp-server.git'
+                : github['url'] as String,
+          );
+          await _tap(tester, find.text('继续'));
+        }
+        expect(launched, [
+          'https://github.com/login/oauth/authorize?state=test',
+        ]);
+        expect(writes, ['/v1/mcp/installations/pending/login']);
+        expect(find.textContaining('令牌'), findsNothing);
+        expect(find.text('重新打开授权页'), findsOneWidget);
+        await _tap(tester, find.text('取消'));
+        await _tap(tester, find.text('我的'));
+        expect(find.text('还没有插件'), findsOneWidget);
+      },
+    );
+  }
+
+  for (final (entry, status, message, explanation) in [
+    (
+      {
+        'id': github['id'],
+        'name': github['name'],
+        'auth_mode': 'oauth',
+        'status': 'verified',
+      },
+      503,
+      'GitHub 登录尚未配置',
+      'GitHub 账号授权暂未开放，请稍后重试。',
+    ),
+    (catalog, 400, '授权服务暂不可用', 'π 服务暂时无法获取授权链接，无需重新登录 π。'),
+  ]) {
+    testWidgets(
+      'legacy login failure for ${entry['name']} precedes browser launch',
+      (tester) async {
+        final launched = <String>[];
+        await _open(
+          tester,
+          launchedUrls: launched,
+          size: const Size(360, 720),
+          respond: (req) => switch (req.url.path) {
+            '/v1/mcp/catalog' => {
+              'items': [entry],
+            },
+            '/v1/mcp/installations' => {
+              'connection': {
+                ...pending,
+                'name': entry['name'],
+                'catalog_id': entry['id'],
+                'url': entry['id'] == 'docs'
+                    ? 'https://docs.example/mcp'
+                    : github['url'],
+              },
+            },
+            '/v1/mcp/installations/pending/login' => {
+              '_status': status,
+              'error': {'message': message},
+            },
+            _ => null,
+          },
+        );
+        await _tap(tester, find.text('连接'));
+        expect(launched, isEmpty);
+        expect(find.text(explanation), findsOneWidget);
+        expect(find.text('未能打开授权页，请稍后重试。'), findsNothing);
+        expect(find.text('使用个人访问令牌'), findsNothing);
+        await _tap(tester, find.text('知道了'));
+        await _tap(tester, find.text('我的'));
+        expect(find.text('还没有插件'), findsOneWidget);
+      },
+    );
+  }
+
+  const mixed = {
+    'id': 'mixed-docs',
+    'name': 'Docs MCP',
+    'status': 'verified',
+    'url': 'https://mixed.example/mcp',
+    'auth_mode': 'oauth',
+    'auth_methods': ['oauth', 'bearer'],
+  };
+  for (final fromMarket in [true, false]) {
+    testWidgets('Docs uses the same verified PAT path, market=$fromMarket', (
+      tester,
+    ) async {
+      final calls = <String>[];
+      var installed = false, saved = false;
+      Map<String, dynamic> connection() => {
+        ...mixed,
+        'catalog_id': mixed['id'],
+        'id': 'mixed-1',
+        'revision': saved ? 5 : 4,
+        'status': saved ? 'ready' : 'needs_login',
+        'auth_mode': saved ? 'bearer' : 'oauth',
+        'has_bearer_token': saved,
+        'tool_count': saved ? 1 : 0,
+      };
+      await _open(
+        tester,
+        size: fromMarket ? const Size(740, 960) : const Size(360, 720),
+        respond: (req) {
+          switch (req.url.path) {
+            case '/v1/mcp/catalog':
+              return {
+                'items': [mixed],
+              };
+            case '/v1/mcp/installations':
+              installed = true;
+              return {'connection': connection()};
+            case '/v1/mcp/installations/mixed-1/login':
+              calls.add('login');
+              return {
+                '_status': 503,
+                'error': {
+                  'code': 'oauth_unavailable',
+                  'message': 'private details',
+                },
+              };
+            case '/v1/mcp/connection-tests':
+              final body = jsonDecode(req.body) as Map;
+              expect(body['id'], 'mixed-1');
+              expect(body['url'], mixed['url']);
+              calls.add('test');
+              if (body['bearer_token'] == 'wrong') {
+                return {
+                  '_status': 400,
+                  'error': {
+                    'code': 'invalid_token',
+                    'message': 'private details',
+                  },
+                };
+              }
+              expect(body['bearer_token'], 'valid-fixture');
+              return {'status': 'preview', 'tool_count': 1};
+            case '/v1/mcp/connections':
+              if (req.method == 'GET') {
+                return {
+                  'items': [if (installed) connection()],
+                };
+              }
+              final body = jsonDecode(req.body) as Map;
+              expect(body['id'], 'mixed-1');
+              expect(body['revision'], 4);
+              expect(body['url'], mixed['url']);
+              expect(body['bearer_token'], 'valid-fixture');
+              expect(body['auth_mode'], 'bearer');
+              saved = true;
+              calls.add('save');
+              return {'connection': connection()};
+            case '/v1/mcp/connections/mixed-1/tools':
+              calls.add('tools');
+              return {
+                'tools': [
+                  {'name': 'list_commits'},
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      if (fromMarket) {
+        await _tap(tester, find.text('连接'));
+      } else {
+        await _tap(tester, find.text('添加'));
+        await _tap(tester, find.text('接入 MCP 连接器'));
+        await tester.enterText(
+          find.byType(TextField).last,
+          mixed['url'] as String,
+        );
+        await _tap(tester, find.text('继续'));
+      }
+      expect(calls, isEmpty);
+      expect(find.text('用 Docs 账号授权'), findsOneWidget);
+      if (fromMarket) {
+        await _tap(tester, find.text('用 Docs 账号授权'));
+        expect(find.text('账号授权暂不可用'), findsOneWidget);
+        expect(find.textContaining('登录 π'), findsNothing);
+      }
+      await _tap(tester, find.text('使用访问令牌'));
+      expect(find.text('mixed.example'), findsOneWidget);
+      expect(find.text('如何获取令牌'), findsNothing);
+      final field = find.byType(TextField).last;
+      expect(tester.widget<TextField>(field).obscureText, isTrue);
+      await tester.enterText(field, 'wrong');
+      await _tap(tester, find.text('验证并连接'));
+      expect(saved, isFalse);
+      expect(find.text('令牌无效或已过期，请更换后重试'), findsOneWidget);
+      expect(find.text('重新验证'), findsOneWidget);
+      expect(find.textContaining('private details'), findsNothing);
+      await tester.enterText(field, 'valid-fixture');
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('验证并连接'));
+      expect(calls, [if (fromMarket) 'login', 'test', 'test', 'save', 'tools']);
+      expect(find.text('已连接Docs MCP'), findsOneWidget);
+      expect(find.text('更换连接方式'), findsOneWidget);
+      expect(find.textContaining('valid-fixture'), findsNothing);
+      await _tap(tester, find.text('查看已安装'));
+      expect(find.bySemanticsLabel('在工具弹窗显示Docs MCP'), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+    'Document service configuration errors never ask for a new π login or PAT',
+    (tester) async {
+      await _open(
+        tester,
+        respond: (req) => switch (req.url.path) {
+          '/v1/mcp/catalog' => {
+            'items': [catalog],
+          },
+          '/v1/mcp/installations' => {'connection': pending},
+          '/v1/mcp/installations/pending/login' => {
+            '_status': 400,
+            'error': {'code': 'invalid_redirect_uri'},
+          },
+          _ => null,
+        },
+      );
+      await _tap(tester, find.text('连接'));
+      expect(find.text('云文档授权暂不可用'), findsOneWidget);
+      expect(find.text('云文档未接受 π 的授权回调地址，需要更新连接配置。'), findsOneWidget);
+      expect(find.textContaining('令牌'), findsNothing);
+      await _tap(tester, find.text('知道了'));
+      await _tap(tester, find.text('我的'));
+      expect(find.text('还没有插件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'refused authorization offers a new attempt and explicit cancel binds only its own state',
+    (tester) async {
+      final launched = <String>[];
+      final cancelled = <Map>[];
+      var logins = 0;
+      await _open(
+        tester,
+        launchedUrls: launched,
+        respond: (req) {
+          switch (req.url.path) {
+            case '/v1/mcp/catalog':
+              return {
+                'items': [catalog],
+              };
+            case '/v1/mcp/connections':
+              return {
+                'items': [pending],
+              };
+            case '/v1/mcp/installations/pending/login':
+              logins++;
+              return {
+                'oauth_attempt_id': 'login-$logins',
+                'auth_url':
+                    'https://login.example.test/authorize?state=attempt-$logins',
+              };
+            case '/v1/mcp/installations/pending/login/cancel':
+              cancelled.add(jsonDecode(req.body) as Map);
+              return {'cancelled': true};
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('连接'));
+      await _tap(tester, find.text('重新打开授权页'));
+      expect(launched, hasLength(2));
+      expect(launched.first, launched.last);
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        'com.llfbandit.app_links/events',
+        const StandardMethodCodec().encodeSuccessEnvelope(
+          'xiaoqi://mcp/oauth?status=cancelled',
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已取消授权'), findsOneWidget);
+      expect(find.text('云文档还没有加入「我的」。'), findsOneWidget);
+      await _tap(tester, find.text('重新授权'));
+      expect(logins, 2);
+      final store = CapabilityStore.instance;
+      const owner = 'reader@example.test';
+      await store.clearMcpLogin(owner, 'pending', attemptId: 'login-1');
+      expect((await store.pendingMcpLogin(owner))?.attemptId, 'login-2');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(cancelled, [
+        {'state': 'attempt-2'},
+      ]);
+      expect(
+        await CapabilityStore.instance.pendingMcpLogin('reader@example.test'),
+        isNull,
+      );
+      await _tap(tester, find.text('我的'));
+      expect(find.text('还没有插件'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'failed or unknown discovery does not ask for credentials or save',
+    (tester) async {
+      var attempt = 0;
+      await _open(
+        tester,
+        respond: (req) {
+          if (req.url.path == '/v1/mcp/connections' && req.method == 'POST') {
+            fail('unexpected save');
+          }
+          if (req.url.path != '/v1/mcp/connection-tests') return null;
+          return switch (++attempt) {
+            1 => {
+              '_status': 502,
+              'error': {'code': 'connection_failed'},
+            },
+            2 => {'status': 'needs_login', 'auth_mode': 'unknown'},
+            _ => {'status': 'unavailable', 'tool_count': 0},
+          };
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
+      await tester.enterText(
+        find.byType(TextField).last,
+        'https://unknown.example/mcp',
+      );
+      for (final label in ['暂时无法连接该服务', '暂时无法识别授权方式', '还没有可用工具']) {
+        await _tap(tester, find.text('继续'));
+        expect(find.textContaining(label), findsOneWidget);
+        expect(find.textContaining('令牌'), findsNothing);
+        expect(find.textContaining('登录 π'), findsNothing);
+      }
+    },
+  );
+
+  for (final catalogId in ['github-repositories-readonly', 'docs']) {
+    testWidgets('market opens the declared account flow for $catalogId', (
       tester,
     ) async {
       final launched = <String>[];
-      final name = catalogId == 'feishu' ? '飞书' : 'GitHub MCP';
+      final name = catalogId == 'docs' ? '云文档' : 'GitHub MCP';
       final catalog = {
         'id': catalogId,
         'name': name,
         'status': 'verified',
         'auth_mode': 'oauth',
+        'auth_methods': ['oauth', if (catalogId != 'docs') 'bearer'],
       };
       await _open(
         tester,
@@ -768,14 +1289,14 @@ void main() {
       );
       expect(find.text('新品推荐'), findsOneWidget);
       expect(tester.widget<Text>(find.text('新品推荐')).style!.fontSize, 14);
-      if (catalogId == 'feishu') {
+      if (catalogId == 'docs') {
         await _tap(tester, find.text('连接'));
       } else {
         await _tap(tester, find.text(name));
         await _tap(tester, find.text('连接$name'));
       }
       expect(launched, ['https://login.example.test/authorize']);
-      expect(find.text('登录并授权'), findsOneWidget);
+      expect(find.text('重新打开授权页'), findsOneWidget);
       expect(find.textContaining('令牌'), findsNothing);
       await _tap(tester, find.text('取消'));
     });
@@ -799,7 +1320,7 @@ void main() {
       await _tap(tester, find.byTooltip('关闭'));
       await _tap(tester, find.text('添加'));
       await _tap(tester, find.text('接入 MCP 连接器'));
-      expect(find.text('连接飞书'), findsNothing);
+      expect(find.text('连接云文档'), findsNothing);
       expect(find.text('粘贴 MCP 服务地址或 GitHub 仓库链接'), findsOneWidget);
       await tester.enterText(
         find.byType(TextField).last,
@@ -926,7 +1447,7 @@ void main() {
   testWidgets(
     'custom connection verifies actual tools and sends selected connection to composer',
     (tester) async {
-      var saved = false;
+      var saved = false, checked = false;
       final addresses = <String>[];
       ExtensionChatRequest? result;
       const service = {
@@ -961,13 +1482,22 @@ void main() {
                 expect(data['name'], '读书会');
                 expect(data.containsKey('presentation'), isFalse);
                 expect(data['bearer_token'], isNull);
+                expect(data['auth_mode'], 'none');
                 saved = true;
-                return {'connection': service};
+                return {
+                  'connection': {
+                    ...service,
+                    'status': 'connecting',
+                    'tool_count': 0,
+                  },
+                };
               }
               return {
-                'items': [if (saved) service],
+                'items': [if (checked) service],
               };
             case '/v1/mcp/connections/test-id/test':
+              expect(saved, isTrue);
+              checked = true;
               return {'connection_id': 'test-id', 'tool_count': 1};
             case '/v1/mcp/connections/test-id/tools':
               return {
@@ -1029,20 +1559,20 @@ void main() {
   );
 
   testWidgets(
-    'Feishu requires a real tool directory and filters prompts by authorized tools',
+    'Document service requires a real tool directory and filters prompts by authorized tools',
     (tester) async {
       var visible = false;
-      const feishu = {
-        'id': 'feishu',
-        'name': '飞书',
+      const docs = {
+        'id': 'docs',
+        'name': '云文档',
         'status': 'verified',
         'auth_mode': 'oauth',
       };
       const connection = {
         'id': 'connected',
-        'catalog_id': 'feishu',
-        'name': '飞书',
-        'url': 'https://feishu.example.test/mcp',
+        'catalog_id': 'docs',
+        'name': '云文档',
+        'url': 'https://docs.example.test/mcp',
         'auth_mode': 'oauth',
         'status': 'ready',
         'tool_count': 1,
@@ -1051,7 +1581,7 @@ void main() {
         tester,
         respond: (request) => switch (request.url.path) {
           '/v1/mcp/catalog' => {
-            'items': [feishu],
+            'items': [docs],
           },
           '/v1/mcp/connections' => {
             'items': [connection],
@@ -1069,7 +1599,7 @@ void main() {
         },
       );
       await _tap(tester, find.text('我的'));
-      await _tap(tester, find.text('飞书'));
+      await _tap(tester, find.text('云文档'));
       await _tap(tester, find.byTooltip('更多操作'));
       await _tap(tester, find.text('连接设置'));
       expect(find.text('带入聊天'), findsNothing);
@@ -1078,7 +1608,7 @@ void main() {
       await _tap(tester, find.text('检查连接'));
       expect(find.text('查看已安装'), findsOneWidget);
       expect(find.text('带入聊天'), findsOneWidget);
-      expect(find.textContaining('新建「读书会筹备」'), findsNothing);
+      expect(find.textContaining('搜索标题中有「读书会」'), findsOneWidget);
       await _tap(tester, find.text('查看已安装'));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
@@ -1088,7 +1618,7 @@ void main() {
   );
 
   testWidgets(
-    'Feishu checks a saved directory live and allows reauthorization without relaying OAuth data',
+    'Document service checks a saved directory live and allows reauthorization without relaying OAuth data',
     (tester) async {
       final launched = <String>[];
       var revision = 7, checks = 0;
@@ -1103,12 +1633,13 @@ void main() {
                 'items': [
                   {
                     'id': 'connected',
-                    'name': '飞书',
-                    'catalog_id': 'feishu',
-                    'url': 'https://feishu.example.test/mcp',
+                    'name': '云文档',
+                    'catalog_id': 'docs',
+                    'url': 'https://docs.example.test/mcp',
                     'auth_mode': 'oauth',
                     'status': 'ready',
                     'revision': revision,
+                    'oauth_attempt_id': working ? 'my-login' : 'other-login',
                     'tool_count': 1,
                   },
                 ],
@@ -1120,7 +1651,13 @@ void main() {
                 'tool_count': working ? 1 : 0,
               };
             case '/v1/mcp/installations/connected/login':
-              return {'auth_url': 'https://login.example.test/authorize'};
+              // Another tool check can advance the revision before login.
+              revision++;
+              return {
+                'auth_url': 'https://login.example.test/authorize',
+                'revision': revision,
+                'oauth_attempt_id': 'my-login',
+              };
             case '/v1/mcp/connections/connected/tools':
               return {
                 'tools': [
@@ -1132,7 +1669,7 @@ void main() {
         },
       );
       await _tap(tester, find.text('我的'));
-      await _tap(tester, find.text('飞书'));
+      await _tap(tester, find.text('云文档'));
       await _tap(tester, find.byTooltip('更多操作'));
       await _tap(tester, find.text('连接设置'));
       expect(checks, 1);
@@ -1142,7 +1679,8 @@ void main() {
       final store = CapabilityStore.instance;
       expect(await store.pendingMcpLogin('reader@example.test'), (
         id: 'connected',
-        revision: 7,
+        revision: 8,
+        attemptId: 'my-login',
       ));
       expect(await store.pendingMcpLogin('other@example.test'), isNull);
       await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -1155,17 +1693,277 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('尚未收到新的授权'), findsOneWidget);
       expect(find.text('带入聊天'), findsNothing);
+      revision++;
+      await _tap(tester, find.text('检查连接'));
+      expect(find.textContaining('尚未收到新的授权'), findsOneWidget);
+      expect(find.text('带入聊天'), findsNothing);
       working = true;
       revision++;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
-      expect(find.text('已连接飞书'), findsOneWidget);
+      expect(find.text('已连接云文档'), findsOneWidget);
       expect(await store.pendingMcpLogin('reader@example.test'), isNull);
       expect(find.text('重新授权'), findsOneWidget);
       expect(checks, 1);
     },
   );
+
+  testWidgets(
+    'a failed bearer connection retries stored credentials before asking for a replacement',
+    (tester) async {
+      var checks = 0;
+      await _open(
+        tester,
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connections':
+              expect(request.method, 'GET');
+              return {
+                'items': [
+                  {
+                    'id': 'books',
+                    'name': '书目',
+                    'url': 'https://books.example.test/mcp',
+                    'auth_mode': 'bearer',
+                    'has_bearer_token': true,
+                    'has_connected': true,
+                    'status': checks < 2 ? 'failed' : 'ready',
+                    'tool_count': checks < 2 ? 0 : 1,
+                  },
+                ],
+              };
+            case '/v1/mcp/connections/books/test':
+              if (++checks == 1) {
+                return {
+                  '_status': 502,
+                  'error': {'code': 'connection_failed'},
+                };
+              }
+              return {'connection_id': 'books', 'tool_count': 1};
+            case '/v1/mcp/connections/books/tools':
+              return {
+                'tools': [
+                  {'name': 'read'},
+                ],
+              };
+            case '/v1/mcp/connection-tests':
+              fail(
+                'stored bearer tokens must not be sent for anonymous discovery',
+              );
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('重新连接'));
+      expect(checks, 1);
+      expect(find.textContaining('暂时无法连接该服务'), findsOneWidget);
+      expect(find.text('使用访问令牌'), findsOneWidget);
+      await _tap(tester, find.text('检查连接'));
+      expect(checks, 2);
+      expect(find.text('已连接书目'), findsOneWidget);
+    },
+  );
+
+  for (final needsLogin in [true, false]) {
+    testWidgets(
+      'a public service requiring auth rechecks once, OAuth=$needsLogin',
+      (tester) async {
+        const url = 'https://club.example.test/mcp';
+        const current = {
+          'id': 'club',
+          'name': '书社',
+          'url': url,
+          'auth_mode': 'none',
+          'has_connected': true,
+          'status': 'failed',
+        };
+        final operations = <String>[];
+        final launched = <String>[];
+        await _open(
+          tester,
+          launchedUrls: launched,
+          respond: (request) {
+            switch (request.url.path) {
+              case '/v1/mcp/connections':
+                if (request.method == 'GET') {
+                  return {
+                    'items': [
+                      {...current, 'revision': operations.isEmpty ? 1 : 2},
+                    ],
+                  };
+                }
+                final body = jsonDecode(request.body) as Map;
+                expect(body['id'], current['id']);
+                expect(body['revision'], 2);
+                expect(body['url'], url);
+                expect(body['auth_mode'], 'oauth');
+                expect(body['bearer_token'], isNull);
+                operations.add('save');
+                return {
+                  'connection': {
+                    ...current,
+                    'auth_mode': 'oauth',
+                    'status': 'needs_login',
+                    'revision': 3,
+                  },
+                };
+              case '/v1/mcp/connections/club/test':
+                operations.add('test');
+                return {
+                  '_status': 502,
+                  'error': {'code': 'auth_required'},
+                };
+              case '/v1/mcp/connection-tests':
+                final body = jsonDecode(request.body) as Map;
+                expect(body['url'], url);
+                expect(body['bearer_token'], isNull);
+                operations.add('preview');
+                if (!needsLogin) return {'status': 'preview', 'tool_count': 1};
+                return {'status': 'needs_login', 'auth_mode': 'oauth'};
+              case '/v1/mcp/installations/club/login':
+                operations.add('login');
+                return {'auth_url': 'https://login.example.test/authorize'};
+            }
+            return null;
+          },
+        );
+        await _tap(tester, find.text('我的'));
+        await _tap(tester, find.text('重新连接'));
+        expect(operations, [
+          'test',
+          'preview',
+          if (needsLogin) ...['save', 'login'],
+        ]);
+        expect(launched, needsLogin ? hasLength(1) : isEmpty);
+        expect(find.text('带入聊天'), findsNothing);
+        if (!needsLogin) expect(find.text('检查连接'), findsOneWidget);
+        await _tap(tester, find.text('取消'));
+      },
+    );
+  }
+
+  for (final dual in [true, false]) {
+    testWidgets(
+      'registration required only offers a declared token fallback, dual=$dual',
+      (tester) async {
+        const url = 'https://books.example.test/mcp';
+        const draft = {
+          'id': 'books',
+          'name': '书目',
+          'url': url,
+          'auth_mode': 'oauth',
+          'status': 'needs_login',
+          'revision': 5,
+        };
+        final saves = <Map>[];
+        await _open(
+          tester,
+          respond: (request) {
+            switch (request.url.path) {
+              case '/v1/mcp/connection-tests':
+                return {
+                  'name': '书目',
+                  'status': 'needs_login',
+                  'auth_methods': ['oauth', if (dual) 'bearer'],
+                  'oauth_hint': 'signed-fixture',
+                };
+              case '/v1/mcp/connections':
+                if (request.method != 'POST') {
+                  return {
+                    'items': [if (dual) draft],
+                  };
+                }
+                saves.add(jsonDecode(request.body) as Map);
+                return {
+                  'connection': {...draft, 'revision': 6},
+                };
+              case '/v1/mcp/installations/books/login':
+                return {
+                  '_status': 503,
+                  'error': {
+                    'code': 'oauth_registration_required',
+                    'message': 'private details',
+                  },
+                };
+            }
+            return null;
+          },
+        );
+        await _tap(tester, find.text('添加'));
+        await _tap(tester, find.text('接入 MCP 连接器'));
+        await tester.enterText(find.byType(TextField).last, url);
+        await _tap(tester, find.text('继续'));
+        if (dual) await _tap(tester, find.text('用 书目 账号授权'));
+        expect(saves.single['id'], dual ? 'books' : null);
+        expect(saves.single['revision'], dual ? 5 : null);
+        expect(saves.single['auth_mode'], 'oauth');
+        expect(saves.single['oauth_hint'], 'signed-fixture');
+        expect(saves.single['bearer_token'], isNull);
+        expect(find.text('此服务需要先为 π 注册登录应用，请联系管理员。'), findsOneWidget);
+        expect(find.textContaining('private details'), findsNothing);
+        if (dual) {
+          await _tap(tester, find.text('使用访问令牌'));
+          expect(find.text('验证并连接'), findsOneWidget);
+          expect(find.text('books.example.test'), findsOneWidget);
+        } else {
+          expect(find.textContaining('令牌'), findsNothing);
+          expect(find.text('知道了'), findsOneWidget);
+        }
+      },
+    );
+  }
+
+  for (final dual in [true, false]) {
+    testWidgets(
+      'cold return keeps the catalog methods for an OAuth record, dual=$dual',
+      (tester) async {
+        const service = {
+          'id': 'books',
+          'name': '书目',
+          'url': 'https://books.example.test/mcp',
+          'catalog_id': 'lib',
+          'auth_mode': 'oauth',
+          'status': 'ready',
+          'has_bearer_token': true,
+          'revision': 2,
+          'tool_count': 1,
+        };
+        await _open(
+          tester,
+          pendingLogin: {...service, 'revision': 1},
+          coldReturn: Uri.parse('xiaoqi://mcp/oauth?status=complete'),
+          respond: (request) => switch (request.url.path) {
+            '/v1/mcp/catalog' => {
+              'items': [
+                {
+                  ...service,
+                  'id': 'lib',
+                  'status': 'verified',
+                  'auth_methods': [if (dual) 'oauth', 'bearer'],
+                },
+              ],
+            },
+            '/v1/mcp/connections' => {
+              'items': [service],
+            },
+            '/v1/mcp/connections/books/tools' => {
+              'tools': [
+                {'name': 'read'},
+              ],
+            },
+            _ => null,
+          },
+        );
+        expect(find.text('已连接书目'), findsOneWidget);
+        expect(find.text('重新授权'), findsNothing);
+        if (dual) await _tap(tester, find.text('更换连接方式'));
+        await _tap(tester, find.text('使用访问令牌'));
+        expect(find.text('验证并连接'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets(
     'custom connection requesting OAuth opens login and cancel clears account hint',
@@ -1210,15 +2008,80 @@ void main() {
       expect(submitted?['auth_mode'], 'oauth');
       expect(submitted?['bearer_token'], isNull);
       expect(launched, ['https://login.example.test/authorize']);
-      expect(find.text('登录并授权'), findsOneWidget);
+      expect(find.text('请在读书会完成授权'), findsOneWidget);
       final store = CapabilityStore.instance;
       expect(await store.pendingMcpLogin('reader@example.test'), (
         id: 'custom-auth',
         revision: 1,
+        attemptId: null,
       ));
       await _tap(tester, find.text('取消'));
       expect(await store.pendingMcpLogin('reader@example.test'), isNull);
       expect(find.text('带入聊天'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'retrying a custom OAuth URL uses its one pending draft and can leave an older host',
+    (tester) async {
+      const url = 'https://reader.example.test/mcp';
+      final launched = <String>[];
+      var saves = 0;
+      await _open(
+        tester,
+        launchedUrls: launched,
+        respond: (req) {
+          switch (req.url.path) {
+            case '/v1/mcp/connection-tests':
+              return {'status': 'needs_login', 'auth_mode': 'oauth'};
+            case '/v1/mcp/connections':
+              if (req.method == 'POST') saves++;
+              return {
+                'items': [
+                  {
+                    'id': 'draft',
+                    'url': url,
+                    'auth_mode': 'oauth',
+                    'name': '自定义',
+                    'status': 'needs_login',
+                    'revision': 5,
+                  },
+                  {
+                    'id': 'other',
+                    'url': url,
+                    'auth_mode': 'oauth',
+                    'name': '已保存',
+                    'status': 'needs_login',
+                    'has_connected': true,
+                  },
+                ],
+              };
+            case '/v1/mcp/installations/draft/login':
+              return {
+                'auth_url':
+                    'https://reader.example.test/authorize?state=fixture',
+              };
+            case '/v1/mcp/installations/draft/login/cancel':
+              return {'_status': 404};
+          }
+          return null;
+        },
+      );
+      await _tap(tester, find.text('添加'));
+      await _tap(tester, find.text('接入 MCP 连接器'));
+      await tester.enterText(find.byType(TextField).last, url);
+      await _tap(tester, find.text('继续'));
+      expect(launched, hasLength(1));
+      expect(saves, 0);
+      expect(find.text('请在自定义完成授权'), findsOneWidget);
+      await _tap(tester, find.text('取消'));
+      expect(find.text('请在自定义完成授权'), findsNothing);
+      expect(
+        await CapabilityStore.instance.pendingMcpLogin('reader@example.test'),
+        isNull,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     },
   );
 
@@ -1275,12 +2138,76 @@ void main() {
   );
 
   testWidgets(
+    'cold OAuth return requires this attempt even if the connection revision advanced',
+    (tester) async {
+      const service = {
+        'id': 'shared',
+        'name': '书目',
+        'auth_mode': 'oauth',
+        'url': 'https://books.example.test/mcp',
+        'status': 'ready',
+        'tool_count': 1,
+      };
+      var revision = 4;
+      String? confirmed;
+      var reads = 0;
+      await _open(
+        tester,
+        pendingLogin: {...service, 'revision': 3, 'oauth_attempt_id': 'old'},
+        pendingAttemptId: 'local',
+        coldReturn: Uri.parse(
+          'xiaoqi://mcp/oauth?status=success&oauth_attempt_id=local',
+        ),
+        respond: (request) {
+          switch (request.url.path) {
+            case '/v1/mcp/connections':
+              return {
+                'items': [
+                  {
+                    ...service,
+                    'revision': revision,
+                    'oauth_attempt_id': ?confirmed,
+                  },
+                ],
+              };
+            case '/v1/mcp/connections/shared/tools':
+              reads++;
+              return {
+                'tools': [
+                  {'name': 'search'},
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      expect(find.textContaining('尚未收到新的授权'), findsOneWidget);
+      confirmed = 'other';
+      revision++;
+      await _tap(tester, find.text('检查连接'));
+      expect(find.textContaining('尚未收到新的授权'), findsOneWidget);
+      expect(find.text('带入聊天'), findsNothing);
+      expect(reads, 0);
+      confirmed = 'local';
+      revision++;
+      await _tap(tester, find.text('检查连接'));
+      expect(find.text('已连接书目'), findsOneWidget);
+      expect(reads, 1);
+      expect(
+        await CapabilityStore.instance.pendingMcpLogin('reader@example.test'),
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
     'failed discovery after authorization retries the saved connection without another login',
     (tester) async {
       const service = {
         'id': 'retry',
         'name': '读书会',
         'auth_mode': 'oauth',
+        'oauth_attempt_id': 'retry-login',
         'url': 'https://reader.example.test/mcp',
       };
       var checked = false;
@@ -1288,6 +2215,7 @@ void main() {
       await _open(
         tester,
         pendingLogin: {...service, 'status': 'needs_login', 'revision': 1},
+        pendingAttemptId: 'retry-login',
         coldReturn: Uri.parse('xiaoqi://mcp/oauth?status=complete'),
         launchedUrls: launched,
         respond: (request) {

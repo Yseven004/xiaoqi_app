@@ -5,7 +5,6 @@ const _githubCatalogId = 'github-repositories-readonly';
 String? _officialConnector(Uri uri) {
   if (uri.hasPort && uri.port != 443) return null;
   final path = uri.path.replaceFirst(RegExp(r'/$'), '');
-  if (uri.host == 'mcp.feishu.cn' && path == '/mcp') return 'feishu';
   if ((uri.host == 'github.com' &&
           path.toLowerCase().replaceFirst(RegExp(r'\.git$'), '') ==
               '/github/github-mcp-server') ||
@@ -16,11 +15,6 @@ String? _officialConnector(Uri uri) {
   return null;
 }
 
-const _feishuExamples = [
-  "在飞书里找标题包含「项目周会」的最新一份文档，列出待办事项和负责人。",
-  "帮我在飞书新建「读书会筹备」文档，分为选书、时间和分工三部分。",
-  "对比飞书里最近两份项目周报，列出两周都还没解决的问题，附上文档链接。",
-];
 const _githubExamples = [
   "阅读 github/github-mcp-server 的 README，用三句话说明这个项目的用途。",
   "查看 flutter/flutter 最近 5 次提交，按主题归类，保留提交链接。",
@@ -39,22 +33,6 @@ List<String> _connectionExamples(
   final names = tools
       .map((e) => e['name']?.toString().toLowerCase() ?? '')
       .toSet();
-  if (catalogId == 'feishu') {
-    final search = names.any(
-      RegExp('search.{0,8}(doc|wiki)|(doc|wiki).{0,8}search').hasMatch,
-    );
-    final read = names.any(
-      RegExp('fetch.doc|get.doc|read.doc|doc.{0,8}(read|get|fetch)').hasMatch,
-    );
-    final create = names.any(RegExp('create.doc|doc.{0,8}create').hasMatch);
-    final examples = [
-      if (search && read) _feishuExamples[0],
-      if (create) _feishuExamples[1],
-      if (search && read) _feishuExamples[2],
-      if (search && !read) '请在飞书里搜索标题含「项目周会」的文档，列出匹配的标题。',
-    ];
-    if (examples.isNotEmpty) return examples;
-  }
   if (catalogId == _githubCatalogId) {
     final examples = [
       if (names.contains('get_file_contents')) _githubExamples[0],
@@ -81,7 +59,14 @@ List<String> _connectionExamples(
 }
 
 typedef _ConnectionResult = ({String id, String? prompt});
-typedef _PendingLogin = ({String id, int? revision, String owner, int session});
+typedef PendingMcpLogin = ({
+  String id,
+  int? revision,
+  String? attemptId,
+  String owner,
+  int session,
+  String? status,
+});
 
 bool isMarketMcpReturn(Uri uri) =>
     uri.scheme == 'xiaoqi' && uri.host == 'mcp' && uri.path == '/oauth';
@@ -108,8 +93,10 @@ Future<ExtensionMarketPage?> marketForMcpReturn(
       resumedLogin: (
         id: login.id,
         revision: login.revision,
+        attemptId: login.attemptId,
         owner: owner,
         session: session,
+        status: uri.queryParameters['status'],
       ),
     );
   } catch (_) {
@@ -117,19 +104,72 @@ Future<ExtensionMarketPage?> marketForMcpReturn(
   }
 }
 
+/// The Agent already confirmed this endpoint. Only a live, matching tool
+/// directory can resume the request, and no browser result can change it.
+Future<McpConnectionRecord?> showMcpAuthorization(
+  BuildContext context, {
+  required CapabilityCloudSync cloud,
+  required String name,
+  required Uri? endpoint,
+  required String? catalogId,
+  required McpConnectionRecord? existing,
+  required bool Function() isCurrent,
+}) async {
+  if (!isCurrent() ||
+      (endpoint == null && existing == null && catalogId == null)) {
+    return null;
+  }
+  final session = cloud.emailSessionRevision.value;
+  final result = await _marketDialog<McpConnectionRecord>(
+    context,
+    (_) => _ConnectDialog(
+      cloud: cloud,
+      existing: existing,
+      catalogId: catalogId,
+      fixedEndpoint: endpoint,
+      fixedName: name,
+      isCurrent: isCurrent,
+    ),
+  );
+  return isCurrent() && session == cloud.emailSessionRevision.value
+      ? result
+      : null;
+}
+
+enum _AuthStep {
+  address,
+  checking,
+  choose,
+  token,
+  login,
+  waiting,
+  unavailable,
+  cancelled,
+  failed,
+  ready,
+}
+
 class _ConnectDialog extends StatefulWidget {
   const _ConnectDialog({
     required this.cloud,
     this.catalogId,
+    this.catalog = const [],
     this.existing,
-    this.login = false,
+    this.fixedEndpoint,
+    this.fixedName,
+    this.isCurrent,
     this.resumedLogin,
+    this.onAttemptFinished,
   });
   final CapabilityCloudSync cloud;
+  final List<McpCatalogEntry> catalog;
   final String? catalogId;
   final McpConnectionRecord? existing;
-  final bool login;
-  final _PendingLogin? resumedLogin;
+  final PendingMcpLogin? resumedLogin;
+  final Uri? fixedEndpoint;
+  final String? fixedName;
+  final bool Function()? isCurrent;
+  final void Function(String id, String? problem)? onAttemptFinished;
   @override
   State<_ConnectDialog> createState() => _ConnectDialogState();
 }
@@ -139,47 +179,68 @@ class _ConnectDialogState extends State<_ConnectDialog>
   final _url = TextEditingController(), _token = TextEditingController();
   CapabilityCloudSync get _cloud => widget.cloud;
   late final int _session;
+  late _AuthStep _step;
   String? _catalogId;
+  McpCatalogEntry? _entry;
   List<String> _remotes = const [];
-  bool _waiting = false, _busy = false, _needsToken = false;
-  String? _problem;
+  Set<String> _methods = const {};
+  String? _problem, _resourceMetadata, _oauthHint, _serviceName;
   McpConnectionRecord? _pending;
-  _PendingLogin? _loginHint;
-  bool _checkQueued = false;
+  PendingMcpLogin? _loginHint;
+  Uri? _authorization;
+  String? _returnStatus;
+  bool _busy = false, _checkQueued = false;
   List<String> _examples = const [];
   int _selected = 0;
   StreamSubscription<Uri>? _links;
-  bool get _active => mounted && _session == _cloud.emailSessionRevision.value;
+
+  bool get _fromAgent => widget.isCurrent != null;
+  bool get _active =>
+      mounted &&
+      _session == _cloud.emailSessionRevision.value &&
+      (widget.isCurrent?.call() ?? true);
+  String get _host => Uri.tryParse(_url.text.trim())?.host ?? '';
+  String get _name =>
+      _entry?.name ??
+      _pending?.name ??
+      widget.fixedName ??
+      _serviceName ??
+      (_host.isEmpty ? '服务' : _host);
+  String get _provider =>
+      _name.replaceFirst(RegExp(r'\s+MCP$', caseSensitive: false), '');
+  String get _title =>
+      '连接${RegExp(r'^[A-Za-z0-9]').hasMatch(_name) ? ' ' : ''}$_name';
+  bool get _multi => _methods.contains('bearer') && _methods.contains('oauth');
+  bool get _github =>
+      _catalogId == _githubCatalogId && _host == 'api.githubcopilot.com';
+  String? get _icon => marketCatalogIconPath(_catalogId);
 
   @override
   void initState() {
     super.initState();
     _session = _cloud.emailSessionRevision.value;
-    if (widget.existing case final connection?) {
-      _pending = connection;
-      _catalogId = widget.catalogId;
-      _url.text = connection.url;
-    }
-    if (widget.resumedLogin case final login?) {
-      _loginHint = login;
-      _waiting = true;
+    _pending = widget.existing;
+    _catalogId = widget.catalogId ?? _pending?.catalogId;
+    _entry = widget.catalog.where((e) => e.id == _catalogId).firstOrNull;
+    _url.text = widget.fixedEndpoint?.toString() ?? _pending?.url ?? '';
+    _loginHint = widget.resumedLogin;
+    _returnStatus = _loginHint?.status;
+    _step = _loginHint != null
+        ? _AuthStep.waiting
+        : _catalogId != null || _pending != null || _fromAgent
+        ? _AuthStep.checking
+        : _AuthStep.address;
+    if (_step != _AuthStep.address) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_active) unawaited(_run(_verify));
-      });
-    } else if (widget.login) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_active) unawaited(_run(_login));
-      });
-    } else if (widget.catalogId != null) {
-      _catalogId = widget.catalogId;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_active) unawaited(_run(_catalogLogin));
+        if (_active) unawaited(_run(_loginHint == null ? _begin : _verify));
       });
     }
     _cloud.emailSessionRevision.addListener(_accountChanged);
     WidgetsBinding.instance.addObserver(this);
     _links = AppLinks().uriLinkStream.listen((uri) {
-      if (isMarketMcpReturn(uri)) _authorizationReturned();
+      if (isMarketMcpReturn(uri)) {
+        _authorizationReturned(uri.queryParameters['status']);
+      }
     }, onError: (_) {});
   }
 
@@ -194,8 +255,9 @@ class _ConnectDialogState extends State<_ConnectDialog>
     if (state == AppLifecycleState.resumed) _authorizationReturned();
   }
 
-  void _authorizationReturned() {
-    if (!_waiting || !_active || _loginHint == null) return;
+  void _authorizationReturned([String? status]) {
+    if (!_active || _loginHint == null) return;
+    if (status != null) _returnStatus = status;
     if (_busy) {
       _checkQueued = true;
     } else {
@@ -206,9 +268,13 @@ class _ConnectDialogState extends State<_ConnectDialog>
   void _clearLogin() {
     final login = _loginHint;
     _loginHint = null;
+    _returnStatus = null;
+    _authorization = null;
     _checkQueued = false;
     if (login != null) {
-      CapabilityStore.instance.clearMcpLogin(login.owner, login.id).ignore();
+      CapabilityStore.instance
+          .clearMcpLogin(login.owner, login.id, attemptId: login.attemptId)
+          .ignore();
     }
   }
 
@@ -223,10 +289,33 @@ class _ConnectDialogState extends State<_ConnectDialog>
     super.dispose();
   }
 
-  void _back() {
-    _clearLogin();
-    _token.clear();
-    Navigator.pop(context);
+  void _close() {
+    if (_busy) return;
+    final login = _loginHint;
+    final state = _authorization?.queryParameters['state'];
+    if (!_active || login == null || state == null || state.isEmpty) {
+      _clearLogin();
+      Navigator.pop(context);
+      return;
+    }
+    unawaited(
+      _run(() async {
+        // Old hosts do not support cancellation. A lost response must not
+        // trap the user or be presented as a confirmed revocation.
+        var confirmed = false;
+        try {
+          confirmed = await _cloud.cancelMcpLogin(login.id, state);
+        } catch (_) {
+          // The caller still gets a fresh connection list when we close.
+        }
+        if (!mounted || !_active) return;
+        _clearLogin();
+        if (!confirmed) {
+          AppToast.show(context, '未能确认取消结果，请关闭浏览器授权页并检查连接状态。');
+        }
+        Navigator.pop(context);
+      }),
+    );
   }
 
   Future<void> _run(Future<void> Function() operation) async {
@@ -239,103 +328,159 @@ class _ConnectDialogState extends State<_ConnectDialog>
     try {
       await operation();
     } on FormatException catch (error) {
-      if (_active) setState(() => _problem = error.message);
+      if (_active) _problem = error.message;
     } catch (error) {
-      if (!_active) return;
-      setState(() {
-        _problem = error is StateError && error.message == 'GitHub 登录尚未配置'
-            ? 'GitHub 登录暂未开放，请稍后重试。'
-            : _waiting
-            ? '暂时无法核实连接，请检查网络后重试。'
-            : _catalogId != null
-            ? '暂时无法连接，请确认已登录 π，稍后重试。'
-            : Uri.tryParse(_url.text.trim())?.host == 'github.com'
-            ? '无法读取公开仓库，请检查链接，或直接粘贴 MCP 服务地址。'
-            : '连接失败，请核对地址、服务状态和授权方式后重试。';
-      });
+      if (_active) _handleError(error);
     } finally {
       if (_active) {
         setState(() => _busy = false);
+        final key = _catalogId ?? _pending?.id;
+        if (key != null) widget.onAttemptFinished?.call(key, _problem);
         if (_checkQueued) {
           _checkQueued = false;
           _authorizationReturned();
         }
+      } else if (mounted && ModalRoute.isCurrentOf(context) == true) {
+        Navigator.pop(context);
       }
     }
   }
 
-  Future<void> _catalogLogin() async {
-    final id = _catalogId!;
-    final previous = (await _cloud.listMcpConnections())
-        .where((c) => c.catalogId == id)
-        .firstOrNull;
-    if (!_active) return;
-    final connection = previous ?? await _cloud.installMcp(id);
-    if (!_active) return;
-    if (connection.catalogId != id) throw const FormatException('连接信息已变化，请重试。');
-    _pending = connection;
-    if (!connection.enabled) {
-      throw const FormatException('此插件已停用，请在「已安装」中先启用。');
-    }
-    if (connection.isReady &&
-        (connection.authMode != 'bearer' || connection.hasBearerToken)) {
-      // A saved directory can outlive the access token. Revalidate before
-      // offering a first use or reporting the connection as ready.
-      setState(() => _waiting = true);
-      await _testExisting();
-    } else {
-      await _login();
-    }
-  }
-
-  Future<void> _testExisting() async {
-    final target = _pending;
-    if (target == null) return;
-    final result = await _cloud.testMcpConnection(target.id);
-    if (result['connection_id'] != target.id ||
-        ((result['tool_count'] as num?) ?? 0) <= 0) {
-      throw const FormatException('当前账号还没有可用工具，请检查授权范围。');
-    }
-    if (_active) await _verify();
-  }
-
-  Future<void> _login() async {
-    final pending = _pending;
-    if (pending == null || !_active) return;
-    final owner = await _cloud.capabilityOwnerEmail;
-    if (!_active) return;
-    if (owner == null) throw const FormatException('请先登录个人账号。');
-    final uri = await _cloud.startMcpLogin(pending.id);
-    if (!_active) return;
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
-      throw const FormatException('未取得有效的授权页面，请重试。');
-    }
-    await CapabilityStore.instance.rememberMcpLogin(owner, pending);
-    if (!_active) {
-      CapabilityStore.instance.clearMcpLogin(owner, pending.id).ignore();
+  void _handleError(Object error) {
+    final response = error is CapabilityCloudResponseError ? error : null;
+    // Older hosts returned a human-readable reason only. Never copy raw
+    // response bodies, provider errors or credential values into the dialog.
+    final code = response?.code;
+    final legacyLogin = _step == _AuthStep.login && code == null;
+    final githubNotConfigured =
+        legacyLogin && _github && response?.message == 'GitHub 登录尚未配置';
+    final legacyUnavailable =
+        legacyLogin &&
+        response?.status == 400 &&
+        response?.message == '授权服务暂不可用';
+    if (code == 'oauth_unavailable' ||
+        code == 'oauth_registration_required' ||
+        code == 'invalid_redirect_uri' ||
+        githubNotConfigured ||
+        legacyUnavailable) {
+      _step = _AuthStep.unavailable;
+      _problem = switch (code) {
+        'oauth_registration_required' => '此服务需要先为 π 注册登录应用，请联系管理员。',
+        'invalid_redirect_uri' => '$_provider未接受 π 的授权回调地址，需要更新连接配置。',
+        _
+            when githubNotConfigured ||
+                (_github && code == 'oauth_unavailable') =>
+          'GitHub 账号授权暂未开放，请稍后重试。',
+        _ when legacyUnavailable => 'π 服务暂时无法获取授权链接，无需重新登录 π。',
+        _ when _multi => '你可以改用访问令牌连接。',
+        _ => '连接配置有误，无需重新登录 π。',
+      };
       return;
     }
-    _loginHint = (
-      owner: owner,
-      id: pending.id,
-      revision: pending.revision,
-      session: _session,
-    );
-    setState(() {
-      _examples = const [];
-      _selected = 0;
-      _waiting = true;
-    });
-    try {
-      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-    } catch (_) {
-      // Keep the dialog available for a retry.
+    _problem = switch (code) {
+      _ when response?.message == '服务器凭据加密密钥未配置，请联系管理员修复服务端配置' =>
+        'π 服务端尚未配置凭据加密，请联系管理员。',
+      'invalid_token'
+          when _step == _AuthStep.token || _pending?.authMode == 'bearer' =>
+        '令牌无效或已过期，请更换后重试',
+      'invalid_token' => '账号授权已失效，请重新授权。',
+      'insufficient_scope' => '权限不足，请检查授权范围后重试。',
+      'no_tools' => '当前账号还没有可用工具，请检查授权范围。',
+      'service_maintenance' => '服务更新中，请稍后重试。',
+      'connection_failed' => '暂时无法连接该服务，请检查地址和服务状态后重试。',
+      _
+          when response?.status == 401 ||
+              (error is StateError && error.message == '请先登录个人账号') =>
+        '请先登录 π 后再连接。',
+      _ when response?.status == 409 => '连接已变化，请返回后重新选择。',
+      _ when _step == _AuthStep.address && _host == 'github.com' =>
+        '无法读取公开仓库，请检查链接，或直接粘贴 MCP 服务地址。',
+      _ when _step == _AuthStep.login => '暂时无法获取授权链接，请稍后重试。',
+      _ when _step == _AuthStep.token => '暂时无法验证令牌，请检查网络后重试。',
+      _ => '暂时无法核实连接，请检查网络后重试。',
+    };
+  }
+
+  Future<void> _loadEntry(String id) async {
+    if (_entry?.id == id) return;
+    final catalog = widget.catalog.isEmpty
+        ? await _cloud.listMcpCatalog()
+        : widget.catalog;
+    if (_active) _entry = catalog.where((entry) => entry.id == id).firstOrNull;
+  }
+
+  void _bind(McpConnectionRecord connection) {
+    final endpoint = Uri.tryParse(connection.url);
+    final expected =
+        widget.fixedEndpoint ??
+        (_pending == null ? null : Uri.tryParse(_pending!.url));
+    final catalogUrl = _entry?.url;
+    if (connection.id.isEmpty ||
+        validateMcpServerUrl(connection.url) != null ||
+        (expected != null && expected != endpoint) ||
+        (catalogUrl != null && Uri.tryParse(catalogUrl) != endpoint) ||
+        (_pending != null &&
+            (_pending!.id != connection.id ||
+                _pending!.catalogId != connection.catalogId)) ||
+        (_catalogId != null && _catalogId != connection.catalogId)) {
+      throw const FormatException('连接信息已变化，请返回后重新选择服务。');
     }
-    _clearLogin();
-    throw const FormatException('无法打开授权页，请重新授权。');
+    if (!connection.enabled) throw const FormatException('此插件已停用，请先在「我的」中启用。');
+    _pending = connection;
+    _catalogId = connection.catalogId;
+    _url.text = connection.url;
+    // Saved auth_mode describes one grant. Preserve all choices explicitly
+    // offered by the catalog or by the current custom endpoint's preview.
+    if (_catalogId == _githubCatalogId) {
+      // Old drafts can still describe a token or offer both methods.
+      _methods = const {'oauth'};
+    } else if (_entry != null || _methods.isEmpty) {
+      _methods = _entry?.authMethods ?? {connection.authMode};
+    }
+  }
+
+  Future<void> _begin() async {
+    _step = _AuthStep.checking;
+    final id = _catalogId;
+    if (id != null) {
+      await _loadEntry(id);
+      if (!_active) return;
+      final known =
+          _pending ??
+          (await _cloud.listMcpConnections())
+              .where((c) => c.catalogId == id)
+              .firstOrNull;
+      if (!_active) return;
+      final connection = known ?? await _cloud.installMcp(id);
+      if (!_active) return;
+      _bind(connection);
+    } else if (_pending case final current?) {
+      _bind(current);
+    } else {
+      await _submit();
+      return;
+    }
+    final connection = _pending!;
+    if (connection.isUsable ||
+        _methods.contains('none') ||
+        (connection.status == McpInstallationState.failed &&
+            connection.hasBearerToken)) {
+      await _testExisting();
+    } else {
+      await _chooseMethod();
+    }
+  }
+
+  Future<void> _chooseMethod() async {
+    if (_multi || (_fromAgent && _methods.contains('oauth'))) {
+      _step = _AuthStep.choose;
+    } else if (_methods.contains('oauth')) {
+      await _login();
+    } else if (_methods.contains('bearer')) {
+      _step = _AuthStep.token;
+    } else {
+      throw const FormatException('暂时无法识别授权方式，请向服务方确认。');
+    }
   }
 
   Future<void> _submit() async {
@@ -345,311 +490,628 @@ class _ConnectDialogState extends State<_ConnectDialog>
     }
     final uri = Uri.parse(raw);
     final text = uri.toString();
-    final official = _officialConnector(uri);
-    if (official != null && widget.existing == null) {
-      _catalogId = official;
-      await _catalogLogin();
-      return;
-    }
-    if (uri.host == 'github.com') {
-      final remotes = await _cloud.resolveMcpRepository(text);
-      if (!_active) return;
-      if (remotes.isEmpty) {
-        throw const FormatException('仓库没有声明可连接的远程 MCP 服务。请向开发者获取服务地址。');
+    if (!_fromAgent && _pending == null) {
+      _catalogId =
+          _officialConnector(uri) ??
+          widget.catalog
+              .where((item) => Uri.tryParse(item.url ?? '') == uri)
+              .firstOrNull
+              ?.id;
+      if (_catalogId != null) {
+        _entry = widget.catalog.where((e) => e.id == _catalogId).firstOrNull;
+        await _begin();
+        return;
       }
-      setState(() => _remotes = remotes);
-      return;
-    }
-    final token = _token.text.trim();
-    if (_needsToken && token.isEmpty) {
-      throw const FormatException('请填写服务方提供的访问令牌。');
-    }
-    final previous = Uri.tryParse(_pending?.url ?? '') == uri ? _pending : null;
-    if (previous != null && token.isEmpty && previous.authMode == 'oauth') {
-      await _login();
-      return;
+      if (uri.host == 'github.com') {
+        final remotes = await _cloud.resolveMcpRepository(text);
+        if (!_active) return;
+        if (remotes.isEmpty) {
+          throw const FormatException('仓库没有声明可连接的远程 MCP 服务。请向开发者获取服务地址。');
+        }
+        _remotes = remotes;
+        return;
+      }
     }
     final draft = await _cloud.testMcpConnectionDraft(
-      id: previous?.id,
       name: uri.host,
       url: text,
-      bearerToken: token.isEmpty ? null : token,
     );
     if (!_active) return;
-    final oauth =
-        draft['status'] == 'needs_login' && draft['auth_mode'] == 'oauth';
-    if (!oauth && draft['status'] == 'needs_login') {
-      setState(() => _needsToken = true);
-      if (token.isNotEmpty) throw const FormatException('未能验证访问令牌，请检查后重试。');
+    _serviceName =
+        _marketField(draft['server_name']) ?? _marketField(draft['name']);
+    if (draft['status'] == 'needs_login') {
+      final catalogId = _marketField(draft['catalog_id']);
+      if (catalogId != null && _pending == null) {
+        // An endpoint supplied by a task is immutable. Only upgrade it to
+        // a market connection when its canonical address matches exactly.
+        final catalog = await _cloud.listMcpCatalog();
+        if (!_active) return;
+        _entry = catalog
+            .where((item) => item.id == catalogId && item.url == text)
+            .firstOrNull;
+        if (_entry == null) throw const FormatException('连接信息已变化，请返回后重新选择服务。');
+        _catalogId = catalogId;
+        await _begin();
+        return;
+      }
+      _methods = mcpAuthMethods(draft);
+      _resourceMetadata = _marketField(draft['resource_metadata']);
+      _oauthHint = _marketField(draft['oauth_hint']);
+      // A cancelled custom OAuth attempt already owns a server-side draft.
+      // Never replace a working account or guess between several matches.
+      if (!_fromAgent && _pending == null && _methods.contains('oauth')) {
+        final drafts = (await _cloud.listMcpConnections()).where(
+          (c) =>
+              c.catalogId == null &&
+              c.enabled &&
+              !c.hasConnected &&
+              c.authMode == 'oauth' &&
+              Uri.tryParse(c.url) == uri,
+        );
+        if (!_active) return;
+        if (drafts.length == 1) {
+          final existing = drafts.single;
+          _bind(existing);
+          if (existing.status == McpInstallationState.failed &&
+              existing.hasBearerToken) {
+            await _testExisting();
+            return;
+          }
+        }
+      }
+      await _chooseMethod();
       return;
     }
-    if (!oauth &&
-        ((draft['tool_count'] as num?)?.toInt() ??
-                (draft['tools'] as List?)?.length ??
-                0) <=
-            0) {
-      throw const FormatException('服务未提供可用工具，请核对地址和权限。');
+    _requireTools(draft);
+    if (_pending != null) {
+      // An anonymous retest and discovery disagree. Let the user retry once
+      // the service settles rather than resaving or recursing into /test.
+      throw const FormatException('服务的授权要求已变化，请重新检查连接。');
     }
-    final name =
-        previous?.name ??
-        _marketField(draft['server_name']) ??
-        _marketField(draft['name']) ??
-        uri.host;
-    final existingId = previous?.id ?? widget.existing?.id;
+    await _save();
+    if (_active) await _testExisting();
+  }
+
+  void _requireTools(Map<String, dynamic> data) {
+    final count =
+        (data['tool_count'] as num?)?.toInt() ??
+        (data['tools'] as List?)?.length ??
+        0;
+    if (count <= 0 ||
+        !const {null, 'preview', 'ready'}.contains(data['status'])) {
+      throw const FormatException('当前账号还没有可用工具，请检查授权范围。');
+    }
+  }
+
+  Future<void> _save({String? token, bool oauth = false}) async {
+    final target = Uri.parse(_url.text.trim());
+    final previous = _pending;
     final saved = await _cloud.saveMcpConnection(
-      id: existingId,
-      name: name,
-      url: text,
-      authMode: oauth ? 'oauth' : null,
-      bearerToken: oauth || token.isEmpty ? null : token,
-      // The first verified directory generates the description. Saving a
-      // draft description here would mark it as a manual override.
+      id: previous?.id,
+      revision: previous?.revision,
+      name: previous?.name ?? _name,
+      url: target.toString(),
+      authMode: oauth
+          ? 'oauth'
+          : token != null
+          ? 'bearer'
+          : 'none',
+      bearerToken: token,
+      resourceMetadata: oauth ? _resourceMetadata : null,
+      oauthHint: oauth ? _oauthHint : null,
     );
     if (!_active) return;
-    _token.clear();
-    if (saved.id.isEmpty ||
-        Uri.tryParse(saved.url) != uri ||
-        (existingId != null && existingId != saved.id)) {
+    if (Uri.tryParse(saved.url) != target || saved.catalogId != _catalogId) {
       throw const FormatException('连接信息已变化，请返回后重新检查。');
     }
-    _pending = saved;
-    if (oauth) {
-      await _login();
+    _bind(saved);
+    _oauthHint = null;
+    _token.clear();
+  }
+
+  Future<void> _verifyToken() async {
+    final token = _token.text.trim();
+    if (!_methods.contains('bearer') || token.isEmpty) {
+      throw const FormatException('请填写服务方提供的访问令牌。');
+    }
+    final draft = await _cloud.testMcpConnectionDraft(
+      id: _pending?.id,
+      name: _name,
+      url: Uri.parse(_url.text.trim()).toString(),
+      bearerToken: token,
+    );
+    if (!_active) return;
+    if (draft['status'] == 'needs_login') {
+      throw const FormatException('令牌无效或已过期，请更换后重试');
+    }
+    _requireTools(draft);
+    _serviceName = _marketField(draft['server_name']) ?? _serviceName;
+    await _save(token: token);
+    if (!_active) return;
+    _step = _AuthStep.checking;
+    if (_pending!.isUsable && _pending!.authMode == 'bearer') {
+      await _verify();
     } else {
       await _testExisting();
     }
   }
 
-  Future<void> _verify() async {
+  Future<void> _login() async {
+    _step = _AuthStep.login;
+    _token.clear();
+    final previous = _pending;
+    // Upgrade an anonymous record in place. A fresh discovery hint may also
+    // update an unfinished draft, but must never replace an existing grant.
+    if (previous == null ||
+        (previous.catalogId == null &&
+            !previous.hasBearerToken &&
+            (previous.authMode == 'none' ||
+                (!previous.hasConnected && _oauthHint != null)))) {
+      await _save(oauth: true);
+    }
+    if (!_active) return;
+    final pending = _pending!;
+    final owner = await _cloud.capabilityOwnerEmail;
+    if (!_active) return;
+    if (owner == null) throw const FormatException('请先登录个人账号。');
+    final attempt = await _cloud.beginMcpLogin(pending.id);
+    final uri = attempt.uri;
+    final revision = attempt.revision ?? pending.revision;
+    if (!_active) return;
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      throw const FormatException('未取得有效的授权页面，请重试。');
+    }
+    await CapabilityStore.instance.rememberMcpLogin(
+      owner,
+      pending,
+      revision: revision,
+      attemptId: attempt.attemptId,
+    );
+    if (!_active) {
+      CapabilityStore.instance
+          .clearMcpLogin(owner, pending.id, attemptId: attempt.attemptId)
+          .ignore();
+      return;
+    }
+    _loginHint = (
+      owner: owner,
+      id: pending.id,
+      revision: revision,
+      attemptId: attempt.attemptId,
+      session: _session,
+      status: null,
+    );
+    _authorization = uri;
+    setState(() {
+      _step = _AuthStep.waiting;
+      _examples = const [];
+      _selected = 0;
+    });
+    await _openAuthorization();
+  }
+
+  Future<void> _openAuthorization() async {
+    final uri = _authorization;
+    if (uri == null) return _login();
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // Keep the same state/PKCE attempt available for another browser launch.
+    }
+    throw const FormatException('无法打开授权页，请重试。');
+  }
+
+  Future<void> _testExisting() async {
     final target = _pending;
+    if (target == null) return;
+    _step = _AuthStep.checking;
+    late final Map<String, dynamic> result;
+    try {
+      result = await _cloud.testMcpConnection(target.id);
+    } on CapabilityCloudResponseError catch (error) {
+      // A failed live check updates the saved status and revision. Use that
+      // version when the user repairs the credential from this same dialog.
+      final rediscover =
+          error.code == 'auth_required' &&
+          target.catalogId == null &&
+          target.authMode == 'none' &&
+          !target.hasBearerToken;
+      if (_active &&
+          const {
+            'auth_required',
+            'invalid_token',
+            'insufficient_scope',
+            'connection_failed',
+            'no_tools',
+          }.contains(error.code)) {
+        final current = (await _cloud.listMcpConnections())
+            .where((c) => c.id == target.id)
+            .firstOrNull;
+        if (!_active) return;
+        if (current != null &&
+            (current.status == McpInstallationState.failed ||
+                current.needsLogin)) {
+          _bind(current);
+          if (rediscover &&
+              current.authMode == 'none' &&
+              !current.hasBearerToken &&
+              current.revision != null) {
+            await _submit();
+            return;
+          }
+        }
+      }
+      rethrow;
+    }
+    if (!_active) return;
+    if (result['connection_id'] != target.id) {
+      throw const FormatException('连接信息已变化，请返回后重新选择服务。');
+    }
+    _requireTools(result);
+    await _verify();
+  }
+
+  Future<void> _verify() async {
     final hint = _loginHint;
-    final id = hint?.id ?? target?.id;
+    final id = hint?.id ?? _pending?.id;
     if (id == null) return;
     _cloud.invalidateMarketCache('connections');
     final connection = (await _cloud.listMcpConnections())
-        .where(
-          (c) =>
-              c.id == id &&
-              (target == null ||
-                  Uri.tryParse(c.url) == Uri.tryParse(target.url)),
-        )
+        .where((c) => c.id == id)
         .firstOrNull;
     if (!_active) return;
+    if (connection == null) {
+      throw const FormatException('找不到原来的授权连接，请返回后重新选择服务。');
+    }
+    if (_pending == null && connection.catalogId != null) {
+      await _loadEntry(connection.catalogId!);
+      if (!_active) return;
+    }
+    _bind(connection);
     if (hint != null) {
-      if (connection == null || connection.authMode != 'oauth') {
-        throw const FormatException('找不到原来的授权连接，请返回后重新选择服务。');
-      }
-      _pending = connection;
-      if (hint.revision != null &&
-          (connection.revision ?? 0) <= hint.revision!) {
+      final advanced =
+          hint.revision == null || (connection.revision ?? 0) > hint.revision!;
+      // Renaming or authorizing from another device can advance the revision.
+      // Only the trusted server can confirm this attempt. Older hosts omit
+      // both IDs and still require a newer OAuth grant and live tools.
+      if (!advanced ||
+          hint.attemptId != connection.attemptId ||
+          connection.authMode != 'oauth' ||
+          connection.needsLogin) {
+        if (_returnStatus == 'cancelled' || _returnStatus == 'failed') {
+          _step = _returnStatus == 'cancelled'
+              ? _AuthStep.cancelled
+              : _AuthStep.failed;
+          _clearLogin();
+          if (_step == _AuthStep.failed) _problem = '授权未完成，请重新授权。';
+          return;
+        }
         throw const FormatException('尚未收到新的授权，请完成授权或重试。');
       }
-      if (connection.enabled &&
-          connection.status == McpInstallationState.failed) {
-        // Login may have completed while tool discovery was unavailable.
-        // Retry discovery on the saved connection instead of polling a failed status.
+      if (connection.status == McpInstallationState.failed) {
         _clearLogin();
+        _step = _AuthStep.checking;
         throw const FormatException('暂时无法获取工具，请重试检查连接。');
       }
     }
-    if (connection == null || !connection.enabled || !connection.isReady) {
-      if (_waiting) throw const FormatException('授权尚未完成，请返回授权页或重新授权。');
+    if (!connection.isReady) {
       throw const FormatException('服务尚未连接，请检查地址和授权后重试。');
     }
     final tools = await _cloud.readMcpTools(connection.id);
     if (!_active) return;
-    if (tools.isEmpty ||
-        (connection.toolCount ?? connection.tools.length) <= 0) {
-      if (hint != null) _clearLogin();
+    if (tools.isEmpty || !connection.isUsable) {
+      _clearLogin();
+      _step = _AuthStep.checking;
       throw const FormatException('当前账号还没有可用工具，请检查授权范围。');
     }
     _clearLogin();
-    setState(() {
-      _waiting = false;
-      _pending = connection;
-      _examples = _connectionExamples(connection, tools);
-    });
+    if (_fromAgent && mounted) {
+      Navigator.pop(context, connection);
+      return;
+    }
+    _step = _AuthStep.ready;
+    _examples = _connectionExamples(connection, tools);
   }
 
   void _changeUrl(String _) {
-    _remotes = const [];
     _token.clear();
     setState(() {
-      _needsToken = false;
+      _step = _AuthStep.address;
+      _remotes = const [];
+      _methods = const {};
+      _catalogId = null;
+      _entry = null;
+      _serviceName = null;
+      _resourceMetadata = null;
+      _oauthHint = null;
       _pending = null;
+      _problem = null;
+    });
+  }
+
+  void _go(_AuthStep step) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _token.clear();
+    setState(() {
+      _step = step;
       _problem = null;
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_examples.isNotEmpty) {
-      final c = _pending!;
-      return _ToolDialog(
-        title: '已连接${c.name}',
-        subtitle: '选择一个示例带入聊天，可以修改后再发送。',
-        busy: _busy,
-        problem: _problem,
-        actions: _dialogActions(
-          c.catalogId == null ? '查看我的插件' : '查看已安装',
-          _busy ? null : () => Navigator.pop(context, (id: c.id, prompt: null)),
-          '带入聊天',
-          _busy
-              ? null
-              : () => Navigator.pop(context, (
-                  id: c.id,
-                  prompt: _examples[_selected],
-                )),
-        ),
-        children: [
-          for (final (i, prompt) in _examples.indexed)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                prompt,
-                style: const TextStyle(fontSize: 15, height: 1.5),
-              ),
-              leading: Icon(
-                _selected == i
-                    ? Icons.check_circle_rounded
-                    : Icons.circle_outlined,
-                color: _selected == i ? _blue : marketMuted,
-              ),
-              selected: _selected == i,
-              onTap: () => setState(() => _selected = i),
-            ),
-          if (c.authMode == 'oauth')
-            TextButton(
-              onPressed: _busy ? null : () => _run(_login),
-              child: const Text('重新授权'),
-            ),
-        ],
-      );
-    }
-    if (_waiting) {
-      return _ToolDialog(
-        title: _loginHint == null ? '连接${_pending?.name ?? '服务'}' : '登录并授权',
-        subtitle: _loginHint != null
-            ? '在服务方页面完成授权，再返回 π。'
-            : _busy
-            ? '正在核实连接和权限。'
-            : '可重试检查，也可以重新授权。',
-        busy: _busy,
-        problem: _problem,
-        actions: _dialogActions(
-          '取消',
-          _busy ? null : _back,
-          _busy ? '正在检查' : '检查连接',
-          _busy
-              ? null
-              : () => _run(_loginHint == null ? _testExisting : _verify),
-        ),
-        children: [
-          if (_pending != null)
-            TextButton(
-              onPressed: _busy ? null : () => _run(_login),
-              child: const Text('重新授权'),
-            ),
-        ],
-      );
-    }
-    if (_catalogId != null || widget.resumedLogin != null || widget.login) {
-      return _ToolDialog(
-        title: _catalogId == null
-            ? '检查授权'
-            : _catalogId == 'feishu'
-            ? '连接飞书'
-            : '连接 GitHub MCP',
-        busy: _busy,
-        problem: _problem,
-        subtitle: _busy ? '正在检查账号和连接状态。' : null,
-        actions: _dialogActions(
-          '取消',
-          _busy ? null : _back,
-          '重试',
-          _busy
-              ? null
-              : () => _run(
-                  _catalogId != null
-                      ? _catalogLogin
-                      : widget.login
-                      ? _login
-                      : _verify,
+    final canReturn =
+        _multi ||
+        (!_fromAgent && widget.existing == null && widget.catalogId == null);
+    const personalToken = '使用访问令牌';
+    switch (_step) {
+      case _AuthStep.address:
+        if (_remotes.isNotEmpty) {
+          return _AuthPanel(
+            title: '确认服务地址',
+            iconAsset: null,
+            busy: _busy,
+            onClose: _close,
+            subtitle: '请确认你信任该仓库提供的服务，再选择地址继续。',
+            problem: _problem,
+            children: [
+              for (final remote in _remotes)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(Uri.parse(remote).host),
+                  subtitle: Text(remote),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _busy
+                      ? null
+                      : () {
+                          _url.text = remote;
+                          _changeUrl(remote);
+                          _run(_submit);
+                        },
                 ),
-        ),
-        children: const [],
-      );
-    }
-    if (_remotes.isNotEmpty) {
-      return _ToolDialog(
-        title: '确认服务地址',
-        subtitle: '请确认你信任该仓库提供的服务，再选择地址继续。',
-        busy: _busy,
-        children: [
-          for (final remote in _remotes)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(Uri.parse(remote).host),
-              subtitle: Text(remote),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: _busy
-                  ? null
-                  : () {
-                      _url.text = remote;
-                      _changeUrl(remote);
-                      _run(_submit);
-                    },
+              TextButton(
+                onPressed: _busy ? null : () => _changeUrl(''),
+                child: const Text('返回'),
+              ),
+            ],
+          );
+        }
+        return _AuthPanel(
+          title: '接入 MCP 连接器',
+          iconAsset: null,
+          busy: _busy,
+          onClose: _close,
+          subtitle: '粘贴 MCP 服务地址或 GitHub 仓库链接',
+          secondary: '取消',
+          onSecondary: _close,
+          primary: _busy ? '正在检查' : '继续',
+          onPrimary: () => _run(_submit),
+          children: [
+            _AuthInput(
+              controller: _url,
+              busy: _busy,
+              onChanged: _changeUrl,
+              error: _problem,
             ),
-          TextButton(
-            onPressed: () => setState(() => _remotes = const []),
-            child: const Text('返回'),
+          ],
+        );
+      case _AuthStep.choose:
+        return _AuthPanel(
+          title: _title,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          subtitle: _fromAgent ? _url.text : null,
+          problem: _problem,
+          children: [
+            _AuthOption(
+              art: _AuthArt.browser,
+              title: _multi ? '用 $_provider 账号授权' : '登录授权',
+              subtitle: '前往 $_provider 确认访问权限',
+              onTap: _busy ? null : () => _run(_login),
+            ),
+            if (_multi)
+              _AuthOption(
+                art: _AuthArt.key,
+                title: personalToken,
+                subtitle: '填写服务方提供的访问令牌',
+                onTap: _busy ? null : () => _go(_AuthStep.token),
+              ),
+          ],
+        );
+      case _AuthStep.token:
+        return _AuthPanel(
+          title: personalToken,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          subtitle: _fromAgent ? _url.text : _host,
+          secondary: canReturn ? '返回' : '取消',
+          onSecondary: !canReturn
+              ? _close
+              : _multi
+              ? () => _go(_AuthStep.choose)
+              : () => _changeUrl(''),
+          primary: _busy
+              ? '正在验证'
+              : _problem == null
+              ? '验证并连接'
+              : '重新验证',
+          onPrimary: () => _run(_verifyToken),
+          children: [
+            _AuthInput(
+              controller: _token,
+              token: true,
+              error: _problem,
+              busy: _busy,
+              onChanged: (_) {
+                if (_problem != null) setState(() => _problem = null);
+              },
+            ),
+          ],
+        );
+      case _AuthStep.unavailable:
+        return _AuthPanel(
+          title: _title,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          secondary: _multi ? '取消' : null,
+          onSecondary: _close,
+          primary: _multi ? personalToken : '知道了',
+          onPrimary: _multi ? () => _go(_AuthStep.token) : _close,
+          children: [
+            _AuthOption(
+              art: _multi ? _AuthArt.browser : _AuthArt.warning,
+              title: _multi ? '账号授权暂不可用' : '$_provider授权暂不可用',
+              subtitle: _problem!,
+            ),
+          ],
+        );
+      case _AuthStep.waiting:
+        return _AuthPanel(
+          title: _title,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          secondary: '取消',
+          onSecondary: _close,
+          problem: _problem,
+          primary: _busy ? '正在检查' : '检查连接',
+          onPrimary: () => _run(_verify),
+          children: [
+            _AuthOption(
+              art: _AuthArt.waiting,
+              title: '请在$_provider完成授权',
+              subtitle: '授权后返回 π，自动检查可用工具',
+              link: '重新打开授权页',
+              onLink: _busy ? null : () => _run(_openAuthorization),
+            ),
+          ],
+        );
+      case _AuthStep.cancelled:
+      case _AuthStep.failed:
+        final cancelled = _step == _AuthStep.cancelled;
+        final useToken = !_multi && _methods.contains('bearer');
+        return _AuthPanel(
+          title: _title,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          secondary: '关闭',
+          onSecondary: _close,
+          primary: useToken ? personalToken : '重新授权',
+          onPrimary: useToken ? () => _go(_AuthStep.token) : () => _run(_login),
+          children: [
+            _AuthOption(
+              art: cancelled ? _AuthArt.waiting : _AuthArt.warning,
+              title: cancelled ? '已取消授权' : '授权未完成',
+              subtitle: _pending?.hasConnected == true
+                  ? '原连接仍保留在「我的」。'
+                  : '$_provider还没有加入「我的」。',
+            ),
+            if (_multi)
+              TextButton(
+                onPressed: _busy ? null : () => _go(_AuthStep.token),
+                child: Text(personalToken),
+              ),
+          ],
+        );
+      case _AuthStep.login:
+      case _AuthStep.checking:
+        final checking = _step == _AuthStep.checking && _pending != null;
+        return _AuthPanel(
+          title: _title,
+          iconAsset: _icon,
+          busy: _busy,
+          onClose: _close,
+          subtitle: _problem == null
+              ? (_step == _AuthStep.login ? '正在打开授权页' : '正在检查连接和可用工具')
+              : null,
+          problem: _problem,
+          secondary: '取消',
+          onSecondary: _close,
+          primary: checking ? '检查连接' : '重试',
+          onPrimary: () => _run(
+            checking
+                ? _testExisting
+                : _step == _AuthStep.login
+                ? _login
+                : _begin,
           ),
-        ],
-      );
+          children: [
+            if (!_busy && checking && _methods.contains('oauth'))
+              TextButton(
+                onPressed: () => _run(_login),
+                child: const Text('重新授权'),
+              ),
+            if (!_busy && _methods.contains('bearer'))
+              TextButton(
+                onPressed: () => _go(_AuthStep.token),
+                child: Text(personalToken),
+              ),
+          ],
+        );
+      case _AuthStep.ready:
+        return _success(personalToken);
     }
+  }
 
+  Widget _success(String personalToken) {
+    final c = _pending!;
     return _ToolDialog(
-      title: 'MCP连接器接入',
-      subtitle: '粘贴 MCP 服务地址或 GitHub 仓库链接',
-      problem: _problem,
+      title: '已连接${c.name}',
+      subtitle: '选择一个示例带入聊天，可以修改后再发送。',
       busy: _busy,
+      problem: _problem,
       actions: _dialogActions(
-        '取消',
-        _busy ? null : _back,
-        _busy ? '正在检查' : '继续',
-        _busy ? null : () => _run(_submit),
+        c.catalogId == null ? '查看我的插件' : '查看已安装',
+        _busy ? null : () => Navigator.pop(context, (id: c.id, prompt: null)),
+        '带入聊天',
+        _busy
+            ? null
+            : () => Navigator.pop(context, (
+                id: c.id,
+                prompt: _examples[_selected],
+              )),
       ),
       children: [
-        _linkInput(
-          _url,
-          hint: 'https://docs.example.com/mcp',
-          label: '链接',
-          enabled: !_busy,
-          onChanged: _changeUrl,
-          onClear: () {
-            _url.clear();
-            _changeUrl('');
+        RadioGroup<int>(
+          groupValue: _selected,
+          onChanged: (i) {
+            if (i != null) setState(() => _selected = i);
           },
-        ),
-        if (_needsToken) ...[
-          const SizedBox(height: 14),
-          TextField(
-            controller: _token,
-            obscureText: true,
-            enabled: !_busy,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            decoration: const InputDecoration(labelText: '访问令牌'),
+          child: Column(
+            children: [
+              for (final (i, prompt) in _examples.indexed)
+                RadioListTile<int>(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    prompt,
+                    style: const TextStyle(fontSize: 15, height: 1.5),
+                  ),
+                  value: i,
+                ),
+            ],
           ),
-        ] else if (_problem != null &&
-            Uri.tryParse(_url.text.trim())?.host != 'github.com')
+        ),
+        if (_multi)
           TextButton(
-            onPressed: () => setState(() {
-              _needsToken = true;
-              _problem = null;
-            }),
-            child: const Text('此服务需要访问令牌'),
+            onPressed: _busy ? null : () => _go(_AuthStep.choose),
+            child: const Text('更换连接方式'),
+          )
+        else if (_methods.contains('oauth'))
+          TextButton(
+            onPressed: _busy ? null : () => _run(_login),
+            child: const Text('重新授权'),
+          )
+        else if (_methods.contains('bearer'))
+          TextButton(
+            onPressed: _busy ? null : () => _go(_AuthStep.token),
+            child: Text(c.authMode == 'bearer' ? '更换令牌' : personalToken),
           ),
       ],
     );

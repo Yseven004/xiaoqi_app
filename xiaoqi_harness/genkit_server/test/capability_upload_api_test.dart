@@ -148,6 +148,9 @@ void main() {
           'enabled': false,
         },
         {'menu_item': 'mcp:../demo', 'visible': true},
+        {'menu_item': 'mcp:../demo', 'visible': false},
+        {'menu_item': 'unknown:demo', 'visible': false},
+        {'menu_item': 'builtin:invalid', 'visible': false},
         {'menu_item': 'cap:nonexistent', 'visible': true},
         {'menu_item': 'builtin:invalid', 'visible': true},
       ]) {

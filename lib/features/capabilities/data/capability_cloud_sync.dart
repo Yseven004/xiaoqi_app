@@ -17,24 +17,26 @@ import '../../../services/agent_memory_http.dart';
 import 'capability_models.dart';
 import 'capability_store.dart';
 
-class _CloudResponseError extends StateError {
-  _CloudResponseError(this.status, String message) : super(message);
+class CapabilityCloudResponseError extends StateError {
+  CapabilityCloudResponseError(this.status, super.message, {this.code});
 
   final int status;
+  final String? code;
 }
 
-CapabilitySyncFailure? capabilitySyncFailureFor(
-  Object error,
-) => switch (error) {
-  TimeoutException() => const CapabilitySyncFailure('连接超时', canRetry: true),
-  SocketException() ||
-  http.ClientException() => const CapabilitySyncFailure('连接中断', canRetry: true),
-  _CloudResponseError(:final status, :final message) => CapabilitySyncFailure(
-    status == 401 ? '登录已失效，请重新登录' : message.toString(),
-    canRetry: status == 401 || status == 408 || status == 429 || status >= 500,
-  ),
-  _ => null,
-};
+CapabilitySyncFailure? capabilitySyncFailureFor(Object error) =>
+    switch (error) {
+      TimeoutException() => const CapabilitySyncFailure('连接超时', canRetry: true),
+      SocketException() || http.ClientException() =>
+        const CapabilitySyncFailure('连接中断', canRetry: true),
+      CapabilityCloudResponseError(:final status, :final message) =>
+        CapabilitySyncFailure(
+          status == 401 ? '登录已失效，请重新登录' : message.toString(),
+          canRetry:
+              status == 401 || status == 408 || status == 429 || status >= 500,
+        ),
+      _ => null,
+    };
 
 class SkillDraftConflict implements Exception {
   const SkillDraftConflict(this.remote, {this.deleted = false});
@@ -2788,6 +2790,9 @@ class CapabilityCloudSync {
     _uiExtensionsRevision.value++;
   }
 
+  // Older servers may still return the retired built-in. Keep custom entries.
+  static const _retiredMcpCatalogId = 'feishu';
+
   Future<List<McpConnectionRecord>> listMcpConnections() =>
       _marketRead('connections', (token) async {
         final session = _emailSessionRevision.value;
@@ -2800,7 +2805,12 @@ class CapabilityCloudSync {
               )
               .timeout(const Duration(seconds: 20)),
         );
-        final items = value['items'] as List? ?? const [];
+        final items = (value['items'] as List? ?? const [])
+            .where(
+              (item) =>
+                  item is! Map || item['catalog_id'] != _retiredMcpCatalogId,
+            )
+            .toList(growable: false);
         final needsHistory =
             items.isEmpty ||
             items.any(
@@ -2826,14 +2836,31 @@ class CapabilityCloudSync {
         );
         return (value['items'] as List? ?? const [])
             .map(McpCatalogEntry.fromJson)
+            .where((entry) => entry.id != _retiredMcpCatalogId)
             .toList(growable: false);
       });
 
-  Future<McpConnectionRecord> installMcp(String catalogId) async {
-    invalidateMarketCache('connections');
+  // Mutations can also change a connection's status on failure. Do not reuse
+  // reads started during the request or issue a write after a session switch.
+  Future<Map<String, dynamic>> _changeMcpConnection(
+    Future<http.Response> Function(String token) send,
+  ) async {
+    final session = _emailSessionRevision.value;
     final token = await _requireToken();
-    final value = _checked(
-      await _client
+    _checkCapabilitySession(session);
+    invalidateMarketCache('connections');
+    try {
+      final response = await send(token);
+      _checkCapabilitySession(session);
+      return _checked(response);
+    } finally {
+      invalidateMarketCache('connections');
+    }
+  }
+
+  Future<McpConnectionRecord> installMcp(String catalogId) async {
+    final value = await _changeMcpConnection(
+      (token) => _client
           .post(
             Uri.parse('$_baseUrl/mcp/installations'),
             headers: _headers(token),
@@ -2841,15 +2868,17 @@ class CapabilityCloudSync {
           )
           .timeout(const Duration(seconds: 45)),
     );
-    invalidateMarketCache('connections');
     return McpConnectionRecord.fromJson(value['connection']);
   }
 
-  Future<Uri?> startMcpLogin(String connectionId) async {
-    invalidateMarketCache('connections');
-    final token = await _requireToken();
-    final value = _checked(
-      await _client
+  Future<Uri?> startMcpLogin(String connectionId) async =>
+      (await beginMcpLogin(connectionId)).uri;
+
+  Future<({Uri? uri, int? revision, String? attemptId})> beginMcpLogin(
+    String connectionId,
+  ) async {
+    final value = await _changeMcpConnection(
+      (token) => _client
           .post(
             Uri.parse(
               '$_baseUrl/mcp/installations/${Uri.encodeComponent(connectionId)}/login',
@@ -2859,14 +2888,35 @@ class CapabilityCloudSync {
           .timeout(const Duration(seconds: 20)),
     );
     final raw = value['auth_url']?.toString();
-    return raw == null || raw.isEmpty ? null : Uri.tryParse(raw);
+    final attemptId = value['oauth_attempt_id'] as String?;
+    if (attemptId != null && attemptId.trim().isEmpty) {
+      throw const FormatException('未取得有效的授权信息，请重试。');
+    }
+    return (
+      uri: raw == null || raw.isEmpty ? null : Uri.tryParse(raw),
+      revision: value['revision'] as int?,
+      attemptId: attemptId,
+    );
+  }
+
+  Future<bool> cancelMcpLogin(String connectionId, String state) async {
+    final result = await _changeMcpConnection(
+      (token) => _client
+          .post(
+            Uri.parse(
+              '$_baseUrl/mcp/installations/${Uri.encodeComponent(connectionId)}/login/cancel',
+            ),
+            headers: _headers(token),
+            body: jsonEncode({'state': state}),
+          )
+          .timeout(const Duration(seconds: 10)),
+    );
+    return result['cancelled'] == true;
   }
 
   Future<McpConnectionRecord> reconnectMcp(String connectionId) async {
-    invalidateMarketCache('connections');
-    final token = await _requireToken();
-    final value = _checked(
-      await _client
+    final value = await _changeMcpConnection(
+      (token) => _client
           .post(
             Uri.parse(
               '$_baseUrl/mcp/installations/${Uri.encodeComponent(connectionId)}/reconnect',
@@ -2875,12 +2925,14 @@ class CapabilityCloudSync {
           )
           .timeout(const Duration(seconds: 45)),
     );
-    invalidateMarketCache('connections');
     return McpConnectionRecord.fromJson(value['connection']);
   }
 
   Future<McpConnectionRecord> saveMcpConnection({
     String? id,
+    int? revision,
+    String? resourceMetadata,
+    String? oauthHint,
     required String name,
     required String url,
     String? bearerToken,
@@ -2888,45 +2940,48 @@ class CapabilityCloudSync {
     Map<String, dynamic>? icon,
     Map<String, dynamic>? presentation,
   }) async {
-    final token = await _requireToken();
+    final session = _emailSessionRevision.value;
     if (presentation != null) await _requireMarketDetails();
-    final value = _checked(
-      await _client
+    _checkCapabilitySession(session);
+    final value = await _changeMcpConnection(
+      (token) => _client
           .post(
             Uri.parse('$_baseUrl/mcp/connections'),
             headers: _headers(token),
             body: jsonEncode({
               'id': id,
+              'revision': ?revision,
               'name': name,
               'url': url,
               'bearer_token': bearerToken?.trim(),
-              if (authMode == 'oauth') 'auth_mode': 'oauth',
-              if (icon != null) 'icon': icon,
-              if (presentation != null) 'presentation': presentation,
+              if (authMode == 'oauth' ||
+                  authMode == 'bearer' ||
+                  authMode == 'none')
+                'auth_mode': authMode,
+              if (authMode == 'oauth' && oauthHint != null)
+                'oauth_hint': oauthHint,
+              if (authMode == 'oauth' && resourceMetadata != null)
+                'resource_metadata': resourceMetadata,
+              'icon': ?icon,
+              'presentation': ?presentation,
             }),
           )
-          .timeout(const Duration(seconds: 20)),
+          .timeout(const Duration(seconds: 45)),
     );
-    invalidateMarketCache('connections');
     return McpConnectionRecord.fromJson(value['connection']);
   }
 
   Future<Map<String, dynamic>> testMcpConnection(String id) async {
-    final token = await _requireToken();
-    try {
-      return _checked(
-        await _client
-            .post(
-              Uri.parse(
-                '$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}/test',
-              ),
-              headers: _headers(token),
-            )
-            .timeout(const Duration(seconds: 45)),
-      );
-    } finally {
-      invalidateMarketCache('connections');
-    }
+    return _changeMcpConnection(
+      (token) => _client
+          .post(
+            Uri.parse(
+              '$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}/test',
+            ),
+            headers: _headers(token),
+          )
+          .timeout(const Duration(seconds: 45)),
+    );
   }
 
   Future<List<Map<String, dynamic>>> readMcpTools(
@@ -2982,7 +3037,9 @@ class CapabilityCloudSync {
     required String url,
     String? bearerToken,
   }) async {
+    final session = _emailSessionRevision.value;
     final token = await _requireToken();
+    _checkCapabilitySession(session);
     return _checked(
       await _client
           .post(
@@ -3031,17 +3088,14 @@ class CapabilityCloudSync {
   }
 
   Future<void> deleteMcpConnection(String id) async {
-    invalidateMarketCache('connections');
-    final token = await _requireToken();
-    _checked(
-      await _client
+    await _changeMcpConnection(
+      (token) => _client
           .delete(
             Uri.parse('$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}'),
             headers: _headers(token),
           )
           .timeout(const Duration(seconds: 20)),
     );
-    invalidateMarketCache('connections');
   }
 
   Future<void> manageInstallation(
@@ -3620,11 +3674,12 @@ class CapabilityCloudSync {
           response.statusCode == 503 &&
           (serverError is Map && serverError['code'] == 'service_maintenance' ||
               response.body == 'Service updating. Please retry shortly.');
-      throw _CloudResponseError(
+      throw CapabilityCloudResponseError(
         response.statusCode,
         maintenance
             ? '服务更新中，请稍后重试'
             : _errorMessage(decoded, '云端请求失败', statusCode: response.statusCode),
+        code: serverError is Map ? serverError['code']?.toString() : null,
       );
     }
     return _decode(response);

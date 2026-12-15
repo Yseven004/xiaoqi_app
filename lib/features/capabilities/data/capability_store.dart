@@ -134,21 +134,28 @@ class CapabilityStore {
     return records;
   });
 
-  Future<void> rememberMcpLogin(String owner, McpConnectionRecord connection) =>
-      _writeStore(() async {
-        final prefs = await SharedPreferences.getInstance();
-        final saved = await prefs.setString(
-          _loginKey(owner),
-          jsonEncode({
-            'id': connection.id,
-            'revision': connection.revision,
-            'started': DateTime.now().millisecondsSinceEpoch,
-          }),
-        );
-        if (!saved) throw StateError('无法记录待授权的连接。');
-      });
+  Future<void> rememberMcpLogin(
+    String owner,
+    McpConnectionRecord connection, {
+    int? revision,
+    String? attemptId,
+  }) => _writeStore(() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = await prefs.setString(
+      _loginKey(owner),
+      jsonEncode({
+        'id': connection.id,
+        'revision': revision ?? connection.revision,
+        'oauth_attempt_id': ?attemptId,
+        'started': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
+    if (!saved) throw StateError('无法记录待授权的连接。');
+  });
 
-  Future<({String id, int? revision})?> pendingMcpLogin(String owner) async {
+  Future<({String id, int? revision, String? attemptId})?> pendingMcpLogin(
+    String owner,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     final key = _loginKey(owner);
     final raw = prefs.getString(key);
@@ -157,11 +164,18 @@ class CapabilityStore {
       final data = jsonDecode(raw);
       if (data case {'id': final String id, 'started': final int started}) {
         final elapsed = DateTime.now().millisecondsSinceEpoch - started;
+        final attemptId = data['oauth_attempt_id'];
         if (elapsed >= 0 &&
             elapsed < const Duration(minutes: 10).inMilliseconds &&
             id.isNotEmpty &&
+            (attemptId == null ||
+                (attemptId is String && attemptId.trim().isNotEmpty)) &&
             (data['revision'] == null || data['revision'] is int)) {
-          return (id: id, revision: data['revision'] as int?);
+          return (
+            id: id,
+            revision: data['revision'] as int?,
+            attemptId: attemptId as String?,
+          );
         }
       }
     } on FormatException {
@@ -171,12 +185,14 @@ class CapabilityStore {
     return null;
   }
 
-  Future<void> clearMcpLogin(String owner, String id) => _writeStore(() async {
-    if ((await pendingMcpLogin(owner))?.id == id) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_loginKey(owner));
-    }
-  });
+  Future<void> clearMcpLogin(String owner, String id, {String? attemptId}) =>
+      _writeStore(() async {
+        final login = await pendingMcpLogin(owner);
+        if (login != null && login.id == id && login.attemptId == attemptId) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.remove(_loginKey(owner));
+        }
+      });
 
   // Local labels and examples never enter a package, share link or publication.
   String _appearanceKey(String owner) =>

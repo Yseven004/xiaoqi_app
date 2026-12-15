@@ -22,6 +22,26 @@ class ToolMenuPreferences {
       const [];
 
   void setVisible(String item, bool visible) => store.writeTransaction(() {
+    final parts = item.split(':');
+    if (parts.length != 2 ||
+        !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$').hasMatch(parts.last)) {
+      throw const FormatException('工具标识无效');
+    }
+    final kind = parts.first;
+    final id = parts.last;
+    if (kind == 'builtin') {
+      if (!builtinCapabilitySkills.containsKey(id)) {
+        throw const FormatException('内置工具不存在');
+      }
+    } else if (kind != 'cap' && kind != 'mcp') {
+      throw const FormatException('工具类型无效');
+    } else if (visible) {
+      // Uninstall clears the preference after deleting the tool in this transaction.
+      final record = store.get('$kind/$tenant/$id')?.value;
+      if (record == null || record['deleted_at'] != null) {
+        throw const FormatException('工具不存在');
+      }
+    }
     final current = store.get(_key);
     final items = (current?.value['overrides'] as List? ?? const [])
         .cast<String>()
@@ -33,25 +53,6 @@ class ToolMenuPreferences {
         return;
       }
     } else {
-      final parts = item.split(':');
-      if (parts.length != 2 ||
-          !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$').hasMatch(parts.last)) {
-        throw const FormatException('工具标识无效');
-      }
-      final id = parts.last;
-      if (parts.first == 'builtin') {
-        if (!builtinCapabilitySkills.containsKey(id)) {
-          throw const FormatException('内置工具不存在');
-        }
-      } else {
-        if (parts.first != 'cap' && parts.first != 'mcp') {
-          throw const FormatException('工具类型无效');
-        }
-        final record = store.get('${parts.first}/$tenant/$id')?.value;
-        if (record == null || record['deleted_at'] != null) {
-          throw const FormatException('工具不存在');
-        }
-      }
       if (!items.add(item)) return;
       if (items.length > 512) throw const FormatException('自定义工具显示设置已达上限');
     }

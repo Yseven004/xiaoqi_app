@@ -19,7 +19,6 @@ String marketRecordIntro(CapabilityRecord record) => marketIntro(
 
 const mcpMarketDescriptions = {
   'github-repositories-readonly': '查看项目文件和提交记录，读懂最近的代码改动。',
-  'feishu': '在飞书查文档、整理会议记录。',
 };
 
 String marketMcpIntro(

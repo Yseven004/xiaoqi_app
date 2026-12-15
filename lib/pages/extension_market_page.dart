@@ -33,6 +33,7 @@ import 'agent_platform_page.dart';
 part 'extension_market_details.dart';
 part 'extension_market_dialogs.dart';
 part 'extension_market_connect.dart';
+part 'extension_market_auth_ui.dart';
 part 'extension_market_edit.dart';
 part 'extension_market_publish.dart';
 part 'extension_market_reviews.dart';
@@ -128,23 +129,6 @@ bool _matchesSavedVersion(CapabilityDraft draft, CapabilityRecord record) {
         ),
       );
 }
-
-Future<McpConnectionRecord?> showAgentMcpConnectionSettings(
-  BuildContext context, {
-  required CapabilityCloudSync cloud,
-  required String name,
-  required String url,
-  required bool Function() stillActive,
-  McpConnectionRecord? connection,
-}) => showMarketMcpConnection(
-  context,
-  cloud: cloud,
-  connection: connection,
-  initialName: name,
-  initialUrl: url,
-  stillActive: stillActive,
-  forAgentSetup: true,
-);
 
 enum ExtensionNativeAction {
   drawing,
@@ -302,17 +286,13 @@ class _MarketEntry {
       draft != null &&
       record != null &&
       draft!.updatedAt.isAfter(record!.updatedAt);
-  String? get accountConnector {
-    final id = catalog?.id ?? connection?.catalogId;
-    return id == 'feishu' || id == _githubCatalogId ? id : null;
-  }
+  String? get accountConnector => catalog?.id ?? connection?.catalogId;
 
-  bool get needsAccountConnection =>
-      accountConnector != null &&
+  bool get needsMcpConnection =>
+      kind == ExtensionKind.mcp &&
+      catalog?.status != McpInstallationState.unsupported &&
       !connectionReady &&
       connection?.enabled != false;
-  bool get usesBearerToken =>
-      (connection?.authMode ?? catalog?.authMode) == 'bearer';
   bool get connectionReady => connection?.isUsable == true;
   static bool isPersonalRecord(CapabilityRecord record) =>
       record.origin != 'market';
@@ -574,7 +554,6 @@ class _MarketEntry {
     final data = connection?.presentation ?? const <String, dynamic>{};
     final catalogId = catalog?.id ?? connection?.catalogId;
     final isGithub = catalogId == 'github-repositories-readonly';
-    final isFeishu = catalogId == 'feishu';
     return _MarketEntry(
       id: connection?.id ?? catalog!.id,
       name: publicListing ? catalog!.name : connection?.name ?? catalog!.name,
@@ -584,8 +563,6 @@ class _MarketEntry {
       connection: connection,
       author: isGithub
           ? 'GitHub'
-          : isFeishu
-          ? '飞书'
           : _marketField(data['display_developer']) ??
                 Uri.tryParse(
                   catalog?.repository ?? '',
@@ -598,15 +575,9 @@ class _MarketEntry {
       projectLabel: isGithub
           ? 'GitHub MCP Server'
           : _marketField(data['project_label']),
-      examples: isGithub
-          ? _githubExamples
-          : isFeishu
-          ? _feishuExamples
-          : _marketExamples(data['examples']),
+      examples: isGithub ? _githubExamples : _marketExamples(data['examples']),
       introduction: isGithub
           ? "连接 GitHub 后，可以让 π 阅读你有权访问的仓库。当前连接为只读。\n\n1. 了解一个项目\n让 π 阅读项目说明和目录，了解项目能做什么、从哪里开始看，以及主要文件放在哪里。\n\n2. 梳理近期改动\n指定仓库和时间范围，让 π 按功能归纳提交记录，再挑出你想深入了解的改动。"
-          : isFeishu
-          ? "登录飞书并授权后，π 会根据当前账号能使用的官方工具帮你处理工作。\n\n1. 从文档里找答案\n说出项目名或文档关键词，找到相关资料后，可以把分散在几份文档里的决定、负责人和截止日期整理到一起。\n\n2. 把结果写回飞书\n如果账号允许创建或编辑文档，可以新建一份周报，也可以指定要更新的文档和段落。需要新权限时再授权。"
           : null,
       category: 'MCP 连接器',
       aliases: const ['MCP', 'MCP连接器', '连接器'],
@@ -646,7 +617,7 @@ class ExtensionMarketPage extends StatefulWidget {
   final bool canReturnToComposer;
   final CapabilityCloudSync? cloud;
   final CapabilityShareLink? shareLink;
-  final ({String id, int? revision, String owner, int session})? resumedLogin;
+  final PendingMcpLogin? resumedLogin;
   @override
   State<ExtensionMarketPage> createState() => _ExtensionMarketPageState();
 }
@@ -1191,24 +1162,45 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     String? catalogId,
     BuildContext? detailContext,
     McpConnectionRecord? existing,
-    bool login = false,
-    _PendingLogin? resumedLogin,
+    PendingMcpLogin? resumedLogin,
   }) async {
+    final session = _cloud.emailSessionRevision.value;
+    final key = catalogId ?? existing?.catalogId ?? existing?.id;
+    if (key != null) {
+      if (_busyIds.contains(key)) return;
+      setState(() {
+        _busyIds.add(key);
+        _installErrors.remove(key);
+      });
+    }
     final result = await _marketDialog<_ConnectionResult>(
       context,
       (_) => _ConnectDialog(
         cloud: _cloud,
         catalogId: catalogId,
         existing: existing,
-        login: login,
+        catalog: _catalog,
         resumedLogin: resumedLogin,
+        onAttemptFinished: (id, problem) {
+          if (!mounted || session != _cloud.emailSessionRevision.value) return;
+          setState(() {
+            if (problem != null) {
+              _installErrors[id] = problem;
+            } else {
+              _installErrors.remove(id);
+            }
+          });
+        },
       ),
     );
-    if (!mounted) return;
+    if (!mounted || session != _cloud.emailSessionRevision.value) return;
+    _cloud.invalidateMarketCache('connections');
     await _reloadMcp();
-    if (!mounted || result == null) return;
+    if (!mounted || session != _cloud.emailSessionRevision.value) return;
+    if (key != null) setState(() => _busyIds.remove(key));
+    if (result == null) return;
     final connected = _connections.where((c) => c.id == result.id).firstOrNull;
-    if (connected == null || !connected.isReady || !connected.enabled) {
+    if (connected == null || !connected.isUsable) {
       AppToast.show(context, '连接状态已变化，请重新检查。');
       return;
     }
@@ -1339,33 +1331,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       };
     }
     Navigator.pop(context, ExtensionChatRequest(selected, prompt: prompt));
-  }
-
-  Future<void> _mcpForm([McpConnectionRecord? connection]) async {
-    FocusManager.instance.primaryFocus?.unfocus();
-    if (connection != null &&
-        connection.catalogId != null &&
-        connection.authMode == 'bearer') {
-      final revision = _cloud.emailSessionRevision.value;
-      bool stillActive() =>
-          mounted && _cloud.emailSessionRevision.value == revision;
-      await showAgentMcpConnectionSettings(
-        context,
-        cloud: _cloud,
-        name: connection.name,
-        url: connection.url,
-        connection: connection,
-        stillActive: stillActive,
-      );
-      if (stillActive()) await _reloadMcp();
-      return;
-    }
-    await showMarketMcpConnection(
-      context,
-      cloud: _cloud,
-      connection: connection,
-    );
-    if (mounted) await _reloadMcp();
   }
 
   Future<bool> _confirm(String title, String body, String action) async =>
@@ -1653,15 +1618,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
-  Future<void> _reconnect(_MarketEntry entry) async {
-    try {
-      await _cloud.reconnectMcp(entry.connection!.id);
-      await _reloadMcp();
-    } catch (error) {
-      if (mounted) AppToast.show(context, '连接失败：$error');
-    }
-  }
-
   Future<void> _copyShareLink(_MarketEntry entry) async {
     final record = entry.record;
     final publicationId =
@@ -1938,33 +1894,10 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             onEdit: item.editable
                 ? (current) => _edit(record: current.record)
                 : null,
-            onManage: (current) => current.accountConnector != null
-                ? _connect(
-                    catalogId: current.accountConnector,
-                    detailContext: detailContext,
-                  )
-                : current.connection?.catalogId == null &&
-                      current.connection != null
-                ? _connect(
-                    existing: current.connection,
-                    detailContext: detailContext,
-                  )
-                : _mcpForm(current.connection),
+            onManage: (current) =>
+                _connectEntry(current, detailContext: detailContext),
             onEnable: _enableLegacy,
             onSetVisible: _setVisible,
-            onLogin: (current) => current.accountConnector != null
-                ? _connect(
-                    catalogId: current.accountConnector,
-                    detailContext: detailContext,
-                  )
-                : current.usesBearerToken
-                ? _mcpForm(current.connection)
-                : _connect(
-                    existing: current.connection,
-                    login: true,
-                    detailContext: detailContext,
-                  ),
-            onReconnect: _reconnect,
             syncIssue: _syncIssue,
             onRetrySync: (current) => _retryCapabilitySync(current.record!),
             onViewSyncIssue: _viewSyncIssue,
@@ -2113,22 +2046,34 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Future<void> _connectPluginDependency(Map component) async {
     try {
+      final session = _cloud.emailSessionRevision.value;
+      bool active() => mounted && session == _cloud.emailSessionRevision.value;
       final url = component['url'].toString();
+      if (validateMcpServerUrl(url) != null) {
+        AppToast.show(context, '请检查插件提供的 MCP 服务地址。');
+        return;
+      }
+      final endpoint = Uri.parse(url);
       final connections = await _cloud.listMcpConnections();
-      if (!mounted) return;
-      final existing = connections
-          .where((c) => c.url == url && c.catalogId == null)
-          .firstOrNull;
-      await showMarketMcpConnection(
+      if (!mounted || !active()) return;
+      final matches = connections.where((c) => Uri.tryParse(c.url) == endpoint);
+      if (matches.length > 1) {
+        AppToast.show(context, '该地址有多个连接，请到「我的」选择需要设置的连接。');
+        return;
+      }
+      final existing = matches.firstOrNull;
+      await showMcpAuthorization(
         context,
         cloud: _cloud,
-        connection: existing,
-        initialUrl: url,
-        initialName: component['name']?.toString(),
+        existing: existing,
+        catalogId: existing?.catalogId,
+        endpoint: endpoint,
+        name: _marketField(component['name']) ?? endpoint.host,
+        isCurrent: active,
       );
-      if (mounted) await _reloadMcp();
-    } catch (error) {
-      if (mounted) AppToast.show(context, '连接设置未完成：$error');
+      if (active()) await _reloadMcp();
+    } catch (_) {
+      if (mounted) AppToast.show(context, '连接设置未完成，请检查服务地址后重试。');
     }
   }
 
@@ -2240,6 +2185,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
+  Future<void> _connectEntry(
+    _MarketEntry entry, {
+    BuildContext? detailContext,
+  }) => _connect(
+    catalogId: entry.accountConnector,
+    existing: entry.connection,
+    detailContext: detailContext,
+  );
+
   Widget _mcpAction(
     _MarketEntry entry, {
     required bool busy,
@@ -2265,10 +2219,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           : switch (state) {
               _McpAction.connecting || _McpAction.unsupported => null,
               _McpAction.connected || _McpAction.disabled => () => _open(entry),
-              _ when entry.needsAccountConnection =>
-                () => _connect(catalogId: entry.accountConnector),
-              _ when c != null => () => _open(entry),
-              _ => () => _install(entry, confirm: !failed),
+              _ => () => _connectEntry(entry),
             },
     );
   }

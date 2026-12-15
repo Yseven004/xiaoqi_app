@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_remote_transport.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+import 'package:xiaoqi_genkit_server/src/tool_menu_preferences.dart';
 import 'package:xiaoqi_genkit_server/src/capability_import_service.dart';
 
 class _OAuthConnections extends McpConnectionService {
@@ -256,6 +257,33 @@ void main() {
       connection.checkRemoteData({'text': 'A reading list'});
     },
   );
+
+  test('hidden MCPs remain discoverable and bound until removal', () async {
+    const tenant = 'tenant-a';
+    final mcp = McpConnectionService(
+      store,
+      pepper: 'test-pepper-' * 4,
+      discoverTools: (_) async => [
+        {'name': 'read_item'},
+      ],
+    );
+    final saved = await mcp.save(tenant, {
+      'url': 'https://service.example/mcp',
+      'name': 'Notes',
+      'bearer_token': 'test-token',
+    });
+    final id = saved['id'] as String;
+    await mcp.test(tenant, id);
+    final original = (await mcp.selected(tenant, [id])).single;
+    final menu = ToolMenuPreferences(store, tenant, 'account-a');
+    menu.setVisible('mcp:$id', false);
+    expect(mcp.isCurrent(tenant, original), isTrue);
+    expect((await mcp.discoverable(tenant)).single.id, id);
+    expect((await mcp.selectedForTask(tenant, [id])).connections.single.id, id);
+    mcp.delete(tenant, id);
+    expect(mcp.isCurrent(tenant, original), isFalse);
+    expect(await mcp.discoverable(tenant), isEmpty);
+  });
 
   test(
     'disabling a connection revokes bindings across reactivation and preserves its configuration',
