@@ -63,6 +63,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
 import 'account_profile.dart';
+import 'app_homepage.dart';
 import 'agent_runtime.dart';
 import 'device_memory_context.dart';
 import 'beta_auth.dart';
@@ -537,6 +538,7 @@ class XiaoqiApi {
 
   Router get router {
     final router = Router()
+      ..get('/', appHomepage)
       ..get(
         '/v1/companion-annotations',
         (Request request) => _annotationAuthenticated(
@@ -954,7 +956,7 @@ class XiaoqiApi {
           (device) async => _json({
             'items': McpConnectionService(store)
                 .catalog()
-                .map((entry) => entry.toPublic())
+                .map((entry) => entry.toCatalog())
                 .toList(growable: false),
           }),
         ),
@@ -987,10 +989,30 @@ class XiaoqiApi {
             return _json(
               await McpConnectionService(store).startLogin(device.tenant, id),
             );
-          } on FormatException catch (error) {
-            return _error(error.message, 400);
+          } on McpConnectionError catch (error) {
+            return _error(error.message, 503, code: error.code);
+          } on FormatException {
+            return _error('无法识别安全的账号授权配置', 400, code: 'oauth_unavailable');
           } on StateError catch (error) {
-            return _error(error.message, 503);
+            return _error(error.message, 503, code: 'oauth_unavailable');
+          } on Object {
+            return _error('无法连接授权服务，请稍后重试', 502, code: 'connection_failed');
+          }
+        }),
+      )
+      ..post(
+        '/v1/mcp/installations/<id>/login/cancel',
+        (Request request, String id) => _authenticated(request, (device) async {
+          try {
+            final input = await _body(request, 1024);
+            if (input['state'] is! String) return _error('无效的授权状态', 400);
+            return _json({
+              'cancelled': McpConnectionService(
+                store,
+              ).cancelLogin(device.tenant, id, input['state'] as String),
+            });
+          } on FormatException {
+            return _error('无法识别要取消的授权', 400);
           }
         }),
       )
@@ -1010,6 +1032,14 @@ class XiaoqiApi {
       )
       ..get(mcpOAuthCallbackPath, _mcpOAuthCallback)
       ..get(mcpStandardOAuthCallbackPath, _mcpOAuthCallback)
+      ..get(mcpOAuthClientMetadataPath, (Request request) {
+        try {
+          // Always use the configured public origin, never the Host header.
+          return _json(McpConnectionService(store).oauthClientMetadata());
+        } on McpConnectionError catch (error) {
+          return _error(error.message, 503, code: error.code);
+        }
+      })
       ..get(
         '/v1/mcp/connections',
         (request) => _authenticated(
@@ -1029,6 +1059,8 @@ class XiaoqiApi {
             return _json({'connection': item}, 201);
           } on FormatException catch (error) {
             return _error(error.message, 400);
+          } on McpConnectionError catch (error) {
+            return _error(error.message, 502, code: error.code);
           } on StateError catch (error) {
             return _error(error.message, 503);
           } on RevisionConflict {
@@ -1055,6 +1087,8 @@ class XiaoqiApi {
             return _json(
               await McpConnectionService(store).testDraft(device.tenant, body),
             );
+          } on McpConnectionError catch (error) {
+            return _error(error.message, 502, code: error.code);
           } on FormatException catch (error) {
             return _error(error.message, 400);
           } on StateError catch (error) {
@@ -1098,6 +1132,8 @@ class XiaoqiApi {
             return _json(
               await McpConnectionService(store).test(device.tenant, id),
             );
+          } on McpConnectionError catch (error) {
+            return _error(error.message, 502, code: error.code);
           } on FormatException catch (error) {
             return _error(error.message, 400);
           } on StateError catch (error) {
@@ -1575,7 +1611,8 @@ class XiaoqiApi {
     final withRequestLog = logRequests()(handle);
     return (request) {
       final path = request.requestedUri.path;
-      if (path == mcpOAuthCallbackPath ||
+      if (path == '/' ||
+          path == mcpOAuthCallbackPath ||
           path == mcpStandardOAuthCallbackPath ||
           path.startsWith('/v1/capability-shares/') ||
           path.startsWith('/c/personal/')) {
@@ -1595,6 +1632,8 @@ class XiaoqiApi {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
+        'content-security-policy':
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
       },
     );
   }
@@ -7200,8 +7239,8 @@ class XiaoqiApi {
       'cache-control': 'no-store',
     },
   );
-  static Response _error(String message, int status) => _json({
-    'error': {'message': message},
+  static Response _error(String message, int status, {String? code}) => _json({
+    'error': {'message': message, if (code != null) 'code': code},
   }, status);
   static Response _genericCodeResponse() =>
       _json({'ok': true, 'message': '如果该邮箱已获准登录，验证码会发送到邮箱'}, 202);

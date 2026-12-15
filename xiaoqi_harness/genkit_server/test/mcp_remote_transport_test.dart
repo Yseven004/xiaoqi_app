@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:genkit_mcp/genkit_mcp.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_remote_transport.dart';
@@ -88,6 +89,52 @@ McpClientOptions _options(Uri endpoint) => McpClientOptions(
 );
 
 void main() {
+  test(
+    'the SDK reports the actual MCP POST challenge without leaking or confusing SSE responses',
+    () async {
+      McpAuthDenied? denied;
+      final sdk = createRemoteMcpClient(
+        _options(_endpoint),
+        onAuthResponse: (value) => denied = value,
+        httpClient: () => MockClient(
+          (request) async => http.Response(
+            '',
+            401,
+            headers: {
+              'www-authenticate': request.method == 'POST'
+                  ? 'Basic realm="legacy", scope="ignored", '
+                        'Bearer realm="fixture", scope="files:read profile", '
+                        'resource_metadata="https://tools.example.test/auth"'
+                  : 'Basic',
+            },
+          ),
+        ),
+      );
+      addTearDown(sdk.close);
+      await expectLater(sdk.ready(), throwsA(anything));
+      expect(denied?.status, 401);
+      expect(denied?.bearer, isTrue);
+      expect(denied?.resourceMetadata, 'https://tools.example.test/auth');
+      expect(denied?.scope, 'files:read profile');
+    },
+  );
+
+  test(
+    'transport strips credential echoes from errors before SDK logging',
+    () async {
+      final client = McpOriginClient(
+        _endpoint,
+        MockClient(
+          (request) async => http.Response('rejected private-token', 403),
+        ),
+      );
+      addTearDown(client.close);
+      final response = await client.post(_endpoint);
+      expect(response.statusCode, 403);
+      expect(response.body, isEmpty);
+    },
+  );
+
   test(
     'Genkit binds the entire transport lifecycle to the scoped client',
     () => http.runWithClient(() async {

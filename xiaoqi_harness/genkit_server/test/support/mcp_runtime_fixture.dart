@@ -5,6 +5,7 @@ import 'package:genkit_mcp/genkit_mcp.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/mcp_remote_transport.dart';
 import 'package:xiaoqi_genkit_server/src/public_agent_process.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/tool_access_policy.dart';
@@ -62,6 +63,7 @@ class FixtureMcpConnections extends McpConnectionService {
   Future<GenkitMcpClient> connect(
     McpConnectionCredentials connection, {
     McpNotificationHandler? notificationHandler,
+    void Function(McpAuthDenied?)? onAuthResponse,
   }) async {
     if (connection.id == 'unavailable')
       throw StateError('private-connection-diagnostic');

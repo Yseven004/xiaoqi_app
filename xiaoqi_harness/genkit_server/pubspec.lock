@@ -378,7 +378,7 @@ packages:
     source: hosted
     version: "0.12.20"
   mcp_dart:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: mcp_dart
       sha256: "5a185c1c02e90239e6f3ebca05ef51e04ac0f9c2b1b7ec7ffbb1a671a6379729"
