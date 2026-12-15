@@ -9,10 +9,8 @@ typedef McpOAuthTransport =
     });
 
 /// Keep OAuth metadata, registration and code exchange off the app. Restrict
-/// custom issuers to their resource origin. Feishu's three origins are pinned.
+/// custom issuers to their resource origin.
 final class _McpOAuthDiscovery {
-  static const feishu = 'https://mcp.feishu.cn/mcp';
-
   static Future<Map<String, dynamic>> request(
     Uri uri, {
     Map<String, Object?>? registration,
@@ -130,7 +128,6 @@ final class _McpOAuthDiscovery {
     Uri resource,
     McpOAuthTransport send,
   ) async {
-    final official = resource.toString() == feishu;
     final suffix = resource.path == '/' ? '' : resource.path;
     const base = '/.well-known/oauth-protected-resource';
     Map<String, dynamic>? protected;
@@ -149,9 +146,7 @@ final class _McpOAuthDiscovery {
     if (issuers is! List || issuers.isEmpty || issuers.first is! String)
       throw const FormatException('缺少授权服务');
     final issuer = McpConnectionService.parseRemoteUrl(issuers.first as String);
-    if (official
-        ? issuer.toString() != 'https://accounts.feishu.cn/mcp'
-        : issuer.origin != resource.origin) {
+    if (issuer.origin != resource.origin) {
       throw const FormatException('授权服务来源未获信任');
     }
     final info = await send(
@@ -175,10 +170,7 @@ final class _McpOAuthDiscovery {
       final u = McpConnectionService.parseRemoteUrl(
         info[key]?.toString() ?? '',
       );
-      if (official && key == 'registration_endpoint') {
-        if (u.toString() != 'https://open.feishu.cn/open-apis/app/v1/dcr')
-          throw const FormatException('注册服务来源不匹配');
-      } else if (u.origin != issuer.origin) {
+      if (u.origin != issuer.origin) {
         throw const FormatException('授权服务来源不匹配');
       }
     }
@@ -225,7 +217,7 @@ final class _McpOAuthDiscovery {
       }
     }
     return McpCatalogEntry(
-      id: resource.toString() == feishu ? 'feishu' : 'custom',
+      id: 'custom',
       name: resource.host,
       description: '',
       url: resource,

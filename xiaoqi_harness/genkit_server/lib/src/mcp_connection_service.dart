@@ -316,36 +316,8 @@ class McpConnectionService {
   discoverTools;
   static const _uuid = Uuid();
   static final _cipher = AesGcm.with256bits();
-  static final _feishu = McpCatalogEntry(
-    id: 'feishu',
-    name: '飞书',
-    description: '连接飞书，在 π 里查文档、整理会议记录，按需更新内容。',
-    url: Uri.parse(_McpOAuthDiscovery.feishu),
-    version: '2026-12-14',
-    runtime: 'remote_https',
-    authMode: 'oauth',
-    status: 'verified',
-    keywords: const ['飞书', '云文档', 'Feishu'],
-    // Discovery supplies the tools. Only classify known effects locally.
-    toolEffects: const {
-      'search-doc': ToolEffect.read,
-      'fetch-doc': ToolEffect.read,
-      'get-comments': ToolEffect.read,
-      'search-user': ToolEffect.read,
-      'get-user': ToolEffect.read,
-      'fetch-file-v2': ToolEffect.read,
-      'list-docs-v2': ToolEffect.read,
-      'search-groups': ToolEffect.read,
-      'get-group-members': ToolEffect.read,
-      'get-messages': ToolEffect.read,
-      'get-thread-messages': ToolEffect.read,
-      'search-messages': ToolEffect.read,
-      'get-read-status': ToolEffect.read,
-      'create-doc': ToolEffect.write,
-      'update-doc': ToolEffect.write,
-      'add-comments': ToolEffect.send,
-    },
-  );
+  // Ignore the retired built-in on older accounts without deleting custom connections.
+  static const _retiredCatalogId = 'feishu';
   final String _githubClientId, _githubClientSecret;
   static const _githubId = 'github-repositories-readonly';
   static final _githubToken = Uri.https(
@@ -461,7 +433,8 @@ class McpConnectionService {
     final document = store.get(_key(tenantId, connection.id));
     if (document == null) return false;
     final value = document.value;
-    return value['enabled'] != false &&
+    return value['catalog_id'] != _retiredCatalogId &&
+        value['enabled'] != false &&
         value['deleted_at'] == null &&
         (value['status'] == null || value['status'] == 'ready') &&
         value['url'] == connection.url.toString() &&
@@ -473,6 +446,7 @@ class McpConnectionService {
   String? currentAuthorizationRevision(String tenantId, String id) {
     final value = store.get(_key(tenantId, _safeId(id)))?.value;
     return value != null &&
+            value['catalog_id'] != _retiredCatalogId &&
             value['enabled'] != false &&
             value['deleted_at'] == null &&
             value['status'] == 'ready'
@@ -533,7 +507,7 @@ class McpConnectionService {
   }
 
   List<McpCatalogEntry> catalog() {
-    final entries = <McpCatalogEntry>[_githubRepositories, _feishu];
+    final entries = <McpCatalogEntry>[_githubRepositories];
     final raw = Platform.environment['XIAOQI_MCP_CATALOG_JSON'] ?? '[]';
     try {
       final decoded = jsonDecode(raw);
@@ -545,7 +519,7 @@ class McpConnectionService {
               .where(
                 (entry) =>
                     entry.id != _githubRepositories.id &&
-                    entry.id != _feishu.id,
+                    entry.id != _retiredCatalogId,
               ),
         );
       }
@@ -557,6 +531,7 @@ class McpConnectionService {
 
   List<Map<String, Object?>> list(String tenantId) => store
       .list('mcp/$tenantId/', limit: 100)
+      .where((entry) => entry.$2.value['catalog_id'] != _retiredCatalogId)
       .map((entry) => _public(entry.$2))
       .toList(growable: false);
 
@@ -686,9 +661,8 @@ class McpConnectionService {
       }
     }
     final dynamicLogin =
-        connection.catalogId == _feishu.id ||
-        (connection.catalogId == null &&
-            store.get(key)?.value['auth_mode'] == 'oauth');
+        connection.catalogId == null &&
+        store.get(key)?.value['auth_mode'] == 'oauth';
     if (dynamicLogin) {
       _requireCredentialEncryption();
       final redirect = _oauthRedirectUri(mcpOAuthCallbackPath);
@@ -1070,6 +1044,9 @@ class McpConnectionService {
       store.delete(path, expectedRevision: pending.revision);
       store.delete(index);
     });
+    if (pendingValue['catalog_id'] == _retiredCatalogId) {
+      return _oauthPage('连接器已下架', '请返回 π 选择其他连接器。');
+    }
     final connectionId = pendingValue['connection_id']?.toString() ?? '';
     if (tenantId.isEmpty ||
         connectionId.isEmpty ||
@@ -1465,7 +1442,9 @@ class McpConnectionService {
     for (final id in ids) {
       final value = store.get(_key(tenantId, id))?.value;
       String? reason;
-      if (value == null || value['deleted_at'] != null) {
+      if (value == null ||
+          value['deleted_at'] != null ||
+          value['catalog_id'] == _retiredCatalogId) {
         reason = '连接器不存在，请刷新后重新选择';
       } else if (value['enabled'] == false) {
         reason = '连接器已停用，请在 MCP 连接器中启用';
@@ -1497,7 +1476,10 @@ class McpConnectionService {
         .list('mcp/$tenantId/', limit: 500)
         .map((entry) => entry.$2.value)
         .where(
-          (value) => value['enabled'] != false && value['deleted_at'] == null,
+          (value) =>
+              value['catalog_id'] != _retiredCatalogId &&
+              value['enabled'] != false &&
+              value['deleted_at'] == null,
         )
         .toList();
     final endpointCounts = <Object?, int>{};
@@ -1532,7 +1514,9 @@ class McpConnectionService {
         ? PersonalApiGrant.key(tenantId, id)
         : _key(tenantId, id);
     final document = store.get(key);
-    if (document == null) throw StateError('MCP 连接器不存在，请刷新后重新选择');
+    if (document == null || document.value['catalog_id'] == _retiredCatalogId) {
+      throw StateError('MCP 连接器不存在，请刷新后重新选择');
+    }
     if (document.value['enabled'] == false ||
         document.value['deleted_at'] != null ||
         (!allowUnready &&

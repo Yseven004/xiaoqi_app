@@ -590,16 +590,34 @@ print(json.dumps({"type":"result","ok":True,"stdout":result.decode(),"stderr":""
     },
   );
   test(
-    'Feishu catalog requires login, GitHub remains, no public access grants',
+    'retired catalog entry stays unavailable without affecting custom connections',
     () async {
       final service = McpConnectionService(store);
-      expect(
-        service.catalog().map((c) => c.id),
-        containsAll(['feishu', 'github-repositories-readonly']),
+      final ids = service.catalog().map((entry) => entry.id);
+      expect(ids, contains('github-repositories-readonly'));
+      expect(ids, isNot(contains('feishu')));
+      await expectLater(
+        service.install('alice', 'feishu'),
+        throwsFormatException,
       );
-      final item = await service.install('alice', 'feishu');
-      expect(item['status'], 'needs_login');
-      expect(item['url'], 'https://mcp.feishu.cn/mcp');
+      const custom = {
+        'id': 'custom',
+        'name': '飞书',
+        'url': 'https://custom.example/mcp',
+        'status': 'ready',
+        'enabled': true,
+      };
+      store.put('mcp/alice/old', {
+        ...custom,
+        'id': 'old',
+        'catalog_id': 'feishu',
+      }, null);
+      store.put('mcp/alice/custom', custom, null);
+      expect(service.list('alice').single['id'], 'custom');
+      expect((await service.discoverable('alice')).single.id, 'custom');
+      expect(service.currentAuthorizationRevision('alice', 'old'), isNull);
+      await expectLater(service.selected('alice', ['old']), throwsStateError);
+      await expectLater(service.startLogin('alice', 'old'), throwsStateError);
       expect(service.list('bob'), isEmpty);
     },
   );
