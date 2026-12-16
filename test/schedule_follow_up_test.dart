@@ -112,6 +112,16 @@ void main() {
       await settle();
     }
 
+    // Sending now awaits the history transaction before closing the report.
+    // The real SQLite/file work completes outside the widget test clock.
+    Future<void> sendAndWaitForChat() async {
+      await tap(find.byTooltip('发送追问'));
+      for (var i = 0; i < 8 && find.text('报告详情').evaluate().isNotEmpty; i++) {
+        await settle();
+      }
+      expect(find.text('报告详情'), findsNothing);
+    }
+
     await tester.pumpWidget(const MaterialApp(home: HomePage()));
     await settle();
     await tap(find.bySemanticsLabel('打开侧边栏').first);
@@ -136,8 +146,7 @@ void main() {
       'xiaoqi.auth.email.v1': 'reader@example.test',
       'xiaoqi.capabilities.device_token.v1': 'synthetic',
     });
-    await tap(find.byTooltip('发送追问'));
-    expect(find.text('报告详情'), findsNothing);
+    await sendAndWaitForChat();
     final link = tester.widget<ScheduleReportLink>(
       find.byType(ScheduleReportLink),
     );
@@ -194,8 +203,7 @@ void main() {
     expect(find.text('报告详情'), findsOneWidget);
     expect(store.questionDraft(store.recent.single), second);
     await tester.runAsync(() => file.delete());
-    await tap(find.byTooltip('发送追问'));
-    expect(find.text('报告详情'), findsNothing);
+    await sendAndWaitForChat();
     expect(
       tester
           .widget<ScheduleReportLink>(find.byType(ScheduleReportLink))

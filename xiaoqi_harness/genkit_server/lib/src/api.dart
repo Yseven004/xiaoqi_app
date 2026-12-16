@@ -521,6 +521,7 @@ class XiaoqiApi {
   late final GenkitRouter _agentRouter;
   late final Agent<Map<String, dynamic>> _remoteAgent;
   final _controllers = <String, CancellationController>{};
+  final _liveSteeringSequences = <String, int>{};
   final _restartCandidates = <String>{};
   final _restarting = <String>{};
   final _workerId = const Uuid().v4();
@@ -2174,6 +2175,7 @@ class XiaoqiApi {
       sessionId: sessionId,
       requestId: requestId,
       checkAuthority: check,
+      latestSteeringSequence: () => _liveSteeringSequences[key] ?? 0,
       checkRoute: (readOnly) {
         _mutateTask(
           key,
@@ -2269,6 +2271,7 @@ class XiaoqiApi {
           ...current,
           'status': 'pausing',
           'cancel_requested': true,
+          'pause_reason': 'client_disconnected',
           'lease_expired_at': _now(),
           'updated_at': _now(),
         },
@@ -3146,6 +3149,29 @@ class XiaoqiApi {
       if (resumeControl != null) {
         request['_continue_aborted_turn'] = true;
       }
+      if (request.containsKey('text_continuation_of')) {
+        final previous = _safeId(request['text_continuation_of'], '原任务 ID');
+        final sourceKey = 'task/$tenantId/$previous';
+        final source = store.get(sourceKey)?.value;
+        final deviceKey = context['_authenticated_device_key'];
+        final device = deviceKey is String ? _deviceForKey(deviceKey) : null;
+        if (device == null ||
+            source == null ||
+            previous == taskId ||
+            !_textContinuationSafe(device, sourceKey, source) ||
+            source['_recovery_parent'] != turnContext.parentSnapshotId ||
+            input.message?.role != Role.user ||
+            !input.message!.content.every((part) => part.isText) ||
+            (materials is List && materials.isNotEmpty) ||
+            readingDiscussion ||
+            isAnnotationBatch ||
+            input.resume != null) {
+          throw GenkitException(
+            '无法确认原任务已停止或原会话已变化，请先核对原回复。',
+            status: StatusCode.failedPrecondition,
+          );
+        }
+      }
       _ensureRemoteAgentTask(
         tenantId,
         taskId,
@@ -3197,6 +3223,18 @@ class XiaoqiApi {
           (reopenCapabilityInterrupt ||
               (input.message == null || isDuplicateAnnotationSubmission) &&
                   replayableStatuses.contains(settled['status']))) {
+        session.updateCustom(
+          (current) => {
+            ...?current,
+            'task_id': taskId,
+            'answer_text': settled['result'] ?? '',
+            'inline_questions': settled['inline_questions'] ?? const [],
+            'steering_receipts': _steeringReceipts(
+              settled,
+              context['device_id'],
+            ),
+          },
+        );
         if (settled['material_evidence'] case final List references) {
           session.updateCustom(
             (current) => {...?current, 'material_evidence': references},
@@ -3331,6 +3369,16 @@ class XiaoqiApi {
               '_recovery_reading': readingDiscussion,
               '_requires_live_input':
                   (context['_device_memory'] as List? ?? const []).isNotEmpty,
+              '_plain_text_input':
+                  !isAnnotationBatch &&
+                  !readingDiscussion &&
+                  input.message?.role == Role.user &&
+                  input.message!.content.every((part) => part.isText) &&
+                  (request['materials'] as List? ?? const []).isEmpty &&
+                  (request['selected_capabilities'] as List? ?? const [])
+                      .isEmpty &&
+                  (request['selected_mcp_connections'] as List? ?? const [])
+                      .isEmpty,
               'background_running': context['_background_restart'] == true,
               'background_read_only': context['_background_restart'] == true,
               'background_effectful': value['background_effectful'] == true,
@@ -3352,6 +3400,8 @@ class XiaoqiApi {
               },
               'status': 'running',
               'cancel_requested': false,
+              'pause_reason': null,
+              'steering_closed': false,
               'attempt': (value['attempt'] as num? ?? 0).toInt() + 1,
             };
             if (value['error_code'] == ModelContextLimitExceeded.code) {
@@ -3389,6 +3439,10 @@ class XiaoqiApi {
               id: Map<String, Object?>.from(record),
         };
         final continuing = hasResumeAction || resumeControl != null;
+        var inlineQuestions =
+            (boundTask.value['inline_questions'] as List? ?? const [])
+                .whereType<Map>()
+                .toList(growable: false);
         final priorPresentation = continuing ? session.getCustom() : null;
         final priorElapsed =
             (priorPresentation?['process_elapsed_ms'] as num?)?.toInt() ?? 0;
@@ -3401,10 +3455,20 @@ class XiaoqiApi {
         session.updateCustom(
           (_) => {
             'agent_process': publicProcess.rows,
+            'task_id': taskId,
+            'answer_text': '',
+            'image_pending': false,
+            if (boundTask.value['image_offset'] case final int offset)
+              'image_offset': offset,
+            'inline_questions': inlineQuestions,
+            'steering_receipts': _steeringReceipts(
+              boundTask.value,
+              context['device_id'],
+            ),
             'process_elapsed_ms': priorElapsed,
             'process_started_at_ms': DateTime.now().millisecondsSinceEpoch,
             'process_phase': 'thinking',
-            'current_step': '正在思考',
+            'current_step': '我在思考',
             'answer_started': false,
             'process_status': 'thinking',
             'web_sources': continuing
@@ -3418,8 +3482,128 @@ class XiaoqiApi {
           },
         );
 
+        final fallbackMessageId = _uuid.v4();
+        final publicOffsets = <String, int>{};
+        void publishChunk(AgentStreamChunk chunk) {
+          final model = chunk.modelChunk;
+          if (model != null) {
+            final length = model.content.fold<int>(
+              0,
+              (n, part) => n + (part.isText ? part.text?.length ?? 0 : 0),
+            );
+            if (length > 0) {
+              final id =
+                  model.custom?['public_message_id'] as String? ??
+                  fallbackMessageId;
+              final offset = publicOffsets[id] ?? 0;
+              model.custom = {
+                'public_message_id': id,
+                'public_text_offset': offset,
+                'public_text_length': length,
+              };
+              publicOffsets[id] = offset + length;
+              chunk.modelChunk = model;
+            }
+          }
+          options.sendChunk(chunk);
+        }
+
+        final emittedArtifacts = <String>{};
+        void emitArtifact(Artifact artifact) {
+          if (emittedArtifacts.add(_canonical(artifact.metadata))) {
+            options.sendChunk(AgentStreamChunk(artifact: artifact));
+          }
+        }
+
         void addProcessEvent(Map<String, Object?> rawEvent) {
           if (isPrivateProcessRow(rawEvent)) return;
+          if (rawEvent['type'] == 'image_generation_started' ||
+              (rawEvent['tool'] == 'generate_image' &&
+                  const {
+                    'tool_succeeded',
+                    'tool_failed',
+                  }.contains(rawEvent['type']))) {
+            final starting = rawEvent['type'] == 'image_generation_started';
+            final fields = {
+              'image_pending': starting,
+              if (starting)
+                'image_offset': publicOffsets.values.fold<int>(
+                  0,
+                  (sum, n) => sum + n,
+                ),
+            };
+            _mutateTask(taskKey, (value) => {...value, ...fields});
+            session.updateCustom((current) => {...?current, ...fields});
+            if (rawEvent['type'] == 'tool_succeeded' &&
+                request['inline_artifacts'] == true) {
+              for (final artifact in _remoteAgentArtifacts(tenantId, taskId)) {
+                emitArtifact(artifact);
+              }
+            }
+          }
+          if (rawEvent['type'] == 'steering_applying' ||
+              rawEvent['type'] == 'steering_applied') {
+            final offset = publicOffsets.values.fold<int>(
+              0,
+              (sum, n) => sum + n,
+            );
+            final updated = _mutateTask(
+              taskKey,
+              (task) => {
+                ...task,
+                'steering_instructions': [
+                  for (final entry
+                      in (task['steering_instructions'] as List? ?? const [])
+                          .whereType<Map>())
+                    if (entry['message_id'] == rawEvent['message_id'] &&
+                        entry['answer_offset'] == null)
+                      {...entry, 'answer_offset': offset}
+                    else
+                      entry,
+                ],
+              },
+            );
+            if (updated != null) {
+              session.updateCustom(
+                (current) => {
+                  ...?current,
+                  'steering_receipts': _steeringReceipts(
+                    updated.value,
+                    context['device_id'],
+                  ),
+                  if (rawEvent['type'] == 'steering_applying')
+                    'current_step': '我在按你的补充调整',
+                },
+              );
+            }
+            if (rawEvent['type'] == 'steering_applying') return;
+          }
+          if (rawEvent['type'] == 'inline_questions') {
+            final questions = rawEvent['questions'];
+            if (request['inline_questions'] != true ||
+                questions is! List ||
+                questions.isEmpty ||
+                inlineQuestions.any(
+                  (group) =>
+                      _canonical(group['questions']) == _canonical(questions),
+                )) {
+              return;
+            }
+            // Keep the group id stable across reconnects. A fresh list is
+            // required for Genkit to emit the custom state patch in order.
+            inlineQuestions = [
+              ...inlineQuestions,
+              {'id': _uuid.v4(), 'questions': questions},
+            ];
+            _mutateTask(
+              taskKey,
+              (task) => {...task, 'inline_questions': inlineQuestions},
+            );
+            session.updateCustom(
+              (current) => {...?current, 'inline_questions': inlineQuestions},
+            );
+            return;
+          }
           if ((rawEvent['type'], rawEvent['references']) case (
             'material_evidence',
             final List references,
@@ -3655,7 +3839,7 @@ class XiaoqiApi {
                         : const [],
                     respond: input.resume?.respond,
                     restart: input.resume?.restart,
-                    onChunk: options.sendChunk,
+                    onChunk: publishChunk,
                     onProcessEvent: addProcessEvent,
                     cancellation: executionCancellation.token,
                     continueAbortedTurn:
@@ -3689,7 +3873,7 @@ class XiaoqiApi {
                   addProcessEvent({'type': 'answer_started'});
                 }
                 output.write(delta);
-                options.sendChunk(
+                publishChunk(
                   AgentStreamChunk(
                     modelChunk: ModelResponseChunk(
                       role: Role.model,
@@ -3736,6 +3920,22 @@ class XiaoqiApi {
           rethrow;
         }
 
+        // The model loop has exited. A newly accepted instruction cannot
+        // reach another model call in this attempt. Expose receipts so
+        // the sender can carry any unclaimed messages into the next turn.
+        final closedTask = _mutateTask(
+          taskKey,
+          (value) => {...value, 'steering_closed': true},
+        );
+        session.updateCustom(
+          (current) => {
+            ...?current,
+            'steering_receipts': _steeringReceipts(
+              closedTask!.value,
+              context['device_id'],
+            ),
+          },
+        );
         final resumedRefs =
             input.resume?.respond
                 ?.map((part) => part.toolResponse.ref)
@@ -3860,7 +4060,7 @@ class XiaoqiApi {
         if (artifacts.isNotEmpty) {
           session.addArtifacts(artifacts);
           for (final artifact in artifacts) {
-            options.sendChunk(AgentStreamChunk(artifact: artifact));
+            emitArtifact(artifact);
           }
         }
         final taskValue =
@@ -3888,6 +4088,13 @@ class XiaoqiApi {
         final resultText = partialImage
             ? '${result.text}\n\n图片未生成，文字内容已完成。你可以单独重试图片。'
             : result.text;
+        if (resultText.isNotEmpty &&
+            result.finishReason != AgentFinishReason.interrupted &&
+            result.finishReason != AgentFinishReason.aborted) {
+          session.updateCustom(
+            (current) => {...?current, 'answer_text': resultText},
+          );
+        }
         final pauseRequested = taskValue['cancel_requested'] == true;
         final problemLimitReached = taskValue['problem_attempt_limit'] is Map;
         final annotationVisionFailed =
@@ -3958,6 +4165,19 @@ class XiaoqiApi {
               ? 'extension_execution_unverified'
               : null,
         );
+        if (taskValue['steering_instructions'] case final List entries
+            when entries.isNotEmpty) {
+          final latest = store.get(taskKey)!.value;
+          session.updateCustom(
+            (current) => {
+              ...?current,
+              'steering_receipts': _steeringReceipts(
+                latest,
+                context['device_id'],
+              ),
+            },
+          );
+        }
         if (finalTaskStatus == 'waiting_for_user') {
           final settledTaskValue =
               store.get('task/$tenantId/$taskId')?.value ?? taskValue;
@@ -3996,6 +4216,7 @@ class XiaoqiApi {
         unlinkCancellation?.call();
         if (identical(_controllers[executionKey], executionCancellation)) {
           _controllers.remove(executionKey);
+          _liveSteeringSequences.remove(executionKey);
         }
       }
     });
@@ -4546,7 +4767,10 @@ class XiaoqiApi {
     final tool = event['tool']?.toString() ?? '';
     if (tool.startsWith('mcp_') || tool.startsWith('MCP')) return 'using_mcp';
     return switch (tool) {
-      'prepare_task_dependencies' => '正在准备任务依赖',
+      'prepare_task_dependencies' => 'preparing',
+      'manage_notes' || 'set_notebook_cover' => 'writing_note',
+      'write_task_text_file' || 'edit_task_text_file' => 'writing_file',
+      'ask_user' => 'asking',
       'web_search' => 'searching',
       'web_fetch' => 'reading_web',
       'use_skill' ||
@@ -4561,22 +4785,25 @@ class XiaoqiApi {
 
   static String _agentProcessLabel(Map<String, dynamic> event) {
     final connection = event['connection_name'] ?? event['capability_name'];
-    if (event['type'] == 'tool_failed') return '正在处理工具结果';
-    if (event['type'] == 'steering_applied') return '正在应用补充指令';
+    if (event['type'] == 'tool_failed') return '我在核对结果';
+    if (event['type'] == 'steering_applied') return '我在按你的补充调整';
     return switch (_agentProcessPhase(event)) {
-      'answer' => '正在生成回复',
-      'connecting_mcp' =>
-        connection == null ? '正在连接 MCP' : '正在连接 MCP · $connection',
-      'using_mcp' => connection == null ? '正在调用 MCP' : '正在调用 MCP · $connection',
+      'answer' => '我在写回复',
+      'connecting_mcp' => connection == null ? '我在连接服务' : '我在连接$connection',
+      'using_mcp' ||
+      'using_skill' => connection == null ? '我在整理资料' : '我在使用$connection',
       'waiting_permission' => '需要授权',
-      'searching' => '正在搜索',
-      'reading_web' => '正在阅读网页',
-      'using_skill' => connection == null ? '正在调用技能' : '正在调用技能 · $connection',
-      'reading_material' => '正在读取附件',
-      'executing' => '正在执行代码',
-      'generating_image' => '正在生成图片',
-      'using_tool' => '正在调用工具',
-      _ => '正在思考',
+      'searching' => '我在搜索资料',
+      'reading_web' => '我在阅读网页',
+      'reading_material' => '我在查看附件',
+      'executing' => '我在运行代码',
+      'generating_image' => '我在画图',
+      'writing_note' => '我在整理笔记',
+      'writing_file' => '我在整理文件',
+      'asking' => '我想确认一下',
+      'preparing' => '我在做准备',
+      'using_tool' => '我在处理任务',
+      _ => '我在思考',
     };
   }
 
@@ -6138,6 +6365,45 @@ class XiaoqiApi {
     }
   }
 
+  bool _textContinuationSafe(_Device device, String key, Map task) {
+    // Merely offering device tools can disable background work. For a manual
+    // continuation also accept a recorded plain answer with no tool effects.
+    final scope = task['turn_scope'];
+    final readOnly =
+        task['background_read_only'] == true ||
+        (scope is Map &&
+            scope['mode'] == 'answer' &&
+            scope['image_limit'] == 0);
+    if (task['remote_agent_turn'] != true ||
+        !const {'paused', 'failed'}.contains(task['status']) ||
+        task['_plain_text_input'] != true ||
+        task['_requires_live_input'] == true ||
+        task['device_id'] != device.value['device_id'] ||
+        !_ownsObservation(device, task) ||
+        _controllers.containsKey(key) ||
+        _restarting.contains(key) ||
+        task['interrupt_type'] != null ||
+        task['image_pending'] == true ||
+        !readOnly ||
+        task['background_effectful'] == true ||
+        (task['uncertain_network_scopes'] as Map? ?? const {}).isNotEmpty ||
+        (task['artifacts'] as List? ?? const []).isNotEmpty ||
+        (task['scope_operations'] as Map? ?? const {}).isNotEmpty ||
+        (task['steering_instructions'] as List? ?? const []).isNotEmpty) {
+      return false;
+    }
+    final snapshot = task['agent_snapshot_id'];
+    final session = task['agent_session_id'];
+    if (snapshot == null) return true;
+    if (snapshot is! String ||
+        session is! String ||
+        _replayInput(key, task) != null)
+      return false;
+    return !CloudSessionStore(
+      store,
+    ).hasFinalTaskSnapshot(device.tenant, session, snapshot);
+  }
+
   Future<Response> _getTask(_Device device, String id) async {
     try {
       final taskId = _safeId(id, '任务 ID');
@@ -6159,6 +6425,24 @@ class XiaoqiApi {
           'observability': value['observability'],
         'status': _publicTaskStatus(value['status']),
         'remote_agent_turn': value['remote_agent_turn'] == true,
+        if (_textContinuationSafe(device, key, value))
+          'text_continuation_safe': true,
+        if (value['inline_questions'] is List)
+          'inline_questions': value['inline_questions'],
+        if (value['image_offset'] case final int offset) ...{
+          'image_offset': offset,
+          'image_pending':
+              value['image_pending'] == true &&
+              const {'running', 'pausing'}.contains(value['status']),
+        },
+        if (value['remote_agent_turn'] == true)
+          'steering_receipts': _steeringReceipts(
+            value,
+            device.value['device_id'],
+          ),
+        if (const {'paused', 'pausing'}.contains(value['status']) &&
+            value['pause_reason'] != null)
+          'pause_reason': value['pause_reason'],
         'attempt': value['attempt'] ?? 1,
         'agent_snapshot_id': value['agent_snapshot_id'],
         if (_capabilityInterrupts.contains(value['interrupt_type']))
@@ -6284,6 +6568,8 @@ class XiaoqiApi {
           (value) => {
             ...value,
             'cancel_requested': nextStatus == 'pausing',
+            if (nextStatus == 'pausing' && value['status'] != 'pausing')
+              'pause_reason': 'user_paused',
             'status': remoteAgentTurn ? nextStatus : 'cancelled',
             'updated_at': _now(),
           },
@@ -6408,13 +6694,15 @@ class XiaoqiApi {
     String id,
   ) async {
     try {
-      final body = await _body(request, 8192);
+      // Allow the existing 4,000 character limit even for JSON-escaped CJK.
+      final body = await _body(request, 24 * 1024);
       final taskId = _safeId(id, '任务 ID');
       final messageId = _safeId(body['message_id'], '消息 ID');
       final sequence = body['sequence'] is num
           ? (body['sequence'] as num).toInt()
           : 0;
       final content = body['content'] as String? ?? '';
+      final preference = body['intent_mode'] == 'question_answer';
       if (sequence < 1 || content.trim().isEmpty || content.length > 4000) {
         return _error('补充指令无效或超过 4000 字', 400);
       }
@@ -6422,9 +6710,6 @@ class XiaoqiApi {
       final current = store.get(key);
       if (current == null || current.value['remote_agent_turn'] != true) {
         return _error('Agent 任务不存在', 404);
-      }
-      if (!const {'queued', 'running'}.contains(current.value['status'])) {
-        return _error('任务已结束；请将补充内容作为下一条消息发送', 409);
       }
       final instructions =
           (current.value['steering_instructions'] as List? ?? const [])
@@ -6436,8 +6721,13 @@ class XiaoqiApi {
           .firstOrNull;
       if (duplicate != null) {
         if (duplicate['content'] != content ||
+            (duplicate['intent_mode'] == 'question_answer') != preference ||
             duplicate['sequence'] != sequence) {
-          return _error('消息 ID 已用于其他补充指令', 409);
+          return _error(
+            '消息 ID 已用于其他补充指令',
+            409,
+            code: 'steering_message_conflict',
+          );
         }
         return _json({
           'ok': true,
@@ -6445,6 +6735,10 @@ class XiaoqiApi {
           'sequence': sequence,
           'duplicate': true,
         });
+      }
+      if (current.value['steering_closed'] == true ||
+          !const {'queued', 'running'}.contains(current.value['status'])) {
+        return _error('任务已结束；请将补充内容作为下一条消息发送', 409, code: 'task_finished');
       }
       final latestSequence = instructions.fold<int>(
         0,
@@ -6454,9 +6748,11 @@ class XiaoqiApi {
         ),
       );
       if (sequence != latestSequence + 1) {
-        return _error('补充指令顺序已变化，请重试', 409);
+        return _error('补充指令顺序已变化，请重试', 409, code: 'steering_sequence_conflict');
       }
       final instruction = <String, dynamic>{
+        if (preference) 'intent_mode': 'question_answer',
+        'device_id': device.value['device_id'],
         'message_id': messageId,
         'sequence': sequence,
         'content': content,
@@ -6471,6 +6767,7 @@ class XiaoqiApi {
           'updated_at': _now(),
         },
       );
+      if (_controllers.containsKey(key)) _liveSteeringSequences[key] = sequence;
       _appendEvent(key, {
         'type': 'steering_received',
         'message_id': messageId,
@@ -6483,6 +6780,35 @@ class XiaoqiApi {
       return _error('发送补充指令失败', 503);
     }
   }
+
+  static List<Map<String, Object?>> _steeringReceipts(
+    Map task,
+    Object? deviceId,
+  ) => [
+    for (final item
+        in (task['steering_instructions'] as List? ?? const [])
+            .whereType<Map>())
+      {
+        'message_id': item['message_id'],
+        'sequence': item['sequence'],
+        'status': item['status'],
+        if (item['intent_mode'] == 'question_answer')
+          'intent_mode': 'question_answer',
+        if (item['answer_offset'] case final int offset) ...{
+          'answer_offset': offset,
+          'answered':
+              item['status'] == 'applied' &&
+              const {
+                'completed',
+                'partially_completed',
+              }.contains(task['status']) &&
+              (task['result']?.toString().length ?? 0) > offset,
+        },
+        if (deviceId != null &&
+            (item['device_id'] ?? task['device_id']) == deviceId)
+          'content': item['content'],
+      },
+  ];
 
   Future<Response> _resumeTask(_Device device, String id) async {
     try {
@@ -6509,6 +6835,8 @@ class XiaoqiApi {
           'cancel_requested': false,
           'lease_required': false,
           'last_client_heartbeat_at': null,
+          'pause_reason': null,
+          'steering_closed': false,
           'lease_expired_at': null,
           'attempt': (value['attempt'] as num? ?? 1).toInt() + 1,
           'updated_at': _now(),
@@ -7412,6 +7740,8 @@ class XiaoqiApi {
       'size',
       'sha256',
       'internal',
+      'display_as_link',
+      'image_offset',
     ])
       if (item.containsKey(field)) field: item[field],
   };

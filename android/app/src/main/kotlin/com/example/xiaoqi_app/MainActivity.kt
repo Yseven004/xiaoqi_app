@@ -102,6 +102,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         sharing.bind(flutterEngine.dartExecutor.binaryMessenger)
+        ChatImageClipboard.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         NoteVideoFrames.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pi/account_backup")
             .setMethodCallHandler(backupDocument::handle)

@@ -37,6 +37,30 @@ class AiChatWebSource {
     );
   }
 
+  /// Keep the incoming citation order. A read event may omit the favicon
+  /// already resolved by search for exactly the same page.
+  static List<AiChatWebSource> snapshot(List<AiChatWebSource> prior, List raw) {
+    final icons = {
+      for (final s in prior)
+        if (s.siteIcon.trim().isNotEmpty) s.url: s.siteIcon,
+    };
+    return [
+      for (final item in raw)
+        if (item is Map &&
+            item['url'] is String &&
+            const {
+              'https',
+              'http',
+            }.contains(Uri.tryParse(item['url'] as String)?.scheme))
+          AiChatWebSource.fromJson({
+            ...item,
+            if ((item['site_icon']?.toString().trim() ?? '').isEmpty &&
+                icons.containsKey(item['url']))
+              'site_icon': icons[item['url']],
+          }),
+    ];
+  }
+
   Map<String, Object?> toJson() => {
     'title': title,
     'url': url,

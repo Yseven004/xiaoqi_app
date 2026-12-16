@@ -11,6 +11,8 @@ class ChatAnnotation {
     this.startOffset,
     this.endOffset,
     this.sourceHash,
+    this.fileRef,
+    this.fileLocation,
     this.explanationImageIds = const [],
   });
 
@@ -24,6 +26,10 @@ class ChatAnnotation {
   final int? startOffset;
   final int? endOffset;
   final String? sourceHash;
+  // Opaque, same-conversation reference used by the existing file lookup.
+  // The hash identifies the exact bytes viewed, even for same-name files.
+  final String? fileRef;
+  final String? fileLocation;
   final List<String> explanationImageIds;
   static const maxExplanationImages = 3;
   bool get isImage => attachmentId != null;
@@ -43,6 +49,8 @@ class ChatAnnotation {
     startOffset: startOffset,
     endOffset: endOffset,
     sourceHash: sourceHash,
+    fileRef: fileRef,
+    fileLocation: fileLocation,
     explanationImageIds: List.unmodifiable(
       explanationImageIds ?? this.explanationImageIds,
     ),
@@ -59,6 +67,8 @@ class ChatAnnotation {
     'start_offset': startOffset,
     'end_offset': endOffset,
     'source_hash': sourceHash,
+    if (fileRef != null) 'file_ref': fileRef,
+    if (fileLocation != null) 'file_location': fileLocation,
     if (explanationImageIds.isNotEmpty)
       'explanation_image_ids': explanationImageIds,
   };
@@ -80,6 +90,8 @@ class ChatAnnotation {
       startOffset: (raw['start_offset'] as num?)?.toInt(),
       endOffset: (raw['end_offset'] as num?)?.toInt(),
       sourceHash: raw['source_hash'] as String?,
+      fileRef: raw['file_ref'] as String?,
+      fileLocation: raw['file_location'] as String?,
       explanationImageIds: raw['explanation_image_ids'] is List
           ? List<String>.unmodifiable(
               (raw['explanation_image_ids'] as List).whereType<String>(),
@@ -126,6 +138,18 @@ String chatAnnotationGroupText(
       '图片：${attachmentNames[annotation.attachmentId] ?? '所选图片'}；图中编号 $number；'
       '位置：从左 ${(annotation.x * 100).toStringAsFixed(1)}%，'
       '从上 ${(annotation.y * 100).toStringAsFixed(1)}%。',
+    );
+  } else if (annotation.fileRef != null) {
+    result.writeln(
+      '文件引用 ${annotation.fileRef}，版本 ${annotation.sourceHash}。'
+      '请先核对原件和位置，无法确认时说明原因，保留原件。',
+    );
+    result.writeln(
+      '位置 ${annotation.fileLocation}，从左 ${(annotation.x * 100).toStringAsFixed(1)}%，'
+      '从上 ${(annotation.y * 100).toStringAsFixed(1)}%。',
+    );
+    result.write(
+      annotation.quote.split('\n').map((line) => '> $line').join('\n'),
     );
   } else {
     result.write('选中原文：\n');

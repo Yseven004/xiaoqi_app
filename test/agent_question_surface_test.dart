@@ -3,10 +3,74 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/config/agent_surface_theme.dart';
+import 'package:xiaoqi_app/features/ai_study_annotation/domain/inline_question.dart';
 import 'package:xiaoqi_app/pages/home_page.dart'
     show agentQuestionCatalogForTesting, buildAgentQuestionOverlayLayout;
 
 void main() {
+  testWidgets(
+    'ordinary A2UI questions skip one, swipe and collapse without interrupting',
+    (tester) async {
+      final actions = await _showQuestions(tester, overlay: true, inline: true);
+      expect(find.text('上一题'), findsOneWidget);
+      expect(find.text('下一题'), findsOneWidget);
+      expect(find.text('推荐'), findsOneWidget);
+      expect(find.text('清晰展示对比'), findsOneWidget);
+      expect(find.text('暂停'), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '发送'))
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('跳过'));
+      await tester.pumpAndSettle();
+      expect(find.text('要补充什么？'), findsOneWidget);
+      expect((actions.last.context['draft'] as Map)['format'], {
+        'skipped': true,
+      });
+      await tester.enterText(find.byType(TextField), '按天显示');
+      await tester.drag(find.text('要补充什么？'), const Offset(160, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('用哪种形式？'), findsOneWidget);
+      await tester.tap(find.text('表格'));
+      await tester.pumpAndSettle();
+      expect(find.text('要补充什么？'), findsOneWidget);
+      expect(find.text('按天显示'), findsOneWidget);
+      expect(actions.every((event) => event.name == 'question_draft'), isTrue);
+      await tester.tap(find.byTooltip('收起问题'));
+      await tester.pumpAndSettle();
+      expect(actions.last.name, 'question_collapse');
+      await tester.tap(find.text('发送'));
+      await tester.pumpAndSettle();
+      expect(actions.last.name, 'question_submit');
+      final draft = actions.last.context['draft'] as Map;
+      expect(draft['format'], {
+        'selected_options': ['表格'],
+        'custom_text': '',
+      });
+      expect(draft['details'], {'custom_text': '按天显示', 'selected_options': []});
+    },
+  );
+
+  testWidgets('ordinary last skip never submits earlier choices', (
+    tester,
+  ) async {
+    final actions = await _showQuestions(tester, overlay: true, inline: true);
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('跳过'));
+    await tester.pumpAndSettle();
+    expect(actions.every((e) => e.name == 'question_draft'), isTrue);
+    expect((actions.last.context['draft'] as Map)['details'], {
+      'skipped': true,
+    });
+    await tester.tap(find.text('跳过'));
+    await tester.pumpAndSettle();
+    expect(actions.last.name, 'question_collapse');
+    expect(actions.any((e) => e.name == 'question_submit'), isFalse);
+  });
+
   testWidgets('only the final question submits the original answers', (
     tester,
   ) async {
@@ -178,6 +242,7 @@ Future<List<a2ui.A2uiRendererAction>> _showQuestions(
   WidgetTester tester, {
   bool paused = false,
   bool overlay = false,
+  bool inline = false,
 }) async {
   final catalog = agentQuestionCatalogForTesting;
   final processor = a2ui.MessageProcessor<ComponentImplementation>(
@@ -197,6 +262,25 @@ Future<List<a2ui.A2uiRendererAction>> _showQuestions(
           {
             'id': 'root',
             'component': 'XiaoqiQuestionPanel',
+            if (inline)
+              'inline': InlineQuestion.receive(
+                {
+                  'id': 'group',
+                  'questions': [
+                    {
+                      'id': 'format',
+                      'question': '用哪种形式？',
+                      'options': ['列表', '表格'],
+                      'option_details': ['', '清晰展示对比'],
+                      'recommended_index': 1,
+                    },
+                    {'id': 'details', 'question': '要补充什么？'},
+                  ],
+                },
+                taskId: 'task',
+                parentId: 'message',
+                prefix: '答复',
+              )!.toJson(),
             'questions': [
               {
                 'id': 'format',

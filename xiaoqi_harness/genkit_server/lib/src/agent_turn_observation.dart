@@ -12,6 +12,7 @@ class AgentTurnObservation {
     required this.checkTool,
     required this.checkRoute,
     required this.checkAuthority,
+    this.latestSteeringSequence,
   });
 
   final String? taskId;
@@ -20,6 +21,8 @@ class AgentTurnObservation {
   final void Function(String) checkTool;
   final void Function(bool) checkRoute;
   final void Function() checkAuthority;
+  // In-memory wakeup only. The accepted messages remain in the task journal.
+  final int Function()? latestSteeringSequence;
   static final _key = Object();
   static AgentTurnObservation? get current =>
       Zone.current[_key] as AgentTurnObservation?;

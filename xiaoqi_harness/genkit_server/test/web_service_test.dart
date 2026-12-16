@@ -93,6 +93,35 @@ void main() {
     expect(calls, 1);
   });
 
+  test('a later read preserves the search icon without fetching it', () async {
+    const url = 'https://example.com/article';
+    var calls = 0;
+    final web = service((_) async {
+      calls++;
+      return json({
+        'results': [
+          {'url': url, 'title': '标题', 'favicon': '/assets/icon.png'},
+        ],
+      });
+    });
+    final result = await web.search('查询');
+    final sources = WebService.mergeSources(
+      (result['sources'] as List).cast<Map>(),
+      [
+        {'url': url, 'site_icon': '', 'title': '正文'},
+        {'url': url, 'site_icon': 'https://127.0.0.1/bad', 'title': ''},
+      ],
+    );
+    expect(sources.single['site_icon'], 'https://example.com/assets/icon.png');
+    expect(sources.single['title'], '正文');
+    expect(WebService.siteIcon(url, {'favicon': 'javascript:bad'}), isNull);
+    expect(
+      WebService.siteIcon(url, {'favicon': 'https://key@example.com/icon'}),
+      isNull,
+    );
+    expect(calls, 1);
+  });
+
   test('search limits sources and marks snippet evidence', () async {
     final web = service(
       (_) async => json({

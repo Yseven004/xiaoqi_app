@@ -25,14 +25,20 @@ String visibleChatAssistantText(String text) {
 
 String mergeChatAssistantContinuation(String savedText, String newText) {
   if (newText.startsWith(savedText)) return newText;
-  final maxOverlap = min(savedText.length, newText.length);
-  for (var length = maxOverlap; length > 0; length--) {
-    if (savedText.endsWith(newText.substring(0, length))) {
+  // Older continuations can start by repeating a few words. Bound the search
+  // and never discard a single repeated character, punctuation or line break.
+  final maxOverlap = min(256, min(savedText.length, newText.length));
+  for (var length = maxOverlap; length >= 3; length--) {
+    final candidate = newText.substring(0, length);
+    if (savedText.endsWith(candidate) &&
+        _wordCharacter.allMatches(candidate).take(3).length == 3) {
       return '$savedText${newText.substring(length)}';
     }
   }
   return '$savedText$newText';
 }
+
+final _wordCharacter = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
 String savedChatProcessStatus(String? status, {required bool isIncomplete}) =>
     switch (status) {
@@ -65,6 +71,8 @@ List<Map<String, Object?>> mergeChatProcessDetails(
     final row = <String, Object?>{
       for (final key in const [
         'step_id',
+        'offset',
+        'catalog_id',
         'sequence',
         'kind',
         'type',

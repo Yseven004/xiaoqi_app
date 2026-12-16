@@ -345,7 +345,7 @@ class ScheduledTasks extends ChangeNotifier {
     );
     final files = await db.query(
       'report_files',
-      columns: ['idx', 'mime', 'size'],
+      columns: ['idx', 'mime', 'size', 'hash'],
       where: 'task=? AND due=? AND part=0',
       whereArgs: args,
       orderBy: 'idx',
@@ -365,6 +365,7 @@ class ScheduledTasks extends ChangeNotifier {
             f['idx'] as int,
             f['mime'] as String,
             f['size'] as int,
+            hash: f['hash'] as String,
           ),
       ],
       {for (final b in books) b['notebook'] as int: b['name'] as String},
@@ -391,6 +392,7 @@ class ScheduledTasks extends ChangeNotifier {
     final bytes = builder.takeBytes();
     if (rows.isEmpty ||
         bytes.length != file.size ||
+        (file.hash != null && rows.first['hash'] != file.hash) ||
         sha256.convert(bytes).toString() != rows.first['hash']) {
       throw const ScheduleException('附件已损坏或不可用');
     }

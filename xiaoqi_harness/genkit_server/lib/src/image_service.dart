@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'store.dart';
+import 'turn_contract.dart';
 
 typedef ArtifactRecorder = Future<void> Function(Map<String, dynamic> artifact);
 
@@ -126,6 +127,12 @@ class ImageService {
       throw const FormatException('图片提示词不能为空且不能超过 12000 个字符');
     }
     final imageCount = count.clamp(1, 4);
+    final initialTask = inlineArtifact == null && recordArtifact == null
+        ? store.get('task/${tenantId ?? 'personal'}/$taskId')?.value
+        : null;
+    final submittedSequence =
+        (initialTask?['turn_scope']?['steering_sequence'] as num?)?.toInt() ??
+        0;
     final model =
         _model ??
         Platform.environment['ARK_IMAGE_MODEL'] ??
@@ -233,7 +240,12 @@ class ImageService {
         if (recordArtifact != null) {
           await recordArtifact(artifact);
         } else {
-          _recordOnTask(tenantId ?? 'personal', taskId, artifact);
+          _recordOnTask(
+            tenantId ?? 'personal',
+            taskId,
+            artifact,
+            submittedSequence,
+          );
         }
       }
       artifacts.add(artifact);
@@ -388,6 +400,8 @@ class ImageService {
   }
 
   static Map<String, dynamic> _publicArtifact(Map<String, dynamic> item) => {
+    if (item['display_as_link'] == true) 'display_as_link': true,
+    if (item['image_offset'] case final int offset) 'image_offset': offset,
     for (final key in const ['id', 'name', 'media_type', 'size', 'sha256'])
       key: item[key],
   };
@@ -396,12 +410,27 @@ class ImageService {
     String tenantId,
     String taskId,
     Map<String, dynamic> artifact,
+    int submittedSequence,
   ) {
     final key = 'task/$tenantId/$taskId';
     for (var attempt = 0; attempt < 8; attempt++) {
       final current = store.get(key);
       if (current == null) return;
       final value = current.value;
+      // Keep the original file when the provider cannot cancel an accepted
+      // request, but respect a later instruction to stop showing pictures.
+      if ((value['steering_instructions'] as List? ?? const [])
+          .whereType<Map>()
+          .any(
+            (entry) =>
+                (entry['sequence'] as num? ?? 0) > submittedSequence &&
+                TurnContract.forbidsImages(entry['content']?.toString() ?? ''),
+          )) {
+        artifact['display_as_link'] = true;
+      }
+      if (value['image_offset'] case final int offset) {
+        artifact['image_offset'] = offset;
+      }
       final artifacts = (value['artifacts'] as List? ?? const [])
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))

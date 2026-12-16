@@ -64,15 +64,16 @@ void main() {
     },
   ];
   test(
-    'keeps question preambles and tool-only actions in the native order',
+    'only authored text appears in the body and unmentioned tools stay in progress',
     () {
       expect(
         presentedAgentReply('$explanation\n\n最后一段', rows),
         '$explanation\n\n最后一段',
       );
-      expect(presentedAgentReply('最后一段', rows), '$explanation\n\n最后一段');
+      expect(presentedAgentReply('最后一段', rows), '最后一段');
       final toolOnly = presentedAgentReply('最后一段', rows.skip(1).toList());
-      expect(toolOnly, endsWith('站会整理\n\n最后一段'));
+      expect(toolOnly, '最后一段');
+      expect(publicProcessRows(rows).map(processLine).last, contains('站会整理'));
       expect(toolOnly, isNot(contains('已加载')));
     },
   );
@@ -116,7 +117,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: GptMarkdown(
-              presentedAgentReply('完成', events),
+              publicProcessRows(events).map(processLine).join('\n\n'),
               inlinePatterns: agentCapabilityPatterns(events),
             ),
           ),
@@ -199,15 +200,15 @@ void main() {
       }
 
       await tapText('站会转写');
-      await tapText('版本说明');
+      await tapText('官网');
       final siteIcon = find.byWidgetPredicate((widget) {
         if (widget is! SvgPicture) return false;
         final loader = widget.bytesLoader;
         return loader is SvgAssetLoader &&
             loader.assetName == 'assets/icons/extension_market/github.svg';
       });
-      expect(siteIcon, findsOneWidget);
-      await tester.tap(siteIcon);
+      expect(siteIcon, findsNothing);
+      await tapText('源码');
       await tapText('未知文件');
       expect(urls, [
         'pi-source:f',
@@ -262,6 +263,9 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(390, 750));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     if (capture) {
+      final icons = FontLoader('MaterialIcons')
+        ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      await icons.load();
       final loader = FontLoader('PiPreview')
         ..addFont(rootBundle.load('assets/fonts/NotoSansCJKsc-Regular.otf'));
       await loader.load();
@@ -357,9 +361,11 @@ void main() {
 
     expect(find.text('用时 18 秒'), findsOneWidget);
     await snapshot('completed-390dp');
+    final labels = find.byType(InstalledCapabilityInlineLabel);
+    final before = labels.evaluate().length;
     await tester.tap(find.text('用时 18 秒'));
     await tester.pumpAndSettle();
-    expect(find.text('已加载站会整理'), findsNothing);
+    expect(labels, findsNWidgets(before + 1));
     await tester.binding.setSurfaceSize(const Size(292, 720));
     await tester.pumpAndSettle();
     expect(find.text('这份结果给谁看？'), findsOneWidget);

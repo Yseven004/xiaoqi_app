@@ -1,10 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../widgets/agent_reply_markdown.dart';
+import '../../widgets/reply_markdown_theme.dart';
+import '../../widgets/reply_stream.dart';
+import '../../widgets/reply_table.dart';
 import '../../pages/note_management_page.dart';
 import '../../services/database_service.dart';
 import '../../widgets/app_toast.dart';
@@ -16,7 +20,7 @@ import '../../widgets/pi_pixel_scene.dart';
 import 'schedule_panel.dart';
 import 'schedule_art.dart';
 import '../../widgets/learning_glyph.dart';
-import '../../services/agent_result_pdf.dart';
+import 'report_files.dart';
 import 'report_actions.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -1466,13 +1470,11 @@ class _ReportPageState extends State<_ReportPage>
             message = '已保存到笔记';
           }
         case '导出 PDF':
-          setState(() => _progress = '正在生成 PDF…');
-          if (await saveAgentResultCardPdf(
-            title: r.title,
-            rows: reportPdfRows(r),
-          )) {
-            message = 'PDF 已保存';
-          }
+        case '导出 Markdown':
+          await ReportFilePreview(widget.store, r).open(
+            context,
+            pdf: action == '导出 PDF',
+          );
         case '重新生成':
           final task = widget.store.byId(r.taskId);
           if (task == null) return;
@@ -1545,76 +1547,6 @@ class _ReportPageState extends State<_ReportPage>
     }
   }
 
-  Future<void> _export([ScheduleAttachment? attachment]) async {
-    if (_saving) return;
-    setState(() => _saving = true);
-    try {
-      final r = report;
-      final bytes = attachment == null
-          ? utf8.encode(r.content)
-          : await widget.store.attachmentBytes(r, attachment);
-      if (!mounted) return;
-      widget.store.checkActive();
-      final path = await FilePicker.saveFile(
-        dialogTitle: '保存到本机',
-        fileName: attachment?.name ?? '定时报告-${r.due}.md',
-        bytes: bytes,
-      );
-      if (path != null && mounted) AppToast.show(context, '已保存');
-    } catch (_) {
-      if (mounted) AppToast.show(context, '文件未保存，请稍后重试');
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Future<void> _preview(ScheduleAttachment file) async {
-    try {
-      final bytes = await widget.store.attachmentBytes(report, file);
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => PiPressTheme(
-          child: Dialog(
-            backgroundColor: Colors.white,
-            surfaceTintColor: Colors.transparent,
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: InteractiveViewer(
-                    child: Image.memory(
-                      bytes,
-                      semanticLabel: file.name,
-                      fit: BoxFit.contain,
-                      cacheWidth: 1440,
-                      errorBuilder: (_, _, _) => const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text('图片暂时无法预览'),
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: PiPageButton(
-                    '关闭',
-                    () => Navigator.pop(ctx),
-                    secondary: true,
-                    plain: true,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    } catch (_) {
-      if (mounted) AppToast.show(context, '图片无法打开');
-    }
-  }
-
   @override
   Iterable<(FocusNode, TextEditingController)> get loginFields => [
     (focus, input),
@@ -1632,7 +1564,6 @@ class _ReportPageState extends State<_ReportPage>
     final t = widget.store.byId(r.taskId);
     final l = PiPageLayout(context);
     if (!r.success) return _failure(r, t, l);
-    final contentStyle = l.type(l.rowTitle).copyWith(height: 1.65);
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: piPageHeader(
@@ -1655,10 +1586,6 @@ class _ReportPageState extends State<_ReportPage>
               onSelected: (v) {
                 if (v == '删除本期报告') {
                   _delete();
-                  return;
-                }
-                if (v == '导出 Markdown') {
-                  _export();
                   return;
                 }
                 final box = button.findRenderObject()! as RenderBox;
@@ -1711,22 +1638,26 @@ class _ReportPageState extends State<_ReportPage>
                       if (r.synced case final ts?)
                         Text('资料已同步至 ${stampText(ts)}', style: l.secondary),
                       Divider(height: l.tablet ? 58 : 36, color: piPageLine),
-                      MarkdownBody(
-                        data: r.reportBody,
-                        styleSheet:
-                            MarkdownStyleSheet.fromTheme(
-                              Theme.of(context),
-                            ).copyWith(
-                              p: contentStyle,
-                              listBullet: contentStyle,
-                              h1: l.type(l.title, bold: true),
-                              h2: l.heading,
-                              h3: l.type(l.rowTitle, bold: true),
-                              blockSpacing: l.tablet ? 17 : 14,
-                            ),
-                        selectable: true,
-                        sizedImageBuilder: (_) => const Text('外部图片未加载'),
-                      ),
+                      SelectionArea(child: Theme(
+                        data: replyMarkdownTheme(Theme.of(context)),
+                        child: FoldReplyLists(text: r.reportBody, builder: (body) => GptMarkdown(
+                          body, style: replyBodyStyle(context),
+                          styleSheet: Theme.of(context).brightness == Brightness.dark
+                              ? const GptMarkdownStyleSheet() : replyMarkdownStyle,
+                          tableBuilder: buildReplyTable,
+                          inlineLinkBuilder: (link) => agentSourceSpan(link, const [], const []),
+                          onLinkTap: (url, _) async {
+                            final uri = Uri.tryParse(url);
+                            if (uri != null && const {'https', 'http'}.contains(uri.scheme) &&
+                                uri.host.isNotEmpty && uri.userInfo.isEmpty) {
+                              await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            }
+                          },
+                          animation: GptMarkdownAnimation.none, blockAnimation: GptMarkdownBlockAnimation.none,
+                          useDollarSignsForLatex: false,
+                          imageBuilder: (_, _, _, _) => const Text('外部图片未加载'),
+                        )),
+                      )),
                       if (r.notebooks.isNotEmpty) ...[
                         const Divider(height: 36, color: piPageLine),
                         Text('本期笔记本', style: l.heading),
@@ -1752,33 +1683,11 @@ class _ReportPageState extends State<_ReportPage>
                         const Divider(height: 36, color: piPageLine),
                         Text('本期附件', style: l.heading),
                         for (final f in r.attachments)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(
-                              f.image
-                                  ? Icons.image_outlined
-                                  : Icons.description_outlined,
-                            ),
-                            title: Text(
-                              f.name,
-                              style: l.normal,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              '${(f.size / 1024).ceil()} KB${f.image ? ' · 轻触预览' : ''}',
-                              style: l.secondary,
-                            ),
-                            onTap: f.image
-                                ? () => _preview(f)
-                                : _saving
-                                ? null
-                                : () => _export(f),
-                            trailing: IconButton(
-                              tooltip: '保存附件',
-                              icon: const Icon(Icons.file_download_outlined),
-                              onPressed: _saving ? null : () => _export(f),
-                            ),
+                          ReportAttachmentView(
+                            key: ValueKey((r.taskId, r.due, f.index, f.hash, f.mime)),
+                            store: widget.store,
+                            report: r,
+                            file: f,
                           ),
                       ],
                     ],

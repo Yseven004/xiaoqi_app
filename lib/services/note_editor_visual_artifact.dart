@@ -147,20 +147,41 @@ class NoteVisualArtifact {
   String get sandboxDocument {
     final html = interactiveHtml;
     if (html == null) throw StateError('此可视化只有静态版本');
-    const policy =
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'";
-    const escape = HtmlEscape(HtmlEscapeMode.attribute);
-    final child =
-        """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$html""";
-    return '''<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="$policy"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%}</style><iframe title="${escape.convert(title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${escape.convert(child)}"></iframe>''';
+    return sandboxedTaskHtml(title, html);
   }
+}
+
+/// Same opaque-origin iframe, restrictive resource policy and no bridge for
+/// generated HTML and visualizations. Inline thumbnails cannot execute scripts.
+String sandboxedTaskHtml(String title, String html, {bool interactive = true}) {
+  final script = interactive ? "'unsafe-inline'" : "'none'";
+  final sandbox = interactive ? 'allow-scripts' : '';
+  final policy =
+      "default-src 'none'; script-src $script; style-src 'unsafe-inline'; img-src data:; frame-src about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'";
+  const escape = HtmlEscape(HtmlEscapeMode.attribute);
+  final child =
+      """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$html""";
+  return '''<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="$policy"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%}</style><iframe title="${escape.convert(title)}" sandbox="$sandbox" referrerpolicy="no-referrer" srcdoc="${escape.convert(child)}"></iframe>''';
 }
 
 /// Display the returned controller with PlatformWebViewWidget. No native bridge.
 Future<PlatformWebViewController> openNoteVisualization(
   NoteVisualArtifact artifact,
-) async {
-  final document = artifact.sandboxDocument;
+) => _openIsolatedDocument(artifact.sandboxDocument, interactive: true);
+
+Future<PlatformWebViewController> openTaskHtml(
+  String title,
+  String html, {
+  required bool interactive,
+}) => _openIsolatedDocument(
+  sandboxedTaskHtml(title, html, interactive: interactive),
+  interactive: interactive,
+);
+
+Future<PlatformWebViewController> _openIsolatedDocument(
+  String document, {
+  required bool interactive,
+}) async {
   if (kIsWeb ||
       !{
         TargetPlatform.iOS,
@@ -193,7 +214,9 @@ Future<PlatformWebViewController> openNoteVisualization(
         : NavigationDecision.prevent,
   );
   await controller.setPlatformNavigationDelegate(nav);
-  await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+  await controller.setJavaScriptMode(
+    interactive ? JavaScriptMode.unrestricted : JavaScriptMode.disabled,
+  );
   await controller.loadHtmlString(document, baseUrl: 'about:blank');
   return controller;
 }

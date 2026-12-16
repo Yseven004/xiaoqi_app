@@ -2258,6 +2258,7 @@ class CapabilityCloudSync {
     required String messageId,
     required int sequence,
     required String content,
+    bool questionAnswer = false,
   }) async {
     if (content.trim().isEmpty || content.length > 4000 || sequence < 1) {
       throw const FormatException('补充指令无效或超过 4000 字');
@@ -2270,11 +2271,17 @@ class CapabilityCloudSync {
         'message_id': messageId,
         'sequence': sequence,
         'content': content,
+        if (questionAnswer) 'intent_mode': 'question_answer',
       }),
     );
-    if (response.statusCode == 409 &&
-        _errorMessage(_decode(response), '云端请求失败').startsWith('任务已结束')) {
-      return false;
+    if (response.statusCode == 409) {
+      final data = _decode(response);
+      final error = data['error'];
+      final code = error is Map ? error['code'] : null;
+      if (code == 'task_finished' ||
+          (code == null && _errorMessage(data, '云端请求失败').startsWith('任务已结束'))) {
+        return false;
+      }
     }
     _checked(response);
     return true;

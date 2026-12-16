@@ -41,6 +41,7 @@ class ChatAnnotatedMarkdown extends StatelessWidget {
     // RevealableSpan block rebuilding hook; never edit the Markdown source.
     final config = GptMarkdownConfig(
       style: markdown.style,
+      tableBuilder: markdown.tableBuilder,
       styleSheet: markdown.styleSheet,
       textDirection: markdown.textDirection,
       textAlign: markdown.textAlign,

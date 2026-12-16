@@ -8,6 +8,7 @@ import '../../capabilities/data/capability_models.dart';
 import '../domain/ai_web_source.dart';
 import '../domain/ai_chat_web_source.dart';
 import '../domain/ai_chat_process.dart';
+import '../domain/inline_question.dart';
 import '../../../models/home_chat_attachment.dart';
 import '../../../models/chat_annotation.dart';
 import '../../../models/reading_companion_evidence.dart';
@@ -27,6 +28,7 @@ class AiConversationMessage implements AgentReplyMetadata {
   AiConversationMessage({
     required this.text,
     required this.isUser,
+    this.isQuestionAnswer = false,
     required this.createdAt,
     String? id,
     this.parentMessageId,
@@ -73,6 +75,9 @@ class AiConversationMessage implements AgentReplyMetadata {
   final String? workReferenceQuestionId;
   final String text;
   final bool isUser;
+  /// Panel submissions can contain model-authored labels. Keep this distinction
+  /// through history reads, edits and retries so labels never grant permission.
+  final bool isQuestionAnswer;
   final String pageLabel;
   final DateTime createdAt;
   final List<HomeChatAttachment> attachments;
@@ -201,6 +206,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     annotations: annotations ?? this.annotations,
     capabilityTagOrigin: capabilityTagOrigin ?? this.capabilityTagOrigin,
     isUser: isUser ?? this.isUser,
+    isQuestionAnswer: isQuestionAnswer,
     pageLabel: pageLabel ?? this.pageLabel,
     createdAt: createdAt ?? this.createdAt,
     attachments: attachments ?? this.attachments,
@@ -255,6 +261,7 @@ class AiConversationMessage implements AgentReplyMetadata {
     if (capabilityTagOrigin != null)
       'capability_tag_origin': capabilityTagOrigin,
     'is_user': isUser,
+    if (isQuestionAnswer) 'is_question_answer': true,
     'page_label': pageLabel,
     'created_at': createdAt.toIso8601String(),
     'attachments': attachments
@@ -332,6 +339,7 @@ class AiConversationMessage implements AgentReplyMetadata {
           : const [],
       capabilityTagOrigin: raw['capability_tag_origin'] as String?,
       isUser: raw['is_user'] != false,
+      isQuestionAnswer: raw['is_question_answer'] == true,
       pageLabel: raw['page_label']?.toString() ?? '',
       createdAt: createdAt ?? DateTime.fromMillisecondsSinceEpoch(0),
       attachments: raw['attachments'] is List
@@ -414,6 +422,54 @@ class AiConversationDeletePreview {
 
 /// A conversation visible in the history drawer.
 class AiConversationRecord {
+  /// Patch only the matching turn. The user node carries live presentation
+  /// until the reply is saved. Later edits also update that exact reply.
+  AiConversationRecord withInlineQuestion(InlineQuestion group) {
+    var changed = false;
+    final updated = nodes
+        .map((node) {
+          if (node.isDeletedMarker) return node;
+          final state = node.agentClarification;
+          if (node.isUser) {
+            if (node.id != group.parentId ||
+                (node.agentTaskId ?? state?['task_id']) != group.taskId) {
+              return node;
+            }
+          } else if (node.parentMessageId != group.parentId) {
+            return node;
+          }
+          final previous = state?['submissions'];
+          final items =
+              previous is List &&
+                  (!node.isUser || state?['task_id'] == group.taskId)
+              ? previous.whereType<Map>().toList()
+              : <Map>[];
+          final i = items.indexWhere(
+            (entry) =>
+                entry['task_id'] == group.taskId &&
+                entry['inline_id'] == group.id,
+          );
+          if (!node.isUser && node.agentTaskId != group.taskId && i == -1) {
+            return node;
+          }
+          if (i == -1) {
+            items.add(group.toJson());
+          } else {
+            items[i] = group.toJson();
+          }
+          changed = true;
+          return node.copyWith(
+            agentClarification: {
+              if (!node.isUser || state?['task_id'] == group.taskId) ...?state,
+              if (node.isUser) 'task_id': group.taskId,
+              'submissions': items,
+            },
+          );
+        })
+        .toList(growable: false);
+    return changed ? copyWith(nodes: updated) : this;
+  }
+
   AiConversationRecord({
     required this.id,
     required this.title,
@@ -1426,6 +1482,27 @@ class AiConversationHistoryService {
     );
   }
 
+  /// Draft writes race the end of a streamed response. Apply to the latest
+  /// stored tree inside the existing write queue, without moving its branch.
+  Future<void> saveInlineQuestion(String id, InlineQuestion group) async {
+    await _ensureLoaded();
+    AiConversationRecord? previous;
+    await _enqueueMutation(
+      apply: () {
+        final record = previous = _records[id];
+        if (record == null) return false;
+        final next = record.withInlineQuestion(group);
+        if (identical(record, next)) return false;
+        _records[id] = next;
+        return true;
+      },
+      rollback: () {
+        if (previous != null) _records[id] = previous!;
+      },
+      throwOnFailure: true,
+    );
+  }
+
   /// Updates the visible branch immediately and persists only its selection.
   Future<void> saveVersionSelection(
     AiConversationRecord record, {
@@ -1485,6 +1562,21 @@ class AiConversationHistoryService {
             titleRevision: previous.titleRevision,
           )
         : record;
+    // A reply may have captured its parent just before a queued draft write.
+    // Keep those drafts without reviving a deleted or regenerated message.
+    if (previous != null) {
+      for (final node in previous.nodes) {
+        final items = node.agentClarification?['submissions'];
+        if (items is! List || node.isDeletedMarker) continue;
+        final replacement = next.nodeById(node.id);
+        if (replacement == null || identical(node, replacement)) continue;
+        for (final item in items.whereType<Map>()) {
+          if (item['inline_id'] == null) continue;
+          final group = InlineQuestion.read(item);
+          if (group != null) next = next.withInlineQuestion(group);
+        }
+      }
+    }
     final lastOpened = previous?.companionOpenedAt;
     if (lastOpened != null &&
         (next.companionOpenedAt == null ||

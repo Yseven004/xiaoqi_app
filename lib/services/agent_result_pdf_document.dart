@@ -13,9 +13,17 @@ final class AgentResultPdfRun {
 
 /// One row of text cells. A single cell takes the full available width.
 final class AgentResultPdfRow {
-  const AgentResultPdfRow(this.cells);
+  const AgentResultPdfRow(
+    this.cells, {
+    this.image,
+    this.heading = 0,
+    this.tableHeader = false,
+  });
 
   final List<List<AgentResultPdfRun>> cells;
+  final Uint8List? image;
+  final int heading;
+  final bool tableHeader;
 }
 
 const _ink = PdfColor.fromInt(0xFF1F2328);
@@ -55,19 +63,89 @@ Future<Uint8List> buildAgentResultCardPdf({
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.all(44),
       maxPages: 500,
-      build: (_) => [
-        pw.Text(
-          heading,
-          style: const pw.TextStyle(color: _ink, fontSize: 22, lineSpacing: 3),
-          overflow: pw.TextOverflow.span,
+      footer: (context) => pw.Center(
+        child: pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 12),
+          child: pw.Text(
+            '${context.pageNumber} / ${context.pagesCount}',
+            style: const pw.TextStyle(fontSize: 10, color: _ink),
+          ),
         ),
-        pw.SizedBox(height: 14),
-        for (final row in rows)
-          if (row.cells.isNotEmpty) ..._pdfRow(row),
+      ),
+      build: (_) => [
+        if (rows.isEmpty || rows.first.heading == 0) ...[
+          pw.Text(
+            heading,
+            style: const pw.TextStyle(
+              color: _ink,
+              fontSize: 22,
+              lineSpacing: 3,
+            ),
+            overflow: pw.TextOverflow.span,
+          ),
+          pw.SizedBox(height: 14),
+        ],
+        ..._documentParts(rows),
       ],
     ),
   );
   return document.save();
+}
+
+Iterable<pw.Widget> _documentParts(List<AgentResultPdfRow> rows) sync* {
+  for (var index = 0; index < rows.length; index++) {
+    final row = rows[index];
+    if (row.image case final image?) {
+      yield pw.Container(
+        constraints: const pw.BoxConstraints(maxWidth: 500, maxHeight: 650),
+        child: pw.Image(pw.MemoryImage(image), fit: pw.BoxFit.contain),
+      );
+    } else if (row.heading > 0) {
+      yield pw.SizedBox(height: 10);
+      yield _pdfText(row.cells.first, fontSize: 23 - row.heading.toDouble());
+      yield pw.SizedBox(height: 12);
+    } else if (row.tableHeader &&
+        row.cells.length >= 2 &&
+        row.cells.length <= 5 &&
+        row.cells.every(_fitsColumn)) {
+      final table = [row];
+      while (index + 1 < rows.length) {
+        final next = rows[index + 1];
+        if (next.tableHeader ||
+            next.cells.length != row.cells.length ||
+            !next.cells.every(_fitsColumn)) {
+          break;
+        }
+        table.add(next);
+        index++;
+      }
+      yield pw.Table(
+        defaultColumnWidth: const pw.FlexColumnWidth(),
+        border: const pw.TableBorder(
+          horizontalInside: pw.BorderSide(color: _rule, width: .5),
+        ),
+        children: [
+          for (final line in table)
+            pw.TableRow(
+              repeat: line.tableHeader,
+              children: [
+                for (final cell in line.cells)
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.fromLTRB(0, 7, 10, 7),
+                    child: _pdfText(cell, fontSize: line.tableHeader ? 12 : 11),
+                  ),
+              ],
+            ),
+        ],
+      );
+      yield pw.SizedBox(height: 14);
+    } else if (row.cells.length == 1) {
+      yield _pdfText(row.cells.first);
+      yield pw.SizedBox(height: 9);
+    } else if (row.cells.isNotEmpty) {
+      yield* _pdfRow(row);
+    }
+  }
 }
 
 List<pw.Widget> _pdfRow(AgentResultPdfRow row) {
@@ -103,23 +181,24 @@ bool _fitsColumn(List<AgentResultPdfRun> cell) {
       '\n'.allMatches(text).length <= 12;
 }
 
-pw.RichText _pdfText(List<AgentResultPdfRun> runs) => pw.RichText(
-  overflow: pw.TextOverflow.span,
-  text: pw.TextSpan(
-    style: const pw.TextStyle(color: _ink, fontSize: 11, lineSpacing: 3),
-    children: [
-      for (final run in runs)
-        if (publicPdfWebUrl(run.url) case final url?)
-          pw.TextSpan(
-            text: run.text,
-            style: const pw.TextStyle(color: _linkInk),
-            annotation: pw.AnnotationUrl(url),
-          )
-        else
-          pw.TextSpan(text: run.text),
-    ],
-  ),
-);
+pw.RichText _pdfText(List<AgentResultPdfRun> runs, {double fontSize = 11}) =>
+    pw.RichText(
+      overflow: pw.TextOverflow.span,
+      text: pw.TextSpan(
+        style: pw.TextStyle(color: _ink, fontSize: fontSize, lineSpacing: 3),
+        children: [
+          for (final run in runs)
+            if (publicPdfWebUrl(run.url) case final url?)
+              pw.TextSpan(
+                text: run.text,
+                style: const pw.TextStyle(color: _linkInk),
+                annotation: pw.AnnotationUrl(url),
+              )
+            else
+              pw.TextSpan(text: run.text),
+        ],
+      ),
+    );
 
 String? publicPdfWebUrl(Uri? url) {
   if (url == null ||

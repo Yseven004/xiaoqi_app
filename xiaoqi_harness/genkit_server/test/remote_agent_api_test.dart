@@ -1501,6 +1501,147 @@ void main() {
     },
   );
 
+  Future<Map<String, dynamic>> readTask(
+    String taskId, {
+    String token = ownerToken,
+  }) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}/v1/agent/tasks/$taskId'),
+      );
+      request.headers.set('authorization', 'Bearer $token');
+      request.headers.set('x-xiaoqi-contract', apiContractVersion);
+      final response = await request.close();
+      expect(response.statusCode, 200);
+      return jsonDecode(await response.transform(utf8.decoder).join())
+          as Map<String, dynamic>;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  test(
+    'optional questions stream before completion, persist once and stay on their own turn',
+    () async {
+      const task = 'inline-questions';
+      const group = {
+        'type': 'inline_questions',
+        'questions': [
+          {
+            'id': 'duration',
+            'question': '每天读多久？',
+            'selection_mode': 'single',
+            'options': ['20 分钟', '40 分钟'],
+            'option_details': ['轻松', '专注'],
+            'recommended_index': 1,
+            'required': false,
+          },
+        ],
+      };
+      runtime.preparationEvents.addAll([group, group]);
+      runtime.pauseBeforeReturn = Completer<void>();
+      final chat = ownerAgent.chat();
+      final turn = chat.sendStream(
+        message: Message(
+          role: Role.user,
+          content: [TextPart(text: '先写一周阅读计划')],
+          metadata: {
+            'xiaoqi_agent_turn': {'task_id': task, 'inline_questions': true},
+          },
+        ),
+      );
+      final seen = Completer<List>();
+      Map? latest;
+      Map? publicText;
+      final reader = turn.stream.forEach((chunk) {
+        if (chunk.text.isNotEmpty) publicText = chunk.raw.modelChunk?.custom;
+        if (chunk.custom != null) latest = chunk.custom;
+        final groups = latest?['inline_questions'];
+        if (!seen.isCompleted && groups is List && groups.isNotEmpty) {
+          seen.complete(groups);
+        }
+      });
+      try {
+        final groups = await seen.future.timeout(const Duration(seconds: 6));
+        expect(groups.single['id'], isNotEmpty);
+        expect(groups.single['questions'], group['questions']);
+        final running = await readTask(task);
+        expect(running['status'], 'running');
+        expect(running['inline_questions'], groups);
+      } finally {
+        runtime.pauseBeforeReturn!.complete();
+      }
+      await reader;
+      expect((await turn.response).interrupts, isEmpty);
+      expect(latest?['task_id'], task);
+      expect(latest?['answer_text'], '你好');
+      expect(publicText?['public_text_offset'], 0);
+      expect(publicText?['public_text_length'], 2);
+      final settled = await readTask(task);
+      expect(settled['inline_questions'], latest?['inline_questions']);
+      expect(settled['status'], 'succeeded');
+      final next = chat.sendStream(message: userMessage('继续', 'another-turn'));
+      await for (final chunk in next.stream) {
+        if (chunk.custom?['task_id'] == 'another-turn') {
+          expect(chunk.custom?['inline_questions'], isEmpty);
+        }
+      }
+      await next.response;
+    },
+  );
+
+  test(
+    'a lost snapshot only permits text continuation for a stopped read-only task on the source branch',
+    () async {
+      const key = 'task/personal/plain';
+      final seed = store.put(key, {
+        'task_id': 'plain',
+        'tenant_id': 'personal',
+        'device_id': 'owner-device',
+        'remote_agent_turn': true,
+        '_plain_text_input': true,
+        'status': 'paused',
+        'pause_reason': 'client_disconnected',
+        'background_read_only': false,
+        'turn_scope': {'mode': 'answer', 'image_limit': 0},
+        'cancel_requested': true,
+      }, null);
+      final source = await readTask('plain');
+      expect(source['text_continuation_safe'], true);
+      expect(source['pause_reason'], 'client_disconnected');
+      Message continuation(String id) => Message(
+        role: Role.user,
+        content: [TextPart(text: '原问题和已写的内容')],
+        metadata: {
+          'xiaoqi_agent_turn': {'task_id': id, 'text_continuation_of': 'plain'},
+        },
+      );
+      final success = await ownerAgent.chat().send(
+        message: continuation('new-plain'),
+      );
+      expect(runtime.lastRequest?['text_continuation_of'], 'plain');
+      await expectLater(
+        ownerAgent
+            .chat(snapshotId: success.snapshotId)
+            .send(message: continuation('wrong-branch')),
+        throwsA(anything),
+      );
+      store.put(key, {
+        ...seed.value,
+        'scope_operations': {
+          'image': {'effect': 'image', 'status': 'unknown'},
+        },
+      }, seed.revision);
+      expect((await readTask('plain'))['text_continuation_safe'], isNull);
+      await expectLater(
+        ownerAgent.chat().send(message: continuation('unsafe')),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 1);
+    },
+  );
+
   test(
     'device memory is transient across authenticated snapshot branches',
     () async {
@@ -1844,6 +1985,9 @@ void main() {
     }
     await Future.wait([response, drained]).timeout(const Duration(seconds: 5));
     expect(store.get('task/personal/$taskId')!.value['status'], 'paused');
+    final pausedTask = await readTask(taskId);
+    expect(pausedTask['pause_reason'], 'user_paused');
+    expect(pausedTask['text_continuation_safe'], isNull);
     expect((await response as dynamic).finishReason, AgentFinishReason.aborted);
     final stoppedSnapshot = await ownerAgent.getSnapshot(
       snapshotId: checkpoint,
@@ -2051,15 +2195,15 @@ void main() {
       expect(
         titles,
         containsAllInOrder([
-          '正在连接 MCP · 资料库',
+          '我在连接资料库',
           '需要授权',
-          '正在调用 MCP · 资料库',
-          '正在调用技能 · 资料整理',
+          '我在使用资料库',
+          '我在使用资料整理',
           '需要授权',
-          '正在搜索',
-          '正在思考',
-          '正在执行代码',
-          '正在生成回复',
+          '我在搜索资料',
+          '我在思考',
+          '我在运行代码',
+          '我在写回复',
         ]),
       );
     },
@@ -2636,10 +2780,28 @@ void main() {
 
       final conflictingDuplicate = await postInstruction('改成另一条内容');
       expect(conflictingDuplicate.$1, 409);
+      expect(
+        conflictingDuplicate.$2['error']['code'],
+        'steering_message_conflict',
+      );
 
       runtime.pauseBeforeReturn!.complete();
       await streamDone;
       await turn.response;
+      final retry = await postInstruction('只整理标题和要点');
+      expect(retry.$1, 200);
+      expect(retry.$2['duplicate'], isTrue);
+      final receipt =
+          ((await readTask(taskId))['steering_receipts'] as List).single;
+      expect(receipt['message_id'], messageId);
+      expect(receipt['status'], 'received');
+      expect(receipt['content'], '只整理标题和要点');
+      addDevice('reader-token', 'personal', 'reader-device');
+      final reader = await readTask(taskId, token: 'reader-token');
+      expect(
+        reader['steering_receipts'].single.containsKey('content'),
+        isFalse,
+      );
     },
   );
 
@@ -2701,6 +2863,7 @@ void main() {
         expect(response.statusCode, 409);
         final error = body['error'];
         expect(error is Map ? error['message'] : error, contains('下一条消息发送'));
+        expect(error['code'], 'task_finished');
       } finally {
         client.close(force: true);
       }

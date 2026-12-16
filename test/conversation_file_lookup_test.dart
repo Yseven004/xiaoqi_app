@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
+import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/conversation_file_lookup.dart';
 import 'package:xiaoqi_app/services/learning_space_store.dart';
@@ -72,6 +73,31 @@ void main() {
         nodes: [question, answer('old'), answer('new')],
         selectedChildren: {'user': selected},
       );
+
+  test('file comments stay tied to the originating branch and version', () {
+    final note = ChatAnnotation(
+      id: 'comment',
+      messageId: 'old',
+      fileRef: ConversationFile.resultId('here', 'old', 'old', 'chart'),
+      sourceHash: 'original',
+    );
+    expect(
+      ConversationFile.canSendAnnotations(record('here', 'old'), [note]),
+      isTrue,
+    );
+    expect(
+      ConversationFile.canSendAnnotations(record('here', 'new'), [note]),
+      isFalse,
+    );
+    expect(
+      ConversationFile.canSendAnnotations(record('other', 'old'), [note]),
+      isFalse,
+    );
+    expect(ConversationFile.canSendAnnotations(null, [note]), isFalse);
+    final changed = record('here', 'old');
+    changed.nodeById('old')!.outputArtifacts.first['sha256'] = 'different';
+    expect(ConversationFile.canSendAnnotations(changed, [note]), isFalse);
+  });
 
   test(
     'only selected versions and user-visible files have stable, distinct handles',

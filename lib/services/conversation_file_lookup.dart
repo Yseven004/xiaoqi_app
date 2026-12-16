@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/home_chat_attachment.dart';
+import '../models/chat_annotation.dart';
 import '../models/note_attachment.dart';
 import 'account_paths.dart';
 import 'book_library_service.dart';
@@ -24,6 +25,49 @@ String _reference(List<Object?> identity) =>
 /// Search metadata only. The local path, original tool output and message body
 /// are deliberately not part of the result delivered to the model.
 class ConversationFile {
+  /// An annotation may outlive a branch switch or a regenerated attachment.
+  /// Only accept a live result in this visible conversation, never a namesake.
+  static bool canSendAnnotations(
+    AiConversationRecord? record,
+    Iterable<ChatAnnotation> annotations,
+  ) {
+    for (final note in annotations) {
+      final ref = note.fileRef;
+      if (ref == null) continue;
+      if (record == null || note.sourceHash == null) return false;
+      final message = record.messages
+          .where(
+            (m) => m.id == note.messageId && !m.isDeletedMarker && !m.isUser,
+          )
+          .firstOrNull;
+      if (message == null) return false;
+      final matches = message.outputArtifacts.where(
+        (item) =>
+            item['internal'] != true &&
+            item['task_id'] is String &&
+            item['id'] is String &&
+            resultId(
+                  record.id,
+                  message.id,
+                  item['task_id'] as String,
+                  item['id'] as String,
+                ) ==
+                ref,
+      );
+      if (matches.length != 1) return false;
+      final hash = matches.single['sha256']?.toString().toLowerCase();
+      if (hash != null && hash != note.sourceHash) return false;
+    }
+    return true;
+  }
+
+  static String resultId(
+    String conversationId,
+    String messageId,
+    String task,
+    String id,
+  ) => _reference(['result', conversationId, messageId, task, id]);
+
   ConversationFile._(
     this.id,
     this.name,
@@ -117,7 +161,7 @@ class ConversationFile {
               continue;
             }
             yield ConversationFile._(
-              _reference(['result', record.id, message.id, task, id]),
+              ConversationFile.resultId(record.id, message.id, task, id),
               name,
               '$source · 生成',
               artifact: item,

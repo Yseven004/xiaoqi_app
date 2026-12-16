@@ -322,7 +322,7 @@ void main() {
   });
 
   test(
-    'a streamed preamble is classified before tool execution, without ending the answer timer',
+    'only explicitly marked progress can be collapsed before tool execution',
     () async {
       final events = <Map<String, Object?>>[];
       final middleware = AgentPresentationMiddleware(
@@ -333,7 +333,11 @@ void main() {
       final call = ToolRequestPart(
         toolRequest: ToolRequest(name: 'use_skill', ref: 'call_1', input: {}),
       );
-      final message = Message(role: Role.model, content: [part, call]);
+      final message = Message(
+        role: Role.model,
+        content: [part, call],
+        metadata: {'pi_public_progress': true},
+      );
       final chunks = <ModelResponseChunk>[];
       await middleware.model(
         ModelRequest(messages: []),
@@ -357,6 +361,28 @@ void main() {
         'text': part.text,
         'public_message_id': chunks.single.custom!['public_message_id'],
       });
+      final table = TextPart(
+        text: '第一周\n\n| 日期 | 页数 |\n|---|---|\n| 周一 | 10 |',
+      );
+      await middleware.model(
+        ModelRequest(messages: []),
+        ActionFnArg<ModelResponseChunk, ModelRequest, void>(
+          sendChunk: chunks.add,
+        ),
+        (_, ctx) async {
+          ctx.sendChunk(ModelResponseChunk(content: [table]));
+          return ModelResponse(
+            finishReason: FinishReason.stop,
+            message: Message(role: Role.model, content: [table, call]),
+          );
+        },
+      );
+      expect(chunks.last.content.single.text, table.text);
+      expect(events.last['type'], 'answer_started');
+      expect(
+        events.where((e) => e['type'] == 'public_commentary'),
+        hasLength(1),
+      );
     },
   );
 

@@ -1,6 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
-import 'package:markdown/markdown.dart' as md;
-import '../../services/agent_result_pdf.dart';
+import '../../services/agent_result_pdf_document.dart';
+import '../../services/task_markdown_pdf.dart';
 import '../../models/note.dart';
 import '../../services/database_service.dart';
 import '../../widgets/notebook_cover.dart';
@@ -10,49 +12,20 @@ import 'schedule_panel.dart';
 import 'scheduled_task.dart';
 import 'scheduled_tasks.dart';
 
-List<AgentResultPdfRow> reportPdfRows(ScheduledResult report) {
-  final nodes = md.Document(
-    extensionSet: md.ExtensionSet.gitHubWeb,
-    encodeHtml: false,
-  ).parseLines(report.content.split('\n'));
-  final rows = <AgentResultPdfRow>[];
-  void row(List<String> cells) => rows.add(
-    AgentResultPdfRow([
-      for (final cell in cells) [AgentResultPdfRun(cell)],
-    ]),
-  );
-  row([stampText(report.due)]);
-  void visit(md.Node n) {
-    if (n is md.Element) {
-      final children = n.children ?? [];
-      switch (n.tag) {
-        case 'table':
-        case 'thead':
-        case 'tbody':
-        case 'blockquote':
-          children.forEach(visit);
-          return;
-        case 'tr':
-          row([
-            for (final cell in children.whereType<md.Element>())
-              cell.textContent,
-          ]);
-          return;
-        case 'ol':
-        case 'ul':
-          var i = 0;
-          for (final item in children.whereType<md.Element>()) {
-            row(['${n.tag == 'ol' ? '${++i}.' : '•'} ${item.textContent}']);
-          }
-          return;
-      }
-    }
-    if (n.textContent.trim().isNotEmpty) row([n.textContent]);
-  }
+List<AgentResultPdfRow> reportPdfRows(ScheduledResult report) => [
+  AgentResultPdfRow([
+    [AgentResultPdfRun(stampText(report.due))],
+  ]),
+  ...taskMarkdownRows(report.reportBody),
+];
 
-  nodes.forEach(visit);
-  return rows;
-}
+Future<Uint8List> buildReportPdf(
+  ({ScheduledResult report, ByteData font}) input,
+) => buildAgentResultCardPdf(
+  title: input.report.reportTitle,
+  rows: reportPdfRows(input.report),
+  font: input.font,
+);
 
 Future<bool> saveReportNote(
   BuildContext context,

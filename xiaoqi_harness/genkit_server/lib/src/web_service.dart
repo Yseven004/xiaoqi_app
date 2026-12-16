@@ -38,6 +38,59 @@ class WebService {
   final void Function()? checkCancelled;
   final Future<List<InternetAddress>> Function(String) resolveHost;
 
+  // Carry the provider's hint through without fetching the icon or blocking
+  // the answer on a second DNS lookup. The viewer validates DNS and redirects
+  // again before it downloads the image.
+  static String? siteIcon(String url, Map source) {
+    final metadata = source['page_metadata'];
+    final raw =
+        source['site_icon'] ??
+        source['favicon'] ??
+        source['favicon_url'] ??
+        (metadata is Map ? metadata['favicon'] : null);
+    if (raw is! String || raw.trim().isEmpty || raw.length > 2048) return null;
+    try {
+      final uri = Uri.parse(url).resolve(raw.trim());
+      final host = uri.host.toLowerCase();
+      if (uri.scheme != 'https' ||
+          uri.userInfo.isNotEmpty ||
+          uri.port != 443 ||
+          host.endsWith('.localhost') ||
+          host.endsWith('.internal') ||
+          host.endsWith('.local') ||
+          (!host.contains('.') && !host.contains(':')))
+        return null;
+      final ip = InternetAddress.tryParse(host);
+      if (ip != null && !publicAddress(ip)) return null;
+      return uri.toString();
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static List<Map<String, Object?>> mergeSources(
+    Iterable<Map> existing,
+    Iterable<Map> incoming,
+  ) {
+    final merged = <String, Map<String, Object?>>{};
+    for (final source in existing.followedBy(incoming)) {
+      final url = source['url'];
+      if (url is! String || url.isEmpty) continue;
+      final previous = merged[url];
+      final icon = siteIcon(url, source) ?? previous?['site_icon'];
+      merged[url] = {
+        ...?previous,
+        for (final entry in source.entries)
+          if (entry.key != 'site_icon' &&
+              entry.value != null &&
+              (entry.value != '' || previous?[entry.key] == null))
+            entry.key as String: entry.value,
+        if (icon != null) 'site_icon': icon,
+      };
+    }
+    return merged.values.take(10).toList(growable: false);
+  }
+
   static bool publicAddress(InternetAddress address) {
     final b = address.rawAddress;
     if (b.length == 4) {
@@ -169,6 +222,7 @@ class WebService {
         sources.add({
           'title': _bounded(item['title']?.toString() ?? url, 300),
           'url': url,
+          if (siteIcon(url, item) case final String icon) 'site_icon': icon,
           'summary': _bounded(
             (item['snippet'] ?? item['description'] ?? '').toString(),
             1200,
@@ -184,7 +238,11 @@ class WebService {
       for (final source in result.sources) {
         try {
           await validateUrl(source.url);
-          sources.add(source.toJson());
+          final fields = source.toJson();
+          final icon = siteIcon(source.url, fields);
+          fields.remove('site_icon');
+          if (icon != null) fields['site_icon'] = icon;
+          sources.add(fields);
         } on FormatException {
           continue;
         }
@@ -236,6 +294,7 @@ class WebService {
     checkCancelled?.call();
     final url = (await validateUrl(rawUrl)).toString();
     String? fallback;
+    String? icon;
     String title, content;
     try {
       final body = await _tiny('fetch', {
@@ -273,6 +332,7 @@ class WebService {
       content = page['text']?.toString() ?? '';
       if (content.trim().isEmpty)
         throw const WebProviderException('empty_content');
+      icon = siteIcon(url, page);
     } on FormatException {
       rethrow;
     } on Object catch (error) {
@@ -292,6 +352,7 @@ class WebService {
       'title': title,
       'url': url,
       'source_id': url,
+      if (icon != null) 'site_icon': icon,
       'evidence_type': 'page_content',
       'fetched_at': DateTime.now().toUtc().toIso8601String(),
       'content': String.fromCharCodes(chars.take(cap)),

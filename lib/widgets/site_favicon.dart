@@ -15,12 +15,14 @@ class SiteFavicon extends StatelessWidget {
     required this.declaredIcon,
     required this.size,
     required this.fallback,
+    this.trailingSpace = 0,
   });
 
   final Uri page;
   final String declaredIcon;
   final double size;
   final Widget fallback;
+  final double trailingSpace;
 
   @override
   Widget build(BuildContext context) {
@@ -31,24 +33,27 @@ class SiteFavicon extends StatelessWidget {
       future: pending,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
-          return SizedBox.square(dimension: size);
+          return const SizedBox.shrink();
         }
         final icon = snapshot.data;
         if (icon == null) return fallback;
-        if (icon.svg) {
-          return SvgPicture.memory(
-            icon.bytes,
-            width: size,
-            height: size,
-            errorBuilder: (_, _, _) => fallback,
-          );
-        }
-        return Image.memory(
-          icon.bytes,
-          width: size,
-          height: size,
-          fit: BoxFit.contain,
-          errorBuilder: (_, _, _) => fallback,
+        final image = icon.svg
+            ? SvgPicture.memory(
+                icon.bytes,
+                width: size,
+                height: size,
+                errorBuilder: (_, _, _) => fallback,
+              )
+            : Image.memory(
+                icon.bytes,
+                width: size,
+                height: size,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => fallback,
+              );
+        return Padding(
+          padding: EdgeInsets.only(right: trailingSpace),
+          child: image,
         );
       },
     );
@@ -73,7 +78,7 @@ Future<_Favicon?>? _findFavicon(Uri page, String declaredIcon) {
     return null;
   }
   final root = Uri.https(host, '/');
-  final provided = root.resolveUri(Uri.tryParse(declaredIcon) ?? Uri());
+  final provided = page.resolveUri(Uri.tryParse(declaredIcon.trim()) ?? Uri());
   final preferred = declaredIcon.trim().isNotEmpty && _sameSite(provided, root)
       ? provided
       : null;
@@ -86,6 +91,13 @@ Future<_Favicon?>? _findFavicon(Uri page, String declaredIcon) {
   }
   if (_iconCache.length >= 96) _iconCache.remove(_iconCache.keys.first);
   final icon = _discover(root, preferred);
+  icon.then((result) {
+    if (result != null || !identical(_iconCache[key]?.icon, icon)) return;
+    _iconCache[key] = (
+      expiresAt: DateTime.now().add(const Duration(seconds: 45)),
+      icon: icon,
+    );
+  });
   _iconCache[key] = (
     expiresAt: now.add(const Duration(minutes: 15)),
     icon: icon,
@@ -129,16 +141,25 @@ Future<_Favicon?> _discover(Uri root, Uri? preferred) async {
       // Limit redirects to the declared icon's origin.
       final iconOrigin = declaredBySite ? uri : root;
       if (!_sameSite(uri, iconOrigin) || !fetched.add(uri)) return null;
-      final data = await _read(client, uri, iconOrigin, htmlPage: false);
-      if (data == null) return null;
-      return _decodeIcon(data);
+      try {
+        final data = await _read(client, uri, iconOrigin, htmlPage: false);
+        if (data == null) return null;
+        return await _decodeIcon(data);
+      } on Exception {
+        return null;
+      }
     }
 
     if (preferred != null) {
       final icon = await tryIcon(preferred);
       if (icon != null) return icon;
     }
-    final page = await _read(client, root, root, htmlPage: true);
+    final page = await _read(
+      client,
+      root,
+      root,
+      htmlPage: true,
+    ).catchError((Object _) => null);
     if (page != null) {
       final document = html.parse(page.bytes);
       final declaredBase = document.head

@@ -59,7 +59,14 @@ Object? publicAgentPayload(Object? value) {
             RegExp(
               r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
             ).hasMatch(id)) {
-          result[key] = {'public_message_id': id};
+          result[key] = {
+            'public_message_id': id,
+            for (final field in const [
+              'public_text_offset',
+              'public_text_length',
+            ])
+              if (entry.value[field] case final int n when n >= 0) field: n,
+          };
         }
       }
       continue;

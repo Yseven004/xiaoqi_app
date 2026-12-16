@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
+import 'chat_reading_position.dart';
+
 /// Reverse, lazy chat viewport with short-content alignment resolved in layout.
 class ChatMessageScrollView extends CustomScrollView {
   const ChatMessageScrollView({
@@ -53,7 +55,6 @@ class _ChatRenderViewport extends RenderViewport {
   RenderBox? _readingAnchor;
   double _readingTop = 0;
   double _previousPixels = 0;
-  Size? _previousSize;
   double _layoutAnchor = 0;
 
   @override
@@ -82,14 +83,20 @@ class _ChatRenderViewport extends RenderViewport {
     var correction = 0.0;
     invokeLayoutCallback<BoxConstraints>((_) {
       final reading = _readingAnchor;
-      if (pixelsBeforeLayout > 72 &&
-          _previousPixels > 72 &&
-          _previousSize == size &&
+      if (pixelsBeforeLayout > 1 &&
+          _previousPixels > 1 &&
           reading != null &&
           reading.attached &&
           reading.hasSize) {
-        final expectedTop = _readingTop + pixelsBeforeLayout - _previousPixels;
-        correction = expectedTop - _top(reading);
+        RenderObject? ancestor = reading.parent;
+        while (ancestor != null && ancestor != this) {
+          ancestor = ancestor.parent;
+        }
+        if (ancestor == this) {
+          final expectedTop =
+              _readingTop + pixelsBeforeLayout - _previousPixels;
+          correction = expectedTop - _top(reading);
+        }
       }
     });
     if (correction.abs() > .5) {
@@ -128,7 +135,11 @@ class _ChatRenderViewport extends RenderViewport {
         visitSliver(sliver);
       }
       _previousPixels = offset.pixels;
-      _previousSize = size;
+      final visible = _readingAnchor;
+      if (visible != null && _previousPixels > 1) {
+        _readingAnchor = firstReadingBlock(visible, this);
+        _readingTop = _top(_readingAnchor!);
+      }
     });
   }
 }

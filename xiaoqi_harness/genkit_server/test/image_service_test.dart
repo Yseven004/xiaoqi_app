@@ -89,6 +89,53 @@ void main() {
     },
   );
 
+  for (final command in ['不用画了', '停止画图', '取消生成图片', null]) {
+    test(
+      'a submitted image remains attached after ${command ?? "pause"}',
+      () async {
+        const key = 'task/personal/submitted';
+        store.put(key, {
+          'status': 'running',
+          'turn_scope': {'steering_sequence': 1},
+          'image_offset': 33,
+        }, null);
+        final client = _ImageClient(
+          http.Response(
+            '{"data":[{"url":"https://ark.example/image.png"}]}',
+            200,
+          ),
+        );
+        final pending = ImageService(
+          store,
+          client: client,
+          apiKey: 'local',
+        ).generate(taskId: 'submitted', prompt: 'a quiet lake');
+        final doc = store.get(key)!;
+        store.put(key, {
+          ...doc.value,
+          if (command == null) 'status': 'paused',
+          'steering_instructions': [
+            {'content': '不用画了', 'sequence': 1},
+            if (command != null) {'content': command, 'sequence': 2},
+          ],
+        }, doc.revision);
+        final result = await pending;
+        expect(client.postCount, 1);
+        expect(result['artifacts'].single['image_offset'], 33);
+        expect(
+          result['artifacts'].single['display_as_link'] == true,
+          command != null,
+        );
+        final task = store.get(key)!.value;
+        expect(
+          task['artifacts'].single['display_as_link'] == true,
+          command != null,
+        );
+        expect(task['status'], command == null ? 'paused' : 'running');
+      },
+    );
+  }
+
   test('retries bounded transient Ark errors but not policy errors', () async {
     final failing = _ImageClient(http.Response('busy', 429));
     final service = ImageService(

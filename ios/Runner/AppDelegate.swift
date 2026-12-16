@@ -21,6 +21,23 @@ import Vision
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
     offlineSpeech.bind(to: messenger)
+    FlutterMethodChannel(name: "pi/chat_image_clipboard", binaryMessenger: messenger)
+      .setMethodCallHandler { call, result in
+        guard call.method == "copyImage" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        guard let bytes = (call.arguments as? FlutterStandardTypedData)?.data,
+              let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let type = CGImageSourceGetType(source),
+              UIImage(data: bytes) != nil else {
+          result(false)
+          return
+        }
+        UIPasteboard.general.setItems([[type as String: bytes]], options: [.localOnly: true])
+        result(true)
+      }
     FlutterMethodChannel(name: "pi/note_video_frames", binaryMessenger: messenger)
       .setMethodCallHandler { call, result in
         guard call.method == "duration" || call.method == "frame" else {

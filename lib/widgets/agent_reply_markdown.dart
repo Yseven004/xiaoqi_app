@@ -7,6 +7,7 @@ import '../features/capabilities/presentation/capability_inline_label.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../models/agent_material_evidence.dart';
 import 'site_favicon.dart';
+import 'task_artifact_links.dart';
 
 const _linkInk = Color(0xFF2467C9);
 
@@ -91,10 +92,6 @@ String linkKnownRepositories(String text, List<AiChatWebSource> sources) {
   );
 }
 
-bool _explicitUse(String text, String name) =>
-    RegExp('(?:调用|选用|使用|采用|我会用|我用|再用|通过)[「『《“\\s]*${RegExp.escape(name)}')
-        .hasMatch(text);
-
 typedef _EventIdentity = (Object?, Object?, Object?, Object?, Object?);
 
 _EventIdentity _eventIdentity(Map<String, Object?> row) => (
@@ -165,49 +162,115 @@ String markAgentActivityMentions(String text, List<Map<String, Object?>> rows) {
   return text;
 }
 
-/// Build one public sequence from the native tool-loop events and answer.
-/// Question interruption preambles may already be present in the answer.
-String presentedAgentReply(String answer, List<Map<String, Object?>> rows) {
-  final blocks = <String>[];
-  var remainder = answer.trimLeft();
-  final seenMessages = <String>{};
-  final seenCapabilities = <_EventIdentity>{};
-  final ambiguous = _ambiguousCapabilityNames(rows);
-  final commentary = rows
-      .where((row) => row['kind'] == 'commentary')
-      .map((r) => r['text'])
-      .whereType<String>();
-  for (final (index, row) in rows.indexed) {
-    final text = row['text'];
-    if (text is! String || text.isEmpty) continue;
-    if (row['kind'] == 'commentary') {
-      final id = row['public_message_id'];
-      if (id is String && !seenMessages.add(id)) continue;
-      blocks.add(text);
-      if (remainder.startsWith(text))
-        remainder = remainder.substring(text.length).trimLeft();
+/// Only allow the public event schema here. No tool arguments or model internals.
+List<Map<String, Object?>> publicProcessRows(
+  List<Map<String, Object?>> events,
+) {
+  final rows = <Map<String, Object?>>[];
+  for (final event in events) {
+    if (!const {'event', 'commentary'}.contains(event['kind']) ||
+        event['source'] == 'model_reasoning' ||
+        event['type'] == 'thinking_update' ||
+        event['type'] == 'reasoning_update' ||
+        event['text'] is! String)
       continue;
-    }
-    final name = row['capability_name'];
-    if (row['kind'] != 'event' ||
-        name is! String ||
-        name.isEmpty ||
-        !const {'skill', 'plugin', 'mcp'}.contains(row['capability_kind']))
+    final previous = rows.lastOrNull;
+    if (previous != null &&
+        event['text'] == previous['text'] &&
+        _eventIdentity(event) == _eventIdentity(previous) &&
+        event['status'] == previous['status'] &&
+        const {'completed', 'succeeded'}.contains(event['status']))
       continue;
-    final sameName = ambiguous.contains(name);
-    if (!sameName &&
-        (_explicitUse(answer, name) ||
-            commentary.any((block) => block.contains(name))))
-      continue;
-    if (seenCapabilities.add(_eventIdentity(row))) {
-      // Only a structured event can disambiguate two identically named tools.
-      blocks.add(
-        sameName ? '$_callMarker$index$_callMarker$name' : '$_callMarker$name',
-      );
-    }
+    rows.add(event);
   }
-  if (blocks.isEmpty) return answer;
-  return [...blocks, if (remainder.isNotEmpty) remainder].join('\n\n');
+  return rows;
+}
+
+String processLine(Map<String, Object?> row) {
+  final text = row['text'].toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  final compact = text.characters.take(88).toString();
+  final line = compact == text ? text : '$compact…';
+  final name = row['capability_name'];
+  if (row['kind'] != 'event' ||
+      name is! String ||
+      name.isEmpty ||
+      row['capability_kind'] == null)
+    return line;
+  if (line.contains(name)) return line.replaceFirst(name, '$_callMarker$name');
+  return '$line · $_callMarker$name';
+}
+
+/// The answer owns its text. Public progress belongs to the disclosure,
+/// including tools that have no natural mention in the answer.
+String presentedAgentReply(String answer, List<Map<String, Object?>> rows) =>
+    answer;
+
+class ReplyCapabilityScope extends InheritedWidget {
+  const ReplyCapabilityScope({
+    super.key,
+    required this.insert,
+    required super.child,
+  });
+  final Future<String?> Function(Map<String, Object?> selection) insert;
+  @override
+  bool updateShouldNotify(ReplyCapabilityScope oldWidget) =>
+      insert != oldWidget.insert;
+}
+
+class _ReplyTag extends StatefulWidget {
+  const _ReplyTag({
+    required this.selection,
+    required this.toolName,
+    required this.style,
+  });
+  final Map<String, Object?> selection;
+  final String? toolName;
+  final TextStyle style;
+  @override
+  State<_ReplyTag> createState() => _ReplyTagState();
+}
+
+class _ReplyTagState extends State<_ReplyTag> {
+  String? _error;
+  bool _busy = false;
+  @override
+  void didUpdateWidget(_ReplyTag oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selection['id'] != widget.selection['id']) _error = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final target = context
+        .dependOnInheritedWidgetOfExactType<ReplyCapabilityScope>();
+    final label = InstalledCapabilityInlineLabel(
+      selection: widget.selection,
+      toolName: widget.toolName,
+      style: widget.style,
+      onTap: target == null
+          ? null
+          : () async {
+              if (_busy) return;
+              _busy = true;
+              final selection = widget.selection;
+              try {
+                final error = await target.insert(selection);
+                if (mounted && widget.selection['id'] == selection['id'])
+                  setState(() => _error = error);
+              } finally {
+                _busy = false;
+              }
+            },
+    );
+    return _error == null
+        ? label
+        : Wrap(
+            children: [
+              label,
+              Text(_error!, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          );
+  }
 }
 
 List<InlinePattern> agentCapabilityPatterns(List<Map<String, Object?>> rows) {
@@ -253,7 +316,7 @@ List<InlinePattern> agentCapabilityPatterns(List<Map<String, Object?>> rows) {
             id is String &&
             marketCatalogIconPath(id) != null;
         final widget = const {'skill', 'plugin', 'mcp'}.contains(kind)
-            ? InstalledCapabilityInlineLabel(
+            ? _ReplyTag(
                 selection: {
                   'id': id,
                   'type': catalogSkill ? 'builtin_skill' : kind,
@@ -298,22 +361,21 @@ List<InlinePattern> agentCapabilityPatterns(List<Map<String, Object?>> rows) {
 
 Widget _siteIcon(Uri uri, AiChatWebSource? source, double size) {
   if (uri.host == 'github.com') {
-    return SvgPicture.asset(
-      'assets/icons/extension_market/github.svg',
-      width: size,
-      height: size,
+    return Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: SvgPicture.asset(
+        'assets/icons/extension_market/github.svg',
+        width: size,
+        height: size,
+      ),
     );
   }
   return SiteFavicon(
     page: uri,
     declaredIcon: source?.siteIcon ?? '',
     size: size,
-    fallback: SvgPicture.asset(
-      'assets/icons/capabilities/web_search.svg',
-      width: size,
-      height: size,
-      colorFilter: const ColorFilter.mode(_linkInk, BlendMode.srcIn),
-    ),
+    fallback: const SizedBox.shrink(),
+    trailingSpace: 4,
   );
 }
 
@@ -363,7 +425,7 @@ InlineSpan agentNumberedSourceSpan(
               alignment: PlaceholderAlignment.middle,
               child: _siteIcon(uri, source, (tag.style.fontSize ?? 16) * .85),
             ),
-            TextSpan(text: '\u00a0$label'),
+            TextSpan(text: label),
           ],
         ),
         style: tag.style.copyWith(
@@ -382,6 +444,13 @@ InlineSpan agentSourceSpan(
   int? linkedBookId,
   InlineSpan Function(LinkBuildDetails)? fallback,
 }) {
+  final file = TaskArtifactLinks.resolve(
+    link.context,
+    link.url,
+    label: link.label,
+    style: link.style,
+  );
+  if (file != null) return file;
   final material = materials.where((m) => m.url == link.url).firstOrNull;
   final source = web.where((s) => s.url == link.url).firstOrNull;
   final uri = _webUri(link.url);
@@ -403,35 +472,36 @@ InlineSpan agentSourceSpan(
   }
   final title = material != null
       ? agentMaterialCitationLabel(material, linkedBookId)
-      : _webLabel(
-          uri!,
-          source,
-          link.isAutolink || source != null && source.title.length <= 28
-              ? ''
-              : link.label,
-        );
+      : link.isAutolink ||
+            _webUri(link.label) != null ||
+            link.label.trim().isEmpty
+      ? _webLabel(uri!, source, '')
+      : link.label.trim();
+  final standalone =
+      material != null || link.isAutolink || _webUri(link.label) != null;
   final iconSize = (link.style.fontSize ?? 16) * .85;
   return link.defaultSpan(
     style: link.style.copyWith(decoration: TextDecoration.none),
     children: [
-      WidgetSpan(
-        alignment: PlaceholderAlignment.middle,
-        child: ExcludeSemantics(
-          child: material == null
-              ? _siteIcon(uri!, source, iconSize)
-              : SvgPicture.asset(
-                  'assets/icons/extension_market/detail/file-text.svg',
-                  width: iconSize,
-                  height: iconSize,
-                  colorFilter: const ColorFilter.mode(
-                    _linkInk,
-                    BlendMode.srcIn,
+      if (standalone)
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: ExcludeSemantics(
+            child: material == null
+                ? _siteIcon(uri!, source, iconSize)
+                : SvgPicture.asset(
+                    'assets/icons/extension_market/detail/file-text.svg',
+                    width: iconSize,
+                    height: iconSize,
+                    colorFilter: const ColorFilter.mode(
+                      _linkInk,
+                      BlendMode.srcIn,
+                    ),
                   ),
-                ),
+          ),
         ),
-      ),
       TextSpan(
-        text: '\u00a0$title',
+        text: material == null ? title : '\u00a0$title',
         style: link.style.copyWith(
           color: _linkInk,
           decoration: TextDecoration.none,

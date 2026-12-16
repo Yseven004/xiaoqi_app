@@ -341,9 +341,10 @@ class ScheduledResult {
 }
 
 class ScheduleAttachment {
-  const ScheduleAttachment(this.index, this.mime, this.size);
+  const ScheduleAttachment(this.index, this.mime, this.size, {this.hash});
   final int index, size;
   final String mime;
+  final String? hash;
   bool get image => const {
     'image/png',
     'image/jpeg',
@@ -360,10 +361,21 @@ class ScheduleAttachment {
       'text/plain' => 'txt',
       'text/markdown' => 'md',
       'text/csv' => 'csv',
+      'text/html' => 'html',
       'application/json' => 'json',
       'application/pdf' => 'pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' =>
+        'docx',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' =>
+        'xlsx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation' =>
+        'pptx',
+      'application/zip' => 'zip',
       'audio/wav' => 'wav',
       'audio/mpeg' => 'mp3',
+      'audio/mp4' => 'm4a',
+      'video/mp4' => 'mp4',
+      'video/webm' => 'webm',
       _ => 'bin',
     };
     return '任务附件-${index + 1}.$ext';

@@ -2,8 +2,111 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/widgets/chat_message_scroll_view.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_navigation.dart';
+import 'package:xiaoqi_app/widgets/chat_reading_position.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('retains a paragraph when content above and below resizes', (
+    tester,
+  ) async {
+    final controller = ScrollController(keepScrollOffset: false);
+    addTearDown(controller.dispose);
+    final viewport = GlobalKey();
+    final row = GlobalKey();
+    final paragraph = GlobalKey();
+    var before = 500.0;
+    var after = 900.0;
+    var height = 540.0;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              update = setState;
+              return SizedBox(
+                height: height,
+                child: ChatMessageScrollView(
+                  key: viewport,
+                  controller: controller,
+                  slivers: [
+                    SliverList.list(
+                      children: [
+                        Column(
+                          key: row,
+                          children: [
+                            SizedBox(height: before),
+                            Text('当前阅读的段落', key: paragraph),
+                            SizedBox(height: after),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    controller.jumpTo(420);
+    await tester.pump();
+    final y = tester.getTopLeft(find.byKey(paragraph)).dy;
+    expect(y, inInclusiveRange(0, 120));
+    final mark = ChatReadingMark.capture(
+      latestFirst: ['reply'],
+      anchors: {'reply': row},
+      viewport: viewport.currentContext!.findRenderObject()! as RenderBox,
+    )!;
+    update(() {
+      before += 120;
+      after += 150;
+      height -= 70;
+    });
+    await tester.pump();
+    expect(tester.getTopLeft(find.byKey(paragraph)).dy, closeTo(y, .5));
+    controller.jumpTo(0);
+    await tester.pump();
+    expect(controller.offset, 0);
+    final restored = await ChatReadingMark.fromJson(mark.toJson()).restore(
+      latestFirst: ['reply'],
+      anchors: {'reply': row},
+      heights: {},
+      viewportKey: viewport,
+      controller: controller,
+      cancelled: () => false,
+    );
+    expect(restored, isTrue);
+    await tester.pump();
+    expect(tester.getTopLeft(find.byKey(paragraph)).dy, closeTo(y, .5));
+    expect(tester.takeException(), isNull);
+  });
+
+  test(
+    'a saved location belongs only to its conversation and visible branch',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final memory = ChatReadingMemory();
+      final mark = ChatReadingMark.fromJson({
+        'message': 'reply',
+        'previous': 'parent',
+        'block': 1,
+        'fingerprints': ['hash'],
+        'top': 8,
+      });
+      await memory.save('a', ['parent', 'reply'], mark);
+      expect(await memory.read('b', ['parent', 'reply']), isNull);
+      expect(await memory.read('a', ['parent', 'sibling']), isNull);
+      expect(
+        (await memory.read('a', ['parent', 'reply', 'next']))?.message,
+        'reply',
+      );
+      await memory.save('a', ['parent', 'reply', 'next'], null);
+      expect(await memory.read('a', ['parent', 'reply', 'next']), isNull);
+    },
+  );
+
   testWidgets(
     'short content aligns before paint and resets on conversation switch',
     (tester) async {

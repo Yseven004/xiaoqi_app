@@ -202,15 +202,17 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
       break;
     }
     if (published.isNotEmpty && context.cancel?.isCancelled != true) {
-      // A model can write public prose *before* choosing a tool. Only its
-      // complete native message distinguishes that prose from an answer.
-      if (response.message?.content.any((part) => part.isToolRequest) == true) {
+      // Tool calls can follow real paragraphs, tables or code. Never retract
+      // that text just because a tool was called in the same native message.
+      if (response.message?.metadata?['pi_public_progress'] == true) {
         onEvent({
           'type': 'public_commentary',
           'text': published.toString(),
           'public_message_id': publicMessageId,
         });
-      } else if (response.finishReason == FinishReason.stop ||
+      } else if (response.message?.content.any((part) => part.isToolRequest) ==
+              true ||
+          response.finishReason == FinishReason.stop ||
           response.finishReason == FinishReason.length) {
         onEvent({
           'type': 'answer_started',

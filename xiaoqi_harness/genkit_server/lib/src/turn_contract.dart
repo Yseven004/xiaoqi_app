@@ -181,7 +181,7 @@ class TurnContract {
 
   /// Explicit prohibitions constrain even a mistaken model proposal.
   static bool forbidsImages(String text) => RegExp(
-    r'(不要|别|停止|不用|不需要|无需|禁止).{0,8}(生图|生成.{0,3}图|画|绘图|图片|配图)|'
+    r'(不要|别|停止|取消|不用|不需要|无需|禁止).{0,8}(生图|生成.{0,3}图|画|绘图|图片|配图)|'
     r'(只用|只要|仅用|纯)(文字|文本)|'
     r'\b(do not|don.t|stop|no need to)\b.{0,20}(generate|draw|image)|'
     r'\b(text.only|only explain)\b',

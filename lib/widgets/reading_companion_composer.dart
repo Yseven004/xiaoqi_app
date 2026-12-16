@@ -30,6 +30,8 @@ class ReadingCompanionComposer extends StatefulWidget {
     this.reasoningEnabled = true,
     required this.onSend,
     required this.onStop,
+    this.onContinue,
+    this.onSteer,
     required this.onAddAttachment,
     required this.onDrawingSelected,
     required this.onCapabilitySelected,
@@ -73,6 +75,8 @@ class ReadingCompanionComposer extends StatefulWidget {
   final bool reasoningEnabled;
   final VoidCallback onSend;
   final VoidCallback onStop;
+  final VoidCallback? onContinue;
+  final VoidCallback? onSteer;
   final ValueChanged<int> onAddAttachment;
   final VoidCallback onDrawingSelected;
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
@@ -425,23 +429,32 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
       final hasExplicitCapability =
           controller is CapabilityTagTextController &&
           controller.hasExplicitCapability;
-      final canSend =
-          widget.sendingEnabled &&
-          (_draftText.trim().isNotEmpty ||
-              hasExplicitCapability ||
-              widget.attachments.isNotEmpty);
+      final hasDraft =
+          _draftText.trim().isNotEmpty ||
+          hasExplicitCapability ||
+          widget.attachments.isNotEmpty;
+      if (!hasDraft && widget.generating) {
+        return _toolbarButton(
+          '暂停回复',
+          'assets/images/home_send_stop.svg',
+          onPressed: widget.onStop,
+        );
+      }
+      if (!hasDraft && widget.onContinue != null) {
+        return _toolbarButton(
+          '继续回复',
+          'assets/images/home_send_resume.svg',
+          onPressed: widget.onContinue,
+        );
+      }
+      final send = widget.generating ? widget.onSteer : widget.onSend;
+      final enabled = widget.sendingEnabled && hasDraft && send != null;
       return _toolbarButton(
-        widget.generating ? '停止生成' : '发送',
-        widget.generating
-            ? 'assets/images/home_send_stop.svg'
-            : canSend
+        widget.generating ? '发送追问' : '发送',
+        enabled
             ? 'assets/images/home_send_active.svg'
             : 'assets/images/home_send_idle.svg',
-        onPressed: widget.generating
-            ? widget.onStop
-            : canSend
-            ? widget.onSend
-            : null,
+        onPressed: enabled ? send : null,
       );
     },
   );

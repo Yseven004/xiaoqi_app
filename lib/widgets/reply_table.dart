@@ -1,0 +1,382 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/semantics.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:markdown/markdown.dart' as md;
+
+import '../features/capabilities/data/capability_cloud_sync.dart';
+import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
+import 'task_artifact_links.dart';
+
+Widget buildReplyTable(
+  BuildContext context,
+  List<CustomTableRow> rows,
+  TextStyle style,
+  GptMarkdownConfig config,
+) {
+  if (rows.isEmpty || rows.first.fields.isEmpty) return const SizedBox.shrink();
+  final source = context.widget is GptMarkdown
+      ? context.widget as GptMarkdown
+      : context.findAncestorWidgetOfExactType<GptMarkdown>();
+  final labels = [
+    for (final row in rows) [for (final cell in row.fields) cell.data.trim()],
+  ];
+  return ReplyTable(
+    rows: labels,
+    linkedCells: _linkedCells(source?.data ?? '', labels),
+    style: style,
+    markdown: config,
+  );
+}
+
+// gpt_markdown 1.3.0 passes only _plainText to TableBuilder. Recover links
+// from the enclosing Markdown only if this exact table is unambiguous. The
+// original labels still drive copy, accessible text and column measurement.
+Map<(int, int), String> _linkedCells(String source, List<List<String>> labels) {
+  if (!source.contains('](') && !source.contains('http')) return const {};
+  final doc = md.Document(
+    extensionSet: md.ExtensionSet.gitHubWeb,
+    encodeHtml: false,
+  );
+  final links = <(int, int), String>{};
+  var matched = false;
+  String markup(md.Node node) {
+    if (node is! md.Element) return node.textContent;
+    if (node.tag == 'a' && node.attributes['href'] != null) {
+      final label = node.textContent.replaceAll(']', r'\]');
+      return '[$label](${node.attributes['href']})';
+    }
+    return node.children?.map(markup).join() ?? '';
+  }
+
+  for (final table
+      in doc.parseLines(source.split('\n')).whereType<md.Element>()) {
+    if (table.tag != 'table') continue;
+    final rows = [
+      for (final section in table.children!.whereType<md.Element>())
+        for (final row in section.children!.whereType<md.Element>())
+          row.children!.whereType<md.Element>().toList(),
+    ];
+    if (rows.length != labels.length ||
+        !rows.indexed.every(
+          (entry) =>
+              entry.$2.length == labels[entry.$1].length &&
+              entry.$2.indexed.every(
+                (cell) =>
+                    cell.$2.textContent.trim() == labels[entry.$1][cell.$1],
+              ),
+        )) {
+      continue;
+    }
+    if (matched) return const {};
+    matched = true;
+    for (final (i, row) in rows.indexed) {
+      for (final (j, cell) in row.indexed) {
+        final value = markup(cell);
+        if (value != labels[i][j] && value.contains('](')) {
+          links[(i, j)] = value;
+        }
+      }
+    }
+  }
+  return links;
+}
+
+class ReplyTable extends StatefulWidget {
+  const ReplyTable({
+    super.key,
+    required this.rows,
+    required this.style,
+    this.full = false,
+    this.cellBuilder,
+    this.markdown,
+    this.linkedCells = const {},
+  });
+
+  final List<List<String>> rows;
+  final TextStyle style;
+  final bool full;
+  final Widget Function(int row, int column, Widget cell)? cellBuilder;
+  // Only reply tables interpret Markdown. Spreadsheet formulas and text are inert.
+  final GptMarkdownConfig? markdown;
+  final Map<(int, int), String> linkedCells;
+
+  @override
+  State<ReplyTable> createState() => _ReplyTableState();
+}
+
+class _ReplyTableState extends State<ReplyTable> {
+  final _scroll = ScrollController(keepScrollOffset: false);
+  bool _expanded = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _copy() => Clipboard.setData(
+    ClipboardData(
+      text: widget.rows
+          .map(
+            (row) => row
+                .map((s) => s.replaceAll(RegExp(r'[\t\r\n]+'), ' '))
+                .join('\t'),
+          )
+          .join('\n'),
+    ),
+  );
+
+  void _open() {
+    final rows = widget.rows;
+    final style = widget.style;
+    final config = widget.markdown;
+    final linkedCells = widget.linkedCells;
+    final files = context.getInheritedWidgetOfExactType<TaskArtifactLinks>();
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) {
+          final page = Scaffold(
+            appBar: AppBar(title: const Text('表格')),
+            body: SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: ReplyTable(
+                  rows: rows,
+                  style: style,
+                  full: true,
+                  markdown: config,
+                  linkedCells: linkedCells,
+                ),
+              ),
+            ),
+          );
+          return guardPrivateAnnotationContent(
+            revision,
+            files == null
+                ? page
+                : TaskArtifactLinks(
+                    files: files.files,
+                    onOpen: files.onOpen,
+                    child: page,
+                  ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final columns = widget.rows.fold<int>(
+        0,
+        (length, row) => math.max(length, row.length),
+      );
+      if (columns == 0) return const SizedBox.shrink();
+      final rows = [
+        for (final row in widget.rows)
+          if (row.length == columns)
+            row
+          else
+            [...row, ...List.filled(columns - row.length, '')],
+      ];
+      final available = constraints.hasBoundedWidth
+          ? constraints.maxWidth
+          : MediaQuery.sizeOf(context).width - 40;
+      final style = DefaultTextStyle.of(context).style.merge(widget.style);
+      final head = style.copyWith(fontWeight: FontWeight.w600);
+      final scaler = MediaQuery.textScalerOf(context);
+      final em = scaler.scale(style.fontSize ?? 16);
+      final direction = Directionality.of(context);
+      final painter = TextPainter(textDirection: direction, textScaler: scaler);
+      final config = widget.markdown;
+      final linkText = <String, String>{};
+      late final doc = md.Document(
+        extensionSet: md.ExtensionSet.gitHubWeb,
+        encodeHtml: false,
+      );
+      String measure(String text) {
+        if (config == null ||
+            (!text.contains('](') && !text.contains('http'))) {
+          return text;
+        }
+        return linkText.putIfAbsent(text, () {
+          final nodes = doc.parseInline(text);
+          return nodes.map((node) {
+            if (node is md.Element && node.tag == 'a') {
+              final href = node.attributes['href'] ?? '';
+              final icon = href.startsWith('pi-') || href == node.textContent
+                  ? '　 '
+                  : '';
+              return '$icon${node.textContent}';
+            }
+            return node.textContent;
+          }).join();
+        });
+      }
+
+      // Only the header and first complete record determine the columns. Later
+      // rows wrap inside those widths, including in the pinned column.
+      String display(int row, int col) =>
+          widget.linkedCells[(row, col)] ?? rows[row][col];
+      final widths = List<double>.generate(columns, (i) {
+        var natural = 0.0;
+        for (var index = 0; index < math.min(rows.length, 2); index++) {
+          painter.text = TextSpan(
+            text: measure(display(index, i)),
+            style: head,
+          );
+          painter.layout();
+          natural = math.max(natural, painter.width);
+        }
+        return natural.clamp(3.0 * em, 12.0 * em).toDouble() + 16;
+      });
+      final natural = widths.reduce((a, b) => a + b);
+      if (natural < available) {
+        for (var i = 0; i < columns; i++) {
+          widths[i] *= available / natural;
+        }
+      }
+      final pin =
+          columns > 1 &&
+          natural > available + 1 &&
+          widths.first <= math.min(available * .36, em * 7) &&
+          available - widths.first >= 8 * em;
+      final line = Theme.of(
+        context,
+      ).colorScheme.onSurface.withValues(alpha: .12);
+      final limit = (MediaQuery.sizeOf(context).height * .46 / (em * 1.65 + 22))
+          .floor()
+          .clamp(4, 10);
+      final canFold = !widget.full && rows.length > limit + 2;
+      final count = canFold && !_expanded ? limit + 1 : rows.length;
+      final heights = List<double>.generate(count, (i) {
+        var height = em * 1.5;
+        for (var j = 0; j < columns; j++) {
+          painter.text = TextSpan(
+            text: measure(display(i, j)),
+            style: i == 0 ? head : style,
+          );
+          painter.layout(maxWidth: widths[j] - 16);
+          height = math.max(height, painter.height);
+        }
+        return height.ceilToDouble() + 22;
+      });
+      painter.dispose();
+      Widget cell(int i, int j) {
+        final value = display(i, j);
+        final cellStyle = i == 0 ? head : style;
+        final content = SizedBox(
+          width: widths[j],
+          height: heights[i] - 1,
+          child: Padding(
+            padding: const EdgeInsets.only(right: 16, top: 10),
+            child: Semantics(
+              header: i == 0,
+              sortKey: OrdinalSortKey((i * columns + j).toDouble()),
+              child: config != null && linkText.containsKey(value)
+                  ? GptMarkdown(
+                      value,
+                      style: cellStyle,
+                      textDirection: direction,
+                      inlineLinkBuilder: config.inlineLinkBuilder,
+                      inlineSourceTagBuilder: config.inlineSourceTagBuilder,
+                      onLinkTap: config.onLinkTap,
+                      imageBuilder:
+                          config.imageBuilder ??
+                          (_, _, _, _) => const Text('图片未加载'),
+                      styleSheet: config.styleSheet,
+                      useDollarSignsForLatex: false,
+                      animation: GptMarkdownAnimation.none,
+                      blockAnimation: GptMarkdownBlockAnimation.none,
+                    )
+                  : Text(value, style: cellStyle, textAlign: TextAlign.left),
+            ),
+          ),
+        );
+        return widget.cellBuilder?.call(i, j, content) ?? content;
+      }
+
+      Widget section(int from, int to) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < count; i++)
+            Container(
+              height: heights[i],
+              decoration: i == count - 1
+                  ? null
+                  : BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: line, width: i == 0 ? 1 : .6),
+                      ),
+                    ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [for (var j = from; j < to; j++) cell(i, j)],
+              ),
+            ),
+        ],
+      );
+      return SizedBox(
+        width: available,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(color: line),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '复制全部表格',
+                      icon: const Icon(Icons.copy_outlined, size: 17),
+                      onPressed: _copy,
+                    ),
+                    if (!widget.full)
+                      IconButton(
+                        tooltip: '放大表格',
+                        icon: const Icon(Icons.open_in_full, size: 17),
+                        onPressed: _open,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (pin) section(0, 1),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    controller: _scroll,
+                    primary: false,
+                    child: section(pin ? 1 : 0, columns),
+                  ),
+                ),
+              ],
+            ),
+            if (canFold)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  child: Text(_expanded ? '收起' : '展开全部 ${rows.length - 1} 行'),
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}

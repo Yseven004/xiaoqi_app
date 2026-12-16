@@ -338,74 +338,71 @@ class _AgentResultCardState extends State<AgentResultCard> {
       label: _saving ? '正在保存卡片' : '下载卡片',
       onPressed: _saving ? null : _download,
     );
-    final card = DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.outlineVariant),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: colors.surfaceContainerLow,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(13),
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsetsDirectional.only(start: 14, end: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Semantics(
-                        header: true,
-                        child: Text(
-                          _title.text,
-                          maxLines: preview ? null : 2,
-                          overflow: preview ? null : TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: colors.onSurface,
-                            fontSize: preview ? 20 : 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+    final card = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: preview ? 18 : 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      _title.text,
+                      maxLines: preview ? null : 2,
+                      overflow: preview ? null : TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: colors.onSurface,
+                        fontSize: preview ? 20 : 17,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  if (!preview && widget.showActions) ...[
-                    download,
-                    _ResultAction(
-                      asset: _expandIcon,
-                      label: '放大预览',
-                      onPressed: _openPreview,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.all(preview ? 18 : 12),
-            child: _ResultStyle(
-              headingId: _title.id,
-              buildMarkdown: widget.buildMarkdown,
-              child: DefaultTextStyle(
-                style: theme.textTheme.bodyMedium!.copyWith(
-                  color: colors.onSurface,
-                  fontSize: preview ? 17 : 14,
-                  height: 1.5,
                 ),
-                child: A2uiSurface(surface: widget.surface),
               ),
+              if (!preview && widget.showActions)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      download,
+                      _ResultAction(
+                        asset: _expandIcon,
+                        label: '放大预览',
+                        onPressed: _openPreview,
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: preview
+              ? const EdgeInsets.all(18)
+              : const EdgeInsets.only(top: 4, bottom: 8),
+          child: _ResultStyle(
+            headingId: _title.id,
+            buildMarkdown: widget.buildMarkdown,
+            child: DefaultTextStyle(
+              style: theme.textTheme.bodyMedium!.copyWith(
+                color: colors.onSurface,
+                fontSize: preview ? 17 : 16,
+                height: 1.65,
+              ),
+              child: A2uiSurface(surface: widget.surface),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
     return Theme(
       data: theme,

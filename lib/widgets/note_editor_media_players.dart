@@ -13,22 +13,76 @@ import 'note_editor_media_layout.dart';
 
 const _videoControlHighlight = Color(0x44FFFFFF);
 
+/// Native audio can finish releasing its source while the event subscription
+/// is still shutting down. Keep teardown bounded for temporary chat files.
+Future<void> _releaseMedia(
+  Future<void> disposal,
+  VoidCallback? released,
+) async {
+  if (released == null) return disposal;
+  try {
+    await disposal.timeout(const Duration(seconds: 3));
+  } on Object {
+    // The owner also retries deletion if the codec still holds the handle.
+  } finally {
+    released();
+  }
+}
+
 String _mediaTime(Duration value) {
   final seconds = value.inSeconds;
   return '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
       '${(seconds % 60).toString().padLeft(2, '0')}';
 }
 
+mixin _PauseWhenHidden<T extends StatefulWidget> on State<T> {
+  late final AppLifecycleListener _lifecycle;
+  bool get presentingFullscreen => false;
+  Future<void> pausePlayback();
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onInactive: _pause);
+  }
+
+  void _pause() {
+    unawaited(pausePlayback().catchError((Object _) {}));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false && !presentingFullscreen) {
+      _pause();
+    }
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+}
+
 class NoteEditorAudioPlayer extends StatefulWidget {
-  const NoteEditorAudioPlayer({super.key, required this.resolve});
+  const NoteEditorAudioPlayer({
+    super.key,
+    required this.resolve,
+    this.inline = false,
+    this.onReleased,
+  });
 
   final Future<Source?> Function() resolve;
+  final bool inline;
+  final VoidCallback? onReleased;
 
   @override
   State<NoteEditorAudioPlayer> createState() => _NoteEditorAudioPlayerState();
 }
 
-class _NoteEditorAudioPlayerState extends State<NoteEditorAudioPlayer> {
+class _NoteEditorAudioPlayerState extends State<NoteEditorAudioPlayer>
+    with _PauseWhenHidden {
   final _player = AudioPlayer();
   final _subscriptions = <StreamSubscription<dynamic>>[];
   Duration _duration = Duration.zero;
@@ -37,6 +91,11 @@ class _NoteEditorAudioPlayerState extends State<NoteEditorAudioPlayer> {
   bool _failed = false;
   bool _playing = false;
   double? _seeking;
+
+  @override
+  Future<void> pausePlayback() async {
+    if (_playing) await _player.pause();
+  }
 
   @override
   void initState() {
@@ -109,14 +168,14 @@ class _NoteEditorAudioPlayerState extends State<NoteEditorAudioPlayer> {
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
-    unawaited(_player.dispose());
+    final released = widget.onReleased;
+    unawaited(_releaseMedia(_player.dispose(), released));
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => NoteEditorMenuPanel(
-    width: 312,
-    children: [
+  Widget build(BuildContext context) {
+    final controls = [
       if (_loading || _failed)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -169,8 +228,11 @@ class _NoteEditorAudioPlayerState extends State<NoteEditorAudioPlayer> {
             ],
           ),
         ),
-    ],
-  );
+    ];
+    return widget.inline
+        ? controls.single
+        : NoteEditorMenuPanel(width: 312, children: controls);
+  }
 }
 
 class NoteEditorVideoPlayer extends StatefulWidget {
@@ -179,17 +241,20 @@ class NoteEditorVideoPlayer extends StatefulWidget {
     this.resolve,
     this.uri,
     this.onOpenExternally,
+    this.onReleased,
   });
 
   final Future<File?> Function()? resolve;
   final Uri? uri;
   final VoidCallback? onOpenExternally;
+  final VoidCallback? onReleased;
 
   @override
   State<NoteEditorVideoPlayer> createState() => _NoteEditorVideoPlayerState();
 }
 
-class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer> {
+class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer>
+    with _PauseWhenHidden {
   VideoPlayerController? _player;
   MaterialPageRoute<void>? _fullscreenRoute;
   late final int _accountRevision;
@@ -197,6 +262,14 @@ class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer> {
   bool _fullscreen = false;
   bool _initializing = false;
   bool _ready = false;
+
+  @override
+  bool get presentingFullscreen => _fullscreen;
+
+  @override
+  Future<void> pausePlayback() async {
+    if (_player?.value.isPlaying == true) await _player?.pause();
+  }
 
   @override
   void initState() {
@@ -255,7 +328,7 @@ class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer> {
                 Align(
                   alignment: Alignment.topLeft,
                   child: NoteEditorPressable(
-                    label: '返回笔记',
+                    label: '退出全屏',
                     pressedColor: _videoControlHighlight,
                     onTap: (_) => Navigator.of(context).pop(),
                     child: const Icon(Icons.arrow_back, color: Colors.white),
@@ -283,10 +356,11 @@ class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer> {
   void dispose() {
     final player = _player;
     final route = _fullscreenRoute;
+    final released = widget.onReleased;
     _player = null;
     if (player != null) {
       if (route == null) {
-        unawaited(player.dispose());
+        unawaited(_releaseMedia(player.dispose(), released));
       } else {
         // Keep the texture controller alive through the route teardown. The
         // preview can still be mounted while the owner or account is removed.
@@ -295,8 +369,14 @@ class _NoteEditorVideoPlayerState extends State<NoteEditorVideoPlayer> {
           if (route.isActive) route.navigator?.removeRoute(route);
         });
         WidgetsBinding.instance.ensureVisualUpdate();
-        unawaited(route.completed.then((_) => player.dispose()));
+        unawaited(
+          route.completed.then(
+            (_) => _releaseMedia(player.dispose(), released),
+          ),
+        );
       }
+    } else {
+      released?.call();
     }
     super.dispose();
   }

@@ -703,6 +703,14 @@ void main() {
       final image = r.attachments.single;
       expect(image.image, isTrue);
       expect(image.name, '任务附件-1.png');
+      expect(image.hash, file['sha256']);
+      final stale = ScheduleAttachment(
+        image.index, image.mime, image.size, hash: 'stale',
+      );
+      await expectLater(
+        store.attachmentBytes(r, stale),
+        throwsA(isA<ScheduleException>()),
+      );
       expect(
         sha256.convert(await store.attachmentBytes(r, image)).toString(),
         file['sha256'],
@@ -976,6 +984,16 @@ void main() {
     expect(find.text('追问这期结果'), findsOneWidget);
     expect(store.recent.single.conversation, isNull);
     expect(store.tasks.single.cancelled, isFalse);
+    await tester.tap(actions);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导出 Markdown'));
+    await tester.pumpAndSettle();
+    expect(find.text('生成了摘录'), findsOneWidget);
+    expect(find.text('确认保存'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('追问这期结果'), findsOneWidget);
+    expect(find.textContaining('已保存'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(() async {
       await store.db.close();
