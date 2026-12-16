@@ -3692,13 +3692,18 @@ class XiaoqiApi {
           });
         }
 
-        void finishProcess(String status, {bool pendingQuestion = false}) {
+        void finishProcess(
+          String status, {
+          bool pendingQuestion = false,
+          String? answer,
+        }) {
           publicProcess.finish(status);
           processClock.stop();
           session.updateCustom(
             (current) => {
               ...?current,
               'agent_process': publicProcess.rows,
+              if (answer != null) 'answer_text': answer,
               'process_status': status,
               'process_elapsed_ms':
                   priorElapsed + processClock.elapsedMilliseconds,
@@ -3950,18 +3955,6 @@ class XiaoqiApi {
               .whereType<String>()
               .where(resumedRefs.contains),
         );
-        finishProcess(
-          switch (result.finishReason) {
-            AgentFinishReason.aborted => 'stopped',
-            AgentFinishReason.interrupted => 'waiting',
-            AgentFinishReason.failed ||
-            AgentFinishReason.blocked ||
-            AgentFinishReason.length => 'incomplete',
-            _ => 'completed',
-          },
-          pendingQuestion:
-              _interruptData(result.messages)?['type'] == 'user_questions',
-        );
         final resultMessages = _coalesceRepeatedToolInterrupts(result.messages);
         for (
           var index = 0;
@@ -4088,13 +4081,25 @@ class XiaoqiApi {
         final resultText = partialImage
             ? '${result.text}\n\n图片未生成，文字内容已完成。你可以单独重试图片。'
             : result.text;
-        if (resultText.isNotEmpty &&
-            result.finishReason != AgentFinishReason.interrupted &&
-            result.finishReason != AgentFinishReason.aborted) {
-          session.updateCustom(
-            (current) => {...?current, 'answer_text': resultText},
-          );
-        }
+        // Publish the terminal status and the full visible answer together.
+        // A reader stopping at 'completed' must never see the initial empty
+        // answer while waiting for a separate trailing patch.
+        finishProcess(
+          switch (result.finishReason) {
+            AgentFinishReason.aborted => 'stopped',
+            AgentFinishReason.interrupted => 'waiting',
+            AgentFinishReason.failed ||
+            AgentFinishReason.blocked ||
+            AgentFinishReason.length => 'incomplete',
+            _ => 'completed',
+          },
+          pendingQuestion: interruptType == 'user_questions',
+          answer:
+              result.finishReason == AgentFinishReason.interrupted ||
+                  result.finishReason == AgentFinishReason.aborted
+              ? null
+              : resultText,
+        );
         final pauseRequested = taskValue['cancel_requested'] == true;
         final problemLimitReached = taskValue['problem_attempt_limit'] is Map;
         final annotationVisionFailed =

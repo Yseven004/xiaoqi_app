@@ -1552,11 +1552,16 @@ void main() {
         ),
       );
       final seen = Completer<List>();
+      final streamed = StringBuffer();
       Map? latest;
       Map? publicText;
       final reader = turn.stream.forEach((chunk) {
+        streamed.write(chunk.text);
         if (chunk.text.isNotEmpty) publicText = chunk.raw.modelChunk?.custom;
         if (chunk.custom != null) latest = chunk.custom;
+        if (latest?['process_status'] == 'completed') {
+          expect(latest?['answer_text'], '你好');
+        }
         final groups = latest?['inline_questions'];
         if (!seen.isCompleted && groups is List && groups.isNotEmpty) {
           seen.complete(groups);
@@ -1573,13 +1578,17 @@ void main() {
         runtime.pauseBeforeReturn!.complete();
       }
       await reader;
-      expect((await turn.response).interrupts, isEmpty);
+      final response = await turn.response;
+      expect(response.interrupts, isEmpty);
+      expect(streamed.toString(), '你好');
+      expect(response.text, '你好');
       expect(latest?['task_id'], task);
       expect(latest?['answer_text'], '你好');
       expect(publicText?['public_text_offset'], 0);
       expect(publicText?['public_text_length'], 2);
       final settled = await readTask(task);
       expect(settled['inline_questions'], latest?['inline_questions']);
+      expect(settled['result'], response.text);
       expect(settled['status'], 'succeeded');
       final next = chat.sendStream(message: userMessage('继续', 'another-turn'));
       await for (final chunk in next.stream) {
