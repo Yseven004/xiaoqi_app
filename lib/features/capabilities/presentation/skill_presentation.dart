@@ -47,6 +47,8 @@ String? marketCatalogIconPath(String? id) => switch (id) {
   'skill-installer' ||
   'online-book-search-workflow' ||
   'conversation-notes-skill' => '$_catalogIconDirectory$id.png',
+  'memory-management' ||
+  'context-compression' ||
   'markitdown' ||
   'github-repositories-readonly' => '$_catalogIconDirectory$id.svg',
   'offline-speech-input' => 'assets/icons/extensions/sherpa_onnx.webp',

@@ -3,12 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../config/colors.dart';
+import '../widgets/pi_settings_ui.dart';
 import '../services/pi_profile_store.dart';
 import '../widgets/login_input_focus.dart';
 import '../widgets/pi_profile_avatar.dart';
-
-enum _AvatarAction { choose, remove }
 
 class PiProfileEditorPage extends StatefulWidget {
   const PiProfileEditorPage({super.key, required this.profiles});
@@ -65,47 +63,6 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
     super.dispose();
   }
 
-  Future<void> _editAvatar() async {
-    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
-    _nicknameFocus.unfocus();
-    if (_avatar == null) {
-      await _chooseAvatar();
-      return;
-    }
-    final action = await showModalBottomSheet<_AvatarAction>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_outlined),
-              title: const Text('从相册选择'),
-              onTap: () => Navigator.pop(context, _AvatarAction.choose),
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('移除头像'),
-              onTap: () => Navigator.pop(context, _AvatarAction.remove),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case _AvatarAction.choose:
-        await _chooseAvatar();
-      case _AvatarAction.remove:
-        setState(() {
-          _avatar = null;
-          if (!_conflict) _feedback = null;
-        });
-      case null:
-        break;
-    }
-  }
-
   void _adoptFreshProfile() {
     final latest = widget.profiles.value;
     if (_busy ||
@@ -148,7 +105,7 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
   }
 
   Future<void> _chooseAvatar() async {
-    if (_busy) return;
+    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
     _nicknameFocus.unfocus();
     setState(() => _picking = true);
     try {
@@ -239,49 +196,27 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final dark = colors.brightness == Brightness.dark;
-    final background = dark ? colors.surfaceContainerLow : AppColors.background;
-    final fieldBackground = dark
-        ? colors.surfaceContainerHighest
-        : AppColors.card;
-    final actionBlue = dark ? const Color(0xFF99C3FF) : const Color(0xFF155DBA);
+    const background = settingsGround,
+        fieldBackground = Colors.white,
+        actionInk = Color(0xff191919);
     final fieldBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(16),
-      borderSide: BorderSide.none,
+      borderSide: const BorderSide(color: settingsEdge),
     );
 
     return PopScope(
       canPop: !_picking && !_saving,
       child: Scaffold(
         backgroundColor: background,
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          backgroundColor: background,
-          surfaceTintColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          centerTitle: true,
-          toolbarHeight: 64,
-          leadingWidth: 80,
-          titleSpacing: 0,
-          leading: TextButton(
-            onPressed: _picking || _saving
-                ? null
-                : () => Navigator.of(context).pop(),
-            style: TextButton.styleFrom(foregroundColor: colors.onSurface),
-            child: const Text('取消'),
-          ),
-          title: const Text(
-            '个人资料',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-          ),
+        appBar: settingsBar(
+          context,
+          '个人资料',
           actions: [
             SizedBox(
               width: 80,
               child: TextButton(
                 onPressed: _canSave ? _save : null,
-                style: TextButton.styleFrom(foregroundColor: actionBlue),
+                style: TextButton.styleFrom(foregroundColor: actionInk),
                 child: const Text('完成'),
               ),
             ),
@@ -308,20 +243,20 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
                                 nickname: _nickname.text.trim(),
                                 avatarBytes: _avatar,
                               ),
-                              size: 112,
+                              size: 96,
                             ),
                             Container(
                               width: 36,
                               height: 36,
                               decoration: BoxDecoration(
-                                color: actionBlue,
+                                color: actionInk,
                                 shape: BoxShape.circle,
                                 border: Border.all(color: background, width: 2),
                               ),
                               child: Icon(
                                 Icons.photo_camera_rounded,
                                 size: 18,
-                                color: dark ? Colors.black : Colors.white,
+                                color: Colors.white,
                               ),
                             ),
                             Positioned.fill(
@@ -331,7 +266,7 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
                                   customBorder: const CircleBorder(),
                                   splashFactory: NoSplash.splashFactory,
                                   highlightColor: Colors.transparent,
-                                  onTap: _busy ? null : _editAvatar,
+                                  onTap: _busy ? null : _chooseAvatar,
                                 ),
                               ),
                             ),
@@ -367,13 +302,20 @@ class _PiProfileEditorPageState extends State<PiProfileEditorPage>
                         fillColor: fieldBackground,
                         hintText: 'π 用户',
                         counterText: '',
+                        suffixText:
+                            '${_nickname.text.characters.length} / ${PiProfile.maxNicknameLength}',
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 16,
                           vertical: 18,
                         ),
                         border: fieldBorder,
+                        enabledBorder: fieldBorder,
+                        suffixStyle: const TextStyle(
+                          fontSize: 13,
+                          color: settingsMuted,
+                        ),
                         focusedBorder: fieldBorder.copyWith(
-                          borderSide: BorderSide(color: actionBlue),
+                          borderSide: BorderSide(color: actionInk),
                         ),
                       ),
                     ),

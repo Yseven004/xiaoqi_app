@@ -720,6 +720,66 @@ void main() {
       }
     },
   );
+  testWidgets('context compression is a shortcut without a chat action', (
+    tester,
+  ) async {
+    ExtensionChatRequest? result;
+    await _open(
+      tester,
+      returned: (value) => result = value,
+      respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+          ? {
+              'settings': {'context-compression': true},
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('技能'));
+    await tester.enterText(find.byType(TextField), '压缩上下文');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.widgetWithText(InkWell, '上下文压缩').last);
+    expect(find.textContaining('快捷操作'), findsWidgets);
+    expect(find.text('compress_context'), findsNothing);
+    expect(find.text('在聊天中使用'), findsNothing);
+    expect(result, isNull);
+  });
+  testWidgets(
+    'memory skill displays all tools and sends its built-in identity',
+    (tester) async {
+      ExtensionChatRequest? result;
+      await _open(
+        tester,
+        returned: (value) => result = value,
+        respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+            ? {
+                'settings': {'memory-management': true},
+              }
+            : null,
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('技能'));
+      await tester.enterText(find.byType(TextField), '记忆管理');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.widgetWithText(InkWell, '记忆管理').last);
+      for (final tool in ['recall_memory', 'update_memory', 'forget_memory']) {
+        expect(find.text(tool), findsOneWidget);
+      }
+      await _tap(tester, find.text('update_memory'));
+      expect(find.textContaining('quote'), findsWidgets);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      const prompt = '我有哪些交流偏好？';
+      await _tap(tester, find.text(prompt));
+      expect(result?.prompt, prompt);
+      expect(result?.selection['type'], 'builtin_skill');
+      expect(result?.selection['id'], 'memory-management');
+    },
+  );
+
   testWidgets(
     'a restored Super Notes example sends its exact prompt and built-in identity',
     (tester) async {
@@ -775,6 +835,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('安全审核'), findsOneWidget);
       await _tap(tester, find.text('安全审核'));
+      expect(find.text('π 的安全审核'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       expect(find.byType(ExtensionMarketPage), findsOneWidget);
       await _tap(tester, find.byTooltip('清除搜索'));
       await _tap(tester, find.text('技能'));

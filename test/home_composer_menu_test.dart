@@ -42,8 +42,8 @@ void main() {
         if (request.url.path == '/v1/builtin-skill-settings') {
           return http.Response(
             jsonEncode({
-              'settings': {},
-              'menu_overrides': ['mcp:git'],
+              'settings': {'context-compression': true},
+              'menu_overrides': ['mcp:git', 'builtin:context-compression'],
             }),
             200,
           );
@@ -110,6 +110,7 @@ void main() {
               child: SkillsPluginsComposerControls(
                 cloud: CapabilityCloudSync.forTesting(client),
                 isReadingSpace: true,
+                isReadingDiscussion: true,
                 isSignedIn: true,
                 onOpenMenu: () {},
                 onOpenMarket: () {},
@@ -131,6 +132,7 @@ void main() {
       await tester.tap(tools);
       await tester.pumpAndSettle();
       expect(find.text('连接器'), findsOneWidget);
+      expect(find.text('上下文压缩'), findsNothing);
       expect(find.text('GitHub MCP'), findsOneWidget);
       expect(find.text('查看项目文件和提交记录，读懂最近的代码改动。'), findsOneWidget);
       for (final label in [
@@ -180,7 +182,20 @@ void main() {
       });
       final overrides = <String>{};
       var reject = false;
+      var compressions = 0;
       final client = MockClient((request) async {
+        if (request.url.path.startsWith('/v1/agent/context/')) {
+          expect(request.method, 'POST');
+          expect(jsonDecode(request.body), {'snapshot_id': 'branch-one'});
+          if (request.url.path.endsWith('/usage')) {
+            return http.Response('{"status":"usage","percent":29.2}', 200);
+          }
+          compressions++;
+          return http.Response(
+            '{"status":"compressed","snapshot_id":"branch-two"}',
+            200,
+          );
+        }
         if (request.method != 'GET') {
           expect(request.method, 'PUT');
           expect(request.url.path, '/v1/builtin-skill-settings');
@@ -207,6 +222,8 @@ void main() {
                 'conversation-notes',
                 'note-visualize',
                 'find-skills',
+                'memory-management',
+                'context-compression',
                 'skill-installer',
               ])
                 id: true,
@@ -255,6 +272,13 @@ void main() {
                 isSignedIn: true,
                 onOpenMenu: () {},
                 onOpenMarket: () {},
+                contextSnapshot: 'branch-one',
+                onCompressContext: () async {
+                  expect(
+                    await cloud.compressContext('branch-one'),
+                    'branch-two',
+                  );
+                },
                 onCapabilitySelected: (value) => selected = value,
                 onDrawingSelected: () {},
                 onSaveReviewDraft: (_) async {},
@@ -287,6 +311,8 @@ void main() {
       await second.loadBuiltinSkillSettings();
       for (final item in [
         'builtin:find-skills',
+        'builtin:memory-management',
+        'builtin:context-compression',
         'builtin:skill-installer',
         'cap:demo',
         'mcp:demo',
@@ -298,8 +324,10 @@ void main() {
         '创建工具',
         '创建可视化',
         '超级笔记',
+        '上下文压缩',
         '绘图',
         'Find Skills',
+        '记忆管理',
         'Skill Installer',
         '校对',
         '飞书',
@@ -315,6 +343,8 @@ void main() {
       for (final item in [
         'builtin:conversation-notes',
         'builtin:find-skills',
+        'builtin:memory-management',
+        'builtin:context-compression',
         'cap:demo',
         'mcp:demo',
       ]) {
@@ -347,6 +377,14 @@ void main() {
         'id': 'find-skills',
         'name': 'Find Skills',
       });
+      await second.setToolVisible('builtin:context-compression', true);
+      await tap(tools);
+      expect(find.text('已用 29%'), findsOneWidget);
+      expect(compressions, 0);
+      await tap(find.text('上下文压缩'));
+      expect(compressions, 1);
+      expect(selected?['id'], 'find-skills');
+      expect(find.byType(ComposerMenuPanel), findsNothing);
     },
   );
 

@@ -26,10 +26,21 @@ void main() {
   checkChatFixture(notesOnly: false);
   checkChatFixture(notesOnly: true);
   checkChatFixture(notesOnly: false, filesOnly: true);
+  checkChatFixture(notesOnly: false, memory: true);
+  checkChatFixture(notesOnly: false, compression: true);
 }
 
-void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
-  final name = filesOnly
+void checkChatFixture({
+  required bool notesOnly,
+  bool filesOnly = false,
+  bool memory = false,
+  bool compression = false,
+}) {
+  final name = compression
+      ? 'context compression runs only via authenticated shortcut and branches'
+      : memory
+      ? 'memory skill discovers, interrupts, resumes with private context'
+      : filesOnly
       ? 'file lookup resumes the same agent and reads the checked historical version'
       : notesOnly
       ? 'built-in notes replace the old official plugin and reach the device interrupt'
@@ -43,6 +54,7 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
     var confirmations = 0;
     var marketSearches = 0;
     var reachedNativeNotes = false;
+    var summaries = 0;
     const createPlanRef = 'create-skill-plan';
     const createFileRef = 'create-skill-file';
     const saveSkillRef = 'save-private-skill';
@@ -139,6 +151,97 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
             );
             output = '画布为 320×180';
           }
+        } else if (compression) {
+          final prompt = jsonEncode(messages);
+          if (system.contains('XIAOQI_CONTEXT_SUMMARY_V1')) {
+            summaries++;
+            fixture.expectThat(
+              prompt.contains('ORIGINAL_421') &&
+                  !prompt.contains('请压缩当前对话并继续') &&
+                  !prompt.contains('load-421') &&
+                  (body['tools'] as List? ?? const []).isEmpty,
+              'summary contains live instructions or is allowed to invoke tools',
+            );
+            output = 'SUMMARY_421 保留头像。';
+          } else if (userText == '先记下本轮的设计进度') {
+            output = 'ORIGINAL_421 ${'这是早期的设计资料。' * 80}确认保留头像。';
+          } else if (userText == '继续当前分支' || userText == '继续压缩前的分支') {
+            final current = userText == '继续当前分支';
+            fixture.expectThat(
+              prompt.contains('SUMMARY_421') == current &&
+                  prompt.contains('ORIGINAL_421') != current,
+              'unexpected effective branch history',
+            );
+            output = current ? '摘要可用' : '原文可用';
+          } else {
+            fixture.expectThat(
+              !system.contains('context-compression') &&
+                  !jsonEncode(body['tools']).contains('compress_context'),
+              'manual compression must not be offered to the model',
+            );
+            output = '请使用快捷操作';
+          }
+        } else if (memory) {
+          final loaded = messages
+              .where(
+                (m) =>
+                    m['role'] == 'tool' && m['tool_call_id'] == 'load-memory',
+              )
+              .firstOrNull;
+          final recalled = result('recall-1');
+          final writing = userText.contains('请记住');
+          final deleting = userText.contains('请忘掉');
+          if (result('write-1') case final receipt?) {
+            fixture.expectThat(
+              receipt['status'] == 'saved',
+              'missing write result',
+            );
+            output = '已收到保存回执。';
+          } else if (result('erase-1') case final receipt?) {
+            fixture.expectThat(
+              receipt['status'] == 'cancelled',
+              'missing cancellation',
+            );
+            output = '取消删除。';
+          } else if (recalled != null) {
+            fixture.expectThat(
+              userText.contains('PRIVATE_DEMO_318') &&
+                  !jsonEncode(recalled).contains('PRIVATE_DEMO_318') &&
+                  recalled['status'] == 'matched',
+              'context was not isolated',
+            );
+            if (deleting) {
+              tool = 'forget_memory';
+              ref = 'erase-1';
+              input = {'ref': 'r1', 'revision': 1};
+            } else {
+              output = '术语解释完成。';
+            }
+          } else if (loaded != null) {
+            fixture.expectThat(
+              messageText(loaded['content']).contains('recall_memory'),
+              'missing skill body',
+            );
+            if (writing) {
+              tool = 'update_memory';
+              ref = 'write-1';
+              input = {'action': 'add', 'quote': '我喜欢简短回答', 'scope': 'account'};
+            } else {
+              tool = 'recall_memory';
+              ref = 'recall-1';
+              input = {'query': '术语偏好'};
+            }
+          } else {
+            fixture.expectThat(
+              system.contains('memory-management') &&
+                  (writing || system.contains('有匹配记忆')) &&
+                  !userText.contains('PRIVATE_DEMO_318'),
+              'missing hint or initial disclosure',
+            );
+            tool = 'use_skill';
+            ref = 'load-memory';
+            input = {'skillName': 'memory-management'};
+          }
         } else if (userText == fixture.notesChat) {
           const loadRef = 'load-conversation-notes';
           const writeRef = 'create-conversation-note';
@@ -162,7 +265,9 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
           } else if (loaded != null) {
             fixture.expectThat(
               messageText(loaded['content']).contains('manage_notes') &&
-                  !messageText(loaded['content']).contains(fixture.notesSkillMarker),
+                  !messageText(
+                    loaded['content'],
+                  ).contains(fixture.notesSkillMarker),
               'ordinary chat did not load the built-in notes skill',
               loaded['content'],
             );
@@ -529,6 +634,8 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
           '--disable-dart-dev',
           '--packages=.dart_tool/package_config.json',
           'test/support/agent_capability_chat_api_fixture.dart',
+          if (memory) '--memory',
+          if (compression) '--compression',
           if (notesOnly) '--notes-only',
           if (filesOnly) '--files-only',
         ],
@@ -552,7 +659,11 @@ void checkChatFixture({required bool notesOnly, bool filesOnly = false}) {
         reason: '${process.stdout}\n${process.stderr}',
       );
       expect(process.stdout, contains('CHAT_CAPABILITY_OK'));
-      if (filesOnly) return;
+      if (compression) {
+        expect(summaries, 1);
+        return;
+      }
+      if (filesOnly || memory) return;
       if (notesOnly) {
         expect(reachedNativeNotes, isTrue);
         return;

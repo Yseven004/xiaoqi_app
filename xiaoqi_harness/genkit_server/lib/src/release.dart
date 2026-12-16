@@ -1,4 +1,4 @@
-const releaseId = '2026-12-14-pi-tools';
+const releaseId = '2026-12-16-pi-agent';
 const legacyAndroidReleaseId = '2026-12-08-conversation-notes';
 // Network approval scopes and checkpoint data use the same format as this release.
 const networkCheckpointReleaseId = '2026-12-09-android-beta';

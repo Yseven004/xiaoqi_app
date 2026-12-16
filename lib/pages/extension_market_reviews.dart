@@ -213,14 +213,16 @@ class _MarketReviewPageState extends State<MarketReviewPage> {
         if (!popped && !_busy) setState(_clear);
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(detail ? '复核投稿' : '市场作品复核'),
+        backgroundColor: settingsGround,
+        appBar: settingsBar(
+          context,
+          detail ? '复核投稿' : '市场作品复核',
           actions: [
             if (!detail && _active)
               IconButton(
                 onPressed: _busy ? null : _load,
                 tooltip: '刷新',
-                icon: const Icon(Icons.refresh),
+                icon: const Icon(PhosphorIconsRegular.arrowClockwise),
               ),
           ],
         ),
@@ -246,7 +248,7 @@ class _MarketReviewPageState extends State<MarketReviewPage> {
                         _DetailSection('复核原因', Text(_reasons(item))),
                         if (_proof != null)
                           _DetailSection('原创说明（仅供复核）', SelectableText(_proof!)),
-                        const Divider(height: 32),
+                        const SizedBox(height: 24),
                         _DetailSection('公开简介', Text(_publicSummary(preview))),
                         ..._publicWorkDetails(preview),
                         const SizedBox(height: 24),
@@ -263,27 +265,35 @@ class _MarketReviewPageState extends State<MarketReviewPage> {
                       padding: const EdgeInsets.all(24),
                       child: Semantics(
                         liveRegion: true,
-                        child: Text(
-                          _problem ?? (_busy ? '正在核对投稿…' : '暂无待复核作品'),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!_busy && _problem == null) ...[
+                              const Icon(
+                                PhosphorIconsRegular.clipboardText,
+                                size: 36,
+                                color: settingsMuted,
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                            Text(_problem ?? (_busy ? '正在核对投稿…' : '暂无待复核作品')),
+                          ],
                         ),
                       ),
                     )
-                  : ListView.separated(
-                      itemCount: _items.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final row = _items[index];
-                        return ListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 8,
-                          ),
-                          title: Text(_submitted(row)),
-                          subtitle: Text(_reasons(row)),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => _load(ticket: row),
-                        );
-                      },
+                  : SettingsBody(
+                      children: [
+                        SettingsGroup(
+                          children: [
+                            for (final row in _items)
+                              SettingsRow(
+                                title: _submitted(row),
+                                detail: _reasons(row),
+                                onTap: () => _load(ticket: row),
+                              ),
+                          ],
+                        ),
+                      ],
                     ),
             ),
           ),

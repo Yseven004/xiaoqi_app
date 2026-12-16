@@ -119,7 +119,10 @@ void main() {
                     settings: const RouteSettings(
                       name: PiSettingsPage.routeName,
                     ),
-                    builder: (_) => const PiSettingsPage(),
+                    builder: (_) => PiSettingsPage(
+                      onSignOut: () => fail('unexpected sign out'),
+                      onRestoreQueued: () => fail('unexpected restore'),
+                    ),
                   ),
                 ),
                 child: const Text('打开设置'),
@@ -131,6 +134,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       expect(checks, 1);
       await tester.tap(find.text('打开设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('账号管理'));
+      await tester.pumpAndSettle();
+      expect(find.text('找回邮箱'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('数据管理'));
+      await tester.pumpAndSettle();
+      expect(find.text('导出备份'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('检查更新'), 220);
       await tester.pumpAndSettle();
       expect(find.text('1.0.0-beta.20'), findsOneWidget);
       await tester.tap(find.text('检查更新'));
@@ -162,46 +177,50 @@ void main() {
     },
   );
 
-  testWidgets('automatic update waits while the account editor is open', (
-    tester,
-  ) async {
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    var checks = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorObservers: [androidUpdateNavigator],
-        builder: (context, child) => AndroidUpdatePrompt(
-          checkForRelease: (_) async {
-            checks++;
-            return const AndroidUpdateCheck(AndroidUpdateStatus.latest);
-          },
-          child: child!,
-        ),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  settings: const RouteSettings(name: '/pi/account/edit'),
-                  builder: (_) =>
-                      Scaffold(appBar: AppBar(title: const Text('编辑资料'))),
+  for (final page in [
+    '/pi/account/edit',
+    '/pi/settings/memory',
+    '/pi/settings/data/restore',
+  ]) {
+    testWidgets('automatic update waits while $page is open', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      var checks = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [androidUpdateNavigator],
+          builder: (context, child) => AndroidUpdatePrompt(
+            checkForRelease: (_) async {
+              checks++;
+              return const AndroidUpdateCheck(AndroidUpdateStatus.latest);
+            },
+            child: child!,
+          ),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    settings: RouteSettings(name: page),
+                    builder: (_) =>
+                        Scaffold(appBar: AppBar(title: const Text('编辑资料'))),
+                  ),
                 ),
+                child: const Text('打开编辑页'),
               ),
-              child: const Text('打开编辑页'),
             ),
           ),
         ),
-      ),
-    );
-    await tester.tap(find.text('打开编辑页'));
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('编辑资料'), findsOneWidget);
-    expect(checks, 0);
+      );
+      await tester.tap(find.text('打开编辑页'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('编辑资料'), findsOneWidget);
+      expect(checks, 0);
 
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 1));
-    expect(checks, 1);
-  });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(checks, 1);
+    });
+  }
 }

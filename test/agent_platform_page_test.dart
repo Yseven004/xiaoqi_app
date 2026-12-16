@@ -1,32 +1,16 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:pi_resources/documents.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
-import 'package:xiaoqi_app/pages/agent_platform_page.dart';
 import 'package:xiaoqi_app/pages/agent_evaluation_report.dart';
-
-class _AccountCloud extends CapabilityCloudSync {
-  _AccountCloud()
-    : super.forTesting(MockClient((_) => throw StateError('unexpected HTTP')));
-  final account = ValueNotifier<int>(0);
-  final first = Completer<Map<String, dynamic>>();
-  @override
-  ValueNotifier<int> get emailSessionRevision => account;
-  @override
-  Future<bool> get hasLocalEmailSession async => true;
-  @override
-  Future<Map<String, dynamic>> agentObservability() => account.value == 0
-      ? first.future
-      : Future.value({
-          'context': {'model': '账号乙模型', 'context_tokens': 8192},
-        });
-}
+import 'package:xiaoqi_app/pages/agent_platform_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -86,41 +70,54 @@ void main() {
     },
   );
   testWidgets(
-    'eight built-in services are discoverable and a late account response is discarded',
+    'one public document per component with independent reader settings',
     (tester) async {
-      final cloud = _AccountCloud();
-      addTearDown(cloud.account.dispose);
-      await tester.pumpWidget(
-        MaterialApp(home: AgentPlatformPage(cloud: cloud)),
-      );
-      const labels = [
-        '能力运行时',
-        '界面扩展',
-        '上下文管理',
-        '跨会话记忆',
-        '知识检索',
-        '会话与任务',
-        '权限与安全',
-        '监控与评测',
-      ];
-      for (final label in labels) {
-        expect(AgentSystemComponents.matchesSearch(label), isTrue);
+      SharedPreferences.setMockInitialValues({});
+      expect(AgentSystemComponents.count(''), 19);
+      expect(AgentSystemComponents.count('上下文管理'), 1);
+      for (final a in documents) {
+        expect(AgentSystemComponents.matchesSearch(a.title), isTrue);
       }
-      await tester.scrollUntilVisible(find.text('监控与评测'), 160);
-      expect(find.text('监控与评测'), findsOneWidget);
-      await tester.scrollUntilVisible(find.text('上下文管理'), -160);
-      await tester.tap(find.text('上下文管理'));
+      await tester.pumpWidget(const MaterialApp(home: AgentPlatformPage()));
+      final top = [
+        for (final id in [
+          'skills',
+          'plugins',
+          'mcp-tools',
+          'capabilities',
+          'tool-design',
+        ])
+          tester.getTopLeft(find.byKey(ValueKey('agent-component-$id'))).dy,
+      ];
+      expect(top, orderedEquals([...top]..sort()));
+      expect(AgentSystemComponents.matchesSearch('架构'), isTrue);
+      await tester.scrollUntilVisible(find.text('工具调用机制'), 180);
+      expect(find.byType(Switch), findsNothing);
+      final row = tester.getRect(
+        find.byKey(const ValueKey('agent-component-tools')),
+      );
+      await tester.tapAt(row.centerRight - const Offset(12, 0));
       await tester.pumpAndSettle();
-      expect(find.text('正在读取…'), findsOneWidget);
-      cloud.account.value++;
+      expect(find.text('π 的工具调用机制'), findsOneWidget);
+      await tester.tap(find.byTooltip('暗夜模式'));
       await tester.pumpAndSettle();
-      expect(find.text('账号乙模型'), findsOneWidget);
-      cloud.first.complete({
-        'context': {'model': '账号甲模型'},
-      });
+      await tester.tap(find.byTooltip('阅读选项'));
       await tester.pumpAndSettle();
-      expect(find.text('账号甲模型'), findsNothing);
-      expect(find.text('账号乙模型'), findsOneWidget);
+      await tester.tap(find.byTooltip('放大字号'));
+      await tester.pumpAndSettle();
+      expect(find.text('19'), findsOneWidget);
+      await tester.tap(find.byTooltip('缩小字号'));
+      await tester.pumpAndSettle();
+      expect(find.text('18'), findsOneWidget);
+      await tester.tap(find.text('左右翻页'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('下一页'), findsOneWidget);
+      await tester.tap(find.byTooltip('下一页'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 / '), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('工具调用机制'), findsOneWidget);
     },
   );
 }

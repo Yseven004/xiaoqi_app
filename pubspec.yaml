@@ -7,11 +7,14 @@ environment:
   sdk: ^3.12.0
 
 dependencies:
+  pi_resources:
+    path: xiaoqi_harness/genkit_server/pi_resources
   flutter:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
   archive: 4.2.0
+  characters: 1.4.1
   audioplayers: 6.7.1
   cross_file: 0.3.5+2
   crypto: 3.0.7
@@ -82,6 +85,7 @@ flutter:
   shaders:
     - shaders/companion_pdf_night.frag
   assets:
+    - xiaoqi_harness/genkit_server/pi_resources/fonts/OFL.txt
     - assets/
     - assets/builtin_plugins/skill_creator/plugin.json
     - assets/builtin_plugins/skill_creator/skills/create-skill/SKILL.md
@@ -97,6 +101,7 @@ flutter:
     - assets/icons/extensions/
     - assets/icons/extension_market/
     - assets/icons/extension_market/detail/
+    - assets/icons/extension_market/components/
     - assets/icons/extension_market/catalog/
     - assets/icons/chat_note_editor/
     - assets/icons/drawing/
@@ -104,6 +109,11 @@ flutter:
     - assets/icons/editor/
     - assets/icons/note_format/
   fonts:
+    - family: PiDocumentSerif
+      fonts:
+        - asset: xiaoqi_harness/genkit_server/pi_resources/fonts/PiDoc-Regular.otf
+        - asset: xiaoqi_harness/genkit_server/pi_resources/fonts/PiDoc-Bold.otf
+          weight: 700
     - family: NotoSerifCJKSC
       fonts:
         - asset: assets/fonts/NotoSerifCJKsc-Regular.otf

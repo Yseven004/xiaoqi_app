@@ -1,11 +1,14 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:pi_resources/context_compression.dart';
+import 'package:pi_resources/memory.dart';
 
 import 'skill_market.dart';
 import 'store.dart';
 
 const builtinCapabilitySkills = <String, ({String name, String guide})>{
+  memorySkill: (name: '记忆管理', guide: memoryGuide),
   'note-visualize': (
     name: '创建可视化',
     guide: '''
@@ -61,6 +64,7 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 };
 
 const _builtinDescriptions = {
+  memorySkill: memoryDescription,
   'note-visualize': '按用户要求把资料做成交互图解、可试算的图表或笔记中的可视化。',
   'conversation-notes': '用户需要保存、查找、续写或整理笔记到笔记本时使用。仅读取用户授权的设备笔记。',
   'create-skill': '现有工具无法满足任务，或用户希望创建、改进可复用技能、插件或内部 MCP 服务时使用。',
@@ -116,10 +120,13 @@ class BuiltinSkillPreferences {
 
   Map<String, bool> read() => {
     for (final id in builtinCapabilitySkills.keys) id: enabled(id),
+    // A host action, never a model-discoverable skill.
+    compressionSkill: enabled(compressionSkill),
   };
 
   void setEnabled(String id, bool enabled) {
-    if (account == null || !builtinCapabilitySkills.containsKey(id)) {
+    if (account == null ||
+        (id != compressionSkill && !builtinCapabilitySkills.containsKey(id))) {
       throw const FormatException('内置技能标识无效');
     }
     final previous = store.get(_key);

@@ -62,7 +62,7 @@ jobs:
               paths=subprocess.check_output(['git','ls-tree','-r','--name-only',commit],text=True).splitlines()
           def under(prefix): return any(p.startswith(prefix) for p in paths)
           server='xiaoqi_harness/genkit_server/'
-          app_tests=any(p.startswith((server+'lib/',server+'bin/',server+'test/',server+'pubspec',server+'Dockerfile')) for p in paths)
+          app_tests=any(p.startswith((server+'lib/',server+'pi_resources/',server+'bin/',server+'test/',server+'pubspec',server+'Dockerfile')) for p in paths)
           runner_tests=under(server+'sandbox_runner/')
           proxy_tests=under(server+'sandbox_proxy/')
           deploy_tests=under('xiaoqi_harness/deploy/') or '.github/workflows/server-release.yml' in paths
@@ -73,7 +73,7 @@ jobs:
               'xiaoqi_harness/deploy/verify_runner_restart.py',
               'xiaoqi_harness/deploy/verify_api_restart.py',
           )) for p in paths)
-          behavior=any(p.startswith((server+'lib/',server+'bin/',server+'pubspec')) for p in paths) or 'lib/config/release.dart' in paths
+          behavior=any(p.startswith((server+'lib/',server+'pi_resources/',server+'bin/',server+'pubspec')) for p in paths) or 'lib/config/release.dart' in paths
           component=any(under(server+part) for part in ('sandbox_runner/','sandbox_image/','sandbox_proxy/')) or under(server+'Dockerfile')
           focused_sources=(
               server+'lib/src/agent_runtime.dart',

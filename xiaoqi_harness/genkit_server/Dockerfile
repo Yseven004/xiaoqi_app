@@ -9,6 +9,7 @@ WORKDIR /app
 COPY --from=compression-deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=compression-deps /compression /app/context_compression
 COPY genkit_server/pubspec.yaml genkit_server/pubspec.lock ./
+COPY genkit_server/pi_resources/pubspec.yaml ./pi_resources/
 RUN dart pub get --no-precompile
 
 FROM dart-deps AS test-deps
@@ -29,6 +30,7 @@ RUN /opt/book-markitdown/bin/python test/test_book_markitdown.py \
  && dart analyze && bash test/support/run_server_tests.sh ${DART_TEST_ARGS}
 
 FROM dart-deps AS build
+COPY genkit_server/pi_resources/lib/ ./pi_resources/lib/
 COPY genkit_server/lib/ ./lib/
 COPY genkit_server/bin/ ./bin/
 RUN dart build cli --target bin/server.dart --output /out \
@@ -59,6 +61,7 @@ COPY --from=build /probe/bundle/bin/verify_capability_chain /app/bin/verify_capa
 COPY --from=build /probe/bundle/lib/ /app/lib/
 COPY --from=build /web-probe/bundle/bin/verify_web_tools /app/bin/verify_web_tools
 COPY --from=build /stdio-probe/bundle/bin/verify_stdio_runtime /app/bin/verify_stdio_runtime
+COPY genkit_server/pi_resources/fonts/ /app/pi_resources/fonts/
 COPY genkit_server/bin/docker_worker.py /app/docker_worker.py
 COPY genkit_server/bin/prepare_dependencies.py /app/prepare_dependencies.py
 COPY genkit_server/bin/book_markitdown.py /app/book_markitdown.py

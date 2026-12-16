@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../config/colors.dart';
 import '../services/product_messages.dart';
+import '../widgets/pi_settings_ui.dart';
 import 'pi_settings_page.dart';
 
 class PiProductMessagesPage extends StatefulWidget {
@@ -45,11 +46,10 @@ class _PiProductMessagesPageState extends State<PiProductMessagesPage> {
     builder: (context, _) {
       final messages = _feed.messages;
       return Scaffold(
-        backgroundColor: AppColors.card,
-        appBar: AppBar(
-          backgroundColor: AppColors.card,
-          surfaceTintColor: Colors.transparent,
-          title: const Text('产品消息'),
+        backgroundColor: settingsGround,
+        appBar: settingsBar(
+          context,
+          '产品消息',
           actions: [
             IconButton(
               tooltip: '刷新产品消息',
@@ -94,14 +94,17 @@ class _PiProductMessagesPageState extends State<PiProductMessagesPage> {
                         style: const TextStyle(color: AppColors.textSecondary),
                       ),
                     ),
-                  for (final message in messages) ...[
-                    _MessageRow(
-                      message: message,
-                      unread: _feed.isUnread(message),
-                      onTap: () => _open(message),
+                  if (messages.isNotEmpty)
+                    SettingsGroup(
+                      children: [
+                        for (final message in messages)
+                          _MessageRow(
+                            message: message,
+                            unread: _feed.isUnread(message),
+                            onTap: () => _open(message),
+                          ),
+                      ],
                     ),
-                    const Divider(height: 1),
-                  ],
                 ],
               ),
             ),
@@ -131,7 +134,7 @@ class _MessageRow extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -202,12 +205,8 @@ class _ProductMessageDetail extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      backgroundColor: AppColors.card,
-      appBar: AppBar(
-        backgroundColor: AppColors.card,
-        surfaceTintColor: Colors.transparent,
-        title: const Text('产品消息'),
-      ),
+      backgroundColor: settingsGround,
+      appBar: settingsBar(context, '产品消息'),
       body: SafeArea(
         top: false,
         child: Align(
@@ -227,8 +226,7 @@ class _ProductMessageDetail extends StatelessWidget {
                 SelectableText(message.body, style: theme.textTheme.bodyLarge),
                 if (message.isUpdate) ...[
                   const SizedBox(height: 16),
-                  const Divider(height: 1),
-                  const PiCheckUpdateTile(),
+                  const SettingsGroup(children: [PiCheckUpdateTile()]),
                 ],
               ],
             ),

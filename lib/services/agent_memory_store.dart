@@ -1,10 +1,13 @@
 import 'dart:convert';
 
+import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'account_storage.dart';
 import 'database_service.dart';
+
+part 'agent_memory_document.dart';
 
 enum AgentMemoryKind {
   profile('个人偏好'),
@@ -97,7 +100,10 @@ class AgentMemoryStore {
       whereArgs: [owner],
     );
     final row = rows.firstOrNull;
-    return (capture: row?['capture'] == 1, recall: row?['recall'] == 1);
+    return (
+      capture: row == null || row['capture'] == 1,
+      recall: row?['recall'] == 1,
+    );
   }
 
   Future<MemorySettings> settings() => _transaction(_settings);
@@ -107,6 +113,8 @@ class AgentMemoryStore {
         if (capture == null && recall == null) return;
         await tx.insert('agent_memory_settings', {
           'owner': owner,
+          // Older installations have a database-level default of zero.
+          'capture': 1,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await tx.update(
           'agent_memory_settings',
@@ -361,7 +369,8 @@ class AgentMemoryStore {
   });
 
   Future<void> clear() => _transaction((tx) async {
-    await tx.delete('agent_memories', where: 'owner = ?', whereArgs: [owner]);
+    final doc = await _readDocument(tx);
+    await _put(tx, MemoryDocument(doc.revision + 1, const []));
   });
 
   static Set<String> _terms(String text) {

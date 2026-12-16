@@ -3,15 +3,19 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:app_links/app_links.dart';
+import 'package:pi_resources/context_compression.dart';
+import 'package:pi_resources/memory.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:yaml/yaml.dart';
 
+import '../widgets/pi_settings_ui.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
@@ -2720,7 +2724,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     onTapOutside: (_) =>
         _searchFocus.unfocus(disposition: UnfocusDisposition.scope),
     decoration: InputDecoration(
-      hintText: '搜索$_label',
+      hintText: _fullGroup == _MarketGroup.agent ? '搜索组件' : '搜索$_label',
       prefixIcon: Padding(
         padding: const EdgeInsets.all(10),
         child: marketIcon('search-light'),

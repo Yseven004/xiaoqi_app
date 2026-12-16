@@ -77,6 +77,9 @@ import '../models/agent_material_evidence.dart';
 import '../models/agent_result_card.dart';
 import '../services/agent_task_failure_notice.dart';
 import '../services/agent_memory_store.dart';
+import '../services/agent_memory_http.dart';
+import 'memory_device_action.dart';
+import 'package:pi_resources/memory.dart';
 import '../services/task_artifact_downloads.dart';
 import '../widgets/agent_reply_markdown.dart';
 import '../widgets/agent_reply_notice.dart';
@@ -93,6 +96,7 @@ import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
     show ConversationSidebarStatusStore;
 import '../services/pi_profile_store.dart';
+import '../services/product_messages.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/conversation_file_lookup.dart';
 import '../services/composer_references.dart';
@@ -131,7 +135,7 @@ import 'note_management_page.dart';
 import 'learning_material_library_page.dart';
 import 'drawing_board_page.dart';
 import 'extension_market_page.dart';
-import 'pi_settings_page.dart';
+import 'pi_product_messages_page.dart';
 
 class _AgentTaskFailure extends AiException {
   const _AgentTaskFailure(
@@ -411,7 +415,11 @@ String? _safeAgentTaskDetails(Object error) {
 
 /// 极简聊天首页：空间切换、会话消息和键盘跟随输入区。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onOpenAccount, this.accountProfile});
+  const HomePage({
+    super.key,
+    this.onOpenAccount,
+    this.accountProfile,
+  });
 
   final VoidCallback? onOpenAccount;
   final ValueListenable<PiProfile>? accountProfile;
@@ -2162,8 +2170,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Offset anchor, {
     Rect? Function()? resolveAnchor,
   }) async {
-    if (_pendingAnnotationBatch != null &&
-        (_isGenerating || _isPreparingToSend))
+    if (_pendingAnnotationBatch != null && (_isGenerating || _sendLocked))
       return;
     if (_editingQuestion != null) {
       _showReplyError('请先完成当前消息修改');
@@ -2409,8 +2416,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   true));
 
   Future<void> _reviewAnnotations() async {
-    if (_pendingAnnotationBatch != null &&
-        (_isGenerating || _isPreparingToSend))
+    if (_pendingAnnotationBatch != null && (_isGenerating || _sendLocked))
       return;
     final id = _conversation?.id;
     final editingId = _editingQuestion?.id;
@@ -3024,7 +3030,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   bool get _canChangeModelSelection =>
-      !_isPreparingToSend && !_isDeletingReply && !_savingMessageEdit;
+      !_sendLocked && !_isDeletingReply && !_savingMessageEdit;
 
   void _setSelectedModel(HomeChatModelSelection selection) {
     if (!_canChangeModelSelection) return;
@@ -3065,7 +3071,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         !question.isUser ||
         question.isDeletedMarker ||
         _isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isSelectingAnswerVersion ||
         _isSelectingQuestionVersion ||
         _savingMessageEdit) {
@@ -3163,7 +3169,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _saveMessageEdit() async {
-    if (_savingMessageEdit ||
+    if (_compressing ||
+        _savingMessageEdit ||
         _isGenerating ||
         _isDeletingReply ||
         _voicePanelVisible) {
@@ -3501,7 +3508,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted ||
         _conversation?.id != conversationId ||
         _isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _composerController.messageText.trim().isNotEmpty ||
         _attachments.isNotEmpty ||
         _annotations.isNotEmpty ||
@@ -3634,6 +3641,89 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       (!hasExplicitCapability ||
           jsonEncode(batch.capabilityMetadata) == jsonEncode(capability));
 
+  String? _compressingReplyId;
+  String? _compressedSnapshot;
+  bool get _compressing => _compressingReplyId != null;
+  bool get _sendLocked => _isPreparingToSend || _compressing;
+
+  Future<void> _compressCurrentContext() async {
+    _dismissComposerFocus();
+    if (_compressing) return;
+    final current = _conversation;
+    if (_isGenerating ||
+        _isPreparingToSend ||
+        _isContinuingReply ||
+        (current != null &&
+            _pendingCapabilityTask(current)?.agentTaskPending == true)) {
+      AppToast.show(context, '正在生成回复，暂不支持压缩');
+      return;
+    }
+    if (_isSelectingAnswerVersion ||
+        _isSelectingQuestionVersion ||
+        _voicePanelVisible ||
+        _voiceTranscribing ||
+        _isDeletingReply ||
+        _savingMessageEdit ||
+        _editingQuestion != null) {
+      AppToast.show(context, '请先完成当前操作');
+      return;
+    }
+    final answer = current?.messages.lastOrNull;
+    final snapshot = answer?.agentSnapshotId;
+    if (current == null ||
+        current.isReadingCompanion ||
+        answer == null ||
+        answer.isUser ||
+        answer.isIncomplete ||
+        snapshot == null ||
+        snapshot.isEmpty) {
+      AppToast.show(context, '当前没有可压缩的上下文');
+      return;
+    }
+    final cloud = CapabilityCloudSync.instance;
+    final account = cloud.emailSessionRevision.value;
+    bool active() =>
+        cloud.emailSessionRevision.value == account &&
+        _conversation?.id == current.id &&
+        _conversation?.messages.lastOrNull?.id == answer.id &&
+        _conversation?.nodeById(answer.id)?.agentSnapshotId == snapshot;
+    setState(() => _compressingReplyId = answer.id);
+    try {
+      final next = await cloud.compressContext(snapshot);
+      if (!mounted || !active()) return;
+      if (next == null) {
+        AppToast.show(context, '当前上下文无需压缩');
+        return;
+      }
+      // Preserve the latest local edits, message identity, task and all siblings.
+      final record = _conversation!;
+      final updated = record.copyWith(
+        nodes: [
+          for (final node in record.nodes)
+            if (node.id == answer.id)
+              node.copyWith(agentSnapshotId: next)
+            else
+              node,
+        ],
+      );
+      await _historyService.saveTransactional(updated);
+      if (!mounted || !active()) return;
+      setState(() {
+        _conversation = updated;
+        _messages
+          ..clear()
+          ..addAll(updated.messages);
+        _compressedSnapshot = next;
+      });
+    } on StateError catch (error) {
+      if (mounted && active()) AppToast.show(context, error.message.toString());
+    } catch (_) {
+      if (mounted && active()) AppToast.show(context, '压缩未完成，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _compressingReplyId = null);
+    }
+  }
+
   Future<void> _sendMessage({
     VoidCallback? onQueued,
     bool allowSchedule = true,
@@ -3644,7 +3734,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isDeletingReply ||
         _voicePanelVisible) {
       return;
@@ -4083,41 +4173,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (!_isCurrentRequest(requestGeneration, conversationId)) return;
 
-    if (!isAnnotationBatch &&
-        !current.usesDedicatedCompanion &&
-        !hasExplicitCapability &&
-        selectedAttachments.isEmpty &&
-        userMessage.readingPassage == null &&
-        rawText.trim().isNotEmpty) {
-      final wantsSave = AgentMemoryStore.isSaveRequest(rawText);
-      try {
-        final memory = await AgentMemoryStore.current();
-        final owner = memory == null
-            ? null
-            : await CapabilityCloudSync.instance.signedInAccountId;
-        if (!sameAccount()) return;
-        final scope = AgentMemoryScope(
-          conversationId,
-          project: current.learningTaskId?.toString(),
-          work: workId,
-        );
-        final saved = memory != null && memory.owner == owner &&
-            await memory.capture(scope, userMessage.id, rawText);
-        if (wantsSave && mounted && sameAccount()) {
-          AppToast.show(
-            context,
-            saved ? '已存入本机记忆' : '未保存，请在本机记忆中添加一条简短、无敏感信息的记忆',
-          );
-        }
-      } on Object {
-        if (wantsSave && mounted && sameAccount()) {
-          AppToast.show(context, '本机记忆保存失败，可在设置中重试');
-        }
-      }
-      if (!sameAccount() || !_isCurrentRequest(requestGeneration, conversationId)) {
-        return;
-      }
-    }
     late final List<Map<String, Object?>> aiMessages;
     try {
       if (selectedAttachments.isNotEmpty) {
@@ -4341,7 +4396,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!mounted ||
         _dispatchingLateAgentContinuations ||
         _isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _savingMessageEdit ||
         _isDeletingReply ||
         _voicePanelVisible) {
@@ -4874,6 +4929,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             : null);
     final resumesBookTask = resumeTaskId != null && bookId != null;
     var learningTaskId = conversation?.learningTaskId;
+    String? usageTaskTitle;
     final resumesLearningTask = resumeTaskId != null && learningTaskId != null;
     final hasExplanationImages = question.annotations.any(
       (annotation) => annotation.explanationImageIds.isNotEmpty,
@@ -4945,6 +5001,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final store = await LearningSpaceStore.open();
         switch (await store.taskMembership(taskId)) {
           case LearningTaskMembership.active:
+            usageTaskTitle = (await store.tasks())
+                .where((task) => task.id == taskId)
+                .firstOrNull
+                ?.title;
             materials.addAll(
               await _learningKnowledgeMaterials(
                 store,
@@ -5198,6 +5258,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 (capability['type'] == 'mcp' ? [capability] : const []),
       'materials': materials,
       if (learningTaskId != null) 'learning_task_id': learningTaskId,
+      'learning_task_title': ?usageTaskTitle,
       if (readingContext.isNotEmpty) 'reading_context': readingContext,
       if (readingMaterialIssues.isNotEmpty)
         'reading_material_issues': readingMaterialIssues,
@@ -5227,12 +5288,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       metadata: {'xiaoqi_agent_turn': turnMetadata},
     );
     Future<List<String>> Function()? deviceMemory;
-    if (resumeTaskId == null &&
-        !readingDiscussion &&
+    MemoryDeviceChannel? memoryChannel;
+    if (!readingDiscussion &&
         !hasAnnotationBatch &&
         !isImageGeneration &&
         question.isUser &&
-        submitted.capability == null &&
+        (submitted.capability == null ||
+            submitted.capability?['id'] == memorySkill) &&
         submitted.annotations.isEmpty &&
         question.annotations.isEmpty &&
         question.attachments.isEmpty &&
@@ -5250,6 +5312,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           project: learningTaskId?.toString(),
           work: workId,
         );
+        memoryChannel = MemoryDeviceChannel(memory, scope, currentTurnText);
         deviceMemory = () async {
           if (accountRevision != cloud.emailSessionRevision.value ||
               await cloud.signedInAccountId != memory.owner) {
@@ -5260,13 +5323,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             currentTurnText,
           );
           if (excerpts != null && excerpts.isNotEmpty) return excerpts;
-          return memory.recall(scope, currentTurnText);
+          return const <String>[];
         };
       }
     }
     final agent = cloud.createRemoteAgent(
       expectedAuthorization: authorization,
       readingDiscussion: readingDiscussion,
+      memoryChannel: memoryChannel,
       deviceMemory: deviceMemory == null
           ? null
           : (messageId: question.id, recall: deviceMemory),
@@ -5899,6 +5963,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               : chat.resumeStream(
                   respond: [interrupt.respond(jsonEncode(result))],
                 );
+          continue;
+        }
+        if (input['type'] == 'memory_device_operation' &&
+            memoryTools.containsKey(interrupt.name)) {
+          if (!mounted || !sameActionContext() || interrupt.ref == null) {
+            return null;
+          }
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(
+                currentStep: interrupt.name == 'recall_memory'
+                    ? '正在查阅记忆'
+                    : '正在处理记忆',
+              );
+          final result = await runMemoryAction(
+            context: context,
+            channel: memoryChannel,
+            cloud: cloud,
+            name: interrupt.name,
+            ref: interrupt.ref!,
+            task: taskId,
+            message: question.id,
+            interrupt: input,
+            active: sameActionContext,
+          );
+          if (!sameActionContext()) return null;
+          turn = chat.resumeStream(respond: [interrupt.respond(result)]);
           continue;
         }
         if (input['type'] == 'note_device_operation' &&
@@ -7787,7 +7877,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         unawaited(
           () async {
             if (_isGenerating ||
-                _isPreparingToSend ||
+                _sendLocked ||
                 _isDeletingReply ||
                 _savingMessageEdit ||
                 _isSelectingAnswerVersion ||
@@ -8172,6 +8262,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'capability_refresh',
       'capability_mcp_setup',
       'note_device_operation',
+      'memory_device_operation',
       'file_lookup',
     }.contains(task['interrupt_type'])) {
       if (incompleteAnswer == null) {
@@ -10119,7 +10210,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isSelectingAnswerVersion ||
         _isSelectingQuestionVersion) {
       _showReplyError('回复处理中，请稍后再删除');
@@ -10179,7 +10270,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
       if (_isGenerating ||
-          _isPreparingToSend ||
+          _sendLocked ||
           _isSelectingAnswerVersion ||
           _isSelectingQuestionVersion) {
         _showReplyError('回复处理中，请稍后再删除');
@@ -10220,7 +10311,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<bool> _selectAnswerVersion(String messageId) async {
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isDeletingReply ||
         _savingMessageEdit) {
       return false;
@@ -10272,7 +10363,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<bool> _selectQuestionVersion(String messageId) async {
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isDeletingReply ||
         _savingMessageEdit) {
       return false;
@@ -10342,7 +10433,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _regenerateReply(String messageId) async {
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isDeletingReply ||
         _savingMessageEdit ||
         _isSelectingAnswerVersion ||
@@ -10358,7 +10449,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final questionIndex = path.indexWhere((item) => item.id == questionId);
     if (questionIndex < 0) return;
     final requestPath = path.take(questionIndex + 1).toList(growable: false);
-    if (!await _ensureEmailSessionForChat()) return;
+    if (!await _ensureEmailSessionForChat() || _compressing) return;
     final question = current.nodeById(questionId);
     if (question == null || !question.isUser) return;
     final selection = _selectionFor(current);
@@ -10482,7 +10573,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? messageId,
   }) async {
     if (_isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _isDeletingReply ||
         _savingMessageEdit ||
         _isSelectingAnswerVersion ||
@@ -10519,6 +10610,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         !mounted ||
         _conversation?.id != current.id ||
         _requestGeneration != beforeAuthorization ||
+        _sendLocked ||
         _isGenerating) {
       return;
     }
@@ -10713,7 +10805,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       mounted && _voicePanelVisible && session == _voiceSession;
 
   void _startVoiceInput() {
-    if (_voicePanelVisible) return;
+    if (_voicePanelVisible || _compressing) return;
     if (_isGenerating) {
       _showReplyError('请等待当前回复完成，再使用语音输入');
       return;
@@ -11019,7 +11111,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _learningTaskChoiceDraftId == null) {
       return;
     }
-    if (_isPreparingToSend || _savingMessageEdit) {
+    if (_sendLocked || _savingMessageEdit) {
       _showReplyError('消息正在保存，请稍后切换任务');
       return;
     }
@@ -11235,7 +11327,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
       if (_conversation?.learningTaskId == task.id) return;
-      if (_isPreparingToSend || _savingMessageEdit) {
+      if (_sendLocked || _savingMessageEdit) {
         _showReplyError('消息正在保存，请稍后切换任务');
         return;
       }
@@ -11539,7 +11631,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         break;
     }
     if (request.startNewChat) {
-      if (_savingMessageEdit || _editingQuestion != null || _isPreparingToSend) {
+      if (_savingMessageEdit || _editingQuestion != null || _sendLocked) {
         _showReplyError('请先完成当前消息，再创建工具');
         return;
       }
@@ -11651,7 +11743,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               _stoppedEmptyReplyConversationId == _conversation?.id
               ? _stoppedEmptyReplyParentId
               : null,
-          isPreparingToSend: _isPreparingToSend,
+          isPreparingToSend: _sendLocked,
+          compressingReplyId: _compressingReplyId,
+          compressedSnapshot: _compressedSnapshot,
           isSelectingVersion:
               _isSelectingAnswerVersion || _isSelectingQuestionVersion,
           isUserScrollingMessages: _userScrollingMessages,
@@ -11837,7 +11931,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ),
                 onStop: _stopReply,
                 sendingEnabled:
-                    !_isPreparingToSend &&
+                    !_sendLocked &&
                     !_preparingAttachments &&
                     !_savingMessageEdit,
                 generating: _isGenerating,
@@ -12122,7 +12216,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _checkReportDestination(AiConversationRecord? target) async {
     const busy = ScheduleException('π 正在回答，请稍后再发。问题已保留');
     const draft = ScheduleException('这段聊天里还有草稿，请先处理。追问已保留');
-    if (_isPreparingToSend ||
+    if (_sendLocked ||
         _isSelectingAnswerVersion ||
         _isSelectingQuestionVersion ||
         _isDeletingReply ||
@@ -12220,7 +12314,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (_reportComposerOccupied ||
         _isGenerating ||
-        _isPreparingToSend ||
+        _sendLocked ||
         _pendingCapabilityTask(current)?.agentTaskPending == true) {
       throw const ScheduleException('请先处理这段聊天中的消息，追问已保留');
     }
@@ -12331,11 +12425,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ? null
           : () => openAfterClose(widget.onOpenAccount!),
       accountProfile: widget.accountProfile,
-      onOpenSettings: () => openAfterClose(
+      unreadProductMessageCount: ProductMessages.instance.unreadCount,
+      onOpenProductMessages: () => openAfterClose(
         () => Navigator.of(context).push<void>(
           MaterialPageRoute<void>(
-            settings: const RouteSettings(name: PiSettingsPage.routeName),
-            builder: (_) => const PiSettingsPage(),
+            settings: const RouteSettings(name: PiProductMessagesPage.routeName),
+            builder: (_) => const PiProductMessagesPage(),
           ),
         ),
       ),
@@ -13023,6 +13118,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     );
                                                   },
                                               child: _HomeComposer(
+                                                onCompressContext:
+                                                    _compressCurrentContext,
+                                                compressing: _compressing,
+                                                contextSnapshot: _messages
+                                                    .reversed
+                                                    .where(
+                                                      (m) =>
+                                                          !m.isUser &&
+                                                          m.agentSnapshotId !=
+                                                              null,
+                                                    )
+                                                    .firstOrNull
+                                                    ?.agentSnapshotId,
                                                 key: _composerKey,
                                                 mascot: dockPi ? _pi() : null,
                                                 annotations: _annotations,
@@ -13926,7 +14034,14 @@ class _SpaceMenuItem extends StatelessWidget {
 }
 
 class _HomeComposer extends StatefulWidget {
+  final VoidCallback onCompressContext;
+  final String? contextSnapshot;
+  final bool compressing;
+
   const _HomeComposer({
+    required this.onCompressContext,
+    required this.compressing,
+    required this.contextSnapshot,
     this.mascot,
     required this.attachmentPreparationStates,
     required this.onRetryAttachment,
@@ -14558,7 +14673,8 @@ class _HomeComposerState extends State<_HomeComposer> {
                                           return _SendButton(
                                             canSend:
                                                 canSendSupplement ||
-                                                (!isGenerating &&
+                                                (!widget.compressing &&
+                                                    !isGenerating &&
                                                     (value.text
                                                             .trim()
                                                             .isNotEmpty ||
@@ -14682,6 +14798,8 @@ class _HomeComposerState extends State<_HomeComposer> {
         if (!widget.expanded)
           SkillsPluginsComposerControls(
             isReadingSpace: true,
+            contextSnapshot: widget.contextSnapshot,
+            onCompressContext: widget.onCompressContext,
             trailingControl: widget.mascot,
             onRequestLogin: widget.onRequestLogin,
             isSignedIn: widget.isSignedIn,
@@ -15032,7 +15150,12 @@ class _SendButton extends StatelessWidget {
 }
 
 class _AgentStatusHeader extends StatelessWidget {
-  const _AgentStatusHeader({required this.text, this.animated = false});
+  const _AgentStatusHeader({
+    required this.text,
+    this.animated = false,
+    this.textOnly = false,
+  });
+  final bool textOnly;
 
   final String text;
   final bool animated;
@@ -15051,17 +15174,20 @@ class _AgentStatusHeader extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SvgPicture.asset(
-            'assets/images/deepseek_think_outline_16.svg',
-            width: 16,
-            height: 16,
-            excludeFromSemantics: true,
-            colorFilter: ColorFilter.mode(
-              text == '已停止' ? const Color(0xFF9A9EA5) : const Color(0xFF4D6BFE),
-              BlendMode.srcIn,
+          if (!textOnly)
+            SvgPicture.asset(
+              'assets/images/deepseek_think_outline_16.svg',
+              width: 16,
+              height: 16,
+              excludeFromSemantics: true,
+              colorFilter: ColorFilter.mode(
+                text == '已停止'
+                    ? const Color(0xFF9A9EA5)
+                    : const Color(0xFF4D6BFE),
+                BlendMode.srcIn,
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
+          if (!textOnly) const SizedBox(width: 6),
           Flexible(
             child: animated
                 ? _ThinkingStatusText(text: text, style: textStyle)
@@ -15771,7 +15897,24 @@ Widget _liveAgentProcess({
   },
 );
 
-Widget? savedAgentProcessSummary(AiConversationMessage message) {
+Widget? savedAgentProcessSummary(
+  AiConversationMessage message, {
+  bool compressing = false,
+  bool compressed = false,
+}) {
+  if (compressing || compressed) {
+    return Padding(
+      key: ValueKey('process:${message.id}'),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        liveRegion: true,
+        child: _AgentStatusHeader(
+          textOnly: true,
+          text: compressing ? '正在压缩上下文' : '上下文已压缩',
+        ),
+      ),
+    );
+  }
   if (message.hasAgentProcess) {
     final status = savedChatProcessStatus(
       message.agentProcessStatus,
@@ -15978,6 +16121,8 @@ class _ConversationMessages extends StatefulWidget {
     this.liveQuestionSubmissions = const [],
     required this.stoppedEmptyReplyParentId,
     required this.isPreparingToSend,
+    required this.compressingReplyId,
+    required this.compressedSnapshot,
     required this.isSelectingVersion,
     required this.isUserScrollingMessages,
     required this.streamingReply,
@@ -16025,6 +16170,7 @@ class _ConversationMessages extends StatefulWidget {
   final String? continuingReplyId;
   final String? stoppedEmptyReplyParentId;
   final bool isPreparingToSend;
+  final String? compressingReplyId, compressedSnapshot;
   final bool isSelectingVersion;
   final bool isUserScrollingMessages;
   final ValueListenable<String> streamingReply;
@@ -17788,6 +17934,15 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                         )
                                       else if (savedAgentProcessSummary(
                                             row.message,
+                                            compressing:
+                                                widget.compressingReplyId ==
+                                                row.message.id,
+                                            compressed:
+                                                isLatestAssistant &&
+                                                widget.compressedSnapshot !=
+                                                    null &&
+                                                widget.compressedSnapshot ==
+                                                    row.message.agentSnapshotId,
                                           )
                                           case final process?)
                                         process,

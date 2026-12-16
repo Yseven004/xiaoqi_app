@@ -51,6 +51,16 @@ function aliyun {
 }
 try { Invoke-AliyunJson -Arguments @('ecs','RunCommand') | Out-Null } catch { }
 if ($script:calls -ne 1) { throw 'Remote write was replayed.' }
+$script:calls = 0
+function aliyun {
+    $script:calls++; $global:LASTEXITCODE=1
+    '{"error_code":"invalid_grant","message":"Refresh token expired: synthetic-token"}'
+}
+$failure = ''
+try { Invoke-AliyunJson -Arguments @('ecs','DescribeInstances') | Out-Null } catch { $failure = $_.Exception.Message }
+if ($script:calls -ne 1 -or $failure -notmatch 'OAuth expired' -or $failure -match 'synthetic-token') {
+    throw 'Expired OAuth must stop immediately without exposing credentials.'
+}
 if ($env:HTTP_PROXY -ne $originalHttpProxy -or $env:HTTPS_PROXY -ne $originalHttpsProxy) { throw 'Proxy environment was not restored.' }
 
 $definition = $ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-RemoteDeploymentLog'}, $true)

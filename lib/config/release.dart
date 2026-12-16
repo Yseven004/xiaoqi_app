@@ -1,2 +1,2 @@
-const releaseId = '2026-12-14-pi-tools';
+const releaseId = '2026-12-16-pi-agent';
 const apiContractVersion = '54';

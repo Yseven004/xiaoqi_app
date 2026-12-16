@@ -103,7 +103,7 @@ class AgentContextBudget extends GenerateMiddleware {
     return tokens;
   }
 
-  static int _messageTokens(Iterable<Message> messages) => messages.fold(
+  static int estimateMessageTokens(Iterable<Message> messages) => messages.fold(
     0,
     (sum, message) => sum + 4 + _partTokens(message.content),
   );
@@ -117,12 +117,12 @@ class AgentContextBudget extends GenerateMiddleware {
     final messages = history ?? request.messages;
     if (messages.lastOrNull case final current?
         when current.role == Role.user) {
-      if (_messageTokens([current]) > available)
+      if (estimateMessageTokens([current]) > available)
         throw ModelContextLimitExceeded();
     }
     // The official JS middleware estimates 3.5 characters per token. Request
     // stronger compaction if our mixed-language estimate exceeds the hard limit.
-    final target = _messageTokens(messages) > available
+    final target = estimateMessageTokens(messages) > available
         ? math.max(1, available ~/ 4)
         : available;
     return math.min(80000, target);
@@ -154,7 +154,8 @@ class AgentContextBudget extends GenerateMiddleware {
   ) async {
     context.cancel?.throwIfCancelled();
     AgentTurnObservation.current?.checkAuthority();
-    final rawEstimate = _overhead(request) + _messageTokens(request.messages);
+    final rawEstimate =
+        _overhead(request) + estimateMessageTokens(request.messages);
     final estimated = (rawEstimate * _usageScale).ceil();
     final reserved = _outputReserve(request);
     if (estimated + reserved > limits.contextTokens) {

@@ -35,6 +35,7 @@ import 'package:genkit/experimental.dart'
         GenkitAgents,
         SessionRunner,
         SessionSnapshot,
+        SessionState,
         SnapshotStatus,
         TurnResult;
 import 'package:genkit/genkit.dart'
@@ -64,8 +65,10 @@ import 'package:uuid/uuid.dart';
 
 import 'account_profile.dart';
 import 'app_homepage.dart';
+import 'agent_documents.dart';
 import 'agent_runtime.dart';
 import 'device_memory_context.dart';
+import 'package:pi_resources/memory.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
 import 'book_metadata_service.dart';
@@ -81,7 +84,10 @@ import 'attachment_service.dart';
 import 'chat_annotation_images.dart';
 import 'chat_completion_service.dart';
 import 'agent_context_budget.dart';
+import 'history_context.dart';
+import 'package:pi_resources/context_compression.dart';
 import 'agent_turn_observation.dart';
+import 'agent_usage.dart';
 import 'agent_background.dart';
 import 'model_limits.dart';
 import 'code_execution_service.dart';
@@ -590,7 +596,9 @@ class XiaoqiApi {
           'capability_market_v2': true,
           'ui_extensions_v1': true,
           'agent_observability_v1': true,
+          'agent_usage_v2': true,
           'agent_device_memory_v1': true,
+          'agent_memory_tools': memoryVersion,
           'agent_background_read_v1': true,
           'capability_mcp_visibility': true,
           'capability_retained_versions': true,
@@ -611,6 +619,13 @@ class XiaoqiApi {
       ..post(
         '/v1/ui-extensions/authorize-action',
         (Request r) => _authenticated(r, (d) => _uiExtensionOperation(r, d)),
+      )
+      ..get('/docs', (Request _) => Response.seeOther(Uri.parse('/docs/')))
+      ..get('/docs/', (Request _) => agentDocumentResponse(''))
+      ..get('/docs/<id>', (Request _, String id) => agentDocumentResponse(id))
+      ..get(
+        '/docs/<rest|.*>',
+        (Request _, String rest) => agentDocumentResponse('missing'),
       )
       ..get('/s/<id>', _publicChatShare)
       ..get('/c/<scope>/<kind>/<id>', _capabilityShareLanding)
@@ -1344,6 +1359,20 @@ class XiaoqiApi {
         '/v1/web/fetch',
         (request) => _authenticated(request, (_) => _fetchWebPage(request)),
       )
+      ..post(
+        '/v1/agent/context/usage',
+        (request) => _authenticated(
+          request,
+          (device) => _chatContext(request, device, apply: false),
+        ),
+      )
+      ..post(
+        '/v1/agent/context/compact',
+        (request) => _authenticated(
+          request,
+          (device) => _chatContext(request, device, apply: true),
+        ),
+      )
       ..get(
         '/v1/builtin-skill-settings',
         (request) => _authenticated(
@@ -1521,8 +1550,25 @@ class XiaoqiApi {
       )
       ..get(
         '/v1/agent/observability',
-        (request) =>
-            _authenticated(request, (device) async => _usageSummary(device)),
+        (request) => _authenticated(request, (device) async {
+          final q = request.url.queryParameters;
+          if (q['view'] != 'usage') return _usageSummary(device);
+          try {
+            return _json(
+              usageSummary(
+                store.agentUsageRecords(
+                  device.tenant,
+                  device.annotationAccount,
+                  device.value['device_id'] as String?,
+                ),
+                q,
+                DateTime.now().millisecondsSinceEpoch,
+              ),
+            );
+          } on FormatException {
+            return _json({'error': 'invalid_cursor'}, 400);
+          }
+        }),
       )
       ..get(
         '/v1/agent/tasks/<id>',
@@ -1622,6 +1668,7 @@ class XiaoqiApi {
     return (request) {
       final path = request.requestedUri.path;
       if (path == '/' ||
+          path.startsWith('/docs/') ||
           path == mcpOAuthCallbackPath ||
           path == mcpStandardOAuthCallbackPath ||
           path.startsWith('/v1/capability-shares/') ||
@@ -2256,6 +2303,12 @@ class XiaoqiApi {
       'device_id': device.value['device_id'],
       '_authenticated_device_key': device.key,
       if (device.annotationAccount != null &&
+          request.headers['x-pi-memory-tools'] == memoryVersion)
+        '_memory_tools': memoryVersion,
+      if (device.annotationAccount != null &&
+          request.headers['x-pi-memory-match'] == '1')
+        '_memory_match': true,
+      if (device.annotationAccount != null &&
           request.headers.containsKey('x-pi-memory'))
         '_device_memory': readDeviceMemory(request.headers['x-pi-memory']),
       if (device.annotationAccount case final account?)
@@ -2319,7 +2372,7 @@ class XiaoqiApi {
           )) {
         return _error('伴读快照不存在', 404);
       }
-      if (!_isCompletedReadingSnapshot(selected)) {
+      if (!_completedSnapshot(selected)) {
         return _error('伴读快照尚未完成', 409);
       }
 
@@ -2360,7 +2413,7 @@ class XiaoqiApi {
     String book,
     String workflow,
   ) {
-    if (!_isCompletedReadingSnapshot(snapshot)) return null;
+    if (!_completedSnapshot(snapshot)) return null;
     final messages = snapshot.state?.messages ?? const <Message>[];
     final answer = messages.lastOrNull;
     if (answer?.role != Role.model) return null;
@@ -2388,7 +2441,7 @@ class XiaoqiApi {
     );
   }
 
-  static bool _isCompletedReadingSnapshot(SessionSnapshot snapshot) =>
+  static bool _completedSnapshot(SessionSnapshot snapshot) =>
       snapshot.status == SnapshotStatus.completed &&
       snapshot.error == null &&
       (snapshot.finishReason == null ||
@@ -2479,7 +2532,182 @@ class XiaoqiApi {
     }
   }
 
+  // Only short-lived mutual exclusion. SessionStore owns all history.
+  final _compacting = <(String, String)>{};
+  final _activeChats = <(String, String), int>{};
+
+  Future<Response> _chatContext(
+    Request request,
+    _Device device, {
+    required bool apply,
+  }) async {
+    final account = device.annotationAccount;
+    if (account == null) return _error('请先登录个人账号', 403);
+    final tenant = device.tenant;
+    final skills = BuiltinSkillPreferences(store, tenant, account);
+    final menu = ToolMenuPreferences(store, tenant, account);
+    bool enabled() =>
+        skills.enabled(compressionSkill) &&
+        menu.overrides.contains('builtin:$compressionSkill');
+    if (!enabled()) return _error('请先在市场开启上下文压缩', 403);
+    final String id;
+    try {
+      final data = await _body(request, 1024);
+      if (data.length != 1 || data['snapshot_id'] is! String) {
+        throw const FormatException('请选择当前对话');
+      }
+      id = _safeId(data['snapshot_id'], '快照 ID');
+    } on FormatException catch (e) {
+      return _error(e.message, 400);
+    }
+    final snapshots = CloudSessionStore(store);
+    final context = {'tenant_id': tenant, '_annotation_account': account};
+    final parent = await snapshots.getSnapshot(
+      snapshotId: id,
+      context: context,
+    );
+    final session = parent?.sessionId;
+    final messages = parent?.state?.messages;
+    if (parent == null ||
+        session == null ||
+        messages == null ||
+        snapshots.readingSessionClaimed(tenant, session) ||
+        (snapshots.annotationSessionOwner(tenant, session) != account &&
+            !_canClaimExistingSession(
+              tenant,
+              parent,
+              account,
+              device.value['device_id'],
+            ))) {
+      return _error('对话不存在', 404);
+    }
+    final turn = messages
+        .where((m) => m.role == Role.user)
+        .lastOrNull
+        ?.metadata?[_remoteAgentTurnMetadataKey];
+    final taskId = turn is Map ? turn['task_id'] : null;
+    final task = taskId is String
+        ? store.get('task/$tenant/$taskId')?.value
+        : null;
+    if (task == null ||
+        task['agent_session_id'] != session ||
+        task['_request_account'] != null &&
+            task['_request_account'] != account ||
+        task['annotation_account'] != null &&
+            task['annotation_account'] != account ||
+        task['_recovery_reading'] == true) {
+      return _error('对话不存在', 404);
+    }
+    final key = (tenant, session);
+    if (!_completedSnapshot(parent) ||
+        messages.lastOrNull?.role != Role.model ||
+        task['status'] != 'completed' ||
+        _activeChats.containsKey(key) ||
+        _compacting.contains(key)) {
+      return _error('当前对话尚未完成，暂不支持压缩', 409);
+    }
+    final cancellation = CancellationController();
+    if (apply) _compacting.add(key);
+    try {
+      final childId =
+          'compact_${sha256.convert(utf8.encode('$tenant/$session/$id'))}';
+      final prior = apply
+          ? await snapshots.getSnapshot(snapshotId: childId, context: context)
+          : null;
+      bool authorized() =>
+          _deviceForKey(device.key)?.annotationAccount == account && enabled();
+      if (!authorized()) return _error('请重新检查账号和开关', 403);
+      if (prior?.parentId == id && prior?.sessionId == session) {
+        return _json({'status': 'compressed', 'snapshot_id': childId});
+      }
+      final result =
+          await compactBranch(
+            messages,
+            apply: apply,
+            cancel: cancellation.token,
+            compressor: () {
+              final host = runtime;
+              if (host is! GenkitXiaoqiAgentRuntime || !authorized())
+                throw StateError('不可用');
+              return host.manualCompressor();
+            },
+          ).timeout(
+            const Duration(minutes: 2),
+            onTimeout: () {
+              cancellation.cancel('压缩超时');
+              throw TimeoutException('压缩超时');
+            },
+          );
+      if (!authorized()) return _error('请重新检查账号和开关', 403);
+      if (!apply) {
+        final usage = task['observability'];
+        final samples = usage is Map ? usage['calls'] : null;
+        final last = samples is List ? samples.lastOrNull : null;
+        final input = last is Map ? last['input'] : null;
+        final output = last is Map ? last['output'] : null;
+        // A provider sample applies only to the exact snapshot that generated it.
+        // A compacted branch has not made another chat request yet.
+        final tokens =
+            task['agent_snapshot_id'] == id && input is num && input > 0
+            ? input + (output is num ? output : 0)
+            : result.before;
+        final percent = (tokens * 100 / ModelLimits.deepSeek.contextTokens)
+            .clamp(0, 100);
+        return _json({'status': 'usage', 'percent': percent});
+      }
+      if (identical(result.history, messages))
+        return _json({'status': 'unchanged'});
+      final child = SessionSnapshot(
+        snapshotId: childId,
+        sessionId: session,
+        parentId: id,
+        createdAt: DateTime.now().toUtc().toIso8601String(),
+        status: SnapshotStatus.completed,
+        finishReason: AgentFinishReason.stop,
+        state: SessionState.fromJson({
+          ...parent.state!.toJson(),
+          'messages': result.history.map((m) => m.toJson()).toList(),
+        }),
+      );
+      final saved = await snapshots.saveSnapshot(
+        childId,
+        (existing) => existing == null ? child : null,
+        context: context,
+      );
+      if (saved == null) return _error('对话已更新，请重试', 409);
+      return _json({'status': 'compressed', 'snapshot_id': saved});
+    } on Object {
+      return _error('压缩未完成，请稍后重试', 503);
+    } finally {
+      if (apply) _compacting.remove(key);
+    }
+  }
+
   Future<AgentResult> _runRemoteAgent(
+    SessionRunner<Map<String, dynamic>> session,
+    AgentFnOptions options,
+  ) async {
+    final key = (
+      options.context?['tenant_id']?.toString() ?? '',
+      session.session.sessionId,
+    );
+    if (_compacting.contains(key)) {
+      throw GenkitException('正在压缩上下文', status: StatusCode.failedPrecondition);
+    }
+    _activeChats[key] = (_activeChats[key] ?? 0) + 1;
+    try {
+      return await _executeRemoteAgent(session, options);
+    } finally {
+      final remaining = _activeChats[key]! - 1;
+      if (remaining == 0) {
+        _activeChats.remove(key);
+      } else {
+        _activeChats[key] = remaining;
+      }
+    }
+  }
+
+  Future<AgentResult> _executeRemoteAgent(
     SessionRunner<Map<String, dynamic>> session,
     AgentFnOptions options,
   ) async {
@@ -2579,7 +2807,8 @@ class XiaoqiApi {
       final readingDiscussion = context['_reading_discussion'] == true;
       final privateDeviceTools =
           annotationAccount != null &&
-          (config['device_note_tools'] == true ||
+          (context['_memory_tools'] == memoryVersion ||
+              config['device_note_tools'] == true ||
               config['device_file_lookup'] == true);
       final rawReadingVersion = config['reading_companion_version'];
       final readingVersion =
@@ -3106,14 +3335,20 @@ class XiaoqiApi {
               'background_read_only': context['_background_restart'] == true,
               'background_effectful': value['background_effectful'] == true,
               'observability': {
-                ...?value['observability'] as Map?,
+                ...beginUsage(
+                  value['observability'] as Map? ?? const {},
+                  requestId,
+                  DateTime.now().millisecondsSinceEpoch,
+                  learningId: learningTask,
+                  title: cleanConfig['learning_task_title'],
+                  device: context['device_id'],
+                ),
                 'status': 'running',
                 'duration_ms': null,
                 'error_type': null,
                 'request_id': requestId,
                 'session_id': sessionId,
                 'task_id': taskId,
-                'started_at_ms': DateTime.now().millisecondsSinceEpoch,
               },
               'status': 'running',
               'cancel_requested': false,
@@ -3380,6 +3615,11 @@ class XiaoqiApi {
                     taskId: taskId,
                     request: {
                       ...request,
+                      '_memory_tools': context['_memory_tools'],
+                      '_memory_match':
+                          input.resume == null &&
+                          input.message?.role == Role.user &&
+                          context['_memory_match'] == true,
                       '_authenticated_device_key':
                           context['_authenticated_device_key'],
                       'messages': [
@@ -3389,10 +3629,19 @@ class XiaoqiApi {
                     },
                     messages: modelMessages,
                     deviceMemory:
-                        input.message?.role == Role.user &&
-                            input.resume == null &&
-                            resumeControl == null &&
-                            rawConfig is Map
+                        (input.message?.role == Role.user &&
+                                input.resume == null &&
+                                resumeControl == null &&
+                                rawConfig is Map) ||
+                            (context['_memory_tools'] == memoryVersion &&
+                                !readingDiscussion &&
+                                input.resume?.respond?.any(
+                                      (p) =>
+                                          p.toolResponse.name ==
+                                              'recall_memory' &&
+                                          p.toolResponse.ref != null,
+                                    ) ==
+                                    true)
                         ? context['_device_memory'] as List<String>? ?? const []
                         : const [],
                     priorMaterialEvidence:
@@ -3958,6 +4207,11 @@ class XiaoqiApi {
       if (value['observability'] case final Map metrics) {
         updated['observability'] = {
           ...metrics,
+          ...finishUsage(
+            metrics,
+            status,
+            DateTime.now().millisecondsSinceEpoch,
+          ),
           'status': status,
           if (errorType != null) 'error_type': errorType,
           if (metrics['started_at_ms'] case final int start)
@@ -4067,6 +4321,7 @@ class XiaoqiApi {
     'capability_refresh',
     'capability_mcp_setup',
     'note_device_operation',
+    'memory_device_operation',
   };
 
   /// A fresh user turn can branch from an interrupted snapshot. In that new

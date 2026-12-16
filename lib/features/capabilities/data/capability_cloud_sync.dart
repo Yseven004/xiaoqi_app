@@ -1093,6 +1093,45 @@ class CapabilityCloudSync {
     return decoded['email']?.toString() ?? email.trim();
   }
 
+  /// Recheck the recovery address with the signed-in account. An older
+  /// invitation session can predate a binding made on another device.
+  Future<String?> checkRecoveryEmail() async {
+    final revision = _emailSessionRevision.value;
+    final beta = await _readBetaSession();
+    _checkCapabilitySession(revision);
+    if (beta == null) {
+      if (_betaOnly) throw StateError('请先登录 π');
+      return signedInEmail;
+    }
+    final response = await _client
+        .get(Uri.parse('$_baseUrl/auth/me'), headers: _headers(beta.token))
+        .timeout(const Duration(seconds: 8));
+    _checkCapabilitySession(revision);
+    final json = _checked(response);
+    final raw = json['email'];
+    if (json['authenticated'] != true ||
+        json['account_id'] != beta.accountId ||
+        !json.containsKey('email') ||
+        (raw != null && raw is! String)) {
+      throw StateError('暂时无法确认绑定状态');
+    }
+    final value = (raw as String?)?.trim();
+    final email = value == null || value.isEmpty ? null : value;
+    if (beta.email != email) {
+      final current = await _readBetaSession();
+      _checkCapabilitySession(revision);
+      if (current?.token != beta.token) throw StateError('账号已变化');
+      // A successful verification on this device may have overtaken the read.
+      if (current?.email != beta.email) return current?.email;
+      await _secureStorage.write(
+        key: _betaSessionKey,
+        value: jsonEncode({...beta.json, 'email': email}),
+      );
+      _checkCapabilitySession(revision);
+    }
+    return email;
+  }
+
   Future<void> requestEmailBindingCode(String email) async {
     await _postBetaAuth(
       'email/start',
@@ -1117,7 +1156,9 @@ class CapabilityCloudSync {
     );
     _checkCapabilitySession(revision);
     final verifiedEmail = decoded['email'];
-    if (verifiedEmail is! String || verifiedEmail.isEmpty) {
+    if (verifiedEmail is! String ||
+        verifiedEmail.isEmpty ||
+        verifiedEmail.toLowerCase() != email.trim().toLowerCase()) {
       throw StateError('服务未返回已验证的邮箱');
     }
     await _secureStorage.write(
@@ -1668,6 +1709,7 @@ class CapabilityCloudSync {
     String? expectedAuthorization,
     bool readingDiscussion = false,
     ({String messageId, Future<List<String>> Function() recall})? deviceMemory,
+    MemoryDeviceChannel? memoryChannel,
   }) {
     final revision = _emailSessionRevision.value;
     genkit_client.AgentApi<Map<String, dynamic>> create() =>
@@ -1689,6 +1731,11 @@ class CapabilityCloudSync {
                       ? await deviceMemory.recall()
                       : const <String>[],
                   () => _checkCapabilitySession(revision),
+                  channel: memoryChannel,
+                  supportsTools: () =>
+                      _supportsMemoryTools &&
+                      _builtinSkillSettings.value?['memory-management'] !=
+                          false,
                 ),
         );
     return expectedAuthorization == null &&
@@ -1718,6 +1765,55 @@ class CapabilityCloudSync {
   }) async =>
       (await findTask(taskId, expectedAuthorization: expectedAuthorization)) ??
       (throw StateError('任务不存在'));
+
+  Future<Map<String, dynamic>> _contextRequest(
+    String snapshotId, {
+    required bool apply,
+  }) async {
+    final revision = _emailSessionRevision.value;
+    final token = await _authenticatedEmailToken();
+    _checkCapabilitySession(revision);
+    final action = apply ? 'compact' : 'usage';
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/agent/context/$action'),
+          headers: _headers(token),
+          body: jsonEncode({'snapshot_id': snapshotId}),
+        )
+        .timeout(Duration(seconds: apply ? 130 : 12));
+    _checkCapabilitySession(revision);
+    if (response.statusCode == 409) throw StateError('回复尚未完成，暂不支持压缩');
+    if (response.statusCode == 403) throw StateError('请先在市场开启上下文压缩');
+    if (response.statusCode == 404) throw StateError('当前对话暂不支持压缩');
+    if (response.statusCode != 200) throw StateError('上下文压缩失败，请稍后重试');
+    return _checked(response);
+  }
+
+  Future<double> contextUsage(String snapshotId) async {
+    final result = await _contextRequest(snapshotId, apply: false);
+    final percent = result['percent'];
+    if (result['status'] != 'usage' ||
+        percent is! num ||
+        !percent.isFinite ||
+        percent < 0 ||
+        percent > 100) {
+      throw const FormatException('上下文占用数据无效');
+    }
+    return percent.toDouble();
+  }
+
+  Future<String?> compressContext(String snapshotId) async {
+    final result = await _contextRequest(snapshotId, apply: true);
+    if (result['status'] == 'unchanged') return null;
+    final next = result['snapshot_id'];
+    if (result['status'] != 'compressed' ||
+        next is! String ||
+        next == snapshotId ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(next)) {
+      throw StateError('压缩结果无效，已保留原上下文');
+    }
+    return next;
+  }
 
   Future<void> acknowledgeTaskDelivery(String taskId, String snapshotId) async {
     if (!_betaOnly) return;
@@ -2468,7 +2564,9 @@ class CapabilityCloudSync {
   bool get supportsUiExtensions => _supportsUiExtensions;
   bool _supportsBackgroundRead = false;
   bool _supportsAgentObservability = false;
+  bool _supportsUsage = false;
   bool _supportsDeviceMemory = false;
+  bool _supportsMemoryTools = false;
   Future<void>? _contractVerification;
 
   Future<void> _requireMarketDetails() async {
@@ -2517,7 +2615,10 @@ class CapabilityCloudSync {
     _supportsUiExtensions = health['ui_extensions_v1'] == true;
     _supportsBackgroundRead = health['agent_background_read_v1'] == true;
     _supportsAgentObservability = health['agent_observability_v1'] == true;
+    _supportsUsage = health['agent_usage_v2'] == true;
     _supportsDeviceMemory = health['agent_device_memory_v1'] == true;
+    _supportsMemoryTools =
+        health['agent_memory_tools'] == memoryProtocolVersion;
     _contractCheckedAt = DateTime.now();
   }
 
@@ -2659,6 +2760,27 @@ class CapabilityCloudSync {
       ownerEmail: owner,
     );
     return records.where((r) => !r.isDeleted).toList();
+  }
+
+  Future<Map<String, dynamic>> personalUsage(
+    Map<String, String> filters,
+  ) async {
+    final session = _emailSessionRevision.value;
+    final token = await _requireToken();
+    _checkCapabilitySession(session);
+    if (!_supportsUsage) return {'supported': false};
+    final data = _checked(
+      await _client
+          .get(
+            Uri.parse(
+              '$_baseUrl/agent/observability',
+            ).replace(queryParameters: {...filters, 'view': 'usage'}),
+            headers: _headers(token),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
+    _checkCapabilitySession(session);
+    return data['v'] == 2 ? data : {'supported': false};
   }
 
   Future<Map<String, dynamic>> agentObservability() async {

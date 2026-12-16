@@ -119,6 +119,16 @@ Map<String, Object?> addModelSample(Map previous, Map sample) {
       'estimated_cost_usd':
           (previous['estimated_cost_usd'] as num? ?? 0) + cost,
     'last_model_id': sample['model_id'],
+    if (previous['periods'] != null)
+      'calls': [
+        ...?previous['calls'] as List?,
+        {
+          'id': '${previous['request_id']}:${previous['model_calls'] ?? 0}',
+          'at': DateTime.now().millisecondsSinceEpoch,
+          if (input != null) 'input': input,
+          if (output != null) 'output': output,
+        },
+      ],
   };
 }
 

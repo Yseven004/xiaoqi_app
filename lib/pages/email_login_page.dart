@@ -9,11 +9,13 @@ class EmailLoginPage extends StatefulWidget {
   const EmailLoginPage({
     required this.onAuthenticated,
     this.binding = false,
+    this.cloud,
     super.key,
   });
 
   final VoidCallback onAuthenticated;
   final bool binding;
+  final CapabilityCloudSync? cloud;
 
   @override
   State<EmailLoginPage> createState() => _EmailLoginPageState();
@@ -74,7 +76,7 @@ class _EmailLoginPageState extends State<EmailLoginPage>
       _message = null;
     });
     try {
-      final cloud = CapabilityCloudSync.instance;
+      final cloud = widget.cloud ?? CapabilityCloudSync.instance;
       if (widget.binding) {
         await cloud.requestEmailBindingCode(email);
       } else {
@@ -136,7 +138,7 @@ class _EmailLoginPageState extends State<EmailLoginPage>
       _message = null;
     });
     try {
-      final cloud = CapabilityCloudSync.instance;
+      final cloud = widget.cloud ?? CapabilityCloudSync.instance;
       if (widget.binding) {
         await cloud.bindVerifiedEmail(email: email, code: code);
       } else {
@@ -193,7 +195,7 @@ class _EmailLoginPageState extends State<EmailLoginPage>
                       const SizedBox(height: 10),
                       Text(
                         widget.binding
-                            ? '验证邮箱后，换机或退出登录时可以找回账号。'
+                            ? '支持 QQ 邮箱等常用邮箱。验证后，换机或退出登录时可以找回账号。'
                             : '用已绑定的邮箱验证身份，登录原来的 π 账号。',
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: AppColors.textSecondary),

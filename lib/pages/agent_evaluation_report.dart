@@ -2,6 +2,10 @@ import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+
+import '../widgets/pi_page.dart';
+import '../widgets/pi_settings_ui.dart';
 
 class AgentEvaluationReport {
   const AgentEvaluationReport(this.cases, this.metrics);
@@ -40,13 +44,34 @@ class AgentEvaluationReport {
   }
 }
 
-class AgentEvaluationReportTile extends StatefulWidget {
+class AgentEvaluationReportTile extends StatelessWidget {
   const AgentEvaluationReportTile({super.key});
   @override
-  State<AgentEvaluationReportTile> createState() => _ReportTileState();
+  Widget build(BuildContext context) => SettingsGroup(
+    children: [
+      SettingsRow(
+        icon: PhosphorIconsRegular.folder,
+        title: '打开本机评测报告',
+        detail: '本机导入，不随上方筛选条件变化',
+        onTap: () => Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            settings: const RouteSettings(name: '/pi/settings/usage/report'),
+            builder: (_) => const _ReportPage(),
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
-class _ReportTileState extends State<AgentEvaluationReportTile> {
+class _ReportPage extends StatefulWidget {
+  const _ReportPage();
+  @override
+  State<_ReportPage> createState() => _ReportTileState();
+}
+
+class _ReportTileState extends State<_ReportPage> {
   AgentEvaluationReport? _report;
   String? _error;
   bool _opening = false;
@@ -90,26 +115,60 @@ class _ReportTileState extends State<AgentEvaluationReportTile> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      ListTile(
-        title: const Text('打开本机评测报告'),
-        subtitle: Text(_error ?? '读取评测工具生成的 JSON 汇总，在本机查看六项指标。'),
-        trailing: const Icon(Icons.folder_open),
-        onTap: _opening ? null : _open,
-      ),
-      if (_report case final report?) ...[
-        ListTile(title: Text('评测用例共 ${report.cases} 个')),
-        for (final entry in report.metrics.entries)
-          ListTile(
-            title: Text(AgentEvaluationReport.labels[entry.key]!),
-            subtitle: Text(
-              entry.value.score == null
-                  ? '未测'
-                  : '${(entry.value.score! * 100).toStringAsFixed(1)}% · ${entry.value.samples} 个样本',
-            ),
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: settingsGround,
+    appBar: settingsBar(context, '本机评测报告'),
+    body: SettingsBody(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '本机导入',
+                      style: TextStyle(color: piPageInk, fontSize: 16),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _opening ? null : _open,
+                    style: TextButton.styleFrom(foregroundColor: piPageInk),
+                    child: Text(_opening ? '正在读取…' : '选择文件'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Text(
+                _error ??
+                    (_report == null
+                        ? '请选择评测工具导出的 JSON 汇总文件（最大 64 KB）。'
+                        : '共 ${_report!.cases} 个评测用例。'),
+                style: TextStyle(
+                  fontSize: 14,
+                  color: _error == null ? settingsMuted : piPageRed,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        if (_report case final report?)
+          SettingsGroup(
+            title: '评测结果',
+            children: [
+              for (final entry in report.metrics.entries)
+                SettingsValue(
+                  AgentEvaluationReport.labels[entry.key]!,
+                  entry.value.score == null
+                      ? '未测'
+                      : '${(entry.value.score! * 100).toStringAsFixed(1)}% · ${entry.value.samples} 个样本',
+                ),
+            ],
           ),
       ],
-    ],
+    ),
   );
 }

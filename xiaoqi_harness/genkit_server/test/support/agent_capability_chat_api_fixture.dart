@@ -364,6 +364,266 @@ Future<void> main(List<String> args) async {
     httpClient: coalescingClient,
   );
   try {
+    if (args.contains('--compression')) {
+      final chat = alice.chat();
+      final prior = await finish(
+        chat.sendStream(message: turn('context-old', '先记下本轮的设计进度')),
+      );
+      final current = await finish(
+        chat.sendStream(message: turn('context-main', '请压缩当前对话并继续')),
+      );
+      expectThat(
+        current.text.contains('请使用快捷操作'),
+        'chat must not start manual compression',
+      );
+      Future<Map> post(
+        String tenant,
+        String name,
+        String id, {
+        int status = 200,
+      }) async {
+        final res = await http.post(
+          Uri.parse(agentUrl.replaceFirst('/chat', '/context/$name')),
+          headers: headers(tenant),
+          body: jsonEncode({'snapshot_id': id}),
+        );
+        expectThat(
+          res.statusCode == status,
+          'context $name unexpected status',
+          res.statusCode,
+        );
+        return jsonDecode(res.body) as Map;
+      }
+
+      Future<void> toggle(String tenant, bool visible) async {
+        final res = await http.put(
+          Uri.parse(
+            agentUrl.replaceFirst('/agent/chat', '/builtin-skill-settings'),
+          ),
+          headers: headers(tenant),
+          body: jsonEncode({
+            'menu_item': 'builtin:context-compression',
+            'visible': visible,
+          }),
+        );
+        expectThat(res.statusCode == 200, 'menu toggle failed', res.statusCode);
+      }
+
+      final id = current.snapshotId!;
+      await post(owner, 'compact', id, status: 403);
+      await toggle(owner, true);
+      await toggle(other, true);
+      await post(other, 'compact', id, status: 404);
+      await post(other, 'usage', id, status: 404);
+      expectThat(
+        (await post(owner, 'usage', id))['percent'] is num,
+        'usage unavailable',
+      );
+      expectThat(
+        (await post(owner, 'compact', prior.snapshotId!))['status'] ==
+            'unchanged',
+        'too little history',
+      );
+      // Both requests reach the same runtime before the summary model replies.
+      final attempts = await Future.wait([
+        for (var i = 0; i < 2; i++)
+          http.post(
+            Uri.parse(agentUrl.replaceFirst('/chat', '/context/compact')),
+            headers: headers(owner),
+            body: jsonEncode({'snapshot_id': id}),
+          ),
+      ]);
+      expectThat(
+        attempts.where((r) => r.statusCode == 409).length == 1,
+        'expected one busy response',
+      );
+      final done =
+          jsonDecode(attempts.singleWhere((r) => r.statusCode == 200).body)
+              as Map;
+      final child = done['snapshot_id'] as String;
+      expectThat(
+        done['status'] == 'compressed' && child != id,
+        'child missing',
+      );
+      expectThat(
+        (await post(owner, 'compact', id))['snapshot_id'] == child,
+        'retry created a second summary',
+      );
+      expectThat(
+        (await post(owner, 'compact', child))['status'] == 'unchanged',
+        'duplicated summary',
+      );
+      final unauthorized = await http.post(
+        Uri.parse(agentUrl.replaceFirst('/chat', '/context/compact')),
+        headers: {'x-xiaoqi-contract': apiContractVersion},
+        body: jsonEncode({'snapshot_id': id}),
+      );
+      expectThat(unauthorized.statusCode == 401, 'anonymous compact allowed');
+      final tampered = await http.post(
+        Uri.parse(agentUrl.replaceFirst('/chat', '/context/compact')),
+        headers: headers(owner),
+        body: jsonEncode({'snapshot_id': id, 'messages': []}),
+      );
+      expectThat(
+        tampered.statusCode == 400,
+        'client supplied messages accepted',
+      );
+      final after = await post(owner, 'usage', child);
+      expectThat(
+        after['percent'] is num && after.length == 2,
+        'leaked conversation',
+      );
+      final saved = await CloudSessionStore(
+        store,
+      ).getSnapshot(snapshotId: child, context: {'tenant_id': owner});
+      final raw = jsonEncode(saved!.state!.messages);
+      expectThat(
+        saved.parentId == id &&
+            saved.sessionId == current.sessionId &&
+            raw.contains('ORIGINAL_421') &&
+            raw.contains('SUMMARY_421') &&
+            !raw.contains('compact-421'),
+        'wrong parent, original history or metadata',
+      );
+      final next = await finish(
+        alice
+            .chat(snapshotId: child)
+            .sendStream(message: turn('context-next', '继续当前分支')),
+      );
+      final sibling = await finish(
+        alice
+            .chat(snapshotId: id)
+            .sendStream(message: turn('context-sibling', '继续压缩前的分支')),
+      );
+      expectThat(
+        next.text.contains('摘要可用') && sibling.text.contains('原文可用'),
+        'compression leaked across branches',
+      );
+      await toggle(owner, false);
+      await post(owner, 'compact', id, status: 403);
+      print('CHAT_CAPABILITY_OK');
+      return;
+    }
+    if (args.contains('--memory')) {
+      var resumed = false;
+      final client = remoteAgent<Map<String, dynamic>>(
+        url: agentUrl,
+        headers: () => {
+          ...headers(owner),
+          'x-pi-memory-tools': '1.0.0',
+          if (!resumed) 'x-pi-memory-match': '1',
+          if (resumed)
+            'x-pi-memory': base64UrlEncode(
+              utf8.encode(jsonEncode(['r1 PRIVATE_DEMO_318'])),
+            ),
+        },
+      );
+      final chat = client.chat();
+      final paused = await finish(
+        chat.sendStream(message: turn('memory-read', '什么是机会成本？')),
+      );
+      expectThat(
+        paused.interrupts.length == 1 &&
+            paused.interrupts.single.name == 'recall_memory' &&
+            details(paused)['type'] == 'memory_device_operation',
+        'no real device interrupt',
+        paused.text,
+      );
+      resumed = true;
+      final done = await finish(
+        chat.resumeStream(
+          respond: [
+            paused.interrupts.single.respond({
+              'status': 'matched',
+              'revision': 1,
+              'matches': [
+                {'ref': 'r1', 'scope': 'account'},
+              ],
+            }),
+          ],
+        ),
+      );
+      expectThat(
+        done.sessionId == paused.sessionId && done.text.contains('术语解释完成'),
+        'resume failed',
+        done.text,
+      );
+      final saved = await client.getSnapshot(snapshotId: done.snapshotId);
+      expectThat(
+        saved != null &&
+            !jsonEncode(saved.raw.toJson()).contains('PRIVATE_DEMO_318'),
+        'private data in snapshot',
+      );
+      resumed = false;
+      final writer = client.chat();
+      final writing = await finish(
+        writer.sendStream(message: turn('memory-write', '请记住我喜欢简短回答')),
+      );
+      expectThat(
+        writing.interrupts.single.name == 'update_memory' &&
+            details(writing)['operation']['action'] == 'add',
+        'write was not interrupted',
+      );
+      final written = await finish(
+        writer.resumeStream(
+          respond: [
+            writing.interrupts.single.respond({
+              'status': 'saved',
+              'revision': 1,
+            }),
+          ],
+        ),
+      );
+      expectThat(written.text.contains('保存回执'), 'write did not resume');
+
+      final eraser = client.chat();
+      final reading = await finish(
+        eraser.sendStream(message: turn('memory-forget', '请忘掉术语偏好')),
+      );
+      expectThat(
+        reading.interrupts.single.name == 'recall_memory',
+        'no target lookup',
+      );
+      resumed = true;
+      final deleting = await finish(
+        eraser.resumeStream(
+          respond: [
+            reading.interrupts.single.respond({
+              'status': 'matched',
+              'revision': 1,
+              'matches': [
+                {'ref': 'r1', 'scope': 'account'},
+              ],
+            }),
+          ],
+        ),
+      );
+      resumed = false;
+      expectThat(
+        deleting.interrupts.single.name == 'forget_memory' &&
+            details(deleting)['operation']['ref'] == 'r1',
+        'wrong forget target',
+      );
+      final cancelled = await finish(
+        eraser.resumeStream(
+          respond: [
+            deleting.interrupts.single.respond({'status': 'cancelled'}),
+          ],
+        ),
+      );
+      expectThat(
+        cancelled.text.contains('取消删除'),
+        'cancelled forget reported success',
+      );
+      final last = await client.getSnapshot(snapshotId: cancelled.snapshotId);
+      expectThat(
+        !jsonEncode(last!.raw.toJson()).contains('PRIVATE_DEMO_318'),
+        'private memory stored in resumed session',
+      );
+      await client.close();
+      print('CHAT_CAPABILITY_OK');
+      return;
+    }
     if (args.contains('--files-only')) {
       final bytes = utf8.encode('{"width":320,"height":180}');
       const key = 'tenants/alice/tasks/previous/artifacts/graph';

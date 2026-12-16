@@ -88,6 +88,7 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
         name != '/pi/account' &&
         name?.startsWith('/pi/account/') != true &&
         name != '/pi/settings' &&
+        name?.startsWith('/pi/settings/') != true &&
         _manualChecks == 0 &&
         !_showing &&
         (focus == null ||

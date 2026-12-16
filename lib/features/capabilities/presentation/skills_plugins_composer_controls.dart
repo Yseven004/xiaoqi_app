@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+import 'package:pi_resources/context_compression.dart';
+import 'package:pi_resources/memory.dart';
 
 import '../../../services/account_preferences.dart';
 import '../../../widgets/app_toast.dart';
@@ -22,6 +24,9 @@ import 'skill_presentation.dart';
 class SkillsPluginsComposerControls extends StatefulWidget {
   const SkillsPluginsComposerControls({
     required this.isReadingSpace,
+    this.isReadingDiscussion = false,
+    this.contextSnapshot,
+    this.onCompressContext,
     required this.onCapabilitySelected,
     required this.onDrawingSelected,
     required this.onSaveReviewDraft,
@@ -48,6 +53,10 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   });
 
   final bool isReadingSpace;
+  // Home and the reading companion both enable the shared workspace menu.
+  final bool isReadingDiscussion;
+  final String? contextSnapshot;
+  final VoidCallback? onCompressContext;
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
   final VoidCallback onDrawingSelected;
   final CapabilityDraft? reviewDraft;
@@ -283,7 +292,7 @@ class _SkillsPluginsComposerControlsState
         return;
       }
     }
-    if (id == 'find-skills' || id == 'skill-installer') {
+    if (const {'find-skills', 'skill-installer', memorySkill}.contains(id)) {
       unawaited(_recordUse('builtin:$id'));
     }
     widget.onCapabilitySelected({
@@ -331,6 +340,7 @@ class _SkillsPluginsComposerControlsState
   void _openMenu(_ComposerMenu menu) {
     if (!mounted || !widget.isReadingSpace) return;
     widget.onOpenMenu();
+    _usage = null;
     setState(() => _menu = menu);
     _menuPortal.show();
     if (menu != _ComposerMenu.task) unawaited(_loadRecent());
@@ -412,6 +422,61 @@ class _SkillsPluginsComposerControlsState
     widget.onSearchFocusChanged?.call(focused);
   }
 
+  String? _usageId;
+  Future<double>? _usage;
+
+  ComposerMenuItem _compressionAction() {
+    final id = widget.contextSnapshot;
+    if (_usage == null || id != _usageId) {
+      _usageId = id;
+      _usage = id == null ? null : _cloud.contextUsage(id);
+      // A search can hide the row before either builder attaches.
+      _usage?.ignore();
+    }
+    Widget usage(bool icon) => FutureBuilder<double>(
+      key: ValueKey((icon, id)),
+      future: _usage,
+      builder: (context, snapshot) {
+        final percent = id == null ? 0.0 : snapshot.data;
+        final ink = Theme.of(context).colorScheme.onSurface;
+        if (icon) {
+          return SizedBox.square(
+            dimension: 22,
+            child: CircularProgressIndicator(
+              value: (percent ?? 0) / 100,
+              color: ink.withValues(alpha: .82),
+              backgroundColor: ink.withValues(alpha: .16),
+              strokeWidth: 3.4,
+              strokeCap: StrokeCap.round,
+            ),
+          );
+        }
+        final value = percent == null
+            ? '—'
+            : percent > 0 && percent < 1
+            ? '<1%'
+            : '${percent.round()}%';
+        return Text(
+          '已用 $value',
+          semanticsLabel: percent == null ? '占用暂不可用' : '上下文估算已用 $value',
+          style: TextStyle(fontSize: 13, color: ink.withValues(alpha: .62)),
+        );
+      },
+    );
+    return ComposerMenuItem(
+      id: 'builtin:$compressionSkill',
+      title: compressionName,
+      keywords: '压缩上下文 精简对话 压缩对话',
+      detail: compressionDescription,
+      art: usage(true),
+      trailing: usage(false),
+      select: () {
+        _closeMenu();
+        widget.onCompressContext?.call();
+      },
+    );
+  }
+
   ComposerMenuItem _quick(ComposerQuickAction action, [VoidCallback? select]) =>
       ComposerMenuItem(
         id: action.id,
@@ -427,7 +492,11 @@ class _SkillsPluginsComposerControlsState
         id: 'builtin:$id',
         title: name,
         detail: intro,
-        keywords: id == 'find-skills' ? '查找技能 搜索插件' : '安装技能 管理插件',
+        keywords: switch (id) {
+          'find-skills' => '查找技能 搜索插件',
+          memorySkill => '记忆系统 个人偏好 记住 遗忘',
+          _ => '安装技能 管理插件',
+        },
         art: CapabilityArtwork(catalogId: id, kind: 'skill', size: 30),
         select: () => _selectBuiltin(id, name),
       );
@@ -525,6 +594,11 @@ class _SkillsPluginsComposerControlsState
                     _quick(ComposerQuickAction.visualize, _selectVisualization),
                   if (builtin(superNotesId))
                     _quick(ComposerQuickAction.superNotes),
+                  if (widget.onCompressContext != null &&
+                      !widget.isReadingDiscussion &&
+                      settings?[compressionSkill] == true &&
+                      builtin(compressionSkill))
+                    _compressionAction(),
                   _quick(ComposerQuickAction.drawing, () {
                     _closeMenu();
                     widget.onDrawingSelected();
@@ -541,6 +615,8 @@ class _SkillsPluginsComposerControlsState
                             'Find Skills',
                             findSkillsIntro,
                           ),
+                        if (builtin(memorySkill) && !widget.isReadingDiscussion)
+                          _builtinSkill(memorySkill, '记忆管理', memoryDescription),
                         if (builtin('skill-installer'))
                           _builtinSkill(
                             'skill-installer',

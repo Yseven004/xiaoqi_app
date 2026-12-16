@@ -1,3 +1,5 @@
+import 'package:pi_resources/context_compression.dart';
+
 import 'builtin_capability_skills.dart';
 import 'store.dart';
 
@@ -30,7 +32,7 @@ class ToolMenuPreferences {
     final kind = parts.first;
     final id = parts.last;
     if (kind == 'builtin') {
-      if (!builtinCapabilitySkills.containsKey(id)) {
+      if (id != compressionSkill && !builtinCapabilitySkills.containsKey(id)) {
         throw const FormatException('内置工具不存在');
       }
     } else if (kind != 'cap' && kind != 'mcp') {

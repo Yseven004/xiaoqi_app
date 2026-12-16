@@ -62,7 +62,6 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.unreadSchedules,
     this.onOpenAccount,
     this.onOpenProductMessages,
-    this.onOpenSettings,
     this.accountProfile,
     this.unreadProductMessageCount,
     this.onConversationChanged,
@@ -95,7 +94,6 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final ValueListenable<bool>? unreadSchedules;
   final VoidCallback? onOpenAccount;
   final VoidCallback? onOpenProductMessages;
-  final VoidCallback? onOpenSettings;
   final ValueListenable<PiProfile>? accountProfile;
   final ValueListenable<int>? unreadProductMessageCount;
   final ValueChanged<AiConversationRecord>? onConversationChanged;
@@ -1880,13 +1878,6 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                     builder: (_, count, _) =>
                         _buildProductMessagesButton(count),
                   ),
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: '设置',
-                  style: _accountActionStyle,
-                  icon: const Icon(PhosphorIconsRegular.gear, color: _ink),
-                  onPressed: widget.onOpenSettings,
-                ),
               ],
             ),
           ),
@@ -1898,7 +1889,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   Widget _buildProfileButton([PiProfile profile = const PiProfile()]) {
     return Semantics(
       button: true,
-      label: '用户账号',
+      label: '账号与设置',
       child: InkWell(
         borderRadius: BorderRadius.circular(9),
         splashFactory: NoSplash.splashFactory,

@@ -16,6 +16,36 @@ import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/widgets/agent_reply_markdown.dart';
 
 void main() {
+  testWidgets('compression replaces the runtime line with plain text only', (
+    tester,
+  ) async {
+    final message = AiConversationMessage(
+      text: '原回复',
+      isUser: false,
+      createdAt: DateTime(2026),
+      agentProcessDurationMs: 18000,
+      agentProcessStatus: 'completed',
+      agentProcessSummary: '已完成',
+    );
+    for (final busy in [true, false]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: savedAgentProcessSummary(
+              message,
+              compressing: busy,
+              compressed: !busy,
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(Text), findsOneWidget);
+      expect(find.text(busy ? '正在压缩上下文' : '上下文已压缩'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(SvgPicture), findsNothing);
+    }
+  });
+
   const explanation = '我会用站会整理核对阻塞。';
   const rows = <Map<String, Object?>>[
     {

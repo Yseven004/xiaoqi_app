@@ -234,6 +234,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               child: SkillsPluginsComposerControls(
                 key: _controls,
                 isReadingSpace: true,
+                isReadingDiscussion: true,
                 isSignedIn: widget.signedIn,
                 onRequestLogin: widget.requestLogin,
                 onOpenMenu: () => _setSharedOpen(true),

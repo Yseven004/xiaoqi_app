@@ -188,51 +188,129 @@ void main() {
     },
   );
 
-  testWidgets('restored avatar can be removed without losing its nickname', (
-    tester,
-  ) async {
-    final avatar = base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
-      '/x8AAwMCAO+jkKsAAAAASUVORK5CYII=',
-    );
-    PiProfile? saved;
-    final store = _EditorStore(
-      (draft) async => saved = draft,
-      initial: const PiProfile(),
-      recovered: (
-        nickname: '选图前昵称',
-        nicknameEdited: false,
-        revision: 8,
-        avatarBytes: avatar,
-      ),
-    );
-    addTearDown(store.dispose);
-    await tester.pumpWidget(
-      MaterialApp(home: PiProfileEditorPage(profiles: store)),
-    );
-    await tester.pumpAndSettle();
-    final badge = find.byIcon(Icons.photo_camera_rounded);
-    final field = find.byType(TextField);
-    final fieldTop = tester.getTopLeft(field).dy;
-    expect(find.text('选图前昵称'), findsOneWidget);
-    await tester.tapAt(tester.getCenter(badge));
-    await tester.pumpAndSettle();
-    expect(find.text('从相册选择'), findsOneWidget);
-    await tester.tap(find.text('移除头像'));
-    await tester.pumpAndSettle();
-    expect(tester.getTopLeft(field).dy, fieldTop);
-    expect(find.text('选图前昵称'), findsOneWidget);
+  testWidgets(
+    'default avatar goes straight to gallery, chosen photo saves only on Done',
+    (tester) async {
+      PiProfile? saved;
+      final photo = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+        '/x8AAwMCAO+jkKsAAAAASUVORK5CYII=',
+      );
+      final store = _EditorStore((draft) async => saved = draft);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: PiProfileEditorPage(profiles: store)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('更换头像'));
+      await tester.pumpAndSettle();
+      expect(store.pickCount, 1);
+      expect(store.value.avatarBytes, isNull);
+      expect(saved, isNull);
+      expect(find.text('从相册选择'), findsNothing);
+      store.nextPhoto = photo;
+      await tester.tap(find.byTooltip('更换头像'));
+      await tester.pumpAndSettle();
+      expect(store.pickCount, 2);
+      expect(saved, isNull);
+      expect(store.value.avatarBytes, isNull);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(saved?.avatarBytes, same(photo));
+      expect(saved?.nickname, '原昵称');
+    },
+  );
 
-    await tester.tapAt(tester.getCenter(badge));
-    await tester.pumpAndSettle();
-    expect(find.text('从相册选择'), findsNothing);
-    expect(store.pickCount, 1);
-    await tester.tap(find.text('完成'));
-    await tester.pumpAndSettle();
-    expect(saved?.nickname, '选图前昵称');
-    expect(saved?.revision, 8);
-    expect(saved?.avatarBytes, same(avatar));
-  });
+  testWidgets(
+    'gallery cancellation keeps nickname, existing avatar and pending edits',
+    (tester) async {
+      final avatar = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+        '/x8AAwMCAO+jkKsAAAAASUVORK5CYII=',
+      );
+      PiProfile? saved;
+      final store = _EditorStore(
+        (draft) async => saved = draft,
+        initial: PiProfile(nickname: '原昵称', revision: 8, avatarBytes: avatar),
+      );
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: PiProfileEditorPage(profiles: store)),
+      );
+      await tester.pumpAndSettle();
+      final avatarButton = find.byTooltip('更换头像');
+      await tester.tap(avatarButton);
+      await tester.pumpAndSettle();
+      expect(store.pickCount, 1);
+      expect(find.text('从相册选择'), findsNothing);
+      expect(find.text('移除头像'), findsNothing);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '完成'))
+            .onPressed,
+        isNull,
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, '昵称草稿');
+      await tester.tap(avatarButton);
+      await tester.pumpAndSettle();
+      expect(store.pickCount, 2);
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isFalse);
+      expect(saved, isNull);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(saved?.nickname, '昵称草稿');
+      expect(saved?.avatarBytes, same(avatar));
+    },
+  );
+
+  testWidgets(
+    'restored avatar opens gallery directly, cancelling keeps the draft',
+    (tester) async {
+      final avatar = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'
+        '/x8AAwMCAO+jkKsAAAAASUVORK5CYII=',
+      );
+      PiProfile? saved;
+      final store = _EditorStore(
+        (draft) async => saved = draft,
+        initial: const PiProfile(),
+        recovered: (
+          nickname: '选图前昵称',
+          nicknameEdited: false,
+          revision: 8,
+          avatarBytes: avatar,
+        ),
+      );
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: PiProfileEditorPage(profiles: store)),
+      );
+      await tester.pumpAndSettle();
+      final badge = find.byIcon(Icons.photo_camera_rounded);
+      final field = find.byType(TextField);
+      final fieldTop = tester.getTopLeft(field).dy;
+      expect(find.text('选图前昵称'), findsOneWidget);
+      await tester.tapAt(tester.getCenter(badge));
+      await tester.pumpAndSettle();
+      expect(find.text('从相册选择'), findsNothing);
+      expect(find.text('移除头像'), findsNothing);
+      expect(store.pickCount, 1);
+      expect(find.byType(Image), findsWidgets);
+      expect(tester.getTopLeft(field).dy, fieldTop);
+      expect(find.text('选图前昵称'), findsOneWidget);
+
+      await tester.tapAt(tester.getCenter(badge));
+      await tester.pumpAndSettle();
+      expect(find.text('从相册选择'), findsNothing);
+      expect(store.pickCount, 2);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(saved?.nickname, '选图前昵称');
+      expect(saved?.revision, 8);
+      expect(saved?.avatarBytes, same(avatar));
+    },
+  );
 }
 
 class _EditorStore extends PiProfileStore {
@@ -250,6 +328,7 @@ class _EditorStore extends PiProfileStore {
   final Future<PiProfile> Function(PiProfile) _onSave;
   final PiAvatarDraft? recovered;
   int pickCount = 0;
+  Uint8List? nextPhoto;
 
   @override
   Future<PiAvatarDraft?> takeRecoveredAvatar() async => recovered;
@@ -261,7 +340,7 @@ class _EditorStore extends PiProfileStore {
     required int revision,
   }) async {
     pickCount++;
-    return recovered?.avatarBytes;
+    return nextPhoto;
   }
 
   @override

@@ -1,6 +1,59 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:pi_resources/memory.dart';
+import 'agent_memory_store.dart';
+
+const memoryProtocolVersion = memoryVersion;
+
+/// One instance per user turn. Never store a recalled passage in a tool result.
+class MemoryDeviceChannel {
+  MemoryDeviceChannel(this.store, this.scope, this.text);
+  final AgentMemoryStore store;
+  final AgentMemoryScope scope;
+  final String text;
+  String? _ref;
+  Map? _receipt;
+  void bind(String ref, Map receipt) {
+    _ref = ref;
+    _receipt = receipt;
+  }
+
+  bool owns(Map input) =>
+      _receipt != null &&
+      _receipt!['revision'] == input['revision'] &&
+      (_receipt!['matches'] as List? ?? []).whereType<Map>().any(
+        (e) => e['ref'] == input['ref'],
+      );
+  Future<void> attach(http.Request request, Map data, bool fresh) async {
+    request.followRedirects = false;
+    request.headers['x-pi-memory-tools'] = memoryVersion;
+    if (fresh) {
+      if (await store.hasMatch(scope, text)) {
+        request.headers['x-pi-memory-match'] = '1';
+      }
+      return;
+    }
+    final resume = data['resume'];
+    final responses = resume is Map ? resume['respond'] : null;
+    if (responses is! List || _ref == null || _receipt == null) return;
+    for (final r in responses.whereType<Map>()) {
+      final part = r['toolResponse'];
+      if (part is! Map ||
+          part['name'] != 'recall_memory' ||
+          part['ref'] != _ref) {
+        continue;
+      }
+      final excerpts = await store.excerpts(scope, text, _receipt!);
+      if (excerpts.isNotEmpty) {
+        request.headers['x-pi-memory'] = base64UrlEncode(
+          utf8.encode(jsonEncode(excerpts)),
+        );
+      }
+      break;
+    }
+  }
+}
 
 /// Genkit uses the same header resolver for turns, snapshots and cancellation.
 /// Attach the transient context only to the specific newly authored turn.
@@ -10,8 +63,12 @@ class AgentMemoryHttpClient extends http.BaseClient {
     this.turnUrl,
     this.messageId,
     this.recall,
-    this.checkAccount,
-  );
+    this.checkAccount, {
+    this.channel,
+    this.supportsTools,
+  });
+  final MemoryDeviceChannel? channel;
+  final bool Function()? supportsTools;
   final http.Client inner;
   final Uri turnUrl;
   final String messageId;
@@ -33,7 +90,19 @@ class AgentMemoryHttpClient extends http.BaseClient {
           ? message['metadata']
           : null;
       final turn = meta is Map ? meta['xiaoqi_agent_turn'] : null;
-      if (turn is Map && turn['user_message_id'] == messageId) {
+      final fresh = turn is Map && turn['user_message_id'] == messageId;
+      if (data is Map &&
+          (fresh || data['resume'] != null) &&
+          supportsTools?.call() == true) {
+        try {
+          await channel?.attach(request, data, fresh);
+        } on Object {
+          checkAccount();
+          request.headers.remove('x-pi-memory-match');
+          request.headers.remove('x-pi-memory');
+        }
+      }
+      if (fresh) {
         final items = await recall();
         if (items.isNotEmpty) {
           request.followRedirects = false;

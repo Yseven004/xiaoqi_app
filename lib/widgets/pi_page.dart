@@ -288,7 +288,26 @@ Future<T?> _openCard<T>(
   BuildContext anchor, {
   required List<PopupMenuEntry<T>> items,
   bool grouped = false,
+}) => showPiMenuCard<T>(
+  anchor,
+  grouped: grouped,
+  builder: (_) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: items,
+  ),
+);
+
+Future<T?> showPiMenuCard<T>(
+  BuildContext anchor, {
+  required WidgetBuilder builder,
+  double? width,
+  Rect? globalAnchor,
+  bool alignLeft = false,
+  bool grouped = false,
 }) {
+  final theme = Theme.of(anchor);
+  final dark = width != null && theme.brightness == Brightness.dark;
   FocusManager.instance.primaryFocus?.unfocus();
   final nav = Navigator.of(anchor);
   final labels = MaterialLocalizations.of(anchor);
@@ -310,15 +329,24 @@ Future<T?> _openCard<T>(
         final box = anchor.findRenderObject();
         final overlay = nav.overlay?.context.findRenderObject();
         if (box is! RenderBox ||
-            overlay == null ||
+            overlay is! RenderBox ||
             !box.attached ||
             !box.hasSize) {
           return const SizedBox.shrink();
         }
-        final rect = MatrixUtils.transformRect(
-          box.getTransformTo(overlay),
-          Offset.zero & box.size,
-        );
+
+        var rect = globalAnchor == null
+            ? MatrixUtils.transformRect(
+                box.getTransformTo(overlay),
+                Offset.zero & box.size,
+              )
+            : Rect.fromPoints(
+                overlay.globalToLocal(globalAnchor.topLeft),
+                overlay.globalToLocal(globalAnchor.bottomRight),
+              );
+        if (alignLeft && width != null) {
+          rect = Rect.fromLTWH(rect.left, rect.top, width, rect.height);
+        }
         final safe = MediaQuery.paddingOf(ctx) + const EdgeInsets.all(10);
         return CustomSingleChildLayout(
           delegate: _MenuPosition(rect, safe, grouped),
@@ -337,38 +365,44 @@ Future<T?> _openCard<T>(
                 namesRoute: true,
                 explicitChildNodes: true,
                 label: labels.popupMenuLabel,
-                child: PiPressTheme(
-                  child: DecoratedBox(
-                    decoration: const BoxDecoration(
-                      borderRadius: BorderRadius.all(Radius.circular(14)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Color(0x15000000),
-                          blurRadius: 16,
-                          offset: Offset(0, 5),
-                        ),
-                        BoxShadow(
-                          color: Color(0x08000000),
-                          blurRadius: 4,
-                          offset: Offset(0, 1),
-                        ),
-                      ],
-                    ),
-                    child: Material(
-                      color: Colors.white,
-                      surfaceTintColor: Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: const BorderSide(color: Color(0xffe2e2e4)),
+                child: Theme(
+                  data: theme,
+                  child: PiPressTheme(
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        borderRadius: BorderRadius.all(Radius.circular(14)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Color(0x15000000),
+                            blurRadius: 16,
+                            offset: Offset(0, 5),
+                          ),
+                          BoxShadow(
+                            color: Color(0x08000000),
+                            blurRadius: 4,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      child: SingleChildScrollView(
-                        primary: false,
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: items,
+                      child: Material(
+                        color: dark ? theme.colorScheme.surface : Colors.white,
+                        surfaceTintColor: Colors.transparent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: dark
+                                ? theme.dividerColor
+                                : const Color(0xffe2e2e4),
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: SingleChildScrollView(
+                          primary: false,
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: SizedBox(
+                            width: width,
+                            child: Builder(builder: builder),
+                          ),
                         ),
                       ),
                     ),

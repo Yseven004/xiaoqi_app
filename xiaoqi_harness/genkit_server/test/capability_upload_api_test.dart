@@ -113,6 +113,7 @@ void main() {
         final result = jsonDecode(await response.readAsString());
         expect(result['settings']['conversation-notes'], isTrue);
         expect(result['settings']['note-visualize'], isTrue);
+        expect(result['settings']['context-compression'], isTrue);
         return result['menu_overrides'] as List;
       }
 
@@ -127,6 +128,12 @@ void main() {
       }
 
       expect(await read('tablet'), isEmpty);
+      await change(token, 'builtin:context-compression', true);
+      expect(await read('tablet'), ['builtin:context-compression']);
+      expect(await read('other'), isEmpty);
+      expect(await read('foreign'), isEmpty);
+      await change('tablet', 'builtin:context-compression', false);
+      expect(await read(token), isEmpty);
       await change(token, 'builtin:conversation-notes', false);
       await change('tablet', 'cap:demo', true);
       await change(token, 'mcp:demo', true);

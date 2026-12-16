@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:genkit/genkit.dart' show Genkit, ToolResult;
+import 'package:pi_resources/context_compression.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
 import 'package:xiaoqi_genkit_server/src/note_device_tools.dart';
@@ -28,11 +29,21 @@ void main() {
     );
     final tool = (await ai.registry.lookupAction(.tool, setNotebookCoverTool))!;
     settings.setEnabled('conversation-notes', false);
-    final result = await tool.run({'artifact_id': 'turn.image', 'notebook': '复习'});
+    final result = await tool.run({
+      'artifact_id': 'turn.image',
+      'notebook': '复习',
+    });
     final output = (result.result as ToolResult<Map<String, dynamic>>).output;
     expect(output['ok'], isFalse);
     expect(settings.enabled('note-visualize'), isFalse);
-    expect(BuiltinSkillPreferences(store, 'tenant-a', 'account-b').enabled('conversation-notes'), isTrue);
+    expect(
+      BuiltinSkillPreferences(
+        store,
+        'tenant-a',
+        'account-b',
+      ).enabled('conversation-notes'),
+      isTrue,
+    );
   });
 
   test('disabled built-ins are not staged for Genkit discovery', () async {
@@ -45,7 +56,40 @@ void main() {
     final skillNames = Directory(staged).listSync().whereType<Directory>().map(
       (folder) => folder.uri.pathSegments.where((part) => part.isNotEmpty).last,
     );
-    expect(skillNames, unorderedEquals(['create-skill', 'skill-installer','conversation-notes','note-visualize']));
+    expect(
+      skillNames,
+      unorderedEquals([
+        'create-skill',
+        'skill-installer',
+        'conversation-notes',
+        'note-visualize',
+        'memory-management',
+      ]),
+    );
+    expect(Directory('$staged/$compressionSkill').existsSync(), isFalse);
+    expect(
+      () => selectedBuiltinCapability({
+        'type': 'builtin_skill',
+        'id': compressionSkill,
+      }),
+      throwsFormatException,
+    );
+    settings.setEnabled('memory-management', false);
+    settings.setEnabled(compressionSkill, false);
+    final disabled = await stageBuiltinCapabilitySkills(
+      Directory('${root.path}/next-turn'),
+      enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
+    );
+    expect(Directory('$disabled/memory-management').existsSync(), isFalse);
+    expect(Directory('$disabled/$compressionSkill').existsSync(), isFalse);
+    expect(
+      BuiltinSkillPreferences(
+        store,
+        'tenant-a',
+        'account-b',
+      ).enabled(compressionSkill),
+      isTrue,
+    );
     expect(
       () => selectedBuiltinCapability({
         'type': 'builtin_skill',
@@ -104,34 +148,37 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  test('hidden builtins remain discoverable and selected versions stay pinned', () async {
-    final menu = ToolMenuPreferences(store, 'tenant-a', 'account-a');
-    menu.setVisible('builtin:conversation-notes', false);
-    menu.setVisible('cap:example-skill', false);
-    final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
-    final staged = await stageBuiltinCapabilitySkills(
-      root,
-      enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
-    );
-    expect(File('$staged/conversation-notes/SKILL.md').existsSync(), isTrue);
-    expect(settings.enabled('note-visualize'), isTrue);
-    final selected = SelectedSkills(store, 'tenant-a', [
-      {
-        'id': 'example-skill',
-        'component_id': 'example-component',
+  test(
+    'hidden builtins remain discoverable and selected versions stay pinned',
+    () async {
+      final menu = ToolMenuPreferences(store, 'tenant-a', 'account-a');
+      menu.setVisible('builtin:conversation-notes', false);
+      menu.setVisible('cap:example-skill', false);
+      final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
+      final staged = await stageBuiltinCapabilitySkills(
+        root,
+        enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
+      );
+      expect(File('$staged/conversation-notes/SKILL.md').existsSync(), isTrue);
+      expect(settings.enabled('note-visualize'), isTrue);
+      final selected = SelectedSkills(store, 'tenant-a', [
+        {
+          'id': 'example-skill',
+          'component_id': 'example-component',
+          'version_id': 'v-old',
+        },
+      ]);
+      final alias = selected.entries.keys.single;
+      final binding = selected.resolve({
+        'skill_id': alias,
         'version_id': 'v-old',
-      },
-    ]);
-    final alias = selected.entries.keys.single;
-    final binding = selected.resolve({
-      'skill_id': alias,
-      'version_id': 'v-old',
-    });
+      });
 
-    expect(binding['version_id'], 'v-old');
-    expect(
-      utf8.decode(selected.files(binding)['SKILL.md']!),
-      'older exact version',
-    );
-  });
+      expect(binding['version_id'], 'v-old');
+      expect(
+        utf8.decode(selected.files(binding)['SKILL.md']!),
+        'older exact version',
+      );
+    },
+  );
 }

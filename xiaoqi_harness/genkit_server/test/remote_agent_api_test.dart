@@ -1716,6 +1716,37 @@ void main() {
       expect(denied['recent_tasks'], isEmpty);
       expect(denied['tasks'], 0);
       expect(denied.toString(), isNot(contains(id)));
+
+      Future<(int, String)> get(String path, [String? token]) async {
+        final request = await http.getUrl(
+          Uri.parse('http://127.0.0.1:${server.port}$path'),
+        );
+        if (token != null) {
+          request.headers
+            ..set('authorization', 'Bearer $token')
+            ..set('x-xiaoqi-contract', apiContractVersion);
+        }
+        final response = await request.close();
+        return (
+          response.statusCode,
+          await response.transform(utf8.decoder).join(),
+        );
+      }
+
+      const usage = '/v1/agent/observability?view=usage';
+      expect((await get(usage)).$1, isNot(200));
+      final own = await get(usage, ownerToken);
+      expect(own.$1, 200);
+      expect(jsonDecode(own.$2)['tasks'], 1);
+      expect(jsonDecode(own.$2)['items'].single['count'], 1);
+      expect(own.$2, isNot(contains('model')));
+      expect(jsonDecode((await get(usage, outsider)).$2)['tasks'], 0);
+      expect((await get('/docs/')).$2, contains('Agent 系统组件'));
+      final public = await get('/docs/tools');
+      expect(public.$1, 200);
+      expect(public.$2, contains('π 的工具调用机制'));
+      expect(public.$2, isNot(contains(id)));
+      expect((await get('/docs/not-an-article')).$1, 404);
     },
   );
 

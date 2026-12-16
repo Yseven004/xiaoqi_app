@@ -57,13 +57,44 @@ class OfficialContextCompression {
     return true;
   }
 
+  static Future<List<Message>> resolve(
+    List<Message> messages, {
+    CancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    if (!messages.any(
+      (m) =>
+          m.metadata?['contextCompression'] != null ||
+          m.metadata?['compressedHistory'] != null ||
+          m.content.any((p) => p.metadata?['contextCompression'] != null),
+    )) {
+      return messages;
+    }
+    return (await _bridge(messages, cancel: cancel)).messages;
+  }
+
   Future<({List<Message> history, List<Message> messages})> compress(
     List<Message> messages, {
     CancellationToken? cancel,
     int maxInputTokens = 80000,
+    ({int keep, int maxMessages})? manual,
+  }) => _bridge(
+    messages,
+    cancel: cancel,
+    maxInputTokens: maxInputTokens,
+    manual: manual,
+    summarize: summarize,
+  );
+
+  static Future<({List<Message> history, List<Message> messages})> _bridge(
+    List<Message> messages, {
+    CancellationToken? cancel,
+    int maxInputTokens = 80000,
+    ({int keep, int maxMessages})? manual,
+    Future<String> Function(String, CancellationToken?)? summarize,
   }) async {
     cancel?.throwIfCancelled();
-    if (_isPassThrough(messages, maxInputTokens)) {
+    if (manual == null && _isPassThrough(messages, maxInputTokens)) {
       return (history: messages, messages: messages);
     }
     final script =
@@ -91,6 +122,9 @@ class OfficialContextCompression {
         jsonEncode({
           'messages': messages.map((message) => message.toJson()).toList(),
           'maxInputTokens': maxInputTokens,
+          if (summarize == null) 'resolveOnly': true,
+          if (manual != null)
+            'manual': {'keep': manual.keep, 'maxMessages': manual.maxMessages},
         }),
       );
       Map? result;
@@ -101,6 +135,7 @@ class OfficialContextCompression {
         cancel?.throwIfCancelled();
         final value = jsonDecode(line) as Map;
         if (value['type'] == 'summarize') {
+          if (summarize == null) throw StateError('只读操作不能生成摘要');
           try {
             final text = await summarize(value['prompt'] as String, cancel);
             cancel?.throwIfCancelled();
@@ -120,6 +155,13 @@ class OfficialContextCompression {
       cancel?.throwIfCancelled();
       if (exitCode != 0 || result == null) {
         throw StateError('官方上下文压缩组件未返回有效结果，执行已停止。');
+      }
+      // Automatic overflows may use the SDK's fallback truncation. A manual
+      // action must never install a fallback when the summarizer failed.
+      if (manual != null &&
+          (result['stats']?['summarized'] != true ||
+              result['stats']?['truncationNoticeInserted'] == true)) {
+        throw StateError('未生成可用的上下文摘要');
       }
       List<Message> decode(Object? value) => (value as List)
           .map(

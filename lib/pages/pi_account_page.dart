@@ -2,55 +2,81 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
-import '../config/colors.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
-import '../services/account_backup.dart';
 import '../services/pi_profile_store.dart';
 import '../widgets/pi_profile_avatar.dart';
+import '../widgets/pi_settings_ui.dart';
 import 'email_login_page.dart';
-import 'extension_market_page.dart' show MarketReviewPage;
 import 'pi_profile_editor_page.dart';
 
-class PiAccountPage extends StatefulWidget {
-  const PiAccountPage({
-    super.key,
-    required this.onSignOut,
-    required this.onRestoreQueued,
-  });
+class PiProfileRow extends StatelessWidget {
+  const PiProfileRow({super.key, required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<PiProfile>(
+    valueListenable: PiProfileStore.instance,
+    builder: (context, profile, _) => SettingsRow(
+      profile: true,
+      leading: PiProfileAvatar(profile: profile, size: 44),
+      title: profile.displayName,
+      value: label,
+      onTap: onTap,
+    ),
+  );
+}
 
-  final VoidCallback onSignOut;
-  final VoidCallback onRestoreQueued;
+class PiAccountPage extends StatefulWidget {
+  const PiAccountPage({super.key, this.cloud});
+  final CapabilityCloudSync? cloud;
 
   @override
   State<PiAccountPage> createState() => _PiAccountPageState();
 }
 
 class _PiAccountPageState extends State<PiAccountPage> {
-  final _cloud = CapabilityCloudSync.instance;
+  late final _cloud = widget.cloud ?? CapabilityCloudSync.instance;
   final _profiles = PiProfileStore.instance;
-  bool _busy = false;
-  String? _feedback;
-  late Future<String?> _email = _cloud.signedInEmail;
-  late Future<bool> _owner = _cloud.isBetaOwner;
-
+  late Future<String?> _email = _cloud.checkRecoveryEmail();
   @override
   void initState() {
     super.initState();
-    unawaited(_profiles.refresh());
-    _cloud.emailSessionRevision.addListener(_sessionChanged);
+    _cloud.emailSessionRevision.addListener(_refresh);
   }
 
-  void _sessionChanged() {
+  void _refresh() {
+    final check = _cloud.checkRecoveryEmail();
     setState(() {
-      _owner = _cloud.isBetaOwner;
-      _email = _cloud.signedInEmail;
+      _email = check;
     });
+  }
+
+  Future<void> _showBoundEmail(String address) async {
+    final refresh = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('已绑定找回邮箱'),
+        content: Text('$address\n\n换机或退出登录后，选择「用邮箱找回账号」，用这个邮箱接收验证码即可登录原账号。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('重新检查'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && refresh == true) _refresh();
   }
 
   @override
   void dispose() {
-    _cloud.emailSessionRevision.removeListener(_sessionChanged);
+    _cloud.emailSessionRevision.removeListener(_refresh);
     super.dispose();
   }
 
@@ -61,266 +87,83 @@ class _PiAccountPageState extends State<PiAccountPage> {
     ),
   );
 
-  Future<void> _run(Future<void> Function() action) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _feedback = null;
-    });
-    try {
-      await action();
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _feedback = error.toString().replaceFirst('Bad state: ', '');
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _bindEmail() async {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         settings: const RouteSettings(name: '/pi/auth/email'),
         builder: (context) => EmailLoginPage(
           binding: true,
+          cloud: _cloud,
           onAuthenticated: () => Navigator.pop(context, true),
         ),
       ),
     );
     if (changed == true && mounted) {
-      setState(() => _email = _cloud.signedInEmail);
+      setState(() {
+        _email = _cloud.signedInEmail;
+      });
     }
   }
 
-  Future<void> _openReviews() => Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      settings: const RouteSettings(name: '/pi/account/market-reviews'),
-      builder: (_) => MarketReviewPage(cloud: _cloud),
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: settingsGround,
+    appBar: settingsBar(context, '账号管理'),
+    body: SettingsBody(
+      children: [
+        SettingsGroup(
+          title: '个人资料',
+          children: [PiProfileRow(label: '编辑资料', onTap: _editProfile)],
+        ),
+        SettingsGroup(
+          title: '账号与安全',
+          children: [
+            FutureBuilder<String?>(
+              future: _email,
+              builder: (_, snapshot) {
+                final loaded = snapshot.connectionState == ConnectionState.done;
+                final email = loaded ? snapshot.data : null;
+                if (loaded && snapshot.hasError) {
+                  return SettingsRow(
+                    icon: PhosphorIconsRegular.envelopeSimple,
+                    title: '找回邮箱',
+                    detail: '无法确认绑定状态',
+                    value: '重试',
+                    onTap: _refresh,
+                  );
+                }
+                return SettingsRow(
+                  icon: PhosphorIconsRegular.envelopeSimple,
+                  title: '找回邮箱',
+                  detail: !loaded ? null : email ?? '支持 QQ 邮箱，换机时可用来找回账号',
+                  value: !loaded
+                      ? '检查中'
+                      : email == null
+                      ? '绑定邮箱'
+                      : '已绑定',
+                  onTap: !loaded
+                      ? null
+                      : email == null
+                      ? _bindEmail
+                      : () => _showBoundEmail(email),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
     ),
   );
-
-  Future<void> _openInvites() => Navigator.of(context).push<void>(
-    MaterialPageRoute(
-      settings: const RouteSettings(name: '/pi/auth/invites'),
-      builder: (_) => const _PiInvitationsPage(),
-    ),
-  );
-
-  Future<void> _signOut() async {
-    final email = await _email;
-    if (!mounted) return;
-    final agreed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('退出登录'),
-        content: Text(
-          email == null
-              ? '这个账号还没绑定邮箱。退出后可能无法找回，建议先绑定。'
-              : '退出后可用已绑定的邮箱重新登录。本机资料会保留。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('退出'),
-          ),
-        ],
-      ),
-    );
-    if (agreed != true || !mounted) return;
-    await _cloud.signOut();
-    if (mounted) widget.onSignOut();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    const sectionDivider = Divider(
-      height: 16,
-      thickness: 1,
-      color: AppColors.placeholder,
-    );
-    return PopScope(
-      canPop: !_busy,
-      child: Scaffold(
-        backgroundColor: AppColors.card,
-        appBar: AppBar(
-          backgroundColor: AppColors.card,
-          scrolledUnderElevation: 0,
-          centerTitle: false,
-          titleSpacing: 0,
-          title: Text(
-            '用户',
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 720),
-              child: ListTileTheme.merge(
-                contentPadding: const EdgeInsetsDirectional.only(start: 6),
-                horizontalTitleGap: 18,
-                minLeadingWidth: 20,
-                minVerticalPadding: 8,
-                iconColor: colors.onSurface,
-                child: IconTheme.merge(
-                  data: const IconThemeData(size: 20),
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
-                    children: [
-                      ValueListenableBuilder<PiProfile>(
-                        valueListenable: _profiles,
-                        builder: (context, profile, _) => Padding(
-                          padding: const EdgeInsets.only(bottom: 14),
-                          child: Row(
-                            children: [
-                              PiProfileAvatar(profile: profile, size: 60),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Text(
-                                  profile.displayName,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleLarge?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: colors.onSurface,
-                                  minimumSize: const Size(0, 28),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 5,
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  textStyle: theme.textTheme.labelMedium,
-                                ),
-                                onPressed: _busy ? null : _editProfile,
-                                child: const Text('编辑资料'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      sectionDivider,
-                      FutureBuilder<String?>(
-                        future: _email,
-                        builder: (context, snapshot) => ListTile(
-                          leading: const Icon(Icons.mail_outline),
-                          title: const Text('找回邮箱'),
-                          subtitle: Text(snapshot.data ?? '绑定后可在换机时找回账号'),
-                          trailing: snapshot.data != null
-                              ? null
-                              : const Text('绑定'),
-                          onTap:
-                              !_busy &&
-                                  snapshot.connectionState ==
-                                      ConnectionState.done &&
-                                  snapshot.data == null
-                              ? _bindEmail
-                              : null,
-                        ),
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.file_upload_outlined),
-                        title: const Text('导出备份'),
-                        onTap: _busy
-                            ? null
-                            : () => _run(() async {
-                                if (await AccountBackup.exportWithPicker() &&
-                                    mounted) {
-                                  setState(() => _feedback = '备份已导出');
-                                }
-                              }),
-                      ),
-                      ListTile(
-                        leading: const Icon(Icons.file_download_outlined),
-                        title: const Text('从备份恢复'),
-                        subtitle: const Text('仅可恢复到没有学习资料的账号'),
-                        onTap: _busy
-                            ? null
-                            : () => _run(() async {
-                                if (await AccountBackup.restoreWithPicker() &&
-                                    mounted) {
-                                  widget.onRestoreQueued();
-                                }
-                              }),
-                      ),
-                      FutureBuilder<bool>(
-                        future: _owner,
-                        builder: (context, snapshot) =>
-                            snapshot.connectionState == ConnectionState.done &&
-                                snapshot.data == true
-                            ? Column(
-                                children: [
-                                  ListTile(
-                                    leading: const Icon(Icons.person_add_alt),
-                                    title: const Text('内测邀请管理'),
-                                    onTap: _busy ? null : _openInvites,
-                                  ),
-                                  ListTile(
-                                    leading: const Icon(
-                                      Icons.fact_check_outlined,
-                                    ),
-                                    title: const Text('市场作品复核'),
-                                    onTap: _busy ? null : _openReviews,
-                                  ),
-                                ],
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      sectionDivider,
-                      ListTile(
-                        iconColor: colors.error,
-                        textColor: colors.error,
-                        leading: const Icon(Icons.logout),
-                        title: const Text('退出登录'),
-                        onTap: _busy ? null : () => _run(_signOut),
-                      ),
-                      if (_busy || _feedback != null)
-                        Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Text(_busy ? '正在处理…' : _feedback!),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
-class _PiInvitationsPage extends StatefulWidget {
-  const _PiInvitationsPage();
+class PiInvitationsPage extends StatefulWidget {
+  const PiInvitationsPage({super.key});
 
   @override
-  State<_PiInvitationsPage> createState() => _PiInvitationsPageState();
+  State<PiInvitationsPage> createState() => PiInvitationsPageState();
 }
 
-class _PiInvitationsPageState extends State<_PiInvitationsPage> {
+class PiInvitationsPageState extends State<PiInvitationsPage> {
   static const _pageSize = 50;
   final _cloud = CapabilityCloudSync.instance;
   final _invites = <Map<String, dynamic>>[];
@@ -497,30 +340,46 @@ class _PiInvitationsPageState extends State<_PiInvitationsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('内测邀请管理'),
+    backgroundColor: settingsGround,
+    appBar: settingsBar(
+      context,
+      '内测邀请管理',
       actions: [
         IconButton(
           onPressed: _busy ? null : () => _run(() => _load()),
           tooltip: '刷新',
-          icon: const Icon(Icons.refresh),
+          icon: const Icon(PhosphorIconsRegular.arrowClockwise),
         ),
       ],
     ),
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 580),
+          constraints: const BoxConstraints(maxWidth: 730),
           child: ListView(
             padding: const EdgeInsets.all(24),
             children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  onPressed: _busy ? null : () => _run(_issue),
-                  icon: const Icon(Icons.person_add_alt),
-                  label: const Text('生成邀请码'),
-                ),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    '邀请码',
+                    style: TextStyle(color: settingsMuted, fontSize: 15),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xff191919),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    onPressed: _busy ? null : () => _run(_issue),
+                    icon: const Icon(PhosphorIconsRegular.plus),
+                    label: const Text('生成邀请码'),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               if (_busy || _error != null || _invites.isEmpty)
@@ -528,10 +387,28 @@ class _PiInvitationsPageState extends State<_PiInvitationsPage> {
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text(_busy ? '正在处理…' : _error ?? '还没有发放邀请码。'),
+                    child: Column(
+                      children: [
+                        if (!_busy && _error == null) ...[
+                          const SizedBox(height: 98),
+                          const Icon(
+                            PhosphorIconsRegular.userPlus,
+                            size: 36,
+                            color: settingsMuted,
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        Text(_busy ? '正在处理…' : _error ?? '还没有发放邀请码'),
+                      ],
+                    ),
                   ),
                 ),
-              for (final invite in _invites) _inviteTile(invite),
+              if (_invites.isNotEmpty)
+                SettingsGroup(
+                  children: [
+                    for (final invite in _invites) _inviteTile(invite),
+                  ],
+                ),
               if (_hasMore)
                 TextButton(
                   onPressed: _busy

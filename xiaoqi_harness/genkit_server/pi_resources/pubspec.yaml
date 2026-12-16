@@ -1,0 +1,5 @@
+name: pi_resources
+description: Versioned public articles and built-in skill definitions shared by π clients and server.
+publish_to: none
+environment:
+  sdk: ^3.12.0

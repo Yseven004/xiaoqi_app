@@ -84,6 +84,8 @@ import 'agent_capability_operations.dart';
 import 'agent_capability_tools.dart';
 import 'builtin_capability_skills.dart';
 import 'note_device_tools.dart';
+import 'memory_device_tools.dart';
+import 'package:pi_resources/memory.dart';
 
 String readingBookOwner(String tenant, String account) =>
     'reading:${sha256.convert(utf8.encode(jsonEncode([tenant, account])))}';
@@ -2063,7 +2065,15 @@ class GenkitXiaoqiAgentRuntime
         !builtinPreferences.enabled(selectedBuiltin)) {
       throw StateError('所选内置技能已停用，请重新启用或移除技能标签');
     }
+    final deviceSupportsMemory =
+        request['_memory_tools'] == memoryVersion &&
+        annotationAccount != null &&
+        !readingDiscussion;
+    if (selectedBuiltin == memorySkill && !deviceSupportsMemory) {
+      throw StateError('此对话暂不支持记忆管理，请在已登录的新版 π 中打开普通对话');
+    }
     bool builtinEnabled(String id) =>
+        (id != memorySkill || deviceSupportsMemory) &&
         (!readingDiscussion || id == selectedBuiltin) &&
         builtinPreferences.enabled(id);
     bool builtinToolEnabled(String tool) =>
@@ -2625,6 +2635,7 @@ class GenkitXiaoqiAgentRuntime
           appInvocation == null &&
           !taskHasPendingSteering &&
           request['device_note_tools'] != true &&
+          !deviceSupportsMemory &&
           !hasAnnotationImages,
     );
     final textCheckpoint = store.get(execution.key)?.value['text_checkpoint'];
@@ -6994,6 +7005,26 @@ class GenkitXiaoqiAgentRuntime
           explicitOnly: true,
         ) &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode);
+    final memoryToolsAvailable =
+        deviceSupportsMemory &&
+        builtinSkillsAllowed &&
+        enabledBuiltins.contains(memorySkill) &&
+        !const {'cancel', 'clarify'}.contains(turnContract.mode);
+    var memoryLoaded =
+        explicitSkillInstructions.containsKey(memorySkill) ||
+        (respond ?? const []).any(
+          (p) => memoryTools.containsKey(p.toolResponse.name),
+        );
+    if (memoryToolsAvailable) {
+      registerMemoryTools(
+        ai,
+        allowed: () => memoryLoaded && builtinPreferences.enabled(memorySkill),
+      );
+    }
+    final isResume =
+        respond?.isNotEmpty == true ||
+        restart?.isNotEmpty == true ||
+        continueAbortedTurn;
     var builtinNotesLoaded = explicitSkillInstructions.containsKey(
       'conversation-notes',
     );
@@ -7144,6 +7175,7 @@ class GenkitXiaoqiAgentRuntime
                 ],
                 ...mcpToolNames,
                 if (nativeNotesEnabled) 'append_learning_notes',
+                if (memoryToolsAvailable) ...memoryTools.keys,
                 if (canManageNotes()) manageNotesTool,
                 if (canSetNoteCover()) setNotebookCoverTool,
                 if (pluginCommands.entries.values.any(
@@ -7386,6 +7418,15 @@ class GenkitXiaoqiAgentRuntime
           ])}',
         );
       }
+    }
+    if (memoryToolsAvailable) {
+      system.write(
+        '\n需要参考长期偏好、本人明确要求记住、更正或遗忘，或本人表达稳定可复用偏好时，按需读取 memory-management 技能。只按设备回执报告，未成功时不要声称已记住或已删除。',
+      );
+      if (request['_memory_match'] == true)
+        system.write(
+          '\n本次问题在当前设备有匹配记忆。需要时再用 recall_memory 查阅，只有引用编号而无内容时不得猜测。',
+        );
     }
     if (visibleNoteArtifacts.isNotEmpty &&
         (canManageNotes() || canSetNoteCover())) {
@@ -7639,6 +7680,11 @@ class GenkitXiaoqiAgentRuntime
         },
         onEvent: (event) {
           if (event['type'] == 'tool_succeeded' &&
+              event['capability_id'] == memorySkill &&
+              event['component_id'] == null) {
+            memoryLoaded = true;
+          }
+          if (event['type'] == 'tool_succeeded' &&
               event['capability_id'] == 'conversation-notes' &&
               event['component_id'] == null) {
             builtinNotesLoaded = true;
@@ -7752,10 +7798,6 @@ class GenkitXiaoqiAgentRuntime
             : bookSearchProtocolFallback,
       ),
     );
-    final isResume =
-        respond?.isNotEmpty == true ||
-        restart?.isNotEmpty == true ||
-        continueAbortedTurn;
     List<String> activeHookAliases() {
       if (!turnContract.executesWorkflow) return const [];
       final loadedSources = [
@@ -8048,28 +8090,8 @@ class GenkitXiaoqiAgentRuntime
       GenerateMiddlewareRef<void> guard,
     ) => ai.defineGenerateMiddleware<void>(
       name: name,
-      create: (_, _) => HistoryScopeMiddleware(
-        OfficialContextCompression(
-          summarize: (prompt, cancel) async {
-            final summary = await ai.generate(
-              model: openAI.model(route.modelId, namespace: route.namespace),
-              config: OpenAIChatOptions(maxTokens: 4096),
-              use: [guard],
-              system: 'XIAOQI_CONTEXT_SUMMARY_V1\n只生成会话摘要，不执行任务或调用工具。',
-              prompt: prompt,
-              toolNames: const [],
-              toolChoice: ToolChoice.none,
-              maxTurns: 1,
-              cancel: cancel,
-            );
-            if (summary.finishReason != FinishReason.stop) {
-              throw StateError('上下文摘要未正常完成');
-            }
-            return summary.text;
-          },
-        ),
-        budget,
-      ),
+      create: (_, _) =>
+          HistoryScopeMiddleware(_contextCompressor(ai, route, guard), budget),
     )();
     delegateAgent = (id, delegatedTask, context) async {
       final owner = execution;
@@ -9335,6 +9357,46 @@ class GenkitXiaoqiAgentRuntime
       return null;
     }
     return null;
+  }
+
+  static OfficialContextCompression _contextCompressor(
+    Genkit ai,
+    _ModelSelection route,
+    GenerateMiddlewareRef<void> guard,
+  ) => OfficialContextCompression(
+    summarize: (prompt, cancel) async {
+      final summary = await ai.generate(
+        model: openAI.model(route.modelId, namespace: route.namespace),
+        config: OpenAIChatOptions(maxTokens: 4096),
+        use: [guard],
+        system: 'XIAOQI_CONTEXT_SUMMARY_V1\n只生成会话摘要，不执行任务或调用工具。',
+        prompt: prompt,
+        toolNames: const [],
+        toolChoice: ToolChoice.none,
+        maxTurns: 1,
+        cancel: cancel,
+      );
+      if (summary.finishReason != FinishReason.stop) {
+        throw StateError('上下文摘要未正常完成');
+      }
+      return summary.text;
+    },
+  );
+
+  // Same model, budget and no-tools contract as automatic history compaction.
+  OfficialContextCompression manualCompressor() {
+    final route = _deepSeekSelection;
+    final key = Platform.environment[route.keyName] ?? '';
+    if (key.isEmpty) throw StateError('摘要服务暂不可用');
+    final ai = Genkit(
+      promptDir: null,
+      isDevEnv: false,
+      plugins: [route.agentPlugin(key)],
+    );
+    final budget = _modelBudget(
+      route.modelId,
+    ).register(ai, 'manual_summary_budget');
+    return _contextCompressor(ai, route, budget);
   }
 
   static _ModelSelection get _deepSeekSelection => _ModelSelection(

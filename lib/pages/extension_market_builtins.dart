@@ -71,6 +71,8 @@ class _BuiltinCapability {
         '创建插件',
         '生成 MCP',
       ],
+      memorySkill => const ['记忆系统', '查阅记忆', '记住', '更新记忆', '遗忘记忆'],
+      compressionSkill => const ['压缩上下文', '精简对话', '压缩对话'],
       'find-skills' => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
       'skill-installer' => const ['安装技能', '安装插件', '管理技能', '管理插件'],
       'markitdown' => const ['Microsoft', '微软', 'MarkItDown'],
@@ -247,7 +249,7 @@ const _builtinPlugins = <_BuiltinCapability>[
   ),
 ];
 
-const _builtinSkills = <_BuiltinCapability>[
+final _builtinSkills = <_BuiltinCapability>[
   _BuiltinCapability(
     'find-skills',
     'Find Skills',
@@ -288,6 +290,25 @@ const _builtinSkills = <_BuiltinCapability>[
         '2. 管理指定的工具\n说出工具名称和要做的操作，就可以安装、启用、停用、更新或卸载。出现重名时，先选定具体的工具。',
     sourceAsset: 'assets/builtin_plugins/market_documents/skill-installer.md',
     tools: [('manage_personal_capability', '查询和管理本人的扩展安装')],
+  ),
+  _BuiltinCapability(
+    memorySkill,
+    '记忆管理',
+    memoryDescription,
+    '个人偏好',
+    version: memoryVersion,
+    examples: const ['以后我学经济学时，术语第一次出现请附上英文。', '我有哪些交流偏好？', '请忘掉我之前设置的称呼。'],
+    introduction:
+        '在「用户 → 记忆系统」直接编辑整份记忆，也可以在聊天里请 π 更新。\n\n1. 按需查阅\n开启远程使用后，本机先判断是否有相关内容，确实需要时才按范围查阅。\n\n2. 自由编辑\n全篇最多 2,000 字。选中文字可调整适用范围和有效期。\n\n3. 保留控制权\n自动更新与远程使用分别控制。关闭技能不会清空本机文档。遗忘记忆不会删除聊天记录。',
+    tools: [for (final e in memoryTools.entries) (e.key, e.value.summary)],
+  ),
+  _BuiltinCapability(
+    compressionSkill,
+    compressionName,
+    compressionDescription,
+    '对话管理',
+    version: compressionVersion,
+    introduction: compressionGuide,
   ),
 ];
 
@@ -372,6 +393,7 @@ Future<void> _startBuiltinChat(
   CapabilityCloudSync cloud, [
   String prompt = '',
 ]) async {
+  if (item.id == compressionSkill) return;
   final skill = item.action != _BuiltinAction.chat
       ? null
       : item.id == 'conversation-notes-skill'
@@ -491,16 +513,29 @@ class _BuiltinDetailPage extends StatelessWidget {
     final entry = item.entry;
     final share = onCopyLink;
     final unavailable = item.unavailableLabel(cloud.builtinSkillSettings.value);
+    final definitions = switch (item.id) {
+      memorySkill => memoryTools,
+      _ => null,
+    };
     return _UnifiedDetailPage(
       entry: entry,
       editableCloud: cloud,
-      actionLabel: unavailable ?? item.button,
-      onAction: unavailable == null ? () => _use(context) : null,
+      actionLabel: item.id == compressionSkill
+          ? null
+          : unavailable ?? item.button,
+      onAction: unavailable == null && item.id != compressionSkill
+          ? () => _use(context)
+          : null,
       onExample: unavailable != null || entry.examples.isEmpty
           ? null
           : (example) => _use(context, example),
       projectLabel: item.upstream,
       version: item.version ?? '随应用',
+      source: switch (item.id) {
+        memorySkill => memorySource,
+        compressionSkill => compressionSource,
+        _ => null,
+      },
       sourceAsset: item.sourceAsset,
       menuActions: [
         if (share != null) _DetailMenuAction.copyLink(() => share(entry)),
@@ -532,10 +567,18 @@ class _BuiltinDetailPage extends StatelessWidget {
       ],
       tools: [
         for (final (tool, description) in item.tools)
-          _DetailRow.tool(context, {
-            'name': tool,
-            'description': description,
-          }, provider: item.name),
+          _DetailRow.tool(
+            context,
+            {'name': tool, 'description': description},
+            provider: item.name,
+            read: definitions == null
+                ? null
+                : () async => {
+                    'name': tool,
+                    'description': definitions[tool]!.description,
+                    'inputSchema': definitions[tool]!.schema,
+                  },
+          ),
       ],
     );
   }

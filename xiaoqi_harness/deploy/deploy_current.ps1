@@ -67,11 +67,15 @@ function Invoke-AliyunJson {
                 return $parsed
             }
         }
+        # OAuth failures can echo the refresh token. Never log raw CLI output.
+        if ($output -match 'invalid_grant|refresh token expired') {
+            throw "Alibaba Cloud OAuth expired. Reauthorize the deployment profile in the browser."
+        }
         if ($attempt -lt $maxAttempts) {
             Start-Sleep -Seconds (2 * $attempt)
         }
     }
-    throw "Alibaba Cloud command $($Arguments[1]) failed after $maxAttempts attempt(s). A write is never blindly retried.`n$output"
+    throw "Alibaba Cloud command $($Arguments[1]) failed after $maxAttempts attempt(s). A write is never blindly retried."
 }
 
 function Get-OptionalField {

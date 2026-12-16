@@ -10,11 +10,12 @@ import 'features/capabilities/data/capability_cloud_sync.dart';
 import 'features/capabilities/presentation/ui_extension_slot.dart';
 import 'pages/email_login_page.dart';
 import 'pages/home_page.dart';
-import 'pages/pi_account_page.dart';
+import 'pages/pi_settings_page.dart';
 import 'pages/pi_login_page.dart';
 import 'services/account_backup.dart';
 import 'services/account_storage.dart';
 import 'services/pi_profile_store.dart';
+import 'services/product_messages.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -120,6 +121,9 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
         _restoreError = false;
       });
       unawaited(PiProfileStore.instance.refresh());
+      final messages = ProductMessages.instance;
+      unawaited(messages.selectAccount(account));
+      unawaited(messages.refresh());
       unawaited(_validate());
     } catch (_) {
       if (mounted) {
@@ -169,6 +173,7 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
     if (_reopen) return;
     Navigator.of(context).popUntil((route) => route.isFirst);
     unawaited(PiProfileStore.instance.clear());
+    unawaited(ProductMessages.instance.selectAccount(null));
     AccountStorage.select(null);
     setState(() {
       _account = null;
@@ -197,8 +202,8 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
     }
     Navigator.of(context).push<void>(
       MaterialPageRoute(
-        settings: const RouteSettings(name: '/pi/account'),
-        builder: (_) => PiAccountPage(
+        settings: const RouteSettings(name: PiSettingsPage.routeName),
+        builder: (_) => PiSettingsPage(
           onSignOut: _closeWorkspace,
           onRestoreQueued: () => _closeWorkspace(restoreQueued: true),
         ),

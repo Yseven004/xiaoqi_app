@@ -138,6 +138,41 @@ List<Message> _withCurrentTurn(List<Message> history, List<Message> view) {
   return [...view.take(prefix), ...missing, ...view.skip(prefix)];
 }
 
+/// Project the selected, completed branch exactly as the compression middleware
+/// sees it. A host action has no new user or assistant message.
+Future<({List<Message> history, List<Message> view, int before})> compactBranch(
+  List<Message> original, {
+  required bool apply,
+  required OfficialContextCompression Function() compressor,
+  CancellationToken? cancel,
+}) async {
+  final masked = withoutHistoricalSkillBodies(original);
+  final view = await OfficialContextCompression.resolve(masked, cancel: cancel);
+  final before = AgentContextBudget.estimateMessageTokens(view);
+  final unchanged = (history: original, view: view, before: before);
+  final start = view.lastIndexWhere(_startsTurn);
+  if (!apply || start <= 0) return unchanged;
+  final keep = view.skip(start).where((m) => m.role != Role.system).length;
+  final limit = view.where((m) => m.role == Role.system).length + 1 + keep;
+  if (view.length <= limit) return unchanged;
+  cancel?.throwIfCancelled();
+  final result = await compressor().compress(
+    masked,
+    cancel: cancel,
+    manual: (keep: keep, maxMessages: limit),
+  );
+  cancel?.throwIfCancelled();
+  if (result.messages.length >= view.length ||
+      AgentContextBudget.estimateMessageTokens(result.messages) >= before) {
+    return unchanged;
+  }
+  return (
+    history: _restoreOriginalTools(original, masked, result.history),
+    view: result.messages,
+    before: before,
+  );
+}
+
 class HistoryScopeMiddleware extends GenerateMiddleware {
   HistoryScopeMiddleware(this.compression, this.budget);
   final OfficialContextCompression compression;

@@ -2,8 +2,19 @@ import 'package:sqflite/sqflite.dart';
 
 Future<void> ensureAgentMemoryTables(DatabaseExecutor db) async {
   await db.execute('''
+   CREATE TABLE IF NOT EXISTS agent_memory_documents (
+     owner TEXT PRIMARY KEY, revision INTEGER NOT NULL, lines TEXT NOT NULL
+   )
+  ''');
+  await db.execute('''
+   CREATE TABLE IF NOT EXISTS agent_memory_receipts (
+     owner TEXT NOT NULL, operation TEXT NOT NULL, receipt TEXT NOT NULL,
+     PRIMARY KEY(owner,operation)
+   )
+  ''');
+  await db.execute('''
     CREATE TABLE IF NOT EXISTS agent_memory_settings (
-      owner TEXT PRIMARY KEY, capture INTEGER NOT NULL DEFAULT 0,
+      owner TEXT PRIMARY KEY, capture INTEGER NOT NULL DEFAULT 1,
       recall INTEGER NOT NULL DEFAULT 0
     )
   ''');

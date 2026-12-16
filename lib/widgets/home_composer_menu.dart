@@ -51,6 +51,7 @@ class ComposerMenuItem {
     required this.art,
     required this.select,
     this.detail = '',
+    this.trailing,
     this.showFullDetail = false,
     this.keywords = '',
     this.contextLabel = '',
@@ -61,6 +62,7 @@ class ComposerMenuItem {
     this.status,
   });
   final String id, title, detail, keywords;
+  final Widget? trailing;
   final bool showFullDetail;
   final String contextLabel;
   final Widget art;
@@ -703,6 +705,11 @@ class _ItemRow extends StatelessWidget {
                               },
                             ),
                           ),
+                          if (item.trailing case final trailing?)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: trailing,
+                            ),
                           if (item.selected)
                             const Padding(
                               padding: EdgeInsets.only(left: 6),

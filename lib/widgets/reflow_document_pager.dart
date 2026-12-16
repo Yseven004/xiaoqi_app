@@ -54,6 +54,12 @@ XiaoqiDocumentBlock _plainChapterBlock(XiaoqiDocumentChapter chapter) =>
       sourceLocator: chapter.sourceLocator,
     );
 
+/// Optional external page controls use the very same bounds and animation as gestures.
+class ReflowPageControls {
+  void Function(int)? _go;
+  void goTo(int oneBasedPage) => _go?.call(oneBasedPage - 1);
+}
+
 class ReflowDocumentPager extends StatefulWidget {
   const ReflowDocumentPager({
     super.key,
@@ -88,8 +94,10 @@ class ReflowDocumentPager extends StatefulWidget {
     this.previewTypography = false,
     this.paperTurn = false,
     this.inkCanvasBuilder,
+    this.controls,
   });
 
+  final ReflowPageControls? controls;
   final XiaoqiDocument document;
   final String sourceId;
   final String? initialChapterId;
@@ -179,6 +187,7 @@ class _ReflowDocumentPagerState extends State<ReflowDocumentPager> {
   @override
   void initState() {
     super.initState();
+    widget.controls?._go = _goToPage;
     _pageController = PageController();
     _verticalController = ScrollController();
     _requestedAnchor = widget.initialAnchor;
@@ -188,6 +197,10 @@ class _ReflowDocumentPagerState extends State<ReflowDocumentPager> {
   @override
   void didUpdateWidget(covariant ReflowDocumentPager oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controls != widget.controls) {
+      oldWidget.controls?._go = null;
+      widget.controls?._go = _goToPage;
+    }
     final explicitNavigation =
         oldWidget.navigationRevision != widget.navigationRevision;
     if (explicitNavigation) {
@@ -323,6 +336,7 @@ class _ReflowDocumentPagerState extends State<ReflowDocumentPager> {
     _continuousPublishDelay?.cancel();
     _pageController.dispose();
     _verticalController.dispose();
+    widget.controls?._go = null;
     _verticalCanvasPosition.dispose();
     super.dispose();
   }
@@ -1544,7 +1558,9 @@ class _ReflowDocumentPagerState extends State<ReflowDocumentPager> {
     );
 
     final scroll = SingleChildScrollView(
-      physics: page.mayOverflow && widget.userNavigationEnabled
+      physics:
+          (page.mayOverflow || widget.document.format == 'pi-document') &&
+              widget.userNavigationEnabled
           ? const ClampingScrollPhysics()
           : const NeverScrollableScrollPhysics(),
       padding: widget.verticalPadding,
@@ -2245,6 +2261,13 @@ Future<_ChapterPaginationResult?> _paginateChapter(
       continue;
     }
 
+    if (block.kind == 'reader-action') {
+      put(
+        ReaderBlockSlice(chapterId: chapter.id, block: block, text: text),
+        60,
+      );
+      continue;
+    }
     if (block.kind == 'image') {
       final ratio = double.tryParse(block.attributes['aspectRatio'] ?? '');
       final minimumWidth = double.tryParse(

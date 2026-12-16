@@ -68,6 +68,86 @@ void _assertPaired(List<Message> messages) {
 
 void main() {
   test(
+    'host compression protects the latest turn, tool refs and previous branch',
+    () async {
+      final history = [
+        _text(Role.user, '先前工作'),
+        ..._pair('previous', 'old skill', name: 'use_skill'),
+        _text(Role.model, '原始内容' * 500),
+        _text(Role.user, '最近的问题'),
+        ..._pair('present', 'current result'),
+        _text(Role.model, '最近的答复'),
+      ];
+      final raw = jsonEncode(history);
+      var calls = 0;
+      OfficialContextCompression compressor() => OfficialContextCompression(
+        summarize: (prompt, _) async {
+          calls++;
+          expect(prompt, isNot(contains('old skill')));
+          expect(prompt, isNot(contains('最近的问题')));
+          return '旧内容摘要';
+        },
+      );
+      final result = await compactBranch(
+        history,
+        apply: true,
+        compressor: compressor,
+      );
+      expect(calls, 1);
+      expect(jsonEncode(history), raw);
+      expect(jsonEncode(result.history), contains('old skill'));
+      expect(jsonEncode(result.view), contains('旧内容摘要'));
+      expect(jsonEncode(result.view), contains('current result'));
+      _assertPaired(result.history);
+      _assertPaired(result.view);
+      final usage = await compactBranch(
+        result.history,
+        apply: false,
+        compressor: compressor,
+      );
+      expect(usage.before, lessThan(result.before));
+      final again = await compactBranch(
+        result.history,
+        apply: true,
+        compressor: compressor,
+      );
+      expect(again.history, same(result.history));
+      expect(calls, 1);
+    },
+  );
+
+  for (final failure in ['cancel', 'failed', 'long']) {
+    test('manual $failure preserves the original transcript', () async {
+      final history = [
+        _text(Role.user, '目标'),
+        _text(Role.model, '之前的工作' * 200),
+        _text(Role.user, '新消息'),
+        _text(Role.model, '新回答'),
+      ];
+      final original = jsonEncode(history);
+      final stop = CancellationController();
+      final future = compactBranch(
+        history,
+        apply: true,
+        cancel: stop.token,
+        compressor: () => OfficialContextCompression(
+          summarize: (prompt, _) async {
+            if (failure == 'cancel') stop.cancel('cancelled');
+            if (failure == 'failed') throw StateError('model unavailable');
+            return '冗余的长摘要' * 1000;
+          },
+        ),
+      );
+      if (failure == 'long') {
+        expect((await future).history, same(history));
+      } else {
+        await expectLater(future, throwsA(anything));
+      }
+      expect(jsonEncode(history), original);
+    });
+  }
+
+  test(
     'old large tool responses are reduced without losing request pairing',
     () async {
       final large = 'x' * 24000;

@@ -16,6 +16,7 @@ SPECS = {
         "genkit_server/pubspec.yaml",
         "genkit_server/pubspec.lock",
         "genkit_server/lib",
+        "genkit_server/pi_resources",
         "genkit_server/bin",
         "genkit_server/context_compression",
     ),
