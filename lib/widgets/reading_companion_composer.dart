@@ -49,6 +49,7 @@ class ReadingCompanionComposer extends StatefulWidget {
     this.mascot,
     this.hintText = '问问这本书…',
     this.generating = false,
+    this.pausing = false,
     this.sendingEnabled = true,
     this.covered = false,
     this.attachments = const [],
@@ -94,6 +95,7 @@ class ReadingCompanionComposer extends StatefulWidget {
   final Widget? mascot;
   final String hintText;
   final bool generating;
+  final bool pausing;
   final bool sendingEnabled;
   final bool covered;
   final List<HomeChatAttachment> attachments;
@@ -433,6 +435,13 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
           _draftText.trim().isNotEmpty ||
           hasExplicitCapability ||
           widget.attachments.isNotEmpty;
+      if (widget.pausing) {
+        return _toolbarButton(
+          '正在确认进度',
+          'assets/images/home_send_stop.svg',
+          onPressed: null,
+        );
+      }
       if (!hasDraft && widget.generating) {
         return _toolbarButton(
           '暂停回复',

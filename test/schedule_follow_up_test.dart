@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -213,6 +214,18 @@ void main() {
     expect(find.text('上次的问题'), findsOneWidget);
     expect(store.questionDraft(store.recent.single), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
-    await settle();
+    // Drain the final chat draft while the widget clock still runs. Windows
+    // keeps the account directory locked while the file is being flushed.
+    var saved = false;
+    unawaited(
+      account.SharedPreferences.getInstance().then((prefs) async {
+        await prefs.reload();
+        saved = true;
+      }),
+    );
+    for (var attempt = 0; attempt < 10 && !saved; attempt++) {
+      await settle();
+    }
+    expect(saved, isTrue);
   });
 }

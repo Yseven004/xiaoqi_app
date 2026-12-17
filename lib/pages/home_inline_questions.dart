@@ -100,7 +100,7 @@ extension _InlineQuestionActions on _HomePageState {
           _inline.panel != null ||
           _editingQuestion != null ||
           _voicePanelVisible ||
-          _steeringBusy ||
+          _instructions.busy ||
           _activeComposerFocus.hasFocus ||
           _sendLocked ||
           _readingCompanionOpen && !_companionChatOpen ||

@@ -4,7 +4,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 TextStyle replyBodyStyle(BuildContext context) => TextStyle(
   color: Theme.of(context).brightness == Brightness.dark
       ? Theme.of(context).colorScheme.onSurface
-      : const Color(0xFF303134),
+      : const Color(0xFF151515),
   fontFamily: 'NotoSerifCJKSC',
   fontSize: 16,
   height: 1.65,
@@ -59,7 +59,7 @@ const replyMarkdownStyle = GptMarkdownStyleSheet(
 ThemeData replyMarkdownTheme(ThemeData parentTheme) {
   final ink = parentTheme.brightness == Brightness.dark
       ? parentTheme.colorScheme.onSurface
-      : const Color(0xFF303134);
+      : const Color(0xFF151515);
   return parentTheme.copyWith(
     extensions: [
       GptMarkdownThemeData(

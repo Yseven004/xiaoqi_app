@@ -102,6 +102,7 @@ class ChatAnnotationInput extends StatelessWidget {
     this.autofocus = false,
     this.focusNode,
     this.requireText = false,
+    this.submitLabel = '确认评论',
     super.key,
   });
   final TextEditingController controller;
@@ -111,6 +112,7 @@ class ChatAnnotationInput extends StatelessWidget {
   final bool autofocus;
   final FocusNode? focusNode;
   final bool requireText;
+  final String submitLabel;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -135,8 +137,9 @@ class ChatAnnotationInput extends StatelessWidget {
               maxLength: 4000,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) {
-                if (!requireText || controller.text.trim().isNotEmpty)
+                if (!requireText || controller.text.trim().isNotEmpty) {
                   onSubmit();
+                }
               },
               style: const TextStyle(color: Color(0xFF282828), fontSize: 15),
               decoration: InputDecoration(
@@ -162,7 +165,7 @@ class ChatAnnotationInput extends StatelessWidget {
             builder: (context, value, _) {
               final enabled = !requireText || value.text.trim().isNotEmpty;
               return IconButton(
-                tooltip: '确认评论',
+                tooltip: submitLabel,
                 onPressed: enabled ? onSubmit : null,
                 icon: Container(
                   width: 34,
@@ -195,6 +198,9 @@ Future<String?> showChatAnnotationComment(
   bool requireText = true,
   String? quote,
   ValueChanged<VoidCallback>? onDismissReady,
+  Widget Function(Widget)? guardContent,
+  String submitLabel = '确认评论',
+  bool keepDraftOnTapOutside = false,
 }) async {
   if (quote != null && quote.trim().isNotEmpty) {
     final result = await showChatAnnotationComposer(
@@ -204,6 +210,7 @@ Future<String?> showChatAnnotationComment(
       resolveAnchor: resolveAnchor,
       scrollPosition: scrollPosition,
       onDismissReady: onDismissReady,
+      guardContent: guardContent,
     );
     return result?.comment;
   }
@@ -218,18 +225,20 @@ Future<String?> showChatAnnotationComment(
     onRemove: () => close(null),
   );
   ModalRoute.of(context)?.addLocalHistoryEntry(history);
+  final editor = _ChatAnnotationCommentPopover(
+    initialText: initialText,
+    anchor: anchor,
+    resolveAnchor: resolveAnchor,
+    scrollPosition: scrollPosition,
+    dockToKeyboard: dockToKeyboard,
+    requireText: requireText,
+    submitLabel: submitLabel,
+    keepDraftOnTapOutside: keepDraftOnTapOutside,
+    onClose: close,
+  );
   final entry = OverlayEntry(
-    builder: (context) => Positioned.fill(
-      child: _ChatAnnotationCommentPopover(
-        initialText: initialText,
-        anchor: anchor,
-        resolveAnchor: resolveAnchor,
-        scrollPosition: scrollPosition,
-        dockToKeyboard: dockToKeyboard,
-        requireText: requireText,
-        onClose: close,
-      ),
-    ),
+    builder: (context) =>
+        Positioned.fill(child: guardContent?.call(editor) ?? editor),
   );
   overlay.insert(entry);
   onDismissReady?.call(() => close(null));
@@ -498,6 +507,8 @@ class _ChatAnnotationCommentPopover extends StatefulWidget {
     required this.scrollPosition,
     required this.dockToKeyboard,
     required this.requireText,
+    required this.submitLabel,
+    required this.keepDraftOnTapOutside,
     required this.onClose,
   });
 
@@ -507,6 +518,8 @@ class _ChatAnnotationCommentPopover extends StatefulWidget {
   final ScrollPosition? scrollPosition;
   final bool dockToKeyboard;
   final bool requireText;
+  final String submitLabel;
+  final bool keepDraftOnTapOutside;
   final ValueChanged<String?> onClose;
 
   @override
@@ -605,7 +618,14 @@ class _ChatAnnotationCommentPopoverState
       );
       final preferredTop = math.max(safeTop, anchor.dy + 8);
       final latestTop = math.max(safeTop, bottom - _fieldHeight - 8);
-      final anchorTop = math.min(preferredTop, latestTop);
+      // Leave the pin readable if there is room above but not below it.
+      final above =
+          anchor.dy - ChatAnnotationPin.textAnchor.dy - _fieldHeight - 8;
+      final anchorTop = preferredTop <= latestTop
+          ? preferredTop
+          : above >= safeTop && above <= latestTop
+          ? above
+          : latestTop;
       _revealAnchor(safeTop + origin.dy, bottom + origin.dy);
       return Stack(
         children: [
@@ -617,13 +637,21 @@ class _ChatAnnotationCommentPopoverState
                 : null,
             width: fieldWidth,
             child: TapRegion(
-              onTapOutside: (_) => widget.onClose(null),
+              onTapOutside: (_) {
+                final draft = _controller.text.trim();
+                widget.onClose(
+                  widget.keepDraftOnTapOutside && draft.isNotEmpty
+                      ? draft
+                      : null,
+                );
+              },
               child: ChatAnnotationInput(
                 key: _fieldKey,
                 controller: _controller,
                 focusNode: _focus,
                 autofocus: widget.dockToKeyboard,
                 requireText: widget.requireText,
+                submitLabel: widget.submitLabel,
                 optional: !widget.requireText,
                 onSubmit: () {
                   final value = _controller.text.trim();

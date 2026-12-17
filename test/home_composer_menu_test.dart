@@ -183,12 +183,16 @@ void main() {
       final overrides = <String>{};
       var reject = false;
       var compressions = 0;
+      var usagePercent = 29.2;
       final client = MockClient((request) async {
         if (request.url.path.startsWith('/v1/agent/context/')) {
           expect(request.method, 'POST');
           expect(jsonDecode(request.body), {'snapshot_id': 'branch-one'});
           if (request.url.path.endsWith('/usage')) {
-            return http.Response('{"status":"usage","percent":29.2}', 200);
+            return http.Response(
+              jsonEncode({'status': 'usage', 'percent': usagePercent}),
+              200,
+            );
           }
           compressions++;
           return http.Response(
@@ -385,6 +389,15 @@ void main() {
       expect(compressions, 1);
       expect(selected?['id'], 'find-skills');
       expect(find.byType(ComposerMenuPanel), findsNothing);
+
+      usagePercent = .3;
+      await tap(tools);
+      expect(find.text('已用 <1%'), findsOneWidget);
+      expect(find.text('占用达到 10% 后可压缩'), findsOneWidget);
+      await tester.tap(find.text('上下文压缩'));
+      await tester.pump();
+      expect(compressions, 1);
+      expect(find.byType(ComposerMenuPanel), findsOneWidget);
     },
   );
 

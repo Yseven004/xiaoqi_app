@@ -1915,7 +1915,7 @@ class CapabilityCloudSync {
         }
         if (DateTime.now().difference(disconnectedAt) >=
             const Duration(seconds: 60)) {
-          throw TimeoutException('连接已中断，任务已暂停；请点击恢复继续。');
+          throw TimeoutException('连接已中断，暂时无法确认任务进度。');
         }
         await Future<void>.delayed(
           Duration(seconds: consecutiveNetworkFailures),
@@ -1930,7 +1930,7 @@ class CapabilityCloudSync {
         }
         if (DateTime.now().difference(disconnectedAt) >=
             const Duration(seconds: 60)) {
-          throw http.ClientException('连接已中断，任务已暂停；请点击恢复继续。');
+          throw http.ClientException('连接已中断，暂时无法确认任务进度。');
         }
         await Future<void>.delayed(
           Duration(seconds: consecutiveNetworkFailures),
@@ -1945,11 +1945,34 @@ class CapabilityCloudSync {
           yield {'type': 'web_sources', 'sources': webSources};
         }
       }
+      // Reopening a task replays its event log from the beginning. Only the
+      // status alongside this batch describes the currently selected attempt.
+      final status = response['status']?.toString();
+      final finished = const {
+        'completed',
+        'succeeded',
+        'partially_completed',
+      }.contains(status);
+      final cleanupPending = response['sandbox_cleanup_pending'] == true;
+      String? reported;
       final events = response['events'];
       if (events is List) {
         for (final raw in events.whereType<Map>()) {
           var event = raw.cast<String, dynamic>();
           cursor = max(cursor, (event['seq'] as num?)?.toInt() ?? cursor);
+          if (status != null) {
+            switch (event['type']) {
+              case 'status':
+                if (event['status'] != status) continue;
+                reported = status;
+              case 'error':
+                if (status != 'failed') continue;
+              case 'completed':
+                if (!finished) continue;
+              case 'network_permission_required':
+                if (status != 'awaiting_network_permission') continue;
+            }
+          }
           if (event['type'] == 'completed') completionReceived = true;
           if (event['type'] == 'error') {
             errorReceived = true;
@@ -1972,20 +1995,15 @@ class CapabilityCloudSync {
         }
       }
       if (response['content_expired'] == true) return;
-      final status = response['status']?.toString();
-      final cleanupPending = response['sandbox_cleanup_pending'] == true;
       if (!cleanupPending &&
-          (status == 'completed' ||
-              status == 'succeeded' ||
-              status == 'partially_completed' ||
-              status == 'waiting_for_user' ||
-              status == 'failed' ||
-              status == 'cancelled' ||
-              status == 'paused')) {
-        if (!completionReceived &&
-            (status == 'completed' ||
-                status == 'succeeded' ||
-                status == 'partially_completed')) {
+          (finished ||
+              const {
+                'waiting_for_user',
+                'failed',
+                'cancelled',
+                'paused',
+              }.contains(status))) {
+        if (!completionReceived && finished) {
           final task = await getTask(
             taskId,
             expectedAuthorization: expectedAuthorization,
@@ -2005,16 +2023,15 @@ class CapabilityCloudSync {
             taskId,
             expectedAuthorization: expectedAuthorization,
           );
-          if (task['error'] != null) {
-            yield await _detailedTaskErrorEvent(
-              taskId,
-              task['error'],
-              task,
-              imageGeneration,
-              expectedAuthorization,
-            );
-          }
-        } else if (status == 'waiting_for_user') {
+
+          yield await _detailedTaskErrorEvent(
+            taskId,
+            task['error'],
+            task,
+            imageGeneration,
+            expectedAuthorization,
+          );
+        } else if (reported != status && !finished) {
           yield {'type': 'status', 'status': status};
         }
         return;
@@ -2171,31 +2188,38 @@ class CapabilityCloudSync {
   Future<String?> cancelTask(
     String taskId, {
     String? expectedAuthorization,
+    bool pauseOnly = false,
+    String? snapshotId,
   }) async {
     final token = expectedAuthorization == null
         ? await _requireToken()
         : await _authenticatedEmailToken(
             expectedAuthorization: expectedAuthorization,
           );
-    var response = await _client
-        .post(
-          Uri.parse('$_baseUrl/agent/tasks/$taskId/cancel'),
-          headers: _headers(token),
-        )
+    final uri = Uri.parse('$_baseUrl/agent/tasks/$taskId/cancel').replace(
+      queryParameters: pauseOnly
+          ? {'pause_only': 'true', 'snapshot_id': ?snapshotId}
+          : null,
+    );
+    Future<http.Response> send() => _client
+        .post(uri, headers: _headers(token))
         .timeout(const Duration(seconds: 20));
+    var response = await send();
     // Stop can race the first HTTP turn's task registration.
     for (
       var attempt = 0;
       response.statusCode == 404 && attempt < 8;
       attempt++
     ) {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      response = await _client
-          .post(
-            Uri.parse('$_baseUrl/agent/tasks/$taskId/cancel'),
-            headers: _headers(token),
-          )
-          .timeout(const Duration(seconds: 20));
+      await Future<void>.delayed(
+        Duration(milliseconds: pauseOnly && attempt < 2 ? 80 : 250),
+      );
+      if (expectedAuthorization != null) {
+        await _authenticatedEmailToken(
+          expectedAuthorization: expectedAuthorization,
+        );
+      }
+      response = await send();
     }
     final decoded = _decode(response);
     final accepted =
@@ -2208,6 +2232,8 @@ class CapabilityCloudSync {
     var cursor = -1;
     final deadline = DateTime.now().add(const Duration(seconds: 30));
     var status = decoded['status']?.toString();
+    if (pauseOnly && decoded['cancel_requested'] == false) return status;
+    var pollDelay = pauseOnly ? 80 : 500;
     var cleanupPending = decoded['sandbox_cleanup_pending'] == true;
     bool isTerminal(String? value) =>
         value == 'cancelled' ||
@@ -2233,7 +2259,8 @@ class CapabilityCloudSync {
       status = state['status']?.toString();
       cleanupPending = state['sandbox_cleanup_pending'] == true;
       if (!isTerminal(status) || cleanupPending) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await Future<void>.delayed(Duration(milliseconds: pollDelay));
+        pollDelay = min(500, pollDelay * 2);
       }
     }
     return isTerminal(status) && !cleanupPending ? status : null;
@@ -2264,16 +2291,18 @@ class CapabilityCloudSync {
       throw const FormatException('补充指令无效或超过 4000 字');
     }
     final token = await _requireToken();
-    final response = await _client.post(
-      Uri.parse('$_baseUrl/agent/tasks/$taskId/instructions'),
-      headers: _headers(token),
-      body: jsonEncode({
-        'message_id': messageId,
-        'sequence': sequence,
-        'content': content,
-        if (questionAnswer) 'intent_mode': 'question_answer',
-      }),
-    );
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/agent/tasks/$taskId/instructions'),
+          headers: _headers(token),
+          body: jsonEncode({
+            'message_id': messageId,
+            'sequence': sequence,
+            'content': content,
+            if (questionAnswer) 'intent_mode': 'question_answer',
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
     if (response.statusCode == 409) {
       final data = _decode(response);
       final error = data['error'];

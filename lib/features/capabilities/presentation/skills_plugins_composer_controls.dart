@@ -20,12 +20,17 @@ import 'composer_quick_action.dart';
 import 'market_authoring_ui.dart';
 import 'skill_presentation.dart';
 
+const manualCompressionMinimum = 10;
+bool canCompressContext(double? percent) =>
+    percent != null && percent.isFinite && percent >= manualCompressionMinimum;
+
 /// Capability pickers anchored to the actual chat input.
 class SkillsPluginsComposerControls extends StatefulWidget {
   const SkillsPluginsComposerControls({
     required this.isReadingSpace,
     this.isReadingDiscussion = false,
     this.contextSnapshot,
+    this.contextBusy = false,
     this.onCompressContext,
     required this.onCapabilitySelected,
     required this.onDrawingSelected,
@@ -55,6 +60,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final bool isReadingSpace;
   // Home and the reading companion both enable the shared workspace menu.
   final bool isReadingDiscussion;
+  final bool contextBusy;
   final String? contextSnapshot;
   final VoidCallback? onCompressContext;
   final ValueChanged<Map<String, Object?>> onCapabilitySelected;
@@ -424,53 +430,79 @@ class _SkillsPluginsComposerControlsState
 
   String? _usageId;
   Future<double>? _usage;
+  double? _percent;
+  bool _usageFailed = false;
+
+  Future<void> _readUsage(Future<double> request) async {
+    try {
+      final percent = await request;
+      if (mounted && identical(_usage, request)) {
+        setState(() => _percent = percent);
+      }
+    } catch (_) {
+      if (mounted && identical(_usage, request)) {
+        setState(() => _usageFailed = true);
+      }
+    }
+  }
 
   ComposerMenuItem _compressionAction() {
-    final id = widget.contextSnapshot;
+    final id = widget.contextBusy ? null : widget.contextSnapshot;
     if (_usage == null || id != _usageId) {
       _usageId = id;
+      _percent = null;
+      _usageFailed = false;
       _usage = id == null ? null : _cloud.contextUsage(id);
-      // A search can hide the row before either builder attaches.
-      _usage?.ignore();
+      if (_usage case final request?) unawaited(_readUsage(request));
     }
-    Widget usage(bool icon) => FutureBuilder<double>(
-      key: ValueKey((icon, id)),
-      future: _usage,
-      builder: (context, snapshot) {
-        final percent = id == null ? 0.0 : snapshot.data;
-        final ink = Theme.of(context).colorScheme.onSurface;
-        if (icon) {
-          return SizedBox.square(
-            dimension: 22,
-            child: CircularProgressIndicator(
-              value: (percent ?? 0) / 100,
-              color: ink.withValues(alpha: .82),
-              backgroundColor: ink.withValues(alpha: .16),
-              strokeWidth: 3.4,
-              strokeCap: StrokeCap.round,
-            ),
-          );
-        }
-        final value = percent == null
-            ? '—'
-            : percent > 0 && percent < 1
-            ? '<1%'
-            : '${percent.round()}%';
-        return Text(
-          '已用 $value',
-          semanticsLabel: percent == null ? '占用暂不可用' : '上下文估算已用 $value',
-          style: TextStyle(fontSize: 13, color: ink.withValues(alpha: .62)),
+    final percent = _percent;
+    final enabled = id != null && canCompressContext(percent);
+    final detail = switch (percent) {
+      _ when widget.contextBusy => '回复结束后可压缩',
+      _ when id == null => '暂无可压缩的历史',
+      _ when _usageFailed => '暂时无法读取占用',
+      null => '正在读取占用',
+      _ when !enabled => '占用达到 $manualCompressionMinimum% 后可压缩',
+      _ => compressionDescription,
+    };
+    Widget usage(bool icon) {
+      final ink = Theme.of(context).colorScheme.onSurface;
+      if (icon) {
+        return SizedBox.square(
+          dimension: 22,
+          child: CircularProgressIndicator(
+            value: (percent ?? 0) / 100,
+            color: ink.withValues(alpha: .82),
+            backgroundColor: ink.withValues(alpha: .16),
+            strokeWidth: 3.4,
+            strokeCap: StrokeCap.round,
+          ),
         );
-      },
-    );
+      }
+      final value = percent == null
+          ? '—'
+          : percent > 0 && percent < 1
+          ? '<1%'
+          : '${percent < manualCompressionMinimum ? percent.floor() : percent.round()}%';
+      return Text(
+        '已用 $value',
+        semanticsLabel: percent == null ? '占用暂不可用' : '上下文估算已用 $value',
+        style: TextStyle(fontSize: 13, color: ink.withValues(alpha: .62)),
+      );
+    }
+
     return ComposerMenuItem(
       id: 'builtin:$compressionSkill',
       title: compressionName,
       keywords: '压缩上下文 精简对话 压缩对话',
-      detail: compressionDescription,
+      detail: detail,
+      enabled: enabled,
       art: usage(true),
       trailing: usage(false),
       select: () {
+        if (!enabled || widget.contextBusy || id != widget.contextSnapshot) {
+          return;
+        }
         _closeMenu();
         widget.onCompressContext?.call();
       },

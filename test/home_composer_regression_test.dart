@@ -15,6 +15,7 @@ import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
 import 'package:xiaoqi_app/widgets/media_outline.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
+import 'package:xiaoqi_app/widgets/chat_message_scroll_view.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/widgets/reading_companion_composer.dart';
@@ -104,6 +105,104 @@ void main() {
       null,
     );
     await root.delete(recursive: true);
+  });
+
+  testWidgets('切回长会话的首个可见画面就是离开前的位置，不闪过列表底部', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(420, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final history = AiConversationHistoryService.instance;
+    await tester.runAsync(() async {
+      final now = DateTime.now();
+      for (final title in ['长会话', '短会话']) {
+        await history.save(
+          AiConversationRecord(
+            id: title,
+            title: title,
+            createdAt: now,
+            updatedAt: now,
+            messages: [
+              for (var i = 0; i < (title == '长会话' ? 18 : 1); i++) ...[
+                AiConversationMessage(
+                  id: '$title-q$i',
+                  text: '$title 话题 $i',
+                  isUser: true,
+                  createdAt: now,
+                ),
+                AiConversationMessage(
+                  id: '$title-a$i',
+                  text: List.generate(
+                    3 + i % 4,
+                    (j) => '第 $i 题的第 $j 段。',
+                  ).join('\n\n'),
+                  isUser: false,
+                  createdAt: now,
+                ),
+              ],
+            ],
+          ),
+        );
+      }
+    });
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    final canvas = find.byType(ChatMessageScrollView);
+    double offset() =>
+        tester.widget<ChatMessageScrollView>(canvas).controller!.offset;
+    Future<void> choose(String title) async {
+      await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+      await _settle(tester);
+      await tester.ensureVisible(find.text(title).first);
+      await _settle(tester);
+      await tester.tap(find.text(title).first);
+    }
+
+    await choose('长会话');
+    await _settle(tester);
+    expect(offset(), 0);
+    for (var n = 0; n < 4; n++) {
+      await tester.timedDrag(
+        canvas,
+        const Offset(0, 470),
+        const Duration(milliseconds: 550),
+      );
+      await _settle(tester);
+    }
+    await _settle(tester);
+    final at = offset();
+    expect(at, greaterThan(1300));
+    await choose('短会话');
+    await _settle(tester);
+    expect(offset(), 0);
+    Future<void> verifyReturn() async {
+      final previous = canvas.evaluate().firstOrNull;
+      await choose('长会话');
+      final observed = <double>[];
+      for (var n = 0; n < 26; n++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 30));
+        if (canvas.evaluate().length == 1 &&
+            tester.element(canvas) != previous &&
+            canvas.hitTestable().evaluate().isNotEmpty) {
+          observed.add(offset());
+        }
+      }
+      expect(observed, isNotEmpty);
+      expect(observed, everyElement(closeTo(at, 1)));
+      expect(tester.takeException(), isNull);
+    }
+
+    await verifyReturn();
+    // Recreate the home state. The persisted bookmark has no pixel hint.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    await verifyReturn();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+    await tester.runAsync(() => history.delete({'长会话', '短会话'}));
   });
 
   testWidgets('七种主题任务插画在不同位置保持一致', (tester) async {

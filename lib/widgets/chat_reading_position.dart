@@ -81,14 +81,17 @@ class ChatReadingMark {
     this.previous,
     this.block,
     this.fingerprints,
-    this.top,
-  );
+    this.top, [
+    this.initialPixels = 0,
+  ]);
 
   final String message;
   final String? previous;
   final int block;
   final List<String> fingerprints;
   final double top;
+  // A warm-start hint only. The paragraph marker remains authoritative.
+  final double initialPixels;
 
   Map<String, Object?> toJson() => {
     'message': message,
@@ -110,15 +113,17 @@ class ChatReadingMark {
     required List<String> latestFirst,
     required Map<String, GlobalKey> anchors,
     required RenderBox viewport,
+    double initialPixels = 0,
   }) {
-    final frame = viewport.localToGlobal(Offset.zero) & viewport.size;
+    final frame = Offset.zero & viewport.size;
     RenderBox? first;
     String? id;
     double top = double.infinity;
     for (final entry in anchors.entries) {
       final row = entry.value.currentContext?.findRenderObject();
       if (row is! RenderBox || !row.attached || !row.hasSize) continue;
-      final rect = row.localToGlobal(Offset.zero) & row.size;
+      final rect =
+          row.localToGlobal(Offset.zero, ancestor: viewport) & row.size;
       if (!frame.overlaps(rect) ||
           rect.top >= top ||
           !latestFirst.contains(entry.key)) {
@@ -138,7 +143,8 @@ class ChatReadingMark {
       index + 1 < latestFirst.length ? latestFirst[index + 1] : null,
       i,
       [for (var j = i; j >= 0 && j > i - 4; j--) _identity(blocks[j])],
-      block.localToGlobal(Offset.zero).dy - frame.top,
+      block.localToGlobal(Offset.zero, ancestor: viewport).dy,
+      initialPixels,
     );
   }
 
@@ -198,9 +204,7 @@ class ChatReadingMark {
     }
     final same = target == message || target == completedStreamId;
     final anchor = same ? _find(row) : row;
-    final current =
-        anchor.localToGlobal(Offset.zero).dy -
-        viewport.localToGlobal(Offset.zero).dy;
+    final current = anchor.localToGlobal(Offset.zero, ancestor: viewport).dy;
     final position = controller.position;
     final correction = (same ? top : 0) - current;
     if (correction.isFinite && correction.abs() > .5) {
@@ -222,6 +226,8 @@ class ChatReadingMemory {
   final _marks = <(String, String), ChatReadingMark>{};
   late final _preferences = SharedPreferences.getInstance();
   Future<void>? _loaded;
+  bool _ready = false;
+  bool get ready => _ready;
   int navigation = 0;
 
   Future<void> _load() async {
@@ -235,11 +241,17 @@ class ChatReadingMemory {
       }
     } on Object {
       // A stale bookmark never prevents a conversation opening.
+    } finally {
+      _ready = true;
     }
   }
 
   Future<ChatReadingMark?> read(String conversation, List<String> path) async {
-    await (_loaded ??= _load());
+    if (!_ready) await (_loaded ??= _load());
+    return cached(conversation, path);
+  }
+
+  ChatReadingMark? cached(String conversation, List<String> path) {
     for (final leaf in path.reversed) {
       final mark = _marks[(conversation, leaf)];
       if (mark != null) return mark;
@@ -253,7 +265,7 @@ class ChatReadingMemory {
     ChatReadingMark? mark,
   ) async {
     if (path.isEmpty) return;
-    await (_loaded ??= _load());
+    if (!_ready) await (_loaded ??= _load());
     final before = _marks.length;
     _marks.removeWhere(
       (key, _) => key.$1 == conversation && path.contains(key.$2),

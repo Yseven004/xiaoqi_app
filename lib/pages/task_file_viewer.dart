@@ -77,6 +77,8 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
   String _selection = '';
   List<ChatAnnotation> _comments = [];
   Set<String> _previous = {};
+  ({String location, Offset point})? _pendingPin;
+  VoidCallback? _closePointEditor;
 
   String get _name => widget.file['name']?.toString() ?? '生成文件';
   String get _extension => taskFileExtension(widget.file);
@@ -101,6 +103,7 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
 
   @override
   void dispose() {
+    _closePointEditor?.call();
     _scroll.dispose();
     super.dispose();
   }
@@ -257,15 +260,45 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
     return text == null || text.isEmpty ? null : text;
   }
 
-  Future<void> _add(String anchor, Offset at, String quote) async {
+  Future<String?> _pointComment(Offset position, String initial) =>
+      showChatAnnotationComment(
+        context,
+        initialText: initial,
+        anchor: position,
+        guardContent: widget.guard,
+        submitLabel: '加入待发送注释',
+        onDismissReady: (dismiss) => _closePointEditor = dismiss,
+        keepDraftOnTapOutside: true,
+      );
+
+  Future<void> _add(
+    String anchor,
+    Offset at,
+    String quote, {
+    Offset? position,
+  }) async {
     if (!_current || !_annotating || _busy) return;
     final excerpt = String.fromCharCodes(quote.trim().runes.take(500));
     final reference = [
       '$_name · $anchor',
       if (excerpt.isNotEmpty) excerpt,
     ].join('\n');
-    final comment = await _comment(context, reference, '');
-    if (!_current || comment == null) return;
+    final point = Offset(at.dx.clamp(0, 1), at.dy.clamp(0, 1));
+    String? comment;
+    if (position == null) {
+      // A selection has a quote but no single point on the page.
+      comment = await _comment(context, reference, '');
+    } else {
+      if (_pendingPin != null) return;
+      setState(() => _pendingPin = (location: anchor, point: point));
+      try {
+        comment = await _pointComment(position, '');
+      } finally {
+        if (mounted) setState(() => _pendingPin = null);
+      }
+    }
+    if (!_current || comment == null || comment.trim().isEmpty) return;
+    final value = comment.trim();
     final source = _source;
     final index = excerpt.isEmpty ? -1 : source?.indexOf(excerpt) ?? -1;
     final unique = index >= 0 && source!.lastIndexOf(excerpt) == index;
@@ -279,18 +312,19 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
           fileLocation: anchor,
           sourceHash: _hash,
           quote: reference,
-          comment: comment,
+          comment: value,
           startOffset: unique ? index : null,
           endOffset: unique ? index + excerpt.length : null,
-          x: at.dx.clamp(0, 1),
-          y: at.dy.clamp(0, 1),
+          x: point.dx,
+          y: point.dy,
         ),
       ];
     });
   }
 
-  Future<void> _edit(ChatAnnotation annotation) async {
-    final text = await _comment(context, annotation.quote, annotation.comment);
+  Future<void> _edit(ChatAnnotation annotation, Offset position) async {
+    if (!_current || _busy) return;
+    final text = await _pointComment(position, annotation.comment);
     if (!_current || text == null) return;
     setState(
       () => _comments = [
@@ -361,6 +395,7 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
                   anchor,
                   Offset(point.dx / size.width, point.dy / size.height),
                   excerpt,
+                  position: details.globalPosition,
                 ),
               );
             },
@@ -369,17 +404,45 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       ),
       for (final (i, comment) in _comments.indexed)
         if (comment.fileLocation == anchor)
-          Positioned.fill(
-            child: Align(
-              alignment: Alignment(2 * comment.x - 1, 2 * comment.y - 1),
-              child: ChatAnnotationPin(
-                number: i + 1,
-                onTap: () => unawaited(_edit(comment)),
-              ),
-            ),
-          ),
+          _pin(i + 1, Offset(comment.x, comment.y), comment),
+      if (_pendingPin case final pending? when pending.location == anchor)
+        _pin(_comments.length + 1, pending.point, null),
     ];
   }
+
+  // Position the tip, not the center of the hit box, at the file coordinate.
+  Widget _pin(int number, Offset point, ChatAnnotation? saved) =>
+      Positioned.fill(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final tip = Offset(
+              point.dx * constraints.maxWidth,
+              point.dy * constraints.maxHeight,
+            );
+            final origin = tip - ChatAnnotationPin.textAnchor;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned(
+                  left: origin.dx,
+                  top: origin.dy,
+                  child: IgnorePointer(
+                    ignoring: saved == null,
+                    child: ChatAnnotationPin(
+                      number: number,
+                      onTap: () {
+                        if (saved == null) return;
+                        final box = context.findRenderObject() as RenderBox;
+                        unawaited(_edit(saved, box.localToGlobal(tip)));
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      );
 
   Widget _target(
     String anchor,
@@ -729,6 +792,9 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       },
       child: Scaffold(
         backgroundColor: Colors.white,
+        // The floating comment field avoids the IME independently. Never
+        // ask the viewer to refit the entire document to the remaining space.
+        resizeToAvoidBottomInset: !_annotating,
         appBar: _fullscreen
             ? null
             : piPageHeader(
@@ -775,16 +841,21 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
                 ],
               ),
         body: SafeArea(
+          maintainBottomViewPadding: _annotating,
           child: Column(
             children: [
               if (_status != null)
                 _Message(_status!)
-              else if (_annotating)
-                const _Message('点选要修改的位置，完成后回到对话。')
               else if (!_showPdf && !_image && _document?.notice != null)
                 _Message(_document!.notice!),
               Expanded(child: _body()),
-              if (previewingPdf && _pdfReady) _Message('$_page / $_pages'),
+              if (previewingPdf && _pdfReady)
+                _Message(
+                  _annotating && _comments.isEmpty && _pendingPin == null
+                      ? '点选要修改的位置　·　$_page / $_pages'
+                      : '$_page / $_pages',
+                  singleLine: true,
+                ),
             ],
           ),
         ),
@@ -801,8 +872,9 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
 }
 
 class _Message extends StatelessWidget {
-  const _Message(this.value);
+  const _Message(this.value, {this.singleLine = false});
   final String value;
+  final bool singleLine;
   @override
   Widget build(BuildContext context) => Semantics(
     liveRegion: true,
@@ -810,6 +882,8 @@ class _Message extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
       child: Text(
         value,
+        maxLines: singleLine ? 1 : null,
+        overflow: singleLine ? TextOverflow.ellipsis : null,
         style: const TextStyle(fontSize: 13, color: piPageSecondary),
       ),
     ),

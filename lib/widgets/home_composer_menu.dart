@@ -50,6 +50,7 @@ class ComposerMenuItem {
     required this.title,
     required this.art,
     required this.select,
+    this.enabled = true,
     this.detail = '',
     this.trailing,
     this.showFullDetail = false,
@@ -67,6 +68,7 @@ class ComposerMenuItem {
   final String contextLabel;
   final Widget art;
   final VoidCallback select;
+  final bool enabled;
   final bool selected;
   final ValueChanged<BuildContext>? longPress;
   final VoidCallback? expand;
@@ -614,108 +616,113 @@ class _ItemRow extends StatelessWidget {
         children: [
           Expanded(
             child: Semantics(
+              enabled: item.enabled,
               selected: item.selected,
               button: true,
-              child: Material(
-                color: item.selected
-                    ? color.onSurface.withValues(alpha: .06)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-                child: InkWell(
-                  onTap: item.select,
-                  onLongPress: item.longPress == null
-                      ? null
-                      : () => item.longPress!(context),
+              child: Opacity(
+                opacity: item.enabled ? 1 : .5,
+                child: Material(
+                  color: item.selected
+                      ? color.onSurface.withValues(alpha: .06)
+                      : Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(nested ? 15 : 9, 5, 8, 5),
-                      child: Row(
-                        children: [
-                          ExcludeSemantics(
-                            child: SizedBox(
-                              width: nested ? 22 : 40,
-                              height: nested ? 22 : 36,
-                              child: Center(child: item.art),
+                  child: InkWell(
+                    onTap: item.enabled ? item.select : null,
+                    onLongPress: !item.enabled || item.longPress == null
+                        ? null
+                        : () => item.longPress!(context),
+                    borderRadius: BorderRadius.circular(10),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(nested ? 15 : 9, 5, 8, 5),
+                        child: Row(
+                          children: [
+                            ExcludeSemantics(
+                              child: SizedBox(
+                                width: nested ? 22 : 40,
+                                height: nested ? 22 : 36,
+                                child: Center(child: item.art),
+                              ),
                             ),
-                          ),
-                          SizedBox(width: nested ? 10 : 12),
-                          Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, box) {
-                                final title = Text(
-                                  item.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: nested ? 14 : 15.5,
-                                    fontWeight: nested
-                                        ? FontWeight.w400
-                                        : FontWeight.w500,
-                                    color: color.onSurface,
-                                  ),
-                                );
-                                final description =
-                                    showContext && item.contextLabel.isNotEmpty
-                                    ? item.contextLabel
-                                    : item.detail;
-                                if (description.isEmpty) return title;
-                                final detail = Text(
-                                  description,
-                                  maxLines: item.showFullDetail
-                                      ? null
-                                      : box.maxWidth < 420
-                                      ? 2
-                                      : 1,
-                                  overflow: item.showFullDetail
-                                      ? TextOverflow.visible
-                                      : TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    height: 1.3,
-                                    color: color.onSurface.withValues(
-                                      alpha: .69,
+                            SizedBox(width: nested ? 10 : 12),
+                            Expanded(
+                              child: LayoutBuilder(
+                                builder: (context, box) {
+                                  final title = Text(
+                                    item.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: nested ? 14 : 15.5,
+                                      fontWeight: nested
+                                          ? FontWeight.w400
+                                          : FontWeight.w500,
+                                      color: color.onSurface,
                                     ),
-                                  ),
-                                );
-                                if (box.maxWidth <
-                                    MediaQuery.textScalerOf(
-                                      context,
-                                    ).scale(202)) {
-                                  return Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [title, detail],
                                   );
-                                }
-                                return Row(
-                                  children: [
-                                    ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth: box.maxWidth * .57,
+                                  final description =
+                                      showContext &&
+                                          item.contextLabel.isNotEmpty
+                                      ? item.contextLabel
+                                      : item.detail;
+                                  if (description.isEmpty) return title;
+                                  final detail = Text(
+                                    description,
+                                    maxLines: item.showFullDetail
+                                        ? null
+                                        : box.maxWidth < 420
+                                        ? 2
+                                        : 1,
+                                    overflow: item.showFullDetail
+                                        ? TextOverflow.visible
+                                        : TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      height: 1.3,
+                                      color: color.onSurface.withValues(
+                                        alpha: .69,
                                       ),
-                                      child: title,
                                     ),
-                                    const SizedBox(width: 12),
-                                    Expanded(child: detail),
-                                  ],
-                                );
-                              },
+                                  );
+                                  if (box.maxWidth <
+                                      MediaQuery.textScalerOf(
+                                        context,
+                                      ).scale(202)) {
+                                    return Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [title, detail],
+                                    );
+                                  }
+                                  return Row(
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: box.maxWidth * .57,
+                                        ),
+                                        child: title,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(child: detail),
+                                    ],
+                                  );
+                                },
+                              ),
                             ),
-                          ),
-                          if (item.trailing case final trailing?)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 8),
-                              child: trailing,
-                            ),
-                          if (item.selected)
-                            const Padding(
-                              padding: EdgeInsets.only(left: 6),
-                              child: Icon(PhosphorIconsBold.check, size: 18),
-                            ),
-                        ],
+                            if (item.trailing case final trailing?)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: trailing,
+                              ),
+                            if (item.selected)
+                              const Padding(
+                                padding: EdgeInsets.only(left: 6),
+                                child: Icon(PhosphorIconsBold.check, size: 18),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

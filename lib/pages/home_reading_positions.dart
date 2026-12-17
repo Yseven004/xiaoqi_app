@@ -1,5 +1,16 @@
 part of 'home_page.dart';
 
+/// The home and companion views share a controller, but each new scroll
+/// position starts with the hint for its own conversation and branch.
+class _ReadingScrollController extends ScrollController {
+  _ReadingScrollController({super.onDetach}) : super(keepScrollOffset: false);
+
+  double openingPixels = 0;
+
+  @override
+  double get initialScrollOffset => openingPixels;
+}
+
 extension _FollowCurrentReply on _HomePageState {
   void _forgetReadingPosition() {
     _readingPositions.navigation++;
@@ -40,18 +51,38 @@ extension _RetainReadingPosition on _ConversationMessagesState {
     }
     if (!_readingDrag || notification is! ScrollEndNotification) return;
     _readingDrag = false;
-    final viewport = _messageViewportKey.currentContext?.findRenderObject();
-    if (viewport is! RenderBox || !viewport.attached || !viewport.hasSize) {
-      return;
-    }
-    final mark = notification.metrics.extentBefore <= 1
-        ? null
-        : ChatReadingMark.capture(
-            latestFirst: _latestRows,
-            anchors: _messageAnchorKeys,
-            viewport: viewport,
-          );
-    unawaited(widget.readingPositions.save(widget.record.id, _path, mark));
+    // A ballistic scroll can end inside performLayout. Only sample geometry
+    // after layout, and never save an offset for a later visit or branch.
+    final memory = widget.readingPositions;
+    final visit = memory.navigation;
+    final conversation = widget.record.id;
+    final leaf = _messageSnapshot.lastOrNull?.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _readingDrag ||
+          memory != widget.readingPositions ||
+          visit != memory.navigation ||
+          conversation != widget.record.id ||
+          leaf != _messageSnapshot.lastOrNull?.id ||
+          !widget.scrollController.hasClients) {
+        return;
+      }
+      final viewport = _messageViewportKey.currentContext?.findRenderObject();
+      if (viewport is! RenderBox || !viewport.attached || !viewport.hasSize) {
+        return;
+      }
+      final position = widget.scrollController.position;
+      final mark = position.extentBefore <= 1
+          ? null
+          : ChatReadingMark.capture(
+              latestFirst: _latestRows,
+              anchors: _messageAnchorKeys,
+              viewport: viewport,
+              initialPixels: position.pixels,
+            );
+      unawaited(memory.save(conversation, _path, mark));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _resumeReadingWhenStreamArrives() {
@@ -69,9 +100,17 @@ extension _RetainReadingPosition on _ConversationMessagesState {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  void _scheduleReadingRestore() {
+  void _scheduleReadingRestore({bool opening = false}) {
     final epoch = ++_annotationNavigationEpoch;
     final cache = widget.readingPositions;
+    if (opening) {
+      final saved = cache.cached(widget.record.id, _path);
+      widget.scrollController.openingPixels = saved?.initialPixels ?? 0;
+      _openingReadingEpoch = null;
+      if (cache.ready && saved == null) return;
+      _openingReadingEpoch = epoch;
+      if (saved != null) widget.onAnnotationNavigation();
+    }
     final navigation = cache.navigation;
     final account = _artifactSessionRevision.value;
     bool cancelled() =>
@@ -82,41 +121,52 @@ extension _RetainReadingPosition on _ConversationMessagesState {
         account != _artifactSessionRevision.value ||
         _readingDrag;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (cancelled() || !widget.scrollController.hasClients) return;
-      final saved = await widget.readingPositions.read(widget.record.id, _path);
-      if (saved == null || cancelled() || !widget.scrollController.hasClients) {
-        return;
+      try {
+        if (cancelled() || !widget.scrollController.hasClients) return;
+        final saved = await widget.readingPositions.read(
+          widget.record.id,
+          _path,
+        );
+        if (saved == null ||
+            cancelled() ||
+            !widget.scrollController.hasClients) {
+          return;
+        }
+        final parentId = saved.message.startsWith('stream:')
+            ? saved.message.substring(7)
+            : null;
+        final answer = parentId == null
+            ? null
+            : _messageRows
+                  .where(
+                    (row) =>
+                        !row.message.isUser &&
+                        row.message.parentMessageId == parentId,
+                  )
+                  .firstOrNull;
+        if (parentId != null &&
+            answer == null &&
+            widget.streamingReply.value.isEmpty &&
+            (widget.isGenerating ||
+                widget.record.nodeById(parentId)?.agentTaskId != null)) {
+          _awaitingReadingStream = navigation;
+          return;
+        }
+        widget.onAnnotationNavigation();
+        await saved.restore(
+          latestFirst: _latestRows,
+          anchors: _messageAnchorKeys,
+          heights: _messageRowHeights,
+          viewportKey: _messageViewportKey,
+          controller: widget.scrollController,
+          cancelled: cancelled,
+          completedStreamId: answer?.message.id,
+        );
+      } finally {
+        // The lazy list may have sought through several offsets. Only expose
+        // the final layout, even when the mark is gone or navigation changed.
+        _finishReadingRestore(epoch);
       }
-      final parentId = saved.message.startsWith('stream:')
-          ? saved.message.substring(7)
-          : null;
-      final answer = parentId == null
-          ? null
-          : _messageRows
-                .where(
-                  (row) =>
-                      !row.message.isUser &&
-                      row.message.parentMessageId == parentId,
-                )
-                .firstOrNull;
-      if (parentId != null &&
-          answer == null &&
-          widget.streamingReply.value.isEmpty &&
-          (widget.isGenerating ||
-              widget.record.nodeById(parentId)?.agentTaskId != null)) {
-        _awaitingReadingStream = navigation;
-        return;
-      }
-      widget.onAnnotationNavigation();
-      await saved.restore(
-        latestFirst: _latestRows,
-        anchors: _messageAnchorKeys,
-        heights: _messageRowHeights,
-        viewportKey: _messageViewportKey,
-        controller: widget.scrollController,
-        cancelled: cancelled,
-        completedStreamId: answer?.message.id,
-      );
     });
   }
 }

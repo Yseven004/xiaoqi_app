@@ -46,7 +46,10 @@ String savedChatProcessStatus(String? status, {required bool isIncomplete}) =>
       'waiting_for_user' => 'waiting',
       'awaiting_network_permission' => 'permission',
       'blocked' => 'blocked',
-      'stopped' => 'stopped',
+      'stopped' || 'paused' => 'stopped',
+      'pausing' => 'pausing',
+      'checking' => 'checking',
+      'cancelled' => 'cancelled',
       'failed' || 'incomplete' || 'partially_completed' => 'failed',
       _ => isIncomplete ? 'stopped' : 'completed',
     };
@@ -121,7 +124,8 @@ List<Map<String, Object?>> settleChatProcessDetails(
       final text = row['text']!.toString();
       final legacyActive = state == null && text.startsWith('正在');
       if (state != 'running' && state != 'waiting' && !legacyActive) return row;
-      final stopped = status == 'stopped';
+      if (status == 'checking' || status == 'pausing') return row;
+      final stopped = status == 'stopped' || status == 'cancelled';
       final label = text.replaceFirst(RegExp(r'^正在'), '');
       return <String, Object?>{
         ...row,

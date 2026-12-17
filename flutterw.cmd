@@ -8,6 +8,7 @@ if not exist "%XIAOQI_FLUTTER_SDK%\bin\flutter.bat" (
   exit /b 1
 )
 pushd "%~dp0"
+for %%A in (run build) do if /i "%~1"=="%%A" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tool\restore_android_native_cache.ps1"
 call powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tool\normalize_flutter_plugin_paths.ps1" -ProjectRoot "%~dp0."
 call "%XIAOQI_FLUTTER_SDK%\bin\flutter.bat" %*
 set "XIAOQI_FLUTTER_EXIT=%ERRORLEVEL%"

@@ -6,6 +6,8 @@ import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:pdfrx/pdfrx.dart' show Pdfrx, PdfViewer;
 import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/pages/task_file_viewer.dart';
 import 'package:xiaoqi_app/services/conversation_file_lookup.dart';
@@ -78,6 +80,132 @@ Future<void> _menu(WidgetTester tester, String action) async {
 }
 
 void main() {
+  testWidgets(
+    'PDF tap marks the page before typing and keyboard does not refit the page',
+    (tester) async {
+      final oldCache = Pdfrx.cacheDirectoryPath;
+      Pdfrx.cacheDirectoryPath = Directory.systemTemp.path;
+      addTearDown(() => Pdfrx.cacheDirectoryPath = oldCache);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      final file = pw.Document()
+        ..addPage(pw.Page(build: (_) => pw.Text('First principles')));
+      final bytes = (await tester.runAsync(file.save))!;
+      List<ChatAnnotation>? sent;
+      await _open(
+        tester,
+        _viewer(
+          file: const {'name': '课堂笔记.pdf', 'media_type': 'application/pdf'},
+          load: () async => bytes,
+          apply: (_, items) async => sent = items,
+        ),
+      );
+      final viewer = find.byType(PdfViewer);
+      final controller = tester.widget<PdfViewer>(viewer).controller!;
+      for (var n = 0; n < 150 && find.text('1 / 1').evaluate().isEmpty; n++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.isReady, isTrue);
+      expect(find.text('1 / 1'), findsOneWidget);
+      await tester.pumpAndSettle();
+      final rect = tester.getRect(viewer);
+      final zoom = controller.currentZoom;
+      await _menu(tester, '注释');
+      expect(
+        tester.getRect(viewer),
+        rect,
+        reason: 'entering annotation must not resize the PDF',
+      );
+      final tap = rect.center + const Offset(48, 0);
+      await tester.tapAt(tap);
+      await tester.pump();
+      final pin = find.byType(ChatAnnotationPin);
+      final field = find.byType(ChatAnnotationInput);
+      expect(pin, findsOneWidget);
+      expect(field, findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(
+        tester.getTopLeft(pin) + ChatAnnotationPin.textAnchor,
+        within(distance: .6, from: tap),
+      );
+      await tester.tap(find.byType(EditableText));
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), '换个例子');
+      for (final inset in [120.0, 320.0, 230.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.getRect(viewer), rect);
+        expect(controller.currentZoom, closeTo(zoom, .001));
+        expect(
+          tester.getTopLeft(pin) + ChatAnnotationPin.textAnchor,
+          within(distance: .6, from: tap),
+        );
+        expect(tester.getBottomLeft(field).dy, lessThanOrEqualTo(740 - inset));
+        expect(tester.getRect(field).contains(tap), isFalse);
+        expect(find.text('换个例子'), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('加入待发送注释'));
+      await tester.pumpAndSettle();
+      expect(pin, findsOneWidget);
+      expect(field, findsNothing);
+      expect(
+        tester.getTopLeft(pin) + ChatAnnotationPin.textAnchor,
+        within(distance: .6, from: tap),
+      );
+      await tester.tap(pin);
+      await tester.pumpAndSettle();
+      expect(find.text('换个例子'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+      await tester.enterText(find.byType(EditableText), '换成生活中的例子');
+      await tester.tap(find.byTooltip('加入待发送注释'));
+      await tester.pumpAndSettle();
+      expect(pin, findsOneWidget);
+      await tester.tapAt(tap + const Offset(-64, 128));
+      await tester.pumpAndSettle();
+      expect(pin, findsNWidgets(2));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(pin, findsOneWidget);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(sent!.single.comment, '换成生活中的例子');
+      expect(sent!.single.fileLocation, '第 1 页');
+      expect(sent!.single.sourceHash, verifiedTaskFileHash(bytes, null));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('点另一处或直接完成时只保留写过的文件注释', (tester) async {
+    List<ChatAnnotation>? saved;
+    await _open(tester, _viewer(apply: (_, items) async => saved = items));
+    await _menu(tester, '注释');
+    final first = tester.getCenter(find.text('行前清单', findRichText: true));
+    final second = tester.getCenter(find.text('地图', findRichText: true));
+    await tester.tapAt(second);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText), '离线地图');
+    await tester.tapAt(first);
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatAnnotationPin), findsNWidgets(2));
+    expect(find.byType(ChatAnnotationInput), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(saved, isNull);
+    await tester.enterText(find.byType(EditableText), '加上日期');
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
+    expect(find.text('打开文件'), findsOneWidget);
+    expect(saved!.map((item) => item.comment), ['离线地图', '加上日期']);
+    expect(saved!.first.y, greaterThan(saved!.last.y));
+  });
+
   test('only design presentations with an embedded cover get a preview', () {
     const file = {'name': '计划.pptx', 'size': 3500};
     expect(showPresentationCover(file, '做份汇报 PPT'), isFalse);

@@ -50,6 +50,8 @@ import '../features/scheduled_tasks/scheduled_tasks.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
+import '../features/ai_study_annotation/domain/reply_lifecycle.dart';
+import '../widgets/reply_activity.dart';
 import '../features/ai_study_annotation/domain/chat_message_presentation.dart';
 import '../features/ai_study_annotation/domain/inline_question.dart';
 import '../widgets/inline_question_panel.dart';
@@ -477,8 +479,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _composerFocusNode = FocusNode();
   var _readingPositions = ChatReadingMemory();
   final _companionFocusNode = FocusNode();
-  late final _messagesScrollController = ScrollController(
-    keepScrollOffset: false,
+  late final _messagesScrollController = _ReadingScrollController(
     onDetach: (_) {
       _latestScrollEpoch++;
       _latestScrollAnimating = false;
@@ -627,17 +628,51 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   CapabilityDraft? _pendingSkillDraftReview;
   String? _activeCapabilityTaskId;
   final Set<String> _leasedCapabilityTaskIds = <String>{};
+  int _progressRead = 0;
+  final _pendingPauses = <String, ReplyPauseIntent>{};
+  ReplyPauseIntent? get _localPause {
+    final record = _conversation;
+    final pending = _pendingPauses[record?.latestUserMessage?.id];
+    return pending != null &&
+            pending.conversationId == record?.id &&
+            pending.revision ==
+                CapabilityCloudSync.instance.emailSessionRevision.value &&
+            pending.generation == _requestGeneration
+        ? pending
+        : null;
+  }
+
+  bool get _composerGenerating => _localPause?.resuming ?? _isGenerating;
+  bool get _checkingProgress => _localPause == null && _pausePending;
+  bool get _remotePausing =>
+      _isGenerating &&
+      _agentStreamPresentation.value.processStatus == 'pausing';
+  bool get _pausePending {
+    if (_isGenerating) {
+      return _remotePausing ||
+          _pendingPauses.containsKey(_pendingReplyParentId);
+    }
+    final record = _conversation;
+    if (record == null) return false;
+    final tip = record.messages.lastOrNull;
+    final question = tip?.isUser == true ? tip?.id : tip?.parentMessageId;
+    return _pendingPauses.containsKey(question) ||
+        awaitingPauseConfirmation(tip) ||
+        _stoppingTaskIds.contains(record.latestUserMessage?.agentTaskId);
+  }
+
   final Set<String> _stoppingTaskIds = <String>{};
   Timer? _capabilityHeartbeatTimer;
   String? _activeRemoteAgentTaskId;
   String? _activeRemoteAgentConversationId;
+  bool _activeRemoteIsResume = false;
   String? _lastAgentSteeringTaskId;
   int _nextAgentSteeringSequence = 0;
   String? _pendingAgentSteeringText;
   bool _pendingAgentSteeringQuestionAnswer = false;
   String? _pendingAgentSteeringMessageId;
   int? _pendingAgentSteeringSequence;
-  bool _steeringBusy = false;
+  final _instructions = ReplyInstructionQueue();
   bool _sendingRichFollowUp = false;
   final _lateAgentContinuations = <_DeferredFollowUp>[];
   bool _dispatchingLateAgentContinuations = false;
@@ -910,21 +945,41 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }.contains(WidgetsBinding.instance.lifecycleState);
 
   Future<void> _heartbeatCapabilityTasks() async {
+    final generation = _requestGeneration;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
     for (final taskId in _leasedCapabilityTaskIds.toList(growable: false)) {
       try {
         final status = await CapabilityCloudSync.instance.heartbeatTask(
           taskId,
           background: _backgroundTaskLease,
         );
-        if (status == null || !_leasedCapabilityTaskIds.contains(taskId))
+        if ((generation != _requestGeneration &&
+                (_activeRemoteAgentTaskId == taskId ||
+                    _activeCapabilityTaskId == taskId)) ||
+            revision !=
+                CapabilityCloudSync.instance.emailSessionRevision.value ||
+            status == null ||
+            !_leasedCapabilityTaskIds.contains(taskId)) {
           continue;
-        if (status == 'paused' &&
+        }
+        if (_isGenerating &&
+            (_activeRemoteAgentTaskId == taskId ||
+                _activeCapabilityTaskId == taskId) &&
+            isSettledReplyStatus(status)) {
+          // A heartbeat can race both resume and normal stream completion.
+          // Only repair a stream that stayed open past a second server read.
+          unawaited(_reconcileStalledStream(taskId, status));
+          continue;
+        }
+        if (status == 'pausing' &&
             _isGenerating &&
-            _activeRemoteAgentTaskId == taskId) {
-          // Resume sends the Genkit request immediately after registering the
-          // lease. The first heartbeat may race that request and see the old
-          // paused state; keep polling so the next beat reaches the running task.
-          continue;
+            !_remotePausing &&
+            (_activeRemoteAgentTaskId == taskId ||
+                _activeCapabilityTaskId == taskId)) {
+          setState(() {
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '正在暂停', processStatus: 'pausing');
+          });
         }
         unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
         if (!const {'queued', 'running', 'pausing'}.contains(status)) {
@@ -933,6 +988,54 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       } catch (_) {
         // The server checks the task's read permissions when its foreground lease expires.
       }
+    }
+  }
+
+  Future<void> _reconcileStalledStream(String taskId, String status) async {
+    final generation = _requestGeneration;
+    final record = _conversation;
+    final parent = _pendingReplyParentId;
+    final cloud = CapabilityCloudSync.instance;
+    final revision = cloud.emailSessionRevision.value;
+    if (record == null || parent == null) return;
+    bool active() =>
+        _isCurrentRequest(generation, record.id) &&
+        revision == cloud.emailSessionRevision.value &&
+        _isGenerating &&
+        _pendingReplyParentId == parent &&
+        _agentClarification.value == null &&
+        !_sendingRichFollowUp &&
+        _leasedCapabilityTaskIds.contains(taskId) &&
+        (_activeRemoteAgentTaskId == taskId ||
+            _activeCapabilityTaskId == taskId);
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (!active()) return;
+    try {
+      final observed = await cloud.getTask(taskId);
+      if (!active() || observed['status'] != status) return;
+    } catch (_) {
+      return; // The next heartbeat retries without interrupting a live stream.
+    }
+    final next = ++_requestGeneration;
+    _flushStreamingReply(next, record.id);
+    final abort = _abortActiveAgentTurn;
+    _abortActiveAgentTurn = null;
+    _activeRemoteAgentTaskId = null;
+    _activeRemoteAgentConversationId = null;
+    _activeCapabilityTaskId = null;
+    _releaseCapabilityTaskLease(taskId);
+    abort?.call();
+    await _finishStoppedReply(
+      _streamingReplyBuffer.toString(),
+      conversationId: record.id,
+      parentMessageId: parent,
+      continuationMessageId: _pendingContinuationMessageId,
+      stoppedGeneration: next,
+      processStatus: 'checking',
+    );
+    if (_isCurrentRequest(next, record.id) &&
+        revision == cloud.emailSessionRevision.value) {
+      await _resumePendingCapabilityTask(_conversation!);
     }
   }
 
@@ -955,6 +1058,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       unawaited(_cancelVoiceInput());
     }
     if (state == AppLifecycleState.resumed) {
+      final record = _conversation;
+      if (record != null && !_isGenerating && !_sendLocked) {
+        unawaited(_resumePendingCapabilityTask(record));
+      }
       _speechService.recheckSystemRecognition();
       unawaited(_retryCapabilitySyncOnResume());
       unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
@@ -3587,14 +3694,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _dismissComposerFocus();
     if (_compressing) return;
     final current = _conversation;
-    if (_isGenerating ||
-        _isPreparingToSend ||
-        _isContinuingReply ||
-        (current != null &&
-            _pendingCapabilityTask(current)?.agentTaskPending == true)) {
-      AppToast.show(context, '正在生成回复，暂不支持压缩');
-      return;
-    }
+    if (_isGenerating || _sendLocked || _pausePending) return;
     if (_isSelectingAnswerVersion ||
         _isSelectingQuestionVersion ||
         _voicePanelVisible ||
@@ -3606,7 +3706,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     final answer = current?.messages.lastOrNull;
-    final snapshot = answer?.agentSnapshotId;
+    final snapshot = current == null
+        ? null
+        : compressibleSnapshot(current.messages);
     if (current == null ||
         current.isReadingCompanion ||
         answer == null ||
@@ -3626,6 +3728,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _conversation?.nodeById(answer.id)?.agentSnapshotId == snapshot;
     setState(() => _compressingReplyId = answer.id);
     try {
+      final percent = await cloud.contextUsage(snapshot);
+      if (!mounted || !active() || _isGenerating || _pausePending) return;
+      if (!canCompressContext(percent)) {
+        AppToast.show(context, '当前占用较低，暂不需要压缩');
+        return;
+      }
       final next = await cloud.compressContext(snapshot);
       if (!mounted || !active()) return;
       if (next == null) {
@@ -3685,6 +3793,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     if (_isGenerating ||
         _sendLocked ||
+        _pausePending ||
         _isDeletingReply ||
         _voicePanelVisible) {
       return;
@@ -4429,7 +4538,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final taskId = _steerableTaskId;
     final conversationId = _conversation?.id;
     if (taskId == null || conversationId == null) return;
-    if (_steeringBusy || _sendingRichFollowUp) return;
+    if (_sendingRichFollowUp) return;
     // The instructions endpoint accepts text only. Bind files and annotation
     // permissions to their own message after confirming the old turn stopped.
     if (_attachments.isNotEmpty ||
@@ -4437,7 +4546,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _composerController.hasExplicitCapability ||
         _pendingAnnotationBatch != null) {
       final parent = _pendingReplyParentId;
-      if (parent == null || _pendingCapabilityTaskCreationIds.contains(taskId))
+      if (parent == null ||
+          _instructions.busy ||
+          _pendingCapabilityTaskCreationIds.contains(taskId))
         return;
       final cloud = CapabilityCloudSync.instance;
       final account = cloud.emailSessionRevision.value;
@@ -4526,127 +4637,148 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required bool manual,
   }) async {
     final parent = _pendingReplyParentId;
-    if (_steeringBusy || parent == null || text.trim().isEmpty) return false;
+    if (parent == null || text.trim().isEmpty) return false;
     final cloud = CapabilityCloudSync.instance;
     final revision = cloud.emailSessionRevision.value;
     final offset = _streamingReply.value.length;
     final draft = _composerController.value;
     final capability = jsonEncode(_composerController.messageMetadata());
-    final queued = _lateAgentContinuations
-        .where(
-          (item) =>
-              item.parent == parent &&
-              item.conversationId == conversationId &&
-              (item.draft != null) == manual &&
-              item.text == text &&
-              item.revision == revision,
-        )
-        .firstOrNull;
-    if (queued != null) return queued.dispatched.future;
-    bool inScope() =>
-        mounted &&
-        revision == cloud.emailSessionRevision.value &&
-        _conversation?.id == conversationId &&
-        _conversation!.messages.any((m) => m.id == parent);
-    if (_lastAgentSteeringTaskId != taskId) {
-      _lastAgentSteeringTaskId = taskId;
-      _nextAgentSteeringSequence = 0;
-      _pendingAgentSteeringText = null;
-    }
-    if (_pendingAgentSteeringText != text ||
-        _pendingAgentSteeringQuestionAnswer != !manual) {
-      _pendingAgentSteeringQuestionAnswer = !manual;
-      _pendingAgentSteeringText = text;
-      _pendingAgentSteeringMessageId = CapabilityCloudSync.newTaskId();
-      _pendingAgentSteeringSequence = _nextAgentSteeringSequence + 1;
-    }
-    final messageId = _pendingAgentSteeringMessageId!;
-    final sequence = _pendingAgentSteeringSequence!;
-    _steeringBusy = true;
-    try {
-      bool accepted;
-      try {
-        accepted = await cloud.sendAgentTaskSteering(
+    final generation = _requestGeneration;
+    return _instructions.submit(
+      taskId: taskId,
+      generation: generation,
+      manual: manual,
+      text: text,
+      send: () async {
+        bool inScope() =>
+            _isCurrentRequest(generation, conversationId) &&
+            revision == cloud.emailSessionRevision.value &&
+            _conversation?.latestUserMessage?.id == parent;
+        if (!inScope()) return false;
+        final queued = _lateAgentContinuations
+            .where(
+              (item) =>
+                  item.parent == parent &&
+                  item.conversationId == conversationId &&
+                  (item.draft != null) == manual &&
+                  item.text == text &&
+                  item.revision == revision,
+            )
+            .firstOrNull;
+        if (queued != null) return queued.dispatched.future;
+        if (_lastAgentSteeringTaskId != taskId) {
+          _lastAgentSteeringTaskId = taskId;
+          _nextAgentSteeringSequence = 0;
+          _pendingAgentSteeringText = null;
+        }
+        if (_pendingAgentSteeringText != text ||
+            _pendingAgentSteeringQuestionAnswer != !manual) {
+          _pendingAgentSteeringQuestionAnswer = !manual;
+          _pendingAgentSteeringText = text;
+          _pendingAgentSteeringMessageId = CapabilityCloudSync.newTaskId();
+          _pendingAgentSteeringSequence = _nextAgentSteeringSequence + 1;
+        }
+        final messageId = _pendingAgentSteeringMessageId!;
+        var sequence = _pendingAgentSteeringSequence!;
+        Future<bool> post() => cloud.sendAgentTaskSteering(
           taskId: taskId,
           messageId: messageId,
           sequence: sequence,
           content: text,
           questionAnswer: !manual,
         );
-      } catch (_) {
-        if (!inScope()) return false;
-        final snapshot = await cloud.findTask(taskId);
-        final receipts = snapshot?['steering_receipts'];
-        if (receipts is! List ||
-            !receipts.whereType<Map>().any((r) => r['message_id'] == messageId))
-          rethrow;
-        accepted = true;
-      }
-      if (!mounted || revision != cloud.emailSessionRevision.value)
-        return false;
-      if (!accepted) {
-        if (!inScope()) return false;
-        final item = _DeferredFollowUp(
-          conversationId: conversationId,
-          text: text,
-          revision: revision,
-          parent: parent,
-          draft: manual ? draft : null,
-          capability: capability,
-        );
-        _lateAgentContinuations.add(item);
-        unawaited(_dispatchLateAgentContinuations());
-        return await item.dispatched.future;
-      } else if (_steerableTaskId == taskId && inScope()) {
-        _nextAgentSteeringSequence = max(sequence, _nextAgentSteeringSequence);
-        final live = _agentStreamPresentation.value;
-        final rows = mergeChatProcessDetails([
-          ...live.events,
-          {
-            'step_id': 'follow_up:$messageId',
-            'kind': 'follow_up',
-            'status': 'received',
-            'offset': offset,
-            'text': text,
-          },
-        ]);
-        _agentProcessDetails
-          ..clear()
-          ..addAll(rows);
-        _agentStreamPresentation.value = live.copyWith(
-          events: rows,
-          details: rows,
-          detailsRevision: live.detailsRevision + 1,
-        );
-      }
-      _pendingAgentSteeringText = null;
-      _pendingAgentSteeringMessageId = null;
-      _pendingAgentSteeringSequence = null;
-      if (inScope()) {
-        if (manual &&
-            _composerController.value == draft &&
-            jsonEncode(_composerController.messageMetadata()) == capability) {
-          _composerController.clear();
+        try {
+          bool accepted;
+          try {
+            accepted = await post();
+          } catch (error) {
+            if (!inScope()) return false;
+            final snapshot = await cloud.findTask(taskId);
+            if (!inScope()) return false;
+            final receipts = snapshot?['steering_receipts'];
+            if (receipts is! List) rethrow;
+            if (receipts.whereType<Map>().any(
+              (r) => r['message_id'] == messageId,
+            )) {
+              accepted = true;
+            } else if (error is CapabilityCloudResponseError &&
+                error.code == 'steering_sequence_conflict') {
+              // Only an explicit rejection permits resequencing the same ID.
+              sequence = nextReplyInstructionSequence(receipts);
+              _pendingAgentSteeringSequence = sequence;
+              accepted = await post();
+            } else {
+              rethrow;
+            }
+          }
+          if (!inScope()) return false;
+          if (!accepted) {
+            final item = _DeferredFollowUp(
+              conversationId: conversationId,
+              text: text,
+              revision: revision,
+              parent: parent,
+              draft: manual ? draft : null,
+              capability: capability,
+            );
+            _lateAgentContinuations.add(item);
+            unawaited(_dispatchLateAgentContinuations());
+            return await item.dispatched.future;
+          } else if (_steerableTaskId == taskId && inScope()) {
+            _nextAgentSteeringSequence = max(
+              sequence,
+              _nextAgentSteeringSequence,
+            );
+            final live = _agentStreamPresentation.value;
+            final rows = mergeChatProcessDetails([
+              ...live.events,
+              {
+                'step_id': 'follow_up:$messageId',
+                'kind': 'follow_up',
+                'sequence': sequence,
+                'status': 'received',
+                'offset': offset,
+                'text': text,
+              },
+            ]);
+            _agentProcessDetails
+              ..clear()
+              ..addAll(rows);
+            _agentStreamPresentation.value = live.copyWith(
+              events: rows,
+              details: rows,
+              detailsRevision: live.detailsRevision + 1,
+            );
+          }
+          _pendingAgentSteeringText = null;
+          _pendingAgentSteeringMessageId = null;
+          _pendingAgentSteeringSequence = null;
+          if (inScope()) {
+            if (manual &&
+                _composerController.value == draft &&
+                jsonEncode(_composerController.messageMetadata()) ==
+                    capability) {
+              _composerController.clear();
+            }
+            if (manual) _onQuestionFollowUpSent(conversationId, text);
+            _followLatestMessage = true;
+            _userScrollingMessages = false;
+            _scrollToLatest();
+          }
+          return true;
+        } catch (_) {
+          if (inScope()) {
+            await _recordAgentReplyNotice(
+              _requestGeneration,
+              conversationId,
+              parent,
+              '追问还没确认收到，内容已保留，请重试',
+            );
+          }
+          return false;
         }
-        if (manual) _onQuestionFollowUpSent(conversationId, text);
-        _followLatestMessage = true;
-        _userScrollingMessages = false;
-        _scrollToLatest();
-      }
-      return true;
-    } catch (_) {
-      if (inScope()) {
-        await _recordAgentReplyNotice(
-          _requestGeneration,
-          conversationId,
-          parent,
-          '追问还没确认收到，内容已保留，请重试',
-        );
-      }
-      return false;
-    } finally {
-      _steeringBusy = false;
-    }
+      },
+    );
   }
 
   Future<void> _dispatchLateAgentContinuations() async {
@@ -4859,6 +4991,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final aiMessages = <Map<String, Object?>>[];
     for (final message in history.where((item) => !item.isDeletedMarker)) {
       // Process-only nodes belong to the UI, not to the model conversation.
+      if (!message.isUser && hasReplyFollowUp(message)) {
+        // Used only when no native checkpoint exists. Keep follow-ups in the
+        // original order without exposing private process or tool metadata.
+        final parts = splitAgentReplyAtQuestions(
+          message.text,
+          message.agentProcessDetails.where((d) => d['kind'] == 'follow_up'),
+        );
+        for (final part in parts) {
+          if (part case AgentReplyText(:final text)) {
+            if (text.trim().isNotEmpty) {
+              aiMessages.add({'role': 'assistant', 'content': text});
+            }
+          } else if (part case AgentReplyQuestion(:final value)) {
+            aiMessages.add({'role': 'user', 'content': value['text']});
+          }
+        }
+        continue;
+      }
       if (!message.isUser && message.text.trim().isEmpty) continue;
       final presented = presentChatMessage(_conversation, message);
       final text = message.isUser ? presented.text : message.text;
@@ -5205,6 +5355,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required String modelId,
     required String reasoningLevel,
     String? resumeTaskId,
+    Map<String, dynamic>? observedTask,
     String? textContinuationOf,
     String? annotationTaskId,
   }) async {
@@ -5416,7 +5567,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Map<String, dynamic>? recovery;
     var continueAbortedTurn = false;
     if (resumeTaskId != null) {
-      recovery = await CapabilityCloudSync.instance.getTask(taskId);
+      recovery = observedTask ?? await cloud.getTask(taskId);
       if (recovery['status'] == 'running' || recovery['status'] == 'pausing') {
         throw const AiException('云端仍在确认暂停，请稍后继续');
       }
@@ -5431,15 +5582,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'failed',
       }.contains(recovery['status']);
     }
-    await _persistCapabilityTaskId(conversationId, question.id, taskId);
-    if (!_isCurrentRequest(generation, conversationId)) return null;
-    _activeRemoteAgentTaskId = taskId;
-    _activeRemoteAgentConversationId = conversationId;
-    _leaseCapabilityTask(taskId);
-    if (mounted) setState(() {});
+    if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+      return null;
+    }
     _agentReasoningStopwatch?.stop();
     _agentReasoningPublishTimer?.cancel();
     _agentProcessDetails.clear();
+    final previousDetails = _conversation
+        ?.nodeById(_pendingContinuationMessageId ?? '')
+        ?.agentProcessDetails;
+    if (resumeTaskId != null) {
+      _agentProcessDetails.addAll(
+        mergeChatProcessDetails([
+          ...?previousDetails?.where((d) => d['kind'] == 'follow_up'),
+          ..._followUpReceipts(
+            recovery?['steering_receipts'],
+            taskId: taskId,
+            offset:
+                _conversation
+                    ?.nodeById(_pendingContinuationMessageId ?? '')
+                    ?.text
+                    .length ??
+                0,
+            current: true,
+          ),
+        ]),
+      );
+    }
     _agentWebSources = <AiChatWebSource>[];
     _agentStreamPresentation.value = const _AgentStreamPresentation(
       currentStep: '正在思考',
@@ -5448,18 +5617,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _startAgentReasoningClock();
     String? startSessionId = question.agentSessionId;
     String? startSnapshotId = question.agentSnapshotId;
-    if (startSessionId == null && startSnapshotId == null) {
-      final questionIndex = history.indexWhere(
-        (item) => item.id == question.id,
-      );
-      for (var index = questionIndex - 1; index >= 0; index--) {
-        final previous = history[index];
-        if (!previous.isUser &&
-            (previous.agentSessionId != null ||
-                previous.agentSnapshotId != null)) {
-          startSessionId = previous.agentSessionId;
-          startSnapshotId = previous.agentSnapshotId;
-          break;
+    if (startSessionId == null &&
+        startSnapshotId == null &&
+        resumeTaskId == null) {
+      final previous = replyAnchor(history, question.id);
+      if (previous != null && !previous.isIncomplete) {
+        startSessionId = previous.agentSessionId;
+        startSnapshotId = previous.agentSnapshotId;
+      } else if (previous != null && previous.agentSnapshotId != null) {
+        // A recovery id may only be a replay marker. Branch only from a real
+        // snapshot that includes this turn. Otherwise use the selected history.
+        final priorId = conversation
+            ?.nodeById(previous.parentMessageId ?? '')
+            ?.agentTaskId;
+        final prior = await cloud
+            .createRemoteAgent(
+              expectedAuthorization: authorization,
+              readingDiscussion: readingDiscussion,
+            )
+            .getSnapshot(snapshotId: previous.agentSnapshotId!);
+        if (!isCurrent() ||
+            cloud.emailSessionRevision.value != accountRevision) {
+          return null;
+        }
+        if (prior != null &&
+            priorId != null &&
+            prior.messages.any((m) {
+              final turn = m.metadata?['xiaoqi_agent_turn'];
+              return m.role == genkit.Role.user &&
+                  turn is Map &&
+                  turn['task_id'] == priorId;
+            })) {
+          startSnapshotId = prior.snapshotId;
         }
       }
     }
@@ -5648,6 +5837,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           )
           .catchError((Object _) {});
     }
+    // Register only after preparing files, context and identity. A local pause
+    // during preparation must not leave a task that was never submitted.
+    if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+      return null;
+    }
+    await _persistCapabilityTaskId(conversationId, question.id, taskId);
+    if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+      if (resumeTaskId == null &&
+          cloud.emailSessionRevision.value == accountRevision) {
+        await _clearCapabilityTaskId(conversationId, question.id, taskId);
+      }
+      return null;
+    }
+    _activeRemoteIsResume = resumeTaskId != null;
+    _activeRemoteAgentTaskId = taskId;
+    _activeRemoteAgentConversationId = conversationId;
+    _leaseCapabilityTask(taskId);
+    if (mounted) setState(() {});
     if (!isCurrent()) return null;
     final chat = agent.chat(
       snapshotId: recovery?['agent_snapshot_id'] as String? ?? startSnapshotId,
@@ -5889,6 +6096,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         try {
           await for (final chunk in turn.stream) {
+            if (cloud.emailSessionRevision.value != accountRevision ||
+                (_conversation?.id == conversationId &&
+                    _conversation?.latestUserMessage?.id == question.id &&
+                    !isCurrent())) {
+              continue;
+            }
             if (chunk.custom?['task_id'] == taskId) {
               await receiveQuestions(chunk.custom?['inline_questions']);
             }
@@ -6111,6 +6324,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 );
           }
           if (!_isCurrentRequest(generation, conversationId)) {
+            // Stop confirmation and the selected conversation's watcher own
+            // this result. A late frame cannot write over a newer attempt.
+            if (cloud.emailSessionRevision.value != accountRevision ||
+                _stoppingTaskIds.contains(taskId) ||
+                _pendingPauses.containsKey(question.id) ||
+                (_conversation?.id == conversationId &&
+                    _conversation?.latestUserMessage?.id == question.id)) {
+              return null;
+            }
             final resultCards = agentResultCardsFromParts(
               response.message?.content,
             );
@@ -6695,6 +6917,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }.contains(response.finishReason)) {
         throw const AiException('本轮解释图未完成，已保留整批注释，请重试');
       }
+      if (response.finishReason == genkit_client.AgentFinishReason.aborted ||
+          response.finishReason == genkit_client.AgentFinishReason.failed ||
+          const {
+            'paused',
+            'pausing',
+            'cancelled',
+            'failed',
+          }.contains(turnTaskStatus)) {
+        if (!sameActionContext()) return null;
+        final partial = _streamingReplyBuffer.toString();
+        final delivered = settledText();
+        _releaseCapabilityTaskLease(taskId);
+        await _finishStoppedReply(
+          delivered.startsWith(partial) ? delivered : partial,
+          conversationId: conversationId,
+          parentMessageId: question.id,
+          continuationMessageId: _pendingContinuationMessageId,
+          stoppedGeneration: generation,
+          processStatus: 'checking',
+        );
+        if (sameActionContext()) _recheckTask(taskId);
+        return null;
+      }
       if (response.state?['learning_notes_task_id'] == taskId) {
         await notesService.accept(
           response.state?['learning_notes'],
@@ -6755,13 +7000,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final readingEvidence = ReadingCompanionEvidence.fromPayload(
         response.state?['reading_evidence'],
       );
-      if (reply.trim().isEmpty &&
-          _agentStreamPresentation.value.images.isEmpty &&
-          bookSearchId == null &&
-          resultCards.isEmpty &&
-          !readingEvidence.any((source) => source.showsAsA2ui)) {
-        throw const AiException('AI没有返回可用内容，请重试');
-      }
+
       final reportedArtifacts = <Map<String, Object?>>[];
       for (final artifact in response.artifacts) {
         final metadata = artifact.metadata;
@@ -6774,6 +7013,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _distinctTaskArtifacts([...reportedArtifacts, ...media.images]),
         media.imageOffset ?? response.state?['image_offset'] as int?,
       );
+      if (reply.trim().isEmpty &&
+          artifacts.isEmpty &&
+          bookSearchId == null &&
+          resultCards.isEmpty &&
+          !readingEvidence.any((source) => source.showsAsA2ui)) {
+        throw const AiException('AI没有返回可用内容，请重试');
+      }
       _prefetchArtifactImages(artifacts);
       final processStatus = switch (turnTaskStatus) {
         'waiting_for_user' ||
@@ -8461,9 +8707,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String messageId,
     String taskId,
   ) async {
+    final generation = _requestGeneration;
     final current =
         await _historyService.get(conversationId) ??
         (_conversation?.id == conversationId ? _conversation : null);
+    if (!_isCurrentRequest(generation, conversationId)) return;
     if (current == null) throw StateError('会话已不存在');
     var found = false;
     final updated = current.copyWith(
@@ -8471,15 +8719,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .map((node) {
             if (node.id != messageId) return node;
             found = true;
-            return node.copyWith(agentTaskId: taskId, agentTaskPending: true);
+            return node.copyWith(
+              agentTaskId: taskId,
+              agentTaskPending: true,
+              agentReplyNotice: '',
+            );
           })
           .toList(growable: false),
       updatedAt: DateTime.now(),
     );
     if (!found) throw StateError('找不到对应的任务消息');
     await _historyService.saveTransactional(updated);
-    unawaited(_sidebarStatus.trackTask(taskId));
-    if (mounted && _conversation?.id == conversationId) {
+    if (_isCurrentRequest(generation, conversationId)) {
+      unawaited(_sidebarStatus.trackTask(taskId));
       setState(() {
         _conversation = updated;
         _messages
@@ -8536,31 +8788,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _rememberReadingTask(bookId, updated);
   }
 
-  AiConversationMessage? _pendingCapabilityTask(AiConversationRecord record) {
-    for (final message in record.messages.reversed) {
-      if (!message.isUser ||
-          message.isDeletedMarker ||
-          message.agentTaskId == null) {
-        continue;
-      }
-      final hasAnswer = record.nodes.any((node) {
-        if (node.parentMessageId != message.id ||
-            node.isUser ||
-            node.isDeletedMarker ||
-            node.isIncomplete ||
-            (node.text.trim().isEmpty &&
-                node.agentResultCards.isEmpty &&
-                !node.hasA2uiReadingSources)) {
-          return false;
-        }
-        return message.agentTaskPending
-            ? node.agentTaskId == message.agentTaskId
-            : true;
-      });
-      if (!hasAnswer) return message;
-    }
-    return null;
-  }
+  AiConversationMessage? _pendingCapabilityTask(AiConversationRecord record) =>
+      currentReplyTask(record);
 
   Future<void> _recoverSubmittedAgentQuestion(
     AiConversationRecord record,
@@ -8606,13 +8835,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Timer? _taskRecheck;
   int _recheckCount = 0;
+  String? _recheckingTaskId;
+  void _selectRecheckTask(String taskId) {
+    if (_recheckingTaskId == taskId) return;
+    _taskRecheck?.cancel();
+    _recheckCount = 0;
+    _recheckingTaskId = taskId;
+  }
 
   void _recheckTask(String taskId) {
     if (!mounted) return;
     final account = CapabilityCloudSync.instance.emailSessionRevision.value;
     final generation = _requestGeneration;
     final id = _conversation?.id;
-    if (id == null) return;
+    if (id == null ||
+        _pendingCapabilityTask(_conversation!)?.agentTaskId != taskId) {
+      return;
+    }
+    _selectRecheckTask(taskId);
     _taskRecheck?.cancel();
     _taskRecheck = Timer(
       Duration(seconds: [1, 2, 4, 8, 15][_recheckCount.clamp(0, 4)]),
@@ -8629,7 +8869,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _restorePausedImages(
+  Future<void> _restorePausedOutput(
     String taskId,
     String parentId,
     Map<String, dynamic> task,
@@ -8640,27 +8880,59 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         current.nodeById(parentId)?.agentTaskId != taskId)
       return;
     final images = _placeImages(
-      _taskArtifacts(task['artifacts']).where(
-        (item) =>
-            item['task_id'] == taskId &&
-            item['media_type']?.toString().startsWith('image/') == true,
-      ),
+      _taskArtifacts(
+        task['artifacts'],
+      ).where((item) => item['task_id'] == taskId),
       task['image_offset'] as int?,
     );
-    if (images.isEmpty) return;
+    final result = task['result'];
+    final serverText = result is String ? visibleChatAssistantText(result) : '';
+    final receipts = _followUpReceipts(
+      task['steering_receipts'],
+      taskId: taskId,
+      offset: serverText.length,
+      current: false,
+    ).toList();
+    if (current.latestUserMessage?.id != parentId) return;
     final previous = current.messages
         .where(
           (m) => m.parentMessageId == parentId && !m.isUser && m.isIncomplete,
         )
         .lastOrNull;
+    if (previous == null && current.messages.lastOrNull?.id != parentId) return;
     final merged = _distinctTaskArtifacts([
       ...images,
       ...?previous?.outputArtifacts,
     ]);
+    final localText = previous?.text ?? '';
+    // Frames received after a local stop must not move the reading position.
+    // An independent device still needs the server's partial result.
+    final frozen =
+        previous?.agentProcessStatus == 'stopped' &&
+        (task['status'] == 'paused' || task['status'] == 'pausing') &&
+        (_localPause != null ||
+            previous?.agentSnapshotId != null &&
+                previous?.agentSnapshotId == task['agent_snapshot_id']);
+    final text = !frozen && serverText.startsWith(localText)
+        ? serverText
+        : localText;
+    final details = mergeChatProcessDetails([
+      ...?previous?.agentProcessDetails,
+      ...receipts,
+    ]);
     if (previous != null &&
-        jsonEncode(merged) == jsonEncode(previous.outputArtifacts))
+        text == localText &&
+        jsonEncode(details) == jsonEncode(previous.agentProcessDetails) &&
+        jsonEncode(merged) == jsonEncode(previous.outputArtifacts)) {
       return;
-    _prefetchArtifactImages(images);
+    }
+    _prefetchArtifactImages(
+      images
+          .where(
+            (a) => a['media_type']?.toString().startsWith('image/') == true,
+          )
+          .toList(),
+    );
     final updated = previous == null
         ? current.copyWith(
             messages: [
@@ -8668,11 +8940,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               AiConversationMessage(
                 parentMessageId: parentId,
                 agentTaskId: taskId,
-                text: '',
+                text: text,
+                agentProcessDetails: details,
                 isUser: false,
                 createdAt: DateTime.now(),
                 isIncomplete: true,
-                agentProcessStatus: 'stopped',
+                agentProcessStatus: task['status'] == 'paused'
+                    ? 'stopped'
+                    : task['status']?.toString(),
                 outputArtifacts: merged,
               ),
             ],
@@ -8681,7 +8956,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             nodes: [
               for (final m in current.nodes)
                 if (m.id == previous.id)
-                  m.copyWith(outputArtifacts: merged)
+                  m.copyWith(
+                    outputArtifacts: merged,
+                    text: text,
+                    agentProcessDetails: details,
+                  )
                 else
                   m,
             ],
@@ -8701,13 +8980,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _resumePendingCapabilityTask(AiConversationRecord record) async {
+    if (!mounted || _conversation?.id != record.id) return;
     if (_inline.visit != record.id && _conversation?.id == record.id) {
       _restoreInlineQuestions(record);
     }
+    final read = ++_progressRead;
     final observedGeneration = _requestGeneration;
     final accountRevision =
         CapabilityCloudSync.instance.emailSessionRevision.value;
     bool stillViewing() =>
+        read == _progressRead &&
         _isCurrentRequest(observedGeneration, record.id) &&
         accountRevision ==
             CapabilityCloudSync.instance.emailSessionRevision.value;
@@ -8715,39 +8997,83 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final taskId = message?.agentTaskId;
     if (message == null ||
         taskId == null ||
+        _stoppingTaskIds.contains(taskId) ||
         !await CapabilityCloudSync.instance.hasEmailSession ||
         !stillViewing()) {
       return;
     }
-    if (_isGenerating &&
-        (_activeCapabilityTaskId == taskId ||
-            _activeRemoteAgentTaskId == taskId))
+    if (_isGenerating ||
+        _conversation?.nodeById(message.id)?.agentTaskId != taskId) {
       return;
+    }
     Map<String, dynamic> task;
+    _selectRecheckTask(taskId);
     try {
-      task = await CapabilityCloudSync.instance.getTask(taskId);
+      final found = await CapabilityCloudSync.instance.findTask(taskId);
+      if (found == null) {
+        if (!stillViewing()) return;
+        if (_recheckCount < 2) {
+          _recheckTask(taskId);
+        } else {
+          _showContinueForWaitingTask(
+            record.id,
+            message.id,
+            record.messages.lastOrNull?.isIncomplete == true
+                ? record.messages.last.id
+                : null,
+          );
+          await _recordAgentReplyNotice(
+            observedGeneration,
+            record.id,
+            message.id,
+            '暂未找到原任务，已保留内容。点击继续可重新核对。',
+            processStatus: 'failed',
+          );
+        }
+        return;
+      }
+      task = found;
     } catch (_) {
       if (stillViewing() && !_isGenerating) {
         _recheckTask(taskId);
-        if (_recheckCount < 2 && message.agentReplyNotice.isEmpty) {
+        if (_recheckCount < 2 &&
+            (message.agentReplyNotice.isEmpty ||
+                awaitingPauseConfirmation(
+                  _conversation?.messages.lastOrNull,
+                ))) {
           await _recordAgentReplyNotice(
             observedGeneration,
             record.id,
             message.id,
             '暂时连不上，正在确认进度',
+            processStatus: 'checking',
           );
         }
       }
       return;
     }
     if (!stillViewing()) return;
-    if (_stoppingTaskIds.contains(taskId)) return;
+    if (_stoppingTaskIds.contains(taskId) ||
+        _isGenerating ||
+        _conversation?.nodeById(message.id)?.agentTaskId != taskId) {
+      return;
+    }
     if (task['inline_questions'] case final List groups) {
       await _receiveInlineQuestions(record.id, message.id, taskId, groups);
       if (!stillViewing()) return;
     }
     final status = task['status']?.toString();
-    if (status == null) return;
+    if (status == null || status == 'unknown') {
+      _recheckTask(taskId);
+      await _recordAgentReplyNotice(
+        observedGeneration,
+        record.id,
+        message.id,
+        '正在确认进度',
+        processStatus: 'checking',
+      );
+      return;
+    }
     if (status == 'pausing' ||
         task['image_pending'] == true && status == 'paused') {
       _recheckTask(taskId);
@@ -8762,6 +9088,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (!stillViewing() || _stoppingTaskIds.contains(taskId)) return;
     if (task['status'] == 'cancelled') {
+      await _recordAgentReplyNotice(
+        observedGeneration,
+        record.id,
+        message.id,
+        '任务已取消',
+        processStatus: 'cancelled',
+      );
+      if (!stillViewing()) return;
       await _clearCapabilityTaskId(
         record.id,
         message.id,
@@ -8774,7 +9108,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       await _recoverSubmittedAgentQuestion(record, message, taskId, snapshotId);
       if (!stillViewing()) return;
     }
-    final incompleteAnswer = record.messages.reversed
+    final incompleteAnswer = _conversation!.messages.reversed
         .where(
           (node) =>
               !node.isUser &&
@@ -8782,14 +9116,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               node.isIncomplete,
         )
         .firstOrNull;
+    // A server permission prompt may win the race with a pause. Re-enable the
+    // original permission flow without treating the pending action as accepted.
+    if (awaitingPauseConfirmation(incompleteAnswer) &&
+        const {
+          'waiting_for_user',
+          'awaiting_network_permission',
+        }.contains(status)) {
+      await _recordAgentReplyNotice(
+        observedGeneration,
+        record.id,
+        message.id,
+        '',
+        processStatus: status,
+      );
+      if (!stillViewing()) return;
+    }
     if (const {
-      'capability_approval',
-      'capability_refresh',
-      'capability_mcp_setup',
-      'note_device_operation',
-      'memory_device_operation',
-      'file_lookup',
-    }.contains(task['interrupt_type'])) {
+          'capability_approval',
+          'capability_refresh',
+          'capability_mcp_setup',
+          'note_device_operation',
+          'memory_device_operation',
+          'file_lookup',
+        }.contains(task['interrupt_type']) &&
+        status == 'waiting_for_user') {
       if (incompleteAnswer == null) {
         setState(() {
           _stoppedEmptyReplyConversationId = record.id;
@@ -8798,59 +9149,38 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       return;
     }
-    if (task['remote_agent_turn'] == true &&
-        message.agentClarification?['status'] == 'paused' &&
-        !const {
-          'completed',
-          'succeeded',
-          'partially_completed',
-        }.contains(status)) {
-      return;
-    }
     if (const {'pausing', 'paused', 'failed'}.contains(status)) {
-      await _restorePausedImages(taskId, message.id, task);
+      await _restorePausedOutput(taskId, message.id, task);
       if (!stillViewing()) return;
-      if (!_conversation!.nodes.any(
-        (node) =>
-            node.parentMessageId == message.id &&
-            !node.isUser &&
-            node.isIncomplete,
-      )) {
+      if (_conversation?.messages.lastOrNull?.isIncomplete != true) {
         setState(() {
           _stoppedEmptyReplyConversationId = record.id;
           _stoppedEmptyReplyParentId = message.id;
         });
       }
-      if (status == 'paused' || status == 'pausing') {
-        await _recordAgentReplyNotice(
-          observedGeneration,
-          record.id,
-          message.id,
-          status == 'pausing'
-              ? '正在暂停'
-              : task['pause_reason'] == 'client_disconnected'
-              ? '网络中断，已暂停'
-              : '',
-        );
-      }
-      if (task['status'] == 'failed' &&
-          _conversation?.nodeById(message.id)?.agentReplyNotice.isEmpty ==
-              true) {
-        await _recordAgentReplyNotice(
-          _requestGeneration,
-          record.id,
-          message.id,
-          agentTaskFailureNotice(
-            details: [
-              task['error'],
-              task['error_details'],
-            ].whereType<String>().join('\n'),
-            code: task['error_code']?.toString(),
-            isImageGeneration:
-                message.capabilityMetadata?['id'] == 'create-image',
-          ),
-        );
-      }
+      final notice = switch (status) {
+        'pausing' => '正在暂停',
+        'failed' => agentTaskFailureNotice(
+          details: [
+            task['error'],
+            task['error_details'],
+          ].whereType<String>().join('\n'),
+          code: task['error_code']?.toString(),
+          isImageGeneration:
+              message.capabilityMetadata?['id'] == 'create-image',
+        ),
+        _ => task['pause_reason'] == 'client_disconnected' ? '网络中断，已暂停' : '',
+      };
+      await _recordAgentReplyNotice(
+        observedGeneration,
+        record.id,
+        message.id,
+        notice,
+        processStatus: status == 'paused' ? 'stopped' : status,
+        snapshotId: status == 'paused'
+            ? task['agent_snapshot_id'] as String?
+            : null,
+      );
       return;
     }
     if (task['remote_agent_turn'] == true &&
@@ -8868,6 +9198,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'completed',
       'partially_completed',
     }.contains(status);
+    _clearEmptyStoppedReply();
     _pendingReplyParentId = message.id;
     _pendingContinuationMessageId = incompleteAnswer?.id;
     _continuingReplyId = incompleteAnswer?.id;
@@ -9033,6 +9364,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             cancelled = status == 'cancelled';
             paused = status == 'paused';
             waitingForInput = remoteAgentTurn && status == 'waiting_for_user';
+            if (status == 'pausing') {
+              _agentStreamPresentation.value = _agentStreamPresentation.value
+                  .copyWith(currentStep: '正在暂停', processStatus: 'pausing');
+            }
             if (status != null) {
               unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
             }
@@ -9247,12 +9582,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } on TimeoutException catch (error) {
       if (isCurrent()) {
         _recheckTask(taskId);
-        if (continuationMessageId == null) {
-          await _savePartialAgentReply(
-            conversationId: conversationId,
-            parentMessageId: messageId,
-          );
-        }
+        await _retainRestoredPartial(
+          continuationMessageId,
+          conversationId,
+          messageId,
+        );
+        if (!isCurrent()) return;
+        _recheckTask(taskId);
         await _recordAgentReplyNotice(
           generation,
           conversationId,
@@ -9262,12 +9598,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } on AiException catch (error) {
       if (_isCurrentRequest(generation, conversationId)) {
-        if (continuationMessageId == null) {
-          await _savePartialAgentReply(
-            conversationId: conversationId,
-            parentMessageId: messageId,
-          );
-        }
+        await _retainRestoredPartial(
+          continuationMessageId,
+          conversationId,
+          messageId,
+        );
         if (!isCurrent()) return;
         _clearStreamingReply();
         await _recordAgentReplyNotice(
@@ -9281,12 +9616,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } catch (_) {
       if (_isCurrentRequest(generation, conversationId)) {
         _recheckTask(taskId);
-        if (continuationMessageId == null) {
-          await _savePartialAgentReply(
-            conversationId: conversationId,
-            parentMessageId: messageId,
-          );
-        }
+        await _retainRestoredPartial(
+          continuationMessageId,
+          conversationId,
+          messageId,
+        );
         if (!isCurrent()) return;
         _clearStreamingReply();
         await _recordAgentReplyNotice(
@@ -9298,7 +9632,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted && generation == _requestGeneration) {
-        setState(() => _isGenerating = false);
+        setState(() {
+          _isGenerating = false;
+          _isContinuingReply = false;
+          _continuingReplyId = null;
+          _pendingContinuationMessageId = null;
+        });
         if (_activeCapabilityTaskId == taskId) {
           _activeCapabilityTaskId = null;
         }
@@ -9323,6 +9662,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
       }
     }
+  }
+
+  Future<void> _retainRestoredPartial(
+    String? answerId,
+    String conversationId,
+    String messageId,
+  ) async {
+    final answer = _conversation?.nodeById(answerId ?? '');
+    if (answer == null) {
+      await _savePartialAgentReply(
+        conversationId: conversationId,
+        parentMessageId: messageId,
+      );
+      return;
+    }
+    if (!answer.isIncomplete || answer.parentMessageId != messageId) return;
+    final partial = _streamingReplyBuffer.toString();
+    if (partial.isEmpty && _agentProcessDetails.isEmpty) return;
+    await _updateIncompleteReply(
+      answer.id,
+      mergeChatAssistantContinuation(answer.text, partial),
+      isIncomplete: true,
+      agentProcessSummary: _agentProcessSummary(),
+      agentProcessStatus: 'checking',
+      agentWebSources: _agentWebSources,
+    );
   }
 
   void _showContinueForWaitingTask(
@@ -9398,6 +9763,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return files;
   }
 
+  // The history write can be slow. Show the exact same record synchronously
+  // and leave the write on the existing transactional queue.
+  bool _publishLocalPause(AiConversationRecord updated, String? status) {
+    if (status != 'stopped' || _localPause == null || !_isGenerating) {
+      return false;
+    }
+    setState(() {
+      _conversation = updated;
+      _messages
+        ..clear()
+        ..addAll(updated.messages);
+      _isGenerating = false;
+      _isContinuingReply = false;
+      _continuingReplyId = null;
+      _clearStreamingReply();
+    });
+    return true;
+  }
+
   Future<bool> _appendAssistantReply(
     String reply, {
     String? parentMessageId,
@@ -9434,6 +9818,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       status: agentProcessStatus ?? (isIncomplete ? 'stopped' : 'completed'),
     );
     final hasProcess =
+        (isIncomplete && agentProcessStatus != null) ||
         processDetails.isNotEmpty ||
         activeProcess.events.isNotEmpty ||
         activeProcess.currentStep.isNotEmpty ||
@@ -9550,6 +9935,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             .toList(growable: false),
       );
     }
+    final shown = _publishLocalPause(updated, resolvedStatus);
     try {
       await _historyService.saveTransactional(updated);
     } catch (error) {
@@ -9558,7 +9944,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       return false;
     }
-    if (mounted && _conversation?.id == current.id) {
+    if (!shown && mounted && _conversation?.id == current.id) {
       setState(() {
         _conversation = updated;
         _messages
@@ -9649,6 +10035,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         answer.isUser ||
         !answer.isIncomplete ||
         (content.trim().isEmpty &&
+            !(isIncomplete && agentProcessStatus != null) &&
             processDetails.isEmpty &&
             searchId == null &&
             resultCards.isEmpty &&
@@ -9774,6 +10161,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             .toList(growable: false),
       );
     }
+    final shown = _publishLocalPause(updated, resolvedStatus);
     try {
       await _historyService.saveTransactional(updated);
     } catch (error) {
@@ -9782,7 +10170,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       return false;
     }
-    if (mounted && _conversation?.id == current.id) {
+    if (!shown && mounted && _conversation?.id == current.id) {
       setState(() {
         _conversation = updated;
         _messages
@@ -9911,27 +10299,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     int generation,
     String conversationId,
     String questionId,
-    String message,
-  ) async {
+    String message, {
+    String? processStatus,
+    String? snapshotId,
+  }) async {
     if (!_isCurrentRequest(generation, conversationId)) return;
     final current = _conversation!;
-    final question = current.nodeById(questionId);
-    if (question == null ||
-        question.isDeletedMarker ||
-        question.agentReplyNotice == message) {
-      return;
-    }
-    final updatedQuestion = question.copyWith(agentReplyNotice: message);
-    final updated = current.copyWith(
-      nodes: [
-        for (final node in current.nodes)
-          if (node.id == questionId) updatedQuestion else node,
-      ],
+    final updated = withReplyStatus(
+      current,
+      questionId,
+      message,
+      processStatus: processStatus,
+      snapshotId: snapshotId,
     );
+    if (identical(updated, current)) return;
     setState(() {
       _conversation = updated;
-      final index = _messages.indexWhere((message) => message.id == questionId);
-      if (index >= 0) _messages[index] = updatedQuestion;
+      _messages
+        ..clear()
+        ..addAll(updated.messages);
     });
     try {
       await _historyService.saveTransactional(updated);
@@ -9946,12 +10332,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   VoidCallback? get _continueAction {
     final current = _conversation;
+    final pending = _localPause;
+    if (pending != null && !_sendLocked && _editingQuestion == null) {
+      return () {
+        if (identical(_localPause, pending)) setState(pending.resume);
+      };
+    }
     if (_isGenerating ||
         current == null ||
         _editingQuestion != null ||
         _sendLocked ||
-        _activePauseRequested)
+        _pausePending) {
       return null;
+    }
     final last = current.messages.lastOrNull;
     if (last == null) return null;
     final parentId = last.isUser ? last.id : last.parentMessageId;
@@ -9959,8 +10352,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final parent = current.nodeById(parentId);
     if (parent == null ||
         parent.agentClarification?['status'] == 'cancelled' ||
-        _stoppingTaskIds.contains(parent.agentTaskId))
+        _stoppingTaskIds.contains(parent.agentTaskId)) {
       return null;
+    }
     if (!last.isUser && last.isIncomplete) {
       return () => unawaited(_continueIncompleteReply(last.id));
     }
@@ -9972,11 +10366,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return null;
   }
 
-  bool _activePauseRequested = false;
+  void _sendFromComposer() {
+    final pause = _localPause;
+    if (pause == null) {
+      unawaited(_sendMessage());
+      return;
+    }
+    // The draft stays editable until the preceding turn has a checkpoint.
+    // Never submit text or attachments added after the tap.
+    final draft = (
+      text: _composerController.messageText,
+      capability: _composerController.messageMetadata(),
+      explicit: _composerController.hasExplicitCapability,
+      annotations: List.of(_annotations),
+      attachments: List.of(_attachments),
+      batch: _pendingAnnotationBatch,
+    );
+    setState(() {
+      pause.followUp(() {
+        unawaited(_sendMessage(submittedDraft: draft, allowSchedule: false));
+      });
+    });
+  }
 
   Future<void> _stopReply() async {
-    Future<void>? confirmation;
-    if (!_isGenerating || _activePauseRequested) return;
+    final previous = _localPause;
+    if (previous != null) {
+      setState(previous.hold);
+      return;
+    }
+    Future<String?>? confirmation;
+    if (!_isGenerating || _pausePending) return;
     if (_agentClarification.value?.questionPanel == true) {
       unawaited(_pauseAgentQuestion());
       return;
@@ -9990,16 +10410,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         in pendingMessage?.attachments ?? const <HomeChatAttachment>[]) {
       _cancelAttachmentPreparation(attachment);
     }
+    final remote = _activeRemoteAgentTaskId;
     final capabilityTaskId =
-        _activeRemoteAgentTaskId ??
+        remote ??
         _activeCapabilityTaskId ??
-        pendingMessage?.agentTaskId;
+        (_pendingCapabilityTaskCreationIds.contains(pendingMessage?.agentTaskId)
+            ? pendingMessage?.agentTaskId
+            : null);
     final continuationMessageId = _pendingContinuationMessageId;
     final waitingForInlineAction =
         capabilityTaskId != null &&
         _agentClarification.value?.taskId == capabilityTaskId;
-    _activePauseRequested = true;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+    if (replyParentId == null || conversationId == null) return;
     final stoppedGeneration = ++_requestGeneration;
+    final pause = ReplyPauseIntent(conversationId, revision, stoppedGeneration);
+    setState(() => _pendingPauses[replyParentId] = pause);
+    _taskRecheck?.cancel();
+    _progressRead++;
     final abortLocalTurn = _abortActiveAgentTurn;
     _abortActiveAgentTurn = null;
     _activeCapabilityTaskId = null;
@@ -10019,14 +10447,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       } else {
         confirmation = _cancelStoppedCapabilityTask(
           capabilityTaskId,
+          fresh: remote != null && !_activeRemoteIsResume,
+          resuming: remote != null && _activeRemoteIsResume,
           abortLocalTurn: abortLocalTurn,
         );
       }
     } else {
       abortLocalTurn?.call();
     }
-    _flushStreamingReply(_requestGeneration, conversationId ?? '');
-    final partialReply = _streamingReplyBuffer.toString();
+    _streamingReplyPublishTimer?.cancel();
+    final partialReply = _streamingReply.value;
+    String? status;
     try {
       await _finishStoppedReply(
         partialReply,
@@ -10035,43 +10466,92 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         continuationMessageId: continuationMessageId,
         stoppedGeneration: stoppedGeneration,
       );
-      await confirmation;
+      status = await confirmation;
+      if (confirmation != null &&
+          mounted &&
+          !_isGenerating &&
+          revision == CapabilityCloudSync.instance.emailSessionRevision.value &&
+          _conversation?.id == conversationId &&
+          _conversation != null &&
+          _pendingCapabilityTask(_conversation!)?.agentTaskId ==
+              capabilityTaskId) {
+        await _resumePendingCapabilityTask(_conversation!);
+      }
     } finally {
-      _activePauseRequested = false;
+      final selected = identical(_localPause, pause);
+      if (identical(_pendingPauses[replyParentId], pause)) {
+        _pendingPauses.remove(replyParentId);
+      }
       if (mounted) setState(() {});
+      final tip = _conversation?.messages.lastOrNull;
+      final complete =
+          tip?.parentMessageId == replyParentId &&
+          tip?.isIncomplete == false &&
+          tip?.isUser == false;
+      pause.settle(
+        current:
+            mounted &&
+            !_isGenerating &&
+            revision ==
+                CapabilityCloudSync.instance.emailSessionRevision.value &&
+            _conversation?.id == conversationId &&
+            _conversation?.latestUserMessage?.id == replyParentId &&
+            (selected ||
+                (complete && _requestGeneration == stoppedGeneration + 1)),
+        paused:
+            !complete &&
+            (capabilityTaskId == null ||
+                waitingForInlineAction ||
+                status == 'paused' ||
+                tip?.agentProcessStatus == 'stopped' && status == 'pausing'),
+        completed: complete,
+        onResume: () => _continueAction?.call(),
+      );
     }
   }
 
-  Future<void> _cancelStoppedCapabilityTask(
+  Future<String?> _cancelStoppedCapabilityTask(
     String taskId, {
     VoidCallback? abortLocalTurn,
+    bool fresh = false,
+    bool resuming = false,
   }) async {
     final cloud = CapabilityCloudSync.instance;
     final revision = cloud.emailSessionRevision.value;
     String? status;
     try {
-      status = await cloud.cancelTask(taskId);
-      if (!mounted || cloud.emailSessionRevision.value != revision) return;
-      if (status != null) await _sidebarStatus.noteTaskStatus(taskId, status);
-      if (!mounted) return;
+      final authorization = (await cloud
+          .authenticatedHeaders())['Authorization']!;
+      status = await requestReplyPause(
+        fresh: fresh,
+        resuming: resuming,
+        read: () =>
+            cloud.findTask(taskId, expectedAuthorization: authorization),
+        pause: (snapshot) => cloud.cancelTask(
+          taskId,
+          expectedAuthorization: authorization,
+          pauseOnly: true,
+          snapshotId: snapshot,
+        ),
+        sameAccount: () => cloud.emailSessionRevision.value == revision,
+      );
+      if (!mounted || cloud.emailSessionRevision.value != revision) return null;
+      if (status != null) {
+        unawaited(_sidebarStatus.noteTaskStatus(taskId, status));
+      }
+      return status;
     } catch (_) {
       // Recheck the original task before offering to continue it.
-      if (mounted && cloud.emailSessionRevision.value == revision)
+      if (mounted && cloud.emailSessionRevision.value == revision) {
         _recheckTask(taskId);
+      }
+      return null;
     } finally {
       _stoppingTaskIds.remove(taskId);
-      if (mounted && cloud.emailSessionRevision.value == revision)
+      if (mounted && cloud.emailSessionRevision.value == revision) {
         setState(() {});
-      abortLocalTurn?.call();
-      final record = _conversation;
-      if (mounted &&
-          cloud.emailSessionRevision.value == revision &&
-          record != null &&
-          !_isGenerating &&
-          !_sendingRichFollowUp &&
-          _pendingCapabilityTask(record)?.agentTaskId == taskId) {
-        unawaited(_resumePendingCapabilityTask(record));
       }
+      abortLocalTurn?.call();
     }
   }
 
@@ -10080,6 +10560,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _closeInlineQuestion();
     _clearAgentClarification();
     if (!_isGenerating) {
+      if (_localPause != null) {
+        _localPause!.abandon();
+        _requestGeneration++;
+      }
       _clearStreamingReply();
       return;
     }
@@ -10101,33 +10585,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required String? parentMessageId,
     required String? continuationMessageId,
     required int stoppedGeneration,
+    String processStatus = 'stopped',
   }) async {
     var answerWasSaved = false;
-    final hasProgress =
-        _agentProcessDetails.isNotEmpty ||
-        _agentStreamPresentation.value.bookSearchId != null;
+
     if (continuationMessageId != null) {
       final answer = _conversation?.nodeById(continuationMessageId);
-      if (answer != null && (partialReply.trim().isNotEmpty || hasProgress)) {
+      if (answer != null && answer.isIncomplete) {
         answerWasSaved = await _updateIncompleteReply(
           continuationMessageId,
           mergeChatAssistantContinuation(answer.text, partialReply),
           isIncomplete: true,
           clearAgentTaskId: true,
           agentProcessSummary: _agentProcessSummary(),
-          agentProcessStatus: 'stopped',
+          agentProcessStatus: processStatus,
           agentWebSources: _agentWebSources,
         );
       }
-    } else if ((partialReply.trim().isNotEmpty || hasProgress) &&
-        parentMessageId != null) {
+    } else if (parentMessageId != null) {
       answerWasSaved = await _appendAssistantReply(
         partialReply,
         parentMessageId: parentMessageId,
         clearAgentTaskId: true,
         isIncomplete: true,
         agentProcessSummary: _agentProcessSummary(),
-        agentProcessStatus: 'stopped',
+        agentProcessStatus: processStatus,
         agentWebSources: _agentWebSources,
       );
     }
@@ -10154,7 +10636,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (_requestGeneration == stoppedGeneration) {
       _releaseDeferredFollowUps();
       final id = _conversation?.nodeById(parentMessageId ?? '')?.agentTaskId;
-      if (id != null && mounted) _recheckTask(id);
+      if (id != null &&
+          mounted &&
+          processStatus == 'stopped' &&
+          _localPause == null) {
+        _recheckTask(id);
+      }
       _pendingReplyParentId = null;
       _pendingContinuationMessageId = null;
     }
@@ -11236,6 +11723,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }) async {
     if (_isGenerating ||
         _sendLocked ||
+        _pausePending ||
         _isDeletingReply ||
         _savingMessageEdit ||
         _isSelectingAnswerVersion ||
@@ -11272,13 +11760,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       return;
     }
-    final beforeAuthorization = _requestGeneration;
-    if (!await _ensureEmailSessionForChat() ||
-        !mounted ||
-        _conversation?.id != current.id ||
-        _requestGeneration != beforeAuthorization ||
-        _sendLocked ||
-        _isGenerating) {
+    // A second tap may arrive while secure storage is still being read.
+    // Bind that tap to this visit, before starting any new model request.
+    final intent = ReplyPauseIntent(
+      current.id,
+      CapabilityCloudSync.instance.emailSessionRevision.value,
+      _requestGeneration,
+    )..resume();
+    setState(() => _pendingPauses[parentMessageId] = intent);
+    try {
+      final authorized = await _ensureEmailSessionForChat();
+      if (!authorized ||
+          !mounted ||
+          !identical(_localPause, intent) ||
+          _sendLocked ||
+          _isGenerating) {
+        return;
+      }
+    } finally {
+      if (identical(_pendingPauses[parentMessageId], intent)) {
+        _pendingPauses.remove(parentMessageId);
+      }
+      if (mounted) setState(() {});
+    }
+    if (!intent.resuming) {
+      intent.settle(
+        current: true,
+        paused: true,
+        completed: false,
+        onResume: () {},
+      );
       return;
     }
     final requestPath = path.take(questionIndex + 1).toList(growable: false);
@@ -11291,7 +11802,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _isGenerating = true;
       _continuingReplyId = messageId;
-      _isContinuingReply = false;
+      _isContinuingReply = messageId != null;
       _messages
         ..clear()
         ..addAll(current.messages);
@@ -11340,18 +11851,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final aiMessages = await _buildAiMessages(requestPath);
       if (!_isCurrentRequest(requestGeneration, conversationId)) return;
-      if (answer != null) {
-        aiMessages.add({'role': 'assistant', 'content': answer.text});
-        aiMessages.add({'role': 'user', 'content': '请从这段已生成内容之后继续，不要重复已有内容。'});
-      }
+      final cloud = CapabilityCloudSync.instance;
+      final hasPartial = answer != null && answer.text.trim().isNotEmpty;
+      final locallyStopped =
+          question.agentTaskId == null &&
+          !hasPartial &&
+          question.agentClarification == null &&
+          (answer == null ||
+              (!hasReplyOutput(answer) &&
+                  !hasReplyFollowUp(answer) &&
+                  !answer.agentProcessDetails.any((d) => d['tool'] != null)));
       final resumeTaskId =
           question.agentTaskId ??
-          await CapabilityCloudSync.instance.getMessageTaskId(
-            conversationId,
-            question.id,
-          );
+          (locallyStopped
+              ? null
+              : await cloud.getMessageTaskId(conversationId, question.id));
       if (!_isCurrentRequest(requestGeneration, conversationId)) return;
-      final observed = await CapabilityCloudSync.instance.getTask(resumeTaskId);
+      final observed = resumeTaskId == null
+          ? null
+          : await cloud.getTask(resumeTaskId);
       if (!_isCurrentRequest(requestGeneration, conversationId)) return;
       if (const {
         'running',
@@ -11360,12 +11878,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'completed',
         'succeeded',
         'partially_completed',
-      }.contains(observed['status'])) {
+        'cancelled',
+      }.contains(observed?['status'])) {
         setState(() => _isGenerating = false);
         await _resumePendingCapabilityTask(_conversation!);
         return;
       }
       final textOnly =
+          observed != null &&
           observed['text_continuation_safe'] == true &&
           const {'paused', 'failed'}.contains(observed['status']) &&
           question.text.trim().isNotEmpty &&
@@ -11375,14 +11895,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           question.agentClarification == null &&
           current.bookId == null &&
           current.learningTaskId == null &&
-          answer != null &&
-          answer.text.trim().isNotEmpty &&
-          answer.outputArtifacts.isEmpty &&
-          answer.agentResultCards.isEmpty &&
-          !answer.agentProcessDetails.any(
-            (e) => e['tool'] != null || e['kind'] == 'follow_up',
-          );
-      if (textOnly) {
+          (answer == null ||
+              (!hasReplyOutput(answer) || answer.text.trim().isNotEmpty) &&
+                  answer.outputArtifacts.isEmpty &&
+                  answer.agentResultCards.isEmpty &&
+                  !hasReplyFollowUp(answer) &&
+                  !answer.agentProcessDetails.any((e) => e['tool'] != null));
+      if (textOnly && hasPartial) {
         aiMessages.last['content'] =
             '原问题\n${question.text}\n\n已经显示的回答\n${answer.text}\n\n请从末尾接着写，只返回后续正文。';
       }
@@ -11395,6 +11914,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         modelId: selection.modelId,
         reasoningLevel: selection.reasoningLevel.name,
         resumeTaskId: textOnly ? null : resumeTaskId,
+        observedTask: textOnly ? null : observed,
         textContinuationOf: textOnly ? resumeTaskId : null,
       );
       if (taskReply == null ||
@@ -12737,21 +13257,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 reasoningEnabled: _canChangeModelSelection,
                 onReasoningChanged: (level) =>
                     _setSelectedModel(_selectedModel.withReasoning(level)),
-                onSend: () => unawaited(
-                  _editingQuestion == null
-                      ? _sendMessage()
-                      : _saveMessageEdit(),
-                ),
+                onSend: _editingQuestion == null
+                    ? _sendFromComposer
+                    : _saveMessageEdit,
                 onStop: _stopReply,
-                onSteer: _steerableTaskId == null
+                onSteer: _localPause != null
+                    ? _sendFromComposer
+                    : _steerableTaskId == null
                     ? null
                     : _sendAgentInterruption,
+                pausing: _checkingProgress,
                 onContinue: _continueAction,
                 sendingEnabled:
                     !_sendLocked &&
                     !_preparingAttachments &&
                     !_savingMessageEdit,
-                generating: _isGenerating,
+                generating: _composerGenerating,
                 signedIn: _emailSignedIn,
                 requestLogin: _ensureEmailSessionForChat,
                 onAddAttachment: (action) => unawaited(_addAttachments(action)),
@@ -13954,19 +14475,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     );
                                                   },
                                               child: _HomeComposer(
+                                                pausing: _checkingProgress,
                                                 onCompressContext:
                                                     _compressCurrentContext,
                                                 compressing: _compressing,
-                                                contextSnapshot: _messages
-                                                    .reversed
-                                                    .where(
-                                                      (m) =>
-                                                          !m.isUser &&
-                                                          m.agentSnapshotId !=
-                                                              null,
-                                                    )
-                                                    .firstOrNull
-                                                    ?.agentSnapshotId,
+                                                contextSnapshot:
+                                                    compressibleSnapshot(
+                                                      _messages,
+                                                    ),
+                                                contextBusy:
+                                                    _isGenerating ||
+                                                    _isPreparingToSend ||
+                                                    _pausePending,
                                                 key: _composerKey,
                                                 mascot: dockPi ? _pi() : null,
                                                 annotations: _annotations,
@@ -14022,9 +14542,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                     _onReadingTaskSearchFocusChanged,
                                                 onStartIndependent:
                                                     _startIndependentConversation,
-                                                isGenerating: _isGenerating,
+                                                isGenerating:
+                                                    _composerGenerating,
                                                 canSteerActiveTask:
-                                                    _steerableTaskId != null,
+                                                    _steerableTaskId != null ||
+                                                    _localPause != null,
                                                 onContinue: _continueAction,
                                                 isEditingMessage:
                                                     _editingQuestion != null,
@@ -14036,9 +14558,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                                       !_composerExpanded,
                                                     ),
                                                 onSend: _editingQuestion == null
-                                                    ? _sendMessage
+                                                    ? _sendFromComposer
                                                     : _saveMessageEdit,
-                                                onSteer: _sendAgentInterruption,
+                                                onSteer: _localPause == null
+                                                    ? _sendAgentInterruption
+                                                    : _sendFromComposer,
                                                 onCancelMessageEdit:
                                                     _cancelMessageEdit,
                                                 onStop: _stopReply,
@@ -14872,13 +15396,17 @@ class _SpaceMenuItem extends StatelessWidget {
 
 class _HomeComposer extends StatefulWidget {
   final VoidCallback onCompressContext;
+  final bool pausing;
   final String? contextSnapshot;
+  final bool contextBusy;
   final bool compressing;
 
   const _HomeComposer({
     required this.onCompressContext,
     required this.compressing,
+    required this.contextBusy,
     required this.contextSnapshot,
+    required this.pausing,
     this.mascot,
     required this.attachmentPreparationStates,
     required this.onRetryAttachment,
@@ -15501,6 +16029,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                               widget.canSteerActiveTask &&
                                               hasInput;
                                           return ReplyComposerButton(
+                                            pausing: widget.pausing,
                                             canSend:
                                                 canSendSupplement ||
                                                 (!widget.compressing &&
@@ -15623,6 +16152,7 @@ class _HomeComposerState extends State<_HomeComposer> {
           SkillsPluginsComposerControls(
             isReadingSpace: true,
             contextSnapshot: widget.contextSnapshot,
+            contextBusy: widget.contextBusy,
             onCompressContext: widget.onCompressContext,
             trailingControl: widget.mascot,
             onRequestLogin: widget.onRequestLogin,
@@ -15925,6 +16455,7 @@ class ReplyComposerButton extends StatelessWidget {
     required this.onSend,
     required this.onStop,
     required this.onContinue,
+    this.pausing = false,
     this.sendLabel = '发送',
   });
 
@@ -15933,29 +16464,34 @@ class ReplyComposerButton extends StatelessWidget {
   final VoidCallback onSend;
   final VoidCallback onStop;
   final VoidCallback? onContinue;
+  final bool pausing;
   final String sendLabel;
 
   @override
   Widget build(BuildContext context) {
-    final resume = !canSend && !isGenerating && onContinue != null;
-    final asset = isGenerating
+    final resume = !pausing && !canSend && !isGenerating && onContinue != null;
+    final asset = isGenerating || pausing
         ? 'assets/images/home_send_stop.svg'
         : canSend
         ? 'assets/images/home_send_active.svg'
         : resume
         ? 'assets/images/home_send_resume.svg'
         : 'assets/images/home_send_idle.svg';
-    final label = isGenerating
+    final label = pausing
+        ? '正在确认进度'
+        : isGenerating
         ? '暂停回复'
         : resume
         ? '继续回复'
         : sendLabel;
     return Semantics(
       button: true,
-      enabled: isGenerating || canSend || resume,
+      enabled: !pausing && (isGenerating || canSend || resume),
       label: label,
       child: InkResponse(
-        onTap: isGenerating
+        onTap: pausing
+            ? null
+            : isGenerating
             ? onStop
             : canSend
             ? onSend
@@ -15967,7 +16503,10 @@ class ReplyComposerButton extends StatelessWidget {
           child: Center(
             child: _ComposerGlassControl(
               child: AnimatedSwitcher(
-                duration: MediaQuery.disableAnimationsOf(context)
+                duration:
+                    isGenerating ||
+                        resume ||
+                        MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 120),
                 child: SvgPicture.asset(
@@ -15980,81 +16519,6 @@ class ReplyComposerButton extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _AgentStatusHeader extends StatelessWidget {
-  const _AgentStatusHeader({
-    required this.text,
-    this.animated = false,
-    this.textOnly = false,
-    this.phase = '',
-    this.expanded,
-  });
-
-  final String text;
-  final String phase;
-  final bool animated;
-  final bool textOnly;
-  final bool? expanded;
-
-  IconData get _action {
-    if (phase == 'writing_note' || text.contains('笔记'))
-      return Icons.edit_outlined;
-    if (phase.contains('read') || text.contains('阅读'))
-      return Icons.menu_book_outlined;
-    if (phase.contains('search') || text.contains('查找')) return Icons.search;
-    if (phase.contains('image') || text.contains('绘'))
-      return Icons.brush_outlined;
-    if (phase == 'writing_file') return Icons.description_outlined;
-    if (phase == 'asking') return Icons.chat_bubble_outline;
-    if (phase == 'using_tool') return Icons.build_outlined;
-    if (phase == 'answer') return Icons.edit_note;
-    return Icons.lightbulb_outline;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final ink = Theme.of(context).colorScheme.onSurfaceVariant;
-    final style = TextStyle(color: ink, fontSize: 14, height: 1.4);
-    return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: expanded == null ? 34 : 44),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!textOnly && animated) ...[
-            AnimatedSwitcher(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 160),
-              child: Icon(
-                _action,
-                key: ValueKey(_action),
-                size: 16,
-                color: ink,
-              ),
-            ),
-            const SizedBox(width: 6),
-          ],
-          Flexible(
-            child: animated && !MediaQuery.disableAnimationsOf(context)
-                ? _ThinkingStatusText(text: text, style: style)
-                : Text(
-                    text,
-                    style: style,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-          ),
-          if (expanded != null)
-            Icon(
-              expanded! ? Icons.expand_more : Icons.chevron_right,
-              size: 16,
-              color: ink,
-            ),
-        ],
       ),
     );
   }
@@ -16100,6 +16564,10 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
         return '已暂停';
       case 'pausing':
         return '正在暂停';
+      case 'checking':
+        return '正在确认进度';
+      case 'cancelled':
+        return '任务已取消';
       case 'failed':
       case 'incomplete':
         return '生成未完成';
@@ -16134,7 +16602,7 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
     final rows = publicProcessRows(
       presentation.details.isEmpty ? presentation.events : presentation.details,
     );
-    final header = _AgentStatusHeader(
+    final header = ReplyStatusHeader(
       text: _title(),
       phase: presentation.phase,
       animated: _isWorking,
@@ -16152,6 +16620,8 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
               button: true,
               expanded: _expanded,
               child: InkWell(
+                splashFactory: NoSplash.splashFactory,
+                highlightColor: Colors.transparent,
                 onTap: () => setState(() => _expanded = !_expanded),
                 child: header,
               ),
@@ -16175,76 +16645,6 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
                 ),
               ),
         ],
-      ),
-    );
-  }
-}
-
-class _ThinkingStatusText extends StatefulWidget {
-  const _ThinkingStatusText({required this.text, required this.style});
-
-  final String text;
-  final TextStyle style;
-
-  @override
-  State<_ThinkingStatusText> createState() => _ThinkingStatusTextState();
-}
-
-class _ThinkingStatusTextState extends State<_ThinkingStatusText>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1800),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.of(context).disableAnimations) {
-      _controller.stop();
-    } else if (!_controller.isAnimating) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final base = widget.style.color ?? const Color(0xFF777777);
-    if (MediaQuery.of(context).disableAnimations) {
-      return Text(
-        widget.text,
-        style: widget.style,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      );
-    }
-    return AnimatedBuilder(
-      animation: _controller,
-      child: Text(
-        widget.text,
-        style: widget.style.copyWith(color: Colors.white),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      builder: (context, child) => ShaderMask(
-        blendMode: BlendMode.srcIn,
-        shaderCallback: (bounds) {
-          final start = -1.6 + 3.2 * _controller.value;
-          return LinearGradient(
-            begin: Alignment(start, 0),
-            end: Alignment(start + 0.9, 0),
-            colors: [base, base, colors.onSurface, base, base],
-            stops: const [0, 0.36, 0.5, 0.64, 1],
-          ).createShader(bounds);
-        },
-        child: child,
       ),
     );
   }
@@ -16820,7 +17220,7 @@ Widget _liveAgentProcess({
       return _AgentProcessPanel(presentation: process);
     }
     return showWaitingStatus
-        ? const _AgentStatusHeader(text: '我在思考', animated: true)
+        ? const ReplyStatusHeader(text: '我在思考', animated: true)
         : const SizedBox.shrink();
   },
 );
@@ -16837,7 +17237,7 @@ Widget? savedAgentProcessSummary(
       padding: const EdgeInsets.only(bottom: 8),
       child: Semantics(
         liveRegion: true,
-        child: _AgentStatusHeader(
+        child: ReplyStatusHeader(
           textOnly: true,
           text: compressing ? '正在压缩上下文' : '上下文已压缩',
         ),
@@ -16861,7 +17261,7 @@ Widget? savedAgentProcessSummary(
       ),
     );
   }
-  return message.isIncomplete ? const _AgentStatusHeader(text: '已暂停') : null;
+  return message.isIncomplete ? const ReplyStatusHeader(text: '已暂停') : null;
 }
 
 class _ScrollToBottomButton extends StatefulWidget {
@@ -17101,7 +17501,7 @@ class _ConversationMessages extends StatefulWidget {
   final int presentationRevision;
   final String? targetMessageId;
   final List<AiConversationMessage> messages;
-  final ScrollController scrollController;
+  final _ReadingScrollController scrollController;
   final bool isGenerating;
   final bool isContinuingReply;
   final String? continuingReplyId;
@@ -17172,7 +17572,15 @@ class _ConversationMessagePadding extends StatelessWidget {
 class _ConversationMessagesState extends State<_ConversationMessages>
     with WidgetsBindingObserver {
   bool _readingDrag = false;
+  int? _openingReadingEpoch;
   int? _awaitingReadingStream;
+
+  void _finishReadingRestore(int epoch) {
+    if (mounted && _openingReadingEpoch == epoch) {
+      setState(() => _openingReadingEpoch = null);
+    }
+  }
+
   final Map<String, ChatMessagePresentation> _presentations = {};
   final Map<String, double> _messageRowHeights = {};
   ChatAnnotation? _annotationHighlight;
@@ -17403,15 +17811,15 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       _versionAnchorKeys.clear();
       _pendingVersionAnchor = null;
     }
-    if (oldWidget.record.id != widget.record.id ||
-        oldWidget.presentationRevision != widget.presentationRevision ||
-        oldWidget.targetMessageId != widget.targetMessageId) {
-      _scheduleMessageFocus();
-    }
     final messagesChanged = !_messagesMatchSnapshot();
     if (messagesChanged) {
       _rebuildMessageRows();
       _scheduleReplyBodyMeasurement();
+    }
+    if (oldWidget.record.id != widget.record.id ||
+        oldWidget.presentationRevision != widget.presentationRevision ||
+        oldWidget.targetMessageId != widget.targetMessageId) {
+      _scheduleMessageFocus();
     }
     if (messagesChanged && _pendingVersionAnchor != null) {
       final epoch = _pendingVersionAnchor!.epoch;
@@ -17436,13 +17844,18 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     _presentations.clear();
     _messageSnapshot = List<AiConversationMessage>.of(widget.messages);
     _messageRows = [];
+    final latestQuestion = widget.record.latestUserMessage?.id;
     for (final message in _messageSnapshot) {
       if (message.isDeletedMarker) continue;
       if (message.isUser) {
         _messageRows.add(_ConversationMessageRow(message: message));
         continue;
       }
-      if (!message.hasAssistantContent) {
+      if (!message.hasAssistantContent ||
+          (message.parentMessageId != latestQuestion &&
+              !hasReplyOutput(message) &&
+              !hasReplyFollowUp(message) &&
+              savedAgentQuestionSubmissions(widget.record, message).isEmpty)) {
         continue;
       }
       final visibleText = visibleChatAssistantText(message.text);
@@ -17461,10 +17874,13 @@ class _ConversationMessagesState extends State<_ConversationMessages>
 
   void _scheduleMessageFocus() {
     final targetId = widget.targetMessageId;
+    _awaitingReadingStream = null;
     if (targetId == null || targetId.isEmpty) {
-      _scheduleReadingRestore();
+      _scheduleReadingRestore(opening: true);
       return;
     }
+    _openingReadingEpoch = null;
+    widget.scrollController.openingPixels = 0;
     final epoch = ++_annotationNavigationEpoch;
     bool cancelled() =>
         !mounted ||
@@ -17538,6 +17954,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     AiConversationMessage? answer,
     required bool streaming,
     _AgentClarification? liveResult,
+    Widget? progress,
     int? liveTextLength,
   }) {
     final AgentReplyMetadata? metadata = streaming
@@ -17580,9 +17997,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       ...submissions.where(
         (item) => widget.activeQuestion != (item['task_id'], item['inline_id']),
       ),
-      ...?metadata?.agentProcessDetails.where(
-        (row) => row['kind'] == 'follow_up',
-      ),
+      ...mergeChatProcessDetails([
+        if (streaming && answer != null) ...answer.agentProcessDetails,
+        ...?metadata?.agentProcessDetails,
+      ]).where((row) => row['kind'] == 'follow_up'),
     ];
     final ordered = inserts.indexed.toList()
       ..sort((a, b) {
@@ -17597,12 +18015,16 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       resultCards: resultCards,
     );
     final lastText = parts.lastIndexWhere((part) => part is AgentReplyText);
+    final after = parts.lastIndexWhere(
+      (part) => part is AgentReplyQuestion && part.value['kind'] == 'follow_up',
+    );
     final question = _annotationQuestion(answer);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final (index, part) in parts.indexed)
+        if (progress != null && after == -1) progress,
+        for (final (index, part) in parts.indexed) ...[
           Padding(
             padding: EdgeInsets.only(
               bottom: index == parts.length - 1
@@ -17674,6 +18096,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
               ),
             },
           ),
+          if (progress != null && index == after) progress,
+        ],
         if (streaming && widget.revealInBook != null)
           ValueListenableBuilder<List<ReadingCompanionEvidence>>(
             valueListenable: widget.readingEvidence,
@@ -18618,12 +19042,20 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         widget.record.nodeById(parentMessageId)?.agentReplyNotice ?? '';
     return Padding(
       padding: const EdgeInsets.only(top: 12, bottom: 20),
-      child: _AgentStatusHeader(text: notice.isEmpty ? '已暂停' : notice),
+      child: ReplyStatusHeader(text: notice.isEmpty ? '已暂停' : notice),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Visibility(
+    visible: _openingReadingEpoch == null,
+    maintainState: true,
+    maintainAnimation: true,
+    maintainSize: true,
+    child: _messageCanvas(context),
+  );
+
+  Widget _messageCanvas(BuildContext context) {
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (notification) {
         if (notification.depth == 0) {
@@ -18802,11 +19234,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                                     mainAxisSize:
                                                         MainAxisSize.min,
                                                     children: [
-                                                      if (hasProcess)
-                                                        _AgentProcessPanel(
-                                                          presentation: process,
-                                                        ),
-                                                      if (reply.isNotEmpty ||
+                                                      if (hasProcess ||
+                                                          reply.isNotEmpty ||
                                                           process
                                                               .images
                                                               .isNotEmpty ||
@@ -18826,6 +19255,12 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                                             reply,
                                                             answers,
                                                             streaming: true,
+                                                            progress: hasProcess
+                                                                ? _AgentProcessPanel(
+                                                                    presentation:
+                                                                        process,
+                                                                  )
+                                                                : null,
                                                             liveResult:
                                                                 clarification,
                                                           ),
@@ -18860,7 +19295,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                                 if (widget.isContinuingReply) {
                                                   return const SizedBox.shrink();
                                                 }
-                                                return const _AgentStatusHeader(
+                                                return const ReplyStatusHeader(
                                                   text: '我在思考',
                                                   animated: true,
                                                 );
@@ -18943,10 +19378,42 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                       .capabilityMetadata?[CreatedSkillReceipt
                                       .field],
                                 );
+                            final progress = isContinuing
+                                ? _liveAgentProcess(
+                                    presentation:
+                                        widget.agentStreamPresentation,
+                                  )
+                                : (row.message.parentMessageId !=
+                                          widget.record.latestUserMessage?.id &&
+                                      !hasReplyOutput(row.message))
+                                ? null
+                                : savedAgentProcessSummary(
+                                    row.message,
+                                    notice: row.message.isIncomplete
+                                        ? notice
+                                        : '',
+                                    compressing:
+                                        widget.compressingReplyId ==
+                                        row.message.id,
+                                    compressed:
+                                        isLatestAssistant &&
+                                        widget.compressedSnapshot != null &&
+                                        widget.compressedSnapshot ==
+                                            row.message.agentSnapshotId,
+                                  );
+                            final inlineProgress =
+                                isContinuing ||
+                                (createdSkill == null &&
+                                    hasReplyFollowUp(row.message));
                             final replyBody = isContinuing
-                                ? ValueListenableBuilder<String>(
-                                    valueListenable: widget.streamingReply,
-                                    builder: (context, addition, _) {
+                                ? ListenableBuilder(
+                                    listenable: Listenable.merge([
+                                      widget.streamingReply,
+                                      widget.agentStreamPresentation,
+                                    ]),
+                                    builder: (context, _) {
+                                      final addition =
+                                          widget.streamingReply.value;
                                       _scheduleReplyBodyMeasurement();
                                       final text =
                                           mergeChatAssistantContinuation(
@@ -18965,6 +19432,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                               [...savedAnswers, ...liveAnswers],
                                               answer: row.message,
                                               streaming: true,
+                                              progress: progress,
                                               liveResult: _currentClarification(
                                                 clarification,
                                               ),
@@ -19015,6 +19483,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                     row.text!,
                                     savedAnswers,
                                     answer: row.message,
+                                    progress: inlineProgress ? progress : null,
                                     streaming: false,
                                   )
                                 : Column(
@@ -19057,28 +19526,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                         CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (isContinuing)
-                                        _liveAgentProcess(
-                                          presentation:
-                                              widget.agentStreamPresentation,
-                                        )
-                                      else if (savedAgentProcessSummary(
-                                            row.message,
-                                            notice: row.message.isIncomplete
-                                                ? notice
-                                                : '',
-                                            compressing:
-                                                widget.compressingReplyId ==
-                                                row.message.id,
-                                            compressed:
-                                                isLatestAssistant &&
-                                                widget.compressedSnapshot !=
-                                                    null &&
-                                                widget.compressedSnapshot ==
-                                                    row.message.agentSnapshotId,
-                                          )
-                                          case final process?)
-                                        process,
+                                      if (!inlineProgress && progress != null)
+                                        progress,
                                       _messageSelection(
                                         row.message,
                                         'assistant:${row.message.id}:${row.message.text.hashCode}',
@@ -19186,7 +19635,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                             ),
                                           ],
                                         ),
-                                      if (!widget.isGenerating)
+                                      if (showReplyActions(
+                                        row.message,
+                                        generating: isContinuing,
+                                      ))
                                         _replyActionBar(row.message),
                                     ],
                                   ),
@@ -20129,7 +20581,7 @@ class _ReplyActionBar extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       const touchSize = 48.0;
-      const iconSize = 22.0;
+      const iconSize = 18.0;
       final actions = <Widget>[
         if (versionCount > 1)
           _MessageVersionSwitcher(
