@@ -77,6 +77,7 @@ List<Map<String, Object?>> mergeChatProcessDetails(
         'offset',
         'catalog_id',
         'sequence',
+        'intent_mode',
         'kind',
         'type',
         'status',
@@ -106,6 +107,11 @@ List<Map<String, Object?>> mergeChatProcessDetails(
           rows[index]['revision'] is int &&
           (row['revision'] as int) <= (rows[index]['revision'] as int)) {
         continue;
+      }
+      // Status-only receipts can omit the original submission type.
+      if (row['kind'] == 'follow_up' &&
+          rows[index]['intent_mode'] == 'question_answer') {
+        row['intent_mode'] = 'question_answer';
       }
       rows[index] = row;
     }

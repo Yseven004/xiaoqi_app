@@ -1,6 +1,36 @@
 import '../data/ai_conversation_history.dart';
 import 'ai_chat_process.dart';
 
+/// Persisting a new task or a question draft refreshes the full selected
+/// branch. Until a replacement is ready, the active stream owns the space
+/// immediately after that user message. Never delete the old version.
+List<AiConversationMessage> replyDisplayPath(
+  List<AiConversationMessage> path, {
+  String? replacingParent,
+}) {
+  if (path.length < 2) return path;
+  final answer = path.last;
+  final question = path[path.length - 2];
+  if (answer.isUser ||
+      !question.isUser ||
+      answer.parentMessageId != question.id) {
+    return path;
+  }
+  final pendingReplacement =
+      question.agentTaskPending &&
+      question.agentTaskId != null &&
+      question.agentTaskId != answer.agentTaskId &&
+      !answer.isIncomplete &&
+      question.agentReplyNotice.isEmpty;
+  if (question.id != replacingParent && !pendingReplacement) return path;
+  return path.sublist(0, path.length - 1);
+}
+
+/// Genkit also interrupts for local reads, device memory and tool handoffs.
+/// The client that actually opens a question or consent UI owns its label.
+bool isTransientAgentWait(String? status, String? step) =>
+    status == 'waiting' || status == 'waiting_for_user' || step == '等你回答';
+
 /// Only the tip of the selected branch owns the composer. An older unfinished
 /// turn (including an unselected sibling) must never take it back.
 AiConversationMessage? currentReplyTask(AiConversationRecord record) {

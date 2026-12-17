@@ -107,6 +107,126 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  testWidgets('重开会话只显示题干，补答不回显为用户追问或协议，草稿仍可恢复', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(600, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final history = AiConversationHistoryService.instance;
+    final now = DateTime.now();
+    const response = 'π 问「你需要什么？」\n我的回答是「具体步骤」';
+    final group = {
+      'inline_id': 'panel-01',
+      'parent_id': 'prompt',
+      'task_id': 'task',
+      'questions': [
+        {
+          'id': 'first',
+          'question': '你要简短还是详细？',
+          'options': ['展开才能看见选项', '详细'],
+          'option_details': ['展开才能看见说明', '具体细节'],
+        },
+      ],
+      'draft': {
+        'first': {'custom_text': '保存的自定义输入'},
+      },
+    };
+    await tester.runAsync(() async {
+      await history.save(
+        AiConversationRecord(
+          id: 'qa-reg',
+          title: '测试面板重开',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            AiConversationMessage(
+              id: 'prompt',
+              text: '说说你的计划',
+              isUser: true,
+              createdAt: now,
+            ),
+            AiConversationMessage(
+              id: 'initial',
+              text: '我可以按你的需要调整',
+              isUser: false,
+              createdAt: now,
+              agentTaskId: 'task',
+              agentClarification: {
+                'task_id': 'task',
+                'submissions': [group],
+              },
+              agentProcessDetails: const [
+                {
+                  'step_id': 'follow_up:1',
+                  'kind': 'follow_up',
+                  'intent_mode': 'question_answer',
+                  'offset': 0,
+                  'text': '面板提交的选择',
+                },
+                {
+                  'step_id': 'follow_up:2',
+                  'kind': 'follow_up',
+                  'offset': 0,
+                  'text': '手动输入的普通追问',
+                },
+              ],
+            ),
+            AiConversationMessage(
+              id: 'panel',
+              text: response,
+              isUser: true,
+              isQuestionAnswer: true,
+              createdAt: now,
+            ),
+            AiConversationMessage(
+              id: 'final',
+              text:
+                  '已经调整。\n```json\n{"surfaceUpdate":{"surfaceId":"leaked_ui"}}\n```\n第二部分。',
+              isUser: false,
+              createdAt: now,
+            ),
+          ],
+        ),
+      );
+    });
+    Future<void> open() async {
+      await tester.pumpWidget(const MaterialApp(home: HomePage()));
+      await _settle(tester);
+      await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+      await _settle(tester);
+      await tester.tap(find.text('测试面板重开').first);
+      await _settle(tester);
+    }
+
+    await open();
+    expect(find.byTooltip('收起问题'), findsNothing);
+    expect(find.text('你要简短还是详细？'), findsOneWidget);
+    expect(find.text('回答问题'), findsOneWidget);
+    expect(find.text('展开才能看见选项'), findsNothing);
+    expect(find.text('展开才能看见说明'), findsNothing);
+    expect(find.text('手动输入的普通追问'), findsOneWidget);
+    for (final value in ['面板提交的选择', '我的回答是', 'leaked_ui']) {
+      expect(find.textContaining(value, findRichText: true), findsNothing);
+    }
+    expect(find.textContaining('第二部分', findRichText: true), findsWidgets);
+    await tester.tap(find.text('回答问题'));
+    await _settle(tester);
+    expect(find.text('展开才能看见选项'), findsOneWidget);
+    expect(find.text('保存的自定义输入'), findsOneWidget);
+    await tester.tap(find.byTooltip('收起问题'));
+    await _settle(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+    await open();
+    expect(find.byTooltip('收起问题'), findsNothing);
+    expect(find.text('回答问题'), findsOneWidget);
+    await tester.tap(find.text('回答问题'));
+    await _settle(tester);
+    expect(find.text('保存的自定义输入'), findsOneWidget);
+    await tester.tap(find.byTooltip('收起问题'));
+    await _settle(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
   testWidgets('切回长会话的首个可见画面就是离开前的位置，不闪过列表底部', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 960));
     addTearDown(() => tester.binding.setSurfaceSize(null));

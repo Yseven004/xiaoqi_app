@@ -270,7 +270,7 @@ void main() {
     },
   );
 
-  testWidgets('one question has no navigation and inline options reopen it', (
+  testWidgets('collapsed prompt shows only titles and opens only from 回答问题', (
     tester,
   ) async {
     final group = _create(single: true);
@@ -282,9 +282,12 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('轻松的开始'));
+    expect(find.text('轻松的开始'), findsNothing);
+    expect(find.text('20 分钟'), findsNothing);
+    await tester.tap(find.text('每天训练多久？'));
+    expect(opened, 0);
     await tester.tap(find.text('回答问题'));
-    expect(opened, 2);
+    expect(opened, 1);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(

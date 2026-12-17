@@ -475,46 +475,38 @@ class InlineQuestionPrompt extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return InkWell(
-      onTap: onOpen,
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border(
-            left: BorderSide(color: colors.outlineVariant, width: 2),
-          ),
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: colors.outlineVariant, width: 2),
         ),
-        padding: const EdgeInsets.only(left: 14, top: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final q in group.questions) ...[
-              Text(
-                q['question'] as String,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      padding: const EdgeInsets.only(left: 14, top: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final q in group.questions)
+            if (!group.answers.containsKey(q['id']))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  q['question'] as String,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
               ),
-              if (group.answers.containsKey(q['id']))
-                Text(
-                  '你的回答　${InlineQuestion.answerText(group.answers[q['id']])}',
-                )
-              else
-                for (var i = 0; i < (q['options'] as List).length; i++)
-                  _Option(question: q, index: i, inline: true),
-              const SizedBox(height: 4),
-            ],
-            OutlinedButton.icon(
-              onPressed: onOpen,
-              icon: const _QuestionIcon(),
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(48, 32),
-                foregroundColor: colors.onSurface,
-                side: BorderSide(color: colors.outlineVariant),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-              ),
-              label: const Text('回答问题'),
+          OutlinedButton.icon(
+            onPressed: onOpen,
+            icon: const _QuestionIcon(),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(48, 32),
+              foregroundColor: colors.onSurface,
+              side: BorderSide(color: colors.outlineVariant),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
-          ],
-        ),
+            label: const Text('回答问题'),
+          ),
+        ],
       ),
     );
   }
@@ -525,13 +517,11 @@ class _Option extends StatelessWidget {
     required this.question,
     required this.index,
     this.selected = false,
-    this.inline = false,
     this.onTap,
   });
   final Map<String, Object?> question;
   final int index;
   final bool selected;
-  final bool inline;
   final VoidCallback? onTap;
 
   @override
@@ -545,27 +535,24 @@ class _Option extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (inline)
-            Text('${index + 1}.', style: const TextStyle(fontSize: 15))
-          else
-            Container(
-              alignment: Alignment.center,
-              constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
-              decoration: BoxDecoration(
-                color: selected ? colors.onSurface : colors.surfaceContainerLow,
-                border: Border.all(
-                  color: selected ? colors.onSurface : colors.outlineVariant,
-                ),
-                borderRadius: BorderRadius.circular(5),
+          Container(
+            alignment: Alignment.center,
+            constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
+            decoration: BoxDecoration(
+              color: selected ? colors.onSurface : colors.surfaceContainerLow,
+              border: Border.all(
+                color: selected ? colors.onSurface : colors.outlineVariant,
               ),
-              child: Text(
-                '${index + 1}',
-                style: TextStyle(
-                  color: selected ? colors.surface : colors.onSurfaceVariant,
-                  fontSize: 13,
-                ),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              '${index + 1}',
+              style: TextStyle(
+                color: selected ? colors.surface : colors.onSurfaceVariant,
+                fontSize: 13,
               ),
             ),
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -583,7 +570,7 @@ class _Option extends StatelessWidget {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
-                    if (!inline && question['recommended_index'] == index)
+                    if (question['recommended_index'] == index)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           vertical: 1,

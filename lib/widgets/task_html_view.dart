@@ -29,11 +29,22 @@ class TaskHtmlView extends StatefulWidget {
 class _TaskHtmlViewState extends State<TaskHtmlView> {
   PlatformWebViewWidget? _view;
   PlatformWebViewController? _controller;
-  bool _failed = false;
+  bool _failed = false, _ready = false;
+  Timer? _deadline;
+
+  void _finish({bool failed = false}) {
+    if (!mounted || _failed || (_ready && !failed)) return;
+    _deadline?.cancel();
+    setState(() {
+      _ready = !failed;
+      _failed = failed;
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _deadline = Timer(const Duration(seconds: 10), () => _finish(failed: true));
     unawaited(_load());
   }
 
@@ -43,8 +54,10 @@ class _TaskHtmlViewState extends State<TaskHtmlView> {
         widget.title,
         widget.source,
         interactive: widget.interactive,
+        onReady: _finish,
+        onFailed: () => _finish(failed: true),
       );
-      if (!mounted) {
+      if (!mounted || _failed) {
         await controller.loadHtmlString('');
         return;
       }
@@ -54,20 +67,32 @@ class _TaskHtmlViewState extends State<TaskHtmlView> {
       );
       setState(() => _view = view);
     } on Object {
-      if (mounted) setState(() => _failed = true);
+      _finish(failed: true);
     }
   }
 
   @override
   void dispose() {
+    _deadline?.cancel();
     unawaited(_controller?.loadHtmlString('').catchError((Object _) {}));
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => _failed
-      ? widget.fallback
-      : _view?.build(context) ?? const ColoredBox(color: Color(0xfff6f6f7));
+  Widget build(BuildContext context) {
+    if (_failed) return widget.fallback;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (_view != null) _view!.build(context),
+        if (!_ready || _view == null)
+          const ColoredBox(
+            color: Color(0xfff6f6f7),
+            child: Center(child: Text('正在打开网页…')),
+          ),
+      ],
+    );
+  }
 }
 
 class TaskHtmlThumbnail extends StatefulWidget {
@@ -112,7 +137,10 @@ class _TaskHtmlThumbnailState extends State<TaskHtmlThumbnail> {
                 }
                 final text = snapshot.data;
                 if (text == null) {
-                  return const ColoredBox(color: Color(0xfff6f6f7));
+                  return const ColoredBox(
+                    color: Color(0xfff6f6f7),
+                    child: Center(child: Text('正在打开网页…')),
+                  );
                 }
                 return TaskHtmlView(
                   title: widget.title,

@@ -78,6 +78,18 @@ void main() {
             'task_id': 'pause-fixture',
             'status': status,
             'remote_agent_turn': true,
+            'inline_questions': [
+              {
+                'id': 'preference',
+                'questions': [
+                  {
+                    'id': 'subject',
+                    'question': '想先听哪个例子？',
+                    'options': ['用长选项测试回放'],
+                  },
+                ],
+              },
+            ],
             'agent_snapshot_id': 'snapshot-1',
             if (status == 'paused') 'result': '已经写出的正文迟到的文字',
           });
@@ -106,6 +118,16 @@ void main() {
             createdAt: now,
             agentTaskPending: true,
             agentTaskId: 'pause-fixture',
+          ),
+          // Re-enter a retry after the new task ID was saved but before a
+          // replacement version has been appended.
+          AiConversationMessage(
+            id: 'old-answer',
+            isUser: false,
+            agentTaskId: 'old-task',
+            text: '原答案在重试中不应出现',
+            agentProcessStatus: 'completed',
+            createdAt: now,
           ),
         ],
       ),
@@ -140,6 +162,14 @@ void main() {
     await tester.tap(find.text(title).first);
     await frames();
     await frames();
+    expect(
+      find.textContaining('原答案在重试中不应出现', findRichText: true),
+      findsNothing,
+    );
+    expect(find.textContaining('已经写出的正文', findRichText: true), findsWidgets);
+    expect(find.text('想先听哪个例子？'), findsOneWidget);
+    expect(find.text('用长选项测试回放'), findsNothing);
+    expect(find.byTooltip('收起问题'), findsNothing);
     final button = find.byType(ReplyComposerButton).hitTestable();
     expect(find.bySemanticsLabel('暂停回复'), findsOneWidget);
     final field = find.byType(EditableText).hitTestable().last;
@@ -177,6 +207,10 @@ void main() {
     expect(pauses, hasLength(1));
     final saved = await tester.runAsync(() => history.get('pause-home'));
     expect(saved!.messages.last.text, '已经写出的正文');
+    expect(
+      saved.selectAnswerVersion('old-answer').messages.last.text,
+      '原答案在重试中不应出现',
+    );
     expect(saved.messages.last.agentProcessStatus, 'stopped');
     expect(saved.messages.last.isIncomplete, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());

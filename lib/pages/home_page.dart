@@ -4524,6 +4524,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       yield <String, Object?>{
         'step_id': key,
         'kind': 'follow_up',
+        if (receipt['intent_mode'] == 'question_answer')
+          'intent_mode': 'question_answer',
         'sequence': sequence,
         'offset': receipt['answer_offset'] is int
             ? receipt['answer_offset']
@@ -4735,6 +4737,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               {
                 'step_id': 'follow_up:$messageId',
                 'kind': 'follow_up',
+                if (!manual) 'intent_mode': 'question_answer',
                 'sequence': sequence,
                 'status': 'received',
                 'offset': offset,
@@ -4989,7 +4992,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     List<AiConversationMessage> history,
   ) async {
     final aiMessages = <Map<String, Object?>>[];
+    AiConversationMessage? user;
     for (final message in history.where((item) => !item.isDeletedMarker)) {
+      if (message.isUser) user = message;
       // Process-only nodes belong to the UI, not to the model conversation.
       if (!message.isUser && hasReplyFollowUp(message)) {
         // Used only when no native checkpoint exists. Keep follow-ups in the
@@ -5000,8 +5005,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
         for (final part in parts) {
           if (part case AgentReplyText(:final text)) {
-            if (text.trim().isNotEmpty) {
-              aiMessages.add({'role': 'assistant', 'content': text});
+            final prose = chatReplyText(
+              _conversation,
+              user,
+              text,
+              message.agentProcessDetails,
+            );
+            if (prose.trim().isNotEmpty) {
+              aiMessages.add({'role': 'assistant', 'content': prose});
             }
           } else if (part case AgentReplyQuestion(:final value)) {
             aiMessages.add({'role': 'user', 'content': value['text']});
@@ -5011,7 +5022,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       if (!message.isUser && message.text.trim().isEmpty) continue;
       final presented = presentChatMessage(_conversation, message);
-      final text = message.isUser ? presented.text : message.text;
+      final text = message.isUser
+          ? presented.text
+          : chatReplyText(
+              _conversation,
+              user,
+              message.text,
+              message.agentProcessDetails,
+            );
       final parts = <Map<String, Object?>>[
         if (text.isNotEmpty) {'type': 'text', 'text': text},
         if (message.isUser)
@@ -5909,6 +5927,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         question.id,
         taskId,
         fresh,
+        offer: isCurrent(),
         prefix: prefix.trimRight(),
       );
     }
@@ -6691,8 +6710,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           continue;
         }
         if (input['type'] == 'user_questions') {
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '等待你补充信息');
           final questions = (input['questions'] as List? ?? const [])
               .whereType<Map>()
               .map((item) => Map<String, Object?>.from(item))
@@ -6749,6 +6766,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             currentIndex: currentIndex,
             paused: false,
           );
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(
+                currentStep: '等你回答',
+                processStatus: 'waiting',
+                phase: 'user_questions',
+              );
           _agentClarification.value = _AgentClarification(
             processor: surfaceProcessor,
             surfaceIds: [surfaceId],
@@ -6830,6 +6853,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           final answers = result['answers'] is Map
               ? Map<String, Object?>.from(result['answers'] as Map)
               : <String, Object?>{};
+          _agentStreamPresentation.value = _agentStreamPresentation.value
+              .copyWith(
+                currentStep: '正在继续',
+                processStatus: 'thinking',
+                phase: 'thinking',
+              );
           pendingQuestionSubmission = {
             'questions': questions,
             'draft': answers,
@@ -7029,7 +7058,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _ => 'completed',
       };
       final processSummary = switch (processStatus) {
-        'waiting_for_user' => '等你回答',
+        'waiting_for_user' => '需要处理',
         'awaiting_network_permission' => '需要授权',
         'blocked' => '需要处理',
         'failed' => '生成未完成',
@@ -7877,11 +7906,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _streamingReadingEvidence.value = evidence;
         }
       }
-      nextStatus = custom['process_status']?.toString() ?? nextStatus;
+      final status = custom['process_status']?.toString();
       final step = custom['current_step']?.toString().trim();
-      if (step != null && step.isNotEmpty) nextStep = step;
-      final phase = custom['process_phase']?.toString();
-      if (phase != null && phase.isNotEmpty) nextPhase = phase;
+      if (!isTransientAgentWait(status, step)) {
+        nextStatus = status ?? nextStatus;
+        if (step != null && step.isNotEmpty) nextStep = step;
+        final phase = custom['process_phase']?.toString();
+        if (phase != null && phase.isNotEmpty) nextPhase = phase;
+      }
       final rawEvents = custom['agent_process'];
       final receipts = custom['task_id'] == _activeRemoteAgentTaskId
           ? custom['steering_receipts']
@@ -9059,7 +9091,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
     if (task['inline_questions'] case final List groups) {
-      await _receiveInlineQuestions(record.id, message.id, taskId, groups);
+      await _receiveInlineQuestions(
+        record.id,
+        message.id,
+        taskId,
+        groups,
+        offer: false,
+      );
       if (!stillViewing()) return;
     }
     final status = task['status']?.toString();
@@ -9396,14 +9434,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _agentProcessDetails
                   ..clear()
                   ..addAll(merged);
+                final waiting = isTransientAgentWait(
+                  event['status']?.toString(),
+                  event['text']?.toString(),
+                );
+                final commentary = event['kind'] == 'commentary';
                 _agentStreamPresentation.value = previous.copyWith(
-                  currentStep: event['kind'] == 'commentary'
+                  currentStep: waiting
+                      ? previous.currentStep
+                      : commentary
                       ? '处理中'
                       : event['text']?.toString() ?? previous.currentStep,
-                  phase: event['kind'] == 'commentary'
+                  phase: waiting
+                      ? previous.phase
+                      : commentary
                       ? 'thinking'
                       : 'using_tool',
-                  processStatus: 'thinking',
+                  processStatus: waiting ? previous.processStatus : 'thinking',
                   events: merged,
                   details: merged,
                   detailsRevision: previous.detailsRevision + 1,
@@ -10710,7 +10757,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     for (final answer in record.messages.where((item) => !item.isUser)) {
       final question = record.nodeById(answer.parentMessageId ?? '');
       if (question == null || !question.isUser || answer.isIncomplete) continue;
-      final questionText = presentChatMessage(record, question).text.trim();
+      final questionText = question.isQuestionAnswer
+          ? '补充回答'
+          : presentChatMessage(record, question).text.trim();
       final answerText = chatReplyPlainText(record, answer).trim();
       if (questionText.isEmpty || answerText.isEmpty) continue;
       rounds.add(
@@ -11598,13 +11647,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final questionIndex = path.indexWhere((item) => item.id == questionId);
     if (questionIndex < 0) return;
     final requestPath = path.take(questionIndex + 1).toList(growable: false);
-    if (!await _ensureEmailSessionForChat() || _compressing) return;
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+    if (!await _ensureEmailSessionForChat() ||
+        !mounted ||
+        _isGenerating ||
+        _sendLocked ||
+        revision != CapabilityCloudSync.instance.emailSessionRevision.value ||
+        current.id != _conversation?.id ||
+        _conversation?.isLatestVisibleAnswer(messageId) != true) {
+      return;
+    }
     final question = current.nodeById(questionId);
     if (question == null || !question.isUser) return;
     final selection = _selectionFor(current);
     final requestGeneration = ++_requestGeneration;
     final conversationId = current.id;
     _clearEmptyStoppedReply();
+    _closeInlineQuestion();
     _pendingReplyParentId = questionId;
     _pendingContinuationMessageId = null;
     _continuingReplyId = null;
@@ -11615,6 +11674,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ..clear()
         ..addAll(requestPath);
       _clearStreamingReply();
+      _agentStreamPresentation.value = const _AgentStreamPresentation(
+        currentStep: '正在思考',
+      );
       _followLatestMessage = true;
     });
     try {
@@ -12371,7 +12433,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _readingPositions = ChatReadingMemory();
     _closeInlineQuestion();
     _inline.visit = null;
-    _inline.shown.clear();
+    _inline.pending.clear();
     unawaited(_openScheduledStorage());
     final current = _conversation;
     if (current != null && current.learningTaskId != null) {
@@ -12972,7 +13034,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             targetMessageId: revealInBook != null
                 ? messageId
                 : _conversationFocusMessageId,
-            messages: _messages,
+            messages: replyDisplayPath(
+              _messages,
+              replacingParent: _isGenerating && _continuingReplyId == null
+                  ? _pendingReplyParentId
+                  : _stoppedEmptyReplyParentId,
+            ),
             scrollController: _messagesScrollController,
             readingPositions: _readingPositions,
             isGenerating: _isGenerating,
@@ -12981,6 +13048,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             liveQuestionSubmissions: _activeQuestionSubmissions,
             openQuestion: _openInlineQuestion,
             activeQuestion: _inline.group?.key,
+            onCollapseQuestion: _collapseInlineFromChat,
             stoppedEmptyReplyParentId:
                 _stoppedEmptyReplyConversationId == _conversation?.id
                 ? _stoppedEmptyReplyParentId
@@ -14197,7 +14265,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _submittedQuestions(
         _savedQuestionPresentation(
           _conversation?.nodeById(_pendingReplyParentId ?? ''),
-          _activeRemoteAgentTaskId,
+          _activeRemoteAgentTaskId ?? _activeCapabilityTaskId,
         ),
       );
 
@@ -14743,6 +14811,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         bottomSafeArea: bottomSafeArea,
         horizontalInset: horizontalInset,
         availableHeight: constraints.maxHeight,
+        onTapBackdrop: identical(clarification, _inline.panel)
+            ? _collapseInlineFromChat
+            : null,
         child: Theme(
           data: theme,
           child: Material(
@@ -16579,7 +16650,11 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
         return '需要授权';
       case 'waiting':
       case 'waiting_for_user':
-        return process.currentStep == '需要授权' ? '需要授权' : '等你回答';
+        return switch (process.currentStep) {
+          '需要授权' => '需要授权',
+          '等你回答' when process.phase == 'user_questions' => '等你回答',
+          _ => '需要处理',
+        };
       case 'blocked':
         return '需要处理';
     }
@@ -16656,6 +16731,7 @@ a2ui_flutter.CatalogImplementation get agentQuestionCatalogForTesting =>
 
 @visibleForTesting
 Widget buildAgentQuestionOverlayLayout({
+  VoidCallback? onTapBackdrop,
   required double keyboardInset,
   required double anchorBottom,
   required double bottomSafeArea,
@@ -16678,8 +16754,10 @@ Widget buildAgentQuestionOverlayLayout({
             child: ModalBarrier(
               color: Colors.black.withValues(alpha: .24),
               dismissible: true,
-              onDismiss: () => FocusManager.instance.primaryFocus?.unfocus(),
-              semanticsLabel: '收起键盘',
+              onDismiss:
+                  onTapBackdrop ??
+                  () => FocusManager.instance.primaryFocus?.unfocus(),
+              semanticsLabel: onTapBackdrop == null ? '收起键盘' : '收起问题',
             ),
           ),
         // Preserve the editor and its IME connection as the barrier is added
@@ -17453,6 +17531,7 @@ class _ConversationMessages extends StatefulWidget {
     this.liveQuestionSubmissions = const [],
     required this.openQuestion,
     required this.activeQuestion,
+    required this.onCollapseQuestion,
     required this.stoppedEmptyReplyParentId,
     required this.isPreparingToSend,
     required this.compressingReplyId,
@@ -17496,6 +17575,7 @@ class _ConversationMessages extends StatefulWidget {
   final ChatReadingMemory readingPositions;
   final ValueChanged<InlineQuestion> openQuestion;
   final (String, String)? activeQuestion;
+  final VoidCallback onCollapseQuestion;
   final Future<bool> Function(String, String) onSendMcpAppMessage;
   final Widget? reportLink;
   final int presentationRevision;
@@ -17743,6 +17823,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   final Set<String> _downloadingArtifactKeys = {};
   final Set<String> _openingArtifactKeys = {};
   final Map<String, Future<Uint8List>> _artifactPreviewFutures = {};
+  final _filePreviews = TaskPreviewCache();
   final Map<String, String> _artifactPreviewErrors = {};
   final Map<String, String> _artifactDownloadErrors = {};
   final Map<String, Future<bool>> _artifactSavedChecks = {};
@@ -17791,6 +17872,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   void didUpdateWidget(covariant _ConversationMessages oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.record.id != widget.record.id) {
+      _filePreviews.clear();
       _artifactPreviewFutures.clear();
       _artifactPreviewErrors.clear();
       _artifactDownloadErrors.clear();
@@ -17848,6 +17930,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     for (final message in _messageSnapshot) {
       if (message.isDeletedMarker) continue;
       if (message.isUser) {
+        if (message.isQuestionAnswer && message.agentReplyNotice.isEmpty) {
+          continue;
+        }
         _messageRows.add(_ConversationMessageRow(message: message));
         continue;
       }
@@ -18000,7 +18085,11 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       ...mergeChatProcessDetails([
         if (streaming && answer != null) ...answer.agentProcessDetails,
         ...?metadata?.agentProcessDetails,
-      ]).where((row) => row['kind'] == 'follow_up'),
+      ]).where(
+        (row) =>
+            row['kind'] == 'follow_up' &&
+            row['intent_mode'] != 'question_answer',
+      ),
     ];
     final ordered = inserts.indexed.toList()
       ..sort((a, b) {
@@ -18420,6 +18509,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       _artifactDownloadOwner = CapabilityCloudSync.instance.capabilityOwnerEmail
           .catchError((Object _) => null);
       _artifactSavedChecks.clear();
+      _filePreviews.clear();
       _artifactPreviewFutures.clear();
       _artifactDownloadErrors.clear();
       _artifactPreviewErrors.clear();
@@ -18637,14 +18727,18 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       if (!mounted || _artifactSessionRevision.value != revision) {
         throw StateError('账号已切换');
       }
-      final bytes = await CapabilityCloudSync.instance.downloadTaskArtifact(
+      final bytes = await _filePreviews.load(
         taskId,
         artifactId,
+        artifact['sha256'],
+        () => CapabilityCloudSync.instance.downloadTaskArtifact(
+          taskId,
+          artifactId,
+        ),
       );
       if (!mounted || _artifactSessionRevision.value != revision) {
         throw StateError('账号已切换');
       }
-      verifiedTaskFileHash(bytes, artifact['sha256']);
       return bytes;
     }
 
@@ -18932,7 +19026,12 @@ class _ConversationMessagesState extends State<_ConversationMessages>
               locate: locate,
               load: () {
                 if (!isCurrent()) throw StateError('原文件不可用');
-                return cloud.downloadTaskArtifact(taskId, artifactId);
+                return _filePreviews.load(
+                  taskId,
+                  artifactId,
+                  hash,
+                  () => cloud.downloadTaskArtifact(taskId, artifactId),
+                );
               },
               save: (name, bytes, version) async {
                 final receipt = await _artifactReceiptKey(taskId, artifactId);
@@ -19135,7 +19234,12 @@ class _ConversationMessagesState extends State<_ConversationMessages>
               };
               return GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onTap: _clearActiveSelection,
+                onTap: () {
+                  _clearActiveSelection();
+                  if (widget.activeQuestion != null) {
+                    widget.onCollapseQuestion();
+                  }
+                },
                 excludeFromSemantics: true,
                 // Latest content stays at offset zero; older rows remain lazy.
                 child: ChatMessageScrollView(
@@ -19333,10 +19437,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                           row.message.id)
                                   ? ''
                                   : noticeFor(row.message.id);
-                              final userMessage = _userMessage(
-                                context,
-                                row.message,
-                              );
+                              final userMessage = row.message.isQuestionAnswer
+                                  ? const SizedBox.shrink()
+                                  : _userMessage(context, row.message);
                               return KeyedSubtree(
                                 key: itemKeys[index],
                                 child: KeyedSubtree(
@@ -19891,7 +19994,12 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     AiConversationMessage? question,
   }) => _assistantMarkdown(
     context,
-    visibleChatAssistantText(text),
+    chatReplyText(
+      widget.record,
+      question,
+      text,
+      metadata?.agentProcessDetails ?? const [],
+    ),
     isStreaming: false,
     metadata: metadata,
     question: question,
@@ -19948,7 +20056,15 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     question ??= _annotationQuestion(null);
     return _assistantMarkdown(
       context,
-      streamingMarkdown(visibleChatAssistantText(text)),
+      streamingMarkdown(
+        chatReplyText(
+          widget.record,
+          question,
+          text,
+          metadata?.agentProcessDetails ?? const [],
+          streaming: true,
+        ),
+      ),
       isStreaming: true,
       metadata: metadata,
       question: question,

@@ -35,7 +35,8 @@ class _InlineQuestions {
   String? visit;
   int? account;
   bool scheduled = false;
-  final shown = <(String, String)>{};
+  // One automatic offer per newly received group. Never enqueue history.
+  final pending = <(String, String)>{};
   final sending = <(String, String)>{};
 }
 
@@ -82,12 +83,16 @@ extension _InlineQuestionActions on _HomePageState {
     _closeInlineQuestion();
     _inline.visit = record.id;
     _inline.account = CapabilityCloudSync.instance.emailSessionRevision.value;
-    _inline.shown.clear();
-    _scheduleInlineQuestion();
+    _inline.pending.clear();
   }
 
   void _scheduleInlineQuestion() {
-    if (!mounted || _inline.scheduled || _inline.panel != null) return;
+    if (!mounted ||
+        _inline.pending.isEmpty ||
+        _inline.scheduled ||
+        _inline.panel != null) {
+      return;
+    }
     _inline.scheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _inline.scheduled = false;
@@ -111,7 +116,7 @@ extension _InlineQuestionActions on _HomePageState {
       final unanswered = _visibleInlineGroups(record)
           .where(
             (group) =>
-                group.needsAttention && !_inline.shown.contains(group.key),
+                group.needsAttention && _inline.pending.contains(group.key),
           )
           .lastOrNull;
       if (unanswered != null) _openInlineQuestion(unanswered);
@@ -125,6 +130,7 @@ extension _InlineQuestionActions on _HomePageState {
     String taskId,
     List events, {
     String prefix = '',
+    required bool offer,
   }) async {
     if (events.isEmpty) return;
     final account = CapabilityCloudSync.instance.emailSessionRevision.value;
@@ -154,6 +160,9 @@ extension _InlineQuestionActions on _HomePageState {
       if (_conversation?.id == conversationId &&
           (_inline.visit != conversationId || _inline.account != account)) {
         _restoreInlineQuestions(_conversation!);
+      }
+      if (offer && _conversation?.id == conversationId) {
+        _inline.pending.add(group.key);
       }
       await _storeInlineQuestion(conversationId, group);
       if (!mounted ||
@@ -219,6 +228,12 @@ extension _InlineQuestionActions on _HomePageState {
         ),
       );
     }
+  }
+
+  void _collapseInlineFromChat() {
+    if (_inline.panel?.submitting != false) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _closeInlineQuestion();
   }
 
   void _closeInlineQuestion({bool disposing = false}) {
@@ -287,7 +302,7 @@ extension _InlineQuestionActions on _HomePageState {
       inline: group,
     );
     _inline.group = group;
-    _inline.shown.add(group.key);
+    _inline.pending.remove(group.key);
     _inline.panel = _AgentClarification(
       processor: processor,
       surfaceIds: [surfaceId],
@@ -347,7 +362,10 @@ extension _InlineQuestionActions on _HomePageState {
     InlineQuestion group,
     _AgentClarification panel,
   ) async {
-    final text = group.submissionText;
+    final submission = group.submissionText;
+    final text = submission.isEmpty
+        ? ''
+        : '已在面板作答。请按下面的选择直接接着回答，不要重建或描述提问界面。\n$submission';
     final account = _inline.account;
     if (text.isEmpty || !_inline.sending.add(group.key)) return;
     _inline.panel = panel.copyWith(submitting: true);

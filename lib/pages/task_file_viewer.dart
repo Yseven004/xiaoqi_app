@@ -20,7 +20,7 @@ import '../widgets/reply_table.dart';
 import '../widgets/task_artifact_links.dart';
 import '../widgets/task_html_view.dart';
 
-enum _Action { annotate, fullscreen, source, copy, original, pdf }
+enum _Action { annotate, fullscreen, reload, source, copy, original, pdf }
 
 typedef SaveTaskFile =
     Future<bool> Function(String name, Uint8List bytes, String hash);
@@ -74,6 +74,7 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
   bool _busy = false, _original = false, _fullscreen = false;
   bool _annotating = false, _showPdf = false, _pdfReady = false;
   int _page = 1, _pages = 0;
+  int _webRevision = 0;
   String _selection = '';
   List<ChatAnnotation> _comments = [];
   Set<String> _previous = {};
@@ -113,15 +114,18 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
     try {
       final bytes = await widget.load();
       if (!_current) throw StateError('会话已切换');
-      final hash = verifiedTaskFileHash(bytes, widget.file['sha256']);
+      final hash = await previewFileHash(bytes, widget.file['sha256']);
+      if (!_current) throw StateError('会话已切换');
       final input = (
         ext: _extension,
         type: widget.file['media_type']?.toString() ?? '',
         bytes: bytes,
       );
       final document =
-          bytes.length <= 65536 &&
-              !const {'docx', 'xlsx', 'pptx'}.contains(_extension)
+          _image ||
+              _extension == 'pdf' ||
+              (bytes.length <= 65536 &&
+                  !const {'docx', 'xlsx', 'pptx'}.contains(_extension))
           ? TaskDocument.read(input)
           : await compute(TaskDocument.read, input);
       if (!_current) throw StateError('会话已切换');
@@ -185,6 +189,11 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
         }
       case _Action.fullscreen:
         setState(() => _fullscreen = true);
+      case _Action.reload:
+        setState(() {
+          _selection = '';
+          _webRevision++;
+        });
       case _Action.source:
         _selection = '';
         setState(() => _original = !_original);
@@ -505,7 +514,8 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
                   }
                 },
               ),
-        loadingBannerBuilder: (_, _, _) => const SizedBox.shrink(),
+        loadingBannerBuilder: (_, _, _) =>
+            const Center(child: Text('正在打开 PDF…')),
         errorBannerBuilder: (_, _, _, _) =>
             const Center(child: Text('无法显示这份 PDF，请检查文件或下载原件。')),
         onViewerReady: (document, _) {
@@ -664,7 +674,11 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       );
     }
     final doc = _document;
-    if (doc == null) return const SizedBox.expand();
+    if (doc == null) {
+      return Center(
+        child: Semantics(liveRegion: true, child: const Text('正在打开文件…')),
+      );
+    }
     if (_showPdf) return _pdfView(_pdf!, _pdfHash!);
     if (_image) {
       return InteractiveViewer(
@@ -675,29 +689,45 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
             semanticLabel: _name,
             fit: BoxFit.contain,
             cacheWidth: 1920,
+            frameBuilder: (_, child, frame, _) =>
+                frame == null ? const Text('正在打开图片…') : child,
             errorBuilder: (_, _, _) => const Text('图片暂时无法预览，可下载原件查看。'),
           ),
         ),
       );
     }
     if (_extension == 'pdf') return _pdfView(_bytes!, _hash!);
-    if (!_original && _html && _source != null) {
-      return _target(
-        '网页当前画面',
-        SizedBox.expand(
-          child: TaskHtmlView(
-            title: _name,
-            source: _source!,
-            interactive: true,
-            fallback: Column(
-              children: [
-                const _Message('本设备仅支持静态文字预览，完整内容可查看代码或下载原件。'),
-                Expanded(child: _parts(doc)),
-              ],
+    if (_html && _source != null) {
+      // Keep the same sandbox (including form state) behind the source view.
+      return IndexedStack(
+        index: _original ? 1 : 0,
+        sizing: StackFit.expand,
+        children: [
+          _target(
+            '网页当前画面',
+            SizedBox.expand(
+              child: TaskHtmlView(
+                key: ValueKey(_webRevision),
+                title: _name,
+                source: _source!,
+                interactive: true,
+                fallback: Column(
+                  children: [
+                    const _Message('本设备仅支持静态文字预览，完整内容可查看代码或下载原件。'),
+                    if (doc.parts.isNotEmpty)
+                      Expanded(child: _parts(doc))
+                    else
+                      const Expanded(
+                        child: Center(child: Text('此网页没有可预览的静态内容。')),
+                      ),
+                  ],
+                ),
+              ),
             ),
+            quote: doc.parts.firstOrNull?.text ?? '',
           ),
-        ),
-        quote: doc.parts.firstOrNull?.text ?? '',
+          if (_original) _text(_source!),
+        ],
       );
     }
     if (!_original && _sheets.isNotEmpty) return _sheetView();
@@ -743,6 +773,8 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
         ),
       if (_html && _source != null)
         _entry(_Action.fullscreen, const Icon(Icons.fullscreen_rounded), '全屏'),
+      if (_html && _source != null && !_original)
+        _entry(_Action.reload, const Icon(Icons.refresh_rounded), '重新加载'),
       if ((_html || _markdown || _document?.parts.isNotEmpty == true) &&
           _source != null)
         _entry(

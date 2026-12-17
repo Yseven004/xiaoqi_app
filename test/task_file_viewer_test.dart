@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -80,6 +81,87 @@ Future<void> _menu(WidgetTester tester, String action) async {
 }
 
 void main() {
+  test('缩略图及详情共用同版本，账号切换、超额和失败不复用旧下载', () async {
+    final a = utf8.encode('abc');
+    final b = utf8.encode('xyz');
+    final hash = verifiedTaskFileHash(a, null);
+    final other = verifiedTaskFileHash(b, null);
+    final cache = TaskPreviewCache(maxBytes: 3);
+    final first = Completer<Uint8List>();
+    var calls = 0;
+    Future<Uint8List> fetch() async {
+      calls++;
+      return a;
+    }
+
+    final thumbnail = cache.load('t', 'id', hash, () => first.future);
+    final viewer = cache.load('t', 'id', hash, fetch);
+    expect(identical(viewer, thumbnail), isTrue);
+    first.complete(a);
+    await viewer;
+    expect(await cache.load('t', 'id', hash, fetch), same(a));
+    expect(calls, 0);
+    await expectLater(
+      cache.load('t', 'id', other, fetch),
+      throwsFormatException,
+    );
+    expect(await cache.load('t', 'id', other, () async => b), same(b));
+    await cache.load('t', 'id', hash, fetch);
+    expect(calls, 2);
+    await cache.load('another', 'id', hash, fetch);
+    expect(calls, 3);
+    cache.clear();
+    final slow = Completer<Uint8List>();
+    final old = cache.load('t', 'id', hash, () => slow.future);
+    cache.clear();
+    slow.complete(a);
+    await old;
+    await cache.load('t', 'id', hash, fetch);
+    expect(calls, 4);
+    await cache.load('t', 'id', null, fetch);
+    await cache.load('t', 'id', null, fetch);
+    expect(calls, 6);
+  });
+
+  testWidgets('等待可见，网页重开与源码切换不再次下载，原件不包含恢复按钮', (tester) async {
+    final bytes = Completer<Uint8List>();
+    var reads = 0;
+    const source = '<dialog open>今日安排</dialog>';
+    Uint8List? saved;
+    await _open(
+      tester,
+      _viewer(
+        file: const {'name': '问卷.html', 'media_type': 'text/html'},
+        load: () {
+          reads++;
+          return bytes.future;
+        },
+        save: (_, data, _) async {
+          saved = data;
+          return true;
+        },
+      ),
+    );
+    expect(find.text('正在打开文件…'), findsOneWidget);
+    bytes.complete(utf8.encode(source));
+    await tester.pumpAndSettle();
+    await _menu(tester, '重新加载');
+    await _menu(tester, '查看代码');
+    expect(find.text(source), findsOneWidget);
+    await _menu(tester, '返回预览');
+    await _menu(tester, '下载原文件');
+    expect(utf8.decode(saved!), source);
+    expect(reads, 1);
+    expect(
+      sandboxedTaskHtml('x', source, recoverEmpty: true),
+      contains('重新打开网页'),
+    );
+    expect(
+      sandboxedTaskHtml('x', source, interactive: false, recoverEmpty: true),
+      isNot(contains('重新打开网页')),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets(
     'PDF tap marks the page before typing and keyboard does not refit the page',
     (tester) async {

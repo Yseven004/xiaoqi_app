@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:html/parser.dart' as html;
 import 'package:xml/xml.dart';
 
@@ -18,6 +19,67 @@ String verifiedTaskFileHash(Uint8List bytes, Object? expected) {
     throw const FormatException('文件版本已变化，请重新打开原回复');
   }
   return hash;
+}
+
+Future<String> previewFileHash(Uint8List bytes, Object? expected) async {
+  if (bytes.length <= 512 * 1024) return verifiedTaskFileHash(bytes, expected);
+  return compute(_verifyLargeFile, (bytes, expected?.toString()));
+}
+
+String _verifyLargeFile((Uint8List, String?) input) =>
+    verifiedTaskFileHash(input.$1, input.$2);
+
+/// One chat view only. Coalesce concurrent opens, retain verified versions in
+/// memory, and never let an old account's late response refill a cleared cache.
+class TaskPreviewCache {
+  TaskPreviewCache({this.maxBytes = 12 * 1024 * 1024});
+
+  final int maxBytes;
+  final _ready = <(String, String, String), Uint8List>{};
+  final _loading = <(String, String, String), Future<Uint8List>>{};
+  int _size = 0;
+
+  void clear() {
+    _ready.clear();
+    _loading.clear();
+    _size = 0;
+  }
+
+  Future<Uint8List> load(
+    String task,
+    String id,
+    Object? sha,
+    Future<Uint8List> Function() download,
+  ) {
+    final hash = sha?.toString().toLowerCase() ?? '';
+    final key = (task, id, hash);
+    final hit = _ready.remove(key);
+    if (hit != null) {
+      _ready[key] = hit;
+      return Future.value(hit);
+    }
+    return _loading.putIfAbsent(key, () {
+      late final Future<Uint8List> pending;
+      pending = Future.sync(download)
+          .then((bytes) async {
+            await previewFileHash(bytes, hash);
+            if (hash.isNotEmpty &&
+                bytes.length <= maxBytes &&
+                identical(_loading[key], pending)) {
+              while (_size + bytes.length > maxBytes || _ready.length >= 24) {
+                _size -= _ready.remove(_ready.keys.first)!.length;
+              }
+              _ready[key] = bytes;
+              _size += bytes.length;
+            }
+            return bytes;
+          })
+          .whenComplete(() {
+            if (identical(_loading[key], pending)) _loading.remove(key);
+          });
+      return pending;
+    });
+  }
 }
 
 String taskFileError(Object error) => switch (error) {

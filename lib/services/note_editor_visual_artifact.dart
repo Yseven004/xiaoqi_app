@@ -151,16 +151,52 @@ class NoteVisualArtifact {
   }
 }
 
+// Runs only inside the opaque, sandboxed document. No data is sent to the
+// parent or app. A page with a single dialog can otherwise stay blank after
+// the document's own Close button (or Esc) hides it.
+const _emptyPageRecovery = r'''
+<script>
+(() => {
+  const restore = document.createElement('button');
+  restore.type = 'button';
+  restore.textContent = '重新打开网页';
+  restore.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483647;border:1px solid #ccc;border-radius:24px;padding:12px 20px;background:white;color:#272727;font:16px system-ui;';
+  restore.addEventListener('click', () => location.reload());
+  function check() {
+    const body = document.body;
+    if (!body) return;
+    restore.remove();
+    if (body.innerText.trim() || Array.from(body.querySelectorAll(
+      'img,svg,canvas,video,audio,input,textarea,select,button,[contenteditable]'
+    )).some(e => e.getClientRects().length)) return;
+    body.appendChild(restore);
+  }
+  let timer;
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(check, 350);
+  }
+  for (const name of ['load','click','close','keyup','transitionend'])
+    window.addEventListener(name, schedule, true);
+  schedule();
+})();
+</script>''';
+
 /// Same opaque-origin iframe, restrictive resource policy and no bridge for
 /// generated HTML and visualizations. Inline thumbnails cannot execute scripts.
-String sandboxedTaskHtml(String title, String html, {bool interactive = true}) {
+String sandboxedTaskHtml(
+  String title,
+  String html, {
+  bool interactive = true,
+  bool recoverEmpty = false,
+}) {
   final script = interactive ? "'unsafe-inline'" : "'none'";
   final sandbox = interactive ? 'allow-scripts' : '';
   final policy =
       "default-src 'none'; script-src $script; style-src 'unsafe-inline'; img-src data:; frame-src about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'";
   const escape = HtmlEscape(HtmlEscapeMode.attribute);
   final child =
-      """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$html""";
+      """<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">$html${interactive && recoverEmpty ? _emptyPageRecovery : ''}""";
   return '''<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="$policy"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%}</style><iframe title="${escape.convert(title)}" sandbox="$sandbox" referrerpolicy="no-referrer" srcdoc="${escape.convert(child)}"></iframe>''';
 }
 
@@ -173,14 +209,20 @@ Future<PlatformWebViewController> openTaskHtml(
   String title,
   String html, {
   required bool interactive,
+  VoidCallback? onReady,
+  VoidCallback? onFailed,
 }) => _openIsolatedDocument(
-  sandboxedTaskHtml(title, html, interactive: interactive),
+  sandboxedTaskHtml(title, html, interactive: interactive, recoverEmpty: true),
   interactive: interactive,
+  onReady: onReady,
+  onFailed: onFailed,
 );
 
 Future<PlatformWebViewController> _openIsolatedDocument(
   String document, {
   required bool interactive,
+  VoidCallback? onReady,
+  VoidCallback? onFailed,
 }) async {
   if (kIsWeb ||
       !{
@@ -213,6 +255,12 @@ Future<PlatformWebViewController> _openIsolatedDocument(
         ? NavigationDecision.navigate
         : NavigationDecision.prevent,
   );
+  if (onReady != null) await nav.setOnPageFinished((_) => onReady());
+  if (onFailed != null) {
+    await nav.setOnWebResourceError((error) {
+      if (error.isForMainFrame == true) onFailed();
+    });
+  }
   await controller.setPlatformNavigationDelegate(nav);
   await controller.setJavaScriptMode(
     interactive ? JavaScriptMode.unrestricted : JavaScriptMode.disabled,

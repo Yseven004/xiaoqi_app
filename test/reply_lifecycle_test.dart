@@ -53,6 +53,59 @@ AiConversationRecord conversation(List<AiConversationMessage> path) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('重试覆盖原位置，任务登记和恢复不会把旧版本夹在用户与新进度之间', () {
+    final initial = conversation([question('q'), answer('old')]);
+    expect(
+      replyDisplayPath(initial.messages, replacingParent: 'q').single.id,
+      'q',
+    );
+    final active = conversation([question('q', task: 'new'), answer('old')]);
+    expect(replyDisplayPath(active.messages).single.id, 'q');
+    expect(replyDisplayPath(initial.messages), hasLength(2));
+    final updated = active.appendAnswerVersion(
+      'q',
+      answer('new').copyWith(agentTaskId: 'new'),
+    );
+    expect(replyDisplayPath(updated.messages).last.id, 'new');
+    expect(updated.selectAnswerVersion('old').messages.last.id, 'old');
+    final continuing = conversation([
+      question('q', task: 'new'),
+      answer('partial', status: 'paused').copyWith(agentTaskId: 'new'),
+    ]);
+    expect(replyDisplayPath(continuing.messages).last.id, 'partial');
+    expect(
+      replyDisplayPath(initial.messages, replacingParent: 'other'),
+      hasLength(2),
+    );
+  });
+
+  test('自动设备操作中断不是用户答题，普通追问与面板答复保留不同来源', () {
+    for (final label in ['需要授权', '等你回答', '正在读取文件']) {
+      expect(isTransientAgentWait('waiting', label), isTrue);
+    }
+    expect(isTransientAgentWait('thinking', '等你回答'), isTrue);
+    expect(isTransientAgentWait('thinking', '正在阅读'), isFalse);
+    expect(isTransientAgentWait('completed', '已完成'), isFalse);
+    final rows = settleChatProcessDetails([
+      {
+        'step_id': 'follow_up:1',
+        'kind': 'follow_up',
+        'text': '回答',
+        'intent_mode': 'question_answer',
+      },
+      {
+        'step_id': 'follow_up:1',
+        'kind': 'follow_up',
+        'text': '回答',
+        'status': 'answered',
+      },
+      {'kind': 'follow_up', 'text': '追问'},
+    ], status: 'completed');
+    expect(rows.first['intent_mode'], 'question_answer');
+    expect(rows.first['status'], 'answered');
+    expect(rows.last.containsKey('intent_mode'), isFalse);
+  });
+
   testWidgets(
     'status changes keep baseline and do not reserve an empty icon slot',
     (tester) async {
@@ -545,6 +598,18 @@ void main() {
       expect(pause!.resuming, isFalse);
     },
   );
+
+  testWidgets('旧任务中的 waiting 不能假装当前有一道需要回答的问题', (tester) async {
+    final message = answer(
+      'a',
+      status: 'waiting_for_user',
+    ).copyWith(agentProcessSummary: '等你回答');
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: savedAgentProcessSummary(message)!)),
+    );
+    expect(find.text('等你回答'), findsNothing);
+    expect(find.text('需要处理'), findsOneWidget);
+  });
 
   testWidgets(
     'remote confirmation and loss of connection have distinct labels',

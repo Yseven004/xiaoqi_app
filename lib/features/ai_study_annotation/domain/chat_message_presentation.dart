@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import '../../../models/chat_annotation.dart';
 import '../data/ai_conversation_history.dart';
 import 'ai_chat_process.dart';
+import 'reply_prose.dart';
 
 class ChatMessagePresentation {
   const ChatMessagePresentation(this.text, this.annotations, this.capability);
@@ -294,6 +295,51 @@ String presentChatAnnotationReply(
   return output.join('\n');
 }
 
+/// A panel submission quotes model-supplied questions. Those quotes are not
+/// a request to print code. Consult the user's own message on this branch.
+bool chatRequestsCode(
+  AiConversationRecord? record,
+  AiConversationMessage? question,
+  List<Map<String, Object?>> details,
+) {
+  for (final row in details.reversed) {
+    if (row['kind'] == 'follow_up' && row['intent_mode'] != 'question_answer') {
+      final preference = replyCodePreference(row['text']?.toString() ?? '');
+      if (preference != null) return preference;
+    }
+  }
+  var node = question;
+  final visited = <String>{};
+  while (node != null && visited.add(node.id)) {
+    if (node.isUser && !node.isQuestionAnswer) {
+      return replyCodePreference(node.displayText ?? node.text) ?? false;
+    }
+    node = record?.nodeById(node.parentMessageId ?? '');
+  }
+  return false;
+}
+
+String chatReplyText(
+  AiConversationRecord? record,
+  AiConversationMessage? question,
+  String raw,
+  List<Map<String, Object?>> details, {
+  bool streaming = false,
+}) {
+  final visible = visibleChatAssistantText(raw);
+  final result = replyProse(
+    visible,
+    streaming: streaming,
+    allowExamples: chatRequestsCode(record, question, details),
+  );
+  if (!streaming && visible.trim().isNotEmpty && result.trim().isEmpty) {
+    return question?.isQuestionAnswer == true
+        ? '已收到你的回答。'
+        : '这段回复没有可显示的正文，可以重试。';
+  }
+  return result;
+}
+
 String chatReplyPlainText(
   AiConversationRecord record,
   AiConversationMessage reply,
@@ -301,7 +347,7 @@ String chatReplyPlainText(
   if (reply.isUser) return presentChatMessage(record, reply).text;
   final question = record.nodeById(reply.parentMessageId ?? '');
   return presentChatAnnotationReply(
-    visibleChatAssistantText(reply.text),
+    chatReplyText(record, question, reply.text, reply.agentProcessDetails),
     questionId: question?.id ?? '',
     annotationCount: question == null
         ? 0
