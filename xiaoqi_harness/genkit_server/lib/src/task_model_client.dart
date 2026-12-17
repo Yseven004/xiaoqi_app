@@ -14,7 +14,11 @@ class TaskModelClient extends http.BaseClient {
     this.limits = const ExecutionLimits(),
     this.cancellation,
     http.Client? inner,
-  }) : _inner = inner ?? http.Client();
+  }) : _inner = inner ?? http.Client() {
+    // This client belongs to one task. Stop a pending connection or streaming
+    // response as soon as Genkit cancels it, even if the provider is silent.
+    _detachCancellation = cancellation?.onCancel(close);
+  }
 
   static final _zoneKey = Object();
   static http.Client? get current => Zone.current[_zoneKey] as TaskModelClient?;
@@ -53,6 +57,8 @@ class TaskModelClient extends http.BaseClient {
   final ExecutionLimits limits;
   final CancellationToken? cancellation;
   final http.Client _inner;
+  void Function()? _detachCancellation;
+  bool _closed = false;
   StateError? _reservationError;
 
   void _claim() {
@@ -95,5 +101,10 @@ class TaskModelClient extends http.BaseClient {
   }
 
   @override
-  void close() => _inner.close();
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _detachCancellation?.call();
+    _inner.close();
+  }
 }

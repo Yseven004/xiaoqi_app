@@ -37,7 +37,28 @@ Future<void> main(List<String> args) async {
     taskId: 'stream',
     sessionId: 'isolated',
     requestId: 'local',
-    onModel: (_) {},
+    onModel: (_) {
+      if (scenario != 'steer-burst' || latest != 1) return;
+      final task = store.get(key)!;
+      final entries = task.value['steering_instructions'] as List;
+      // The classifier has returned its stale clarification, but control
+      // has not yet passed back to the steering middleware.
+      if (entries.first['status'] != 'applying') return;
+      store.put(key, {
+        ...task.value,
+        'steering_instructions': [
+          ...entries,
+          for (final i in [2, 3])
+            {
+              'message_id': 'change-$i',
+              'content': i == 2 ? '说明原因' : '最后改为每天 20 分钟',
+              'sequence': i,
+              'status': 'received',
+            },
+        ],
+      }, task.revision);
+      latest = 3;
+    },
     checkTool: (_) {},
     checkRoute: (_) {},
     checkAuthority: () {},

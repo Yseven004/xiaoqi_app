@@ -1969,6 +1969,26 @@ void main() {
     await runtime.turnStarted!.future.timeout(const Duration(seconds: 5));
     final task = store.get('task/personal/$taskId')!.value;
     final checkpoint = task['agent_snapshot_id'] as String;
+    Future<String> pauseOnly(String expected) async {
+      final client = HttpClient();
+      try {
+        final req = await client.postUrl(
+          Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/agent/tasks/$taskId/cancel?pause_only=true&snapshot_id=$expected',
+          ),
+        );
+        req.headers.set('authorization', 'Bearer $ownerToken');
+        req.headers.set('x-xiaoqi-contract', apiContractVersion);
+        final res = await req.close();
+        expect(res.statusCode, 200);
+        return jsonDecode(await utf8.decoder.bind(res).join())['status']
+            as String;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    expect(await pauseOnly('stale-attempt'), 'running');
     final duplicate = ownerAgent.chat(snapshotId: checkpoint).sendStream();
     final duplicateResponse = duplicate.response.then<Object?>(
       (v) => v,
@@ -1996,6 +2016,8 @@ void main() {
     expect(store.get('task/personal/$taskId')!.value['status'], 'paused');
     final pausedTask = await readTask(taskId);
     expect(pausedTask['pause_reason'], 'user_paused');
+    expect(await pauseOnly(checkpoint), 'paused');
+    expect(await pauseOnly(checkpoint), 'paused');
     expect(pausedTask['text_continuation_safe'], isNull);
     expect((await response as dynamic).finishReason, AgentFinishReason.aborted);
     final stoppedSnapshot = await ownerAgent.getSnapshot(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:genkit/genkit.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -23,6 +24,49 @@ void main() {
     store.close();
     root.deleteSync(recursive: true);
   });
+
+  for (final streaming in [false, true]) {
+    test(
+      'pause interrupts a stalled model request, streaming=$streaming',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final started = Completer<void>();
+        final cancel = CancellationController();
+        server.listen((request) async {
+          await request.drain<void>();
+          if (streaming) {
+            request.response.write('first');
+            await request.response.flush();
+          }
+          started.complete();
+          // No next token or EOF. A pause must not wait for this provider.
+        });
+        try {
+          final run = TaskModelClient.run(
+            store: store,
+            tenantId: 'tenant',
+            taskId: 'task',
+            cancellation: cancel.token,
+            limits: limits,
+            operation: () async {
+              await TaskModelClient.current!.post(
+                Uri.parse('http://127.0.0.1:${server.port}/model'),
+              );
+              cancel.token.throwIfCancelled();
+            },
+          );
+          final done = expectLater(run, throwsA(anything));
+          await started.future.timeout(const Duration(seconds: 5));
+          cancel.cancel();
+          cancel.cancel();
+          await done.timeout(const Duration(seconds: 2));
+          expect(store.get('task/tenant/task')!.value['model_request_runs'], 1);
+        } finally {
+          await server.close(force: true);
+        }
+      },
+    );
+  }
 
   test(
     'failed attempts and rebuilt clients share a durable task budget across steering',

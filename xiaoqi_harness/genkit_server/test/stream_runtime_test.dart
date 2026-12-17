@@ -11,6 +11,9 @@ void main() {
     'inline',
     'legacy',
     'steer',
+    'steer-clarify',
+    'steer-cancel',
+    'steer-burst',
     'image',
     'suffix',
     'preference',
@@ -20,6 +23,8 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       final steered = Completer<void>();
       var requests = 0;
+      var classifications = 0;
+      const clarification = '你想让我补充哪一点？';
       const prefix = '| 日期 | 页数 |\n|---|---|\n| 周一 | 10 |\n\n';
       const suffix = '周二接着读。';
       server.listen((request) async {
@@ -31,6 +36,10 @@ void main() {
         }
         final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
         if (body['stream'] != true) {
+          classifications++;
+          final unclear =
+              scenario == 'steer-clarify' ||
+              scenario == 'steer-burst' && classifications == 1;
           out.headers.contentType = ContentType.json;
           out.write(
             jsonEncode({
@@ -41,13 +50,19 @@ void main() {
                   'message': {
                     'role': 'assistant',
                     'content': jsonEncode({
-                      'mode': scenario == 'image' ? 'create' : 'answer',
+                      'mode': unclear
+                          ? 'clarify'
+                          : scenario == 'steer-cancel'
+                          ? 'cancel'
+                          : scenario == 'image'
+                          ? 'create'
+                          : 'answer',
                       'image_count': scenario == 'image' ? 1 : 0,
                       'answer_required': true,
                       'skill_ids': [],
                       'connection_ids': [],
                       'target_artifact_id': null,
-                      'clarification': null,
+                      'clarification': unclear ? clarification : null,
                     }),
                   },
                   'finish_reason': 'stop',
@@ -121,6 +136,14 @@ void main() {
           if (scenario == 'steer-preference') {
             expect(body['tools'] ?? const [], isEmpty);
           }
+          if (scenario == 'steer-burst') {
+            final view = jsonEncode(body['messages']);
+            expect(view, contains('最后改为每天 20 分钟'));
+            expect(
+              view.indexOf('改为每天 40 分钟'),
+              lessThan(view.indexOf('最后改为每天 20 分钟')),
+            );
+          }
           if (scenario.startsWith('steer'))
             expect(jsonEncode(body['messages']), contains('改为每天 40 分钟'));
           send({'content': suffix});
@@ -181,7 +204,21 @@ void main() {
           expect(question['option_details'], ['轻松', '专注']);
         } else {
           expect(questions, isEmpty);
-          expect(result['receipts'].single['status'], 'applied');
+          final receipts = result['receipts'] as List;
+          expect(
+            receipts.map((r) => r['sequence']),
+            scenario == 'steer-burst' ? [1, 2, 3] : [1],
+          );
+          expect(receipts.map((r) => r['status']), everyElement('applied'));
+        }
+        if (scenario == 'steer-clarify' || scenario == 'steer-cancel') {
+          final reply = scenario == 'steer-clarify'
+              ? clarification
+              : '已停止本轮操作。';
+          expect(requests, 1);
+          expect(result['stream'], prefix + reply);
+          expect(result['text'], prefix + reply);
+          return;
         }
         expect(requests, 2);
         expect(result['stream'], prefix + suffix);

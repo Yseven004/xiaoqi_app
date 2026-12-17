@@ -1592,8 +1592,10 @@ class XiaoqiApi {
       )
       ..post(
         '/v1/agent/tasks/<id>/cancel',
-        (request, id) =>
-            _authenticated(request, (device) => _cancelTask(device, id)),
+        (request, id) => _authenticated(
+          request,
+          (device) => _cancelTask(request, device, id),
+        ),
       )
       ..post(
         '/v1/agent/tasks/<id>/authorize-network',
@@ -6541,12 +6543,30 @@ class XiaoqiApi {
     }
   }
 
-  Future<Response> _cancelTask(_Device device, String id) async {
+  Future<Response> _cancelTask(
+    Request request,
+    _Device device,
+    String id,
+  ) async {
     try {
       final key = 'task/${device.tenant}/${_safeId(id, '任务 ID')}';
       final current = store.get(key);
       if (current == null) return _error('任务不存在', 404);
       final remoteAgentTurn = current.value['remote_agent_turn'] == true;
+      // Older clients use a second cancel to discard the checkpoint. A new
+      // pause is scoped to the active attempt and may be delivered twice.
+      final query = request.url.queryParameters;
+      final snapshot = query['snapshot_id'];
+      if (query['pause_only'] == 'true' &&
+          (!const {'running', 'queued'}.contains(current.value['status']) ||
+              (snapshot != null &&
+                  snapshot != current.value['agent_snapshot_id']))) {
+        return _json({
+          'ok': true,
+          'cancel_requested': current.value['cancel_requested'] == true,
+          'status': _publicTaskStatus(current.value['status']),
+        });
+      }
       if (const {
         'queued',
         'running',
