@@ -4,14 +4,15 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
 import '../features/capabilities/presentation/skills_plugins_composer_controls.dart';
-import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_model_preferences.dart';
+import 'composer_layout.dart';
 import 'home_composer_attachment_tray.dart';
 import 'home_composer_menu.dart' show ComposerMenuViewport;
 import 'home_chat_model_selector.dart';
@@ -124,7 +125,7 @@ class ReadingCompanionComposer extends StatefulWidget {
 
 const _bodyInk = Color(0xFF262626);
 const _subtleInk = Color(0xFF686868);
-const _controlHeight = 48.0;
+const _controlHeight = ComposerLayout.tapSize;
 
 enum _CompanionMenu { root, files, imageSource, reasoning }
 
@@ -134,6 +135,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   _CompanionMenu? _menu;
   bool _sharedOpen = false;
   double _keyboardInset = 0;
+  bool _keyboardDismissed = false;
 
   String get _draftText => switch (widget.controller) {
     CapabilityTagTextController controller => controller.messageText,
@@ -144,6 +146,8 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final inset = MediaQuery.viewInsetsOf(context).bottom;
+    if (inset > 0) _keyboardDismissed = false;
+    if (_keyboardInset > 0 && inset == 0) _keyboardDismissed = true;
     if (_keyboardInset > 0 && inset == 0 && _draftText.isEmpty) {
       // A keyboard dismissal can update inherited metrics during layout.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -298,137 +302,174 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
     final hasVoice =
         widget.onVoiceLongPressStart != null &&
         widget.onVoiceLongPressEnd != null;
+    final tablet = isLearningTablet(context);
+    final layout = tablet ? ComposerLayout.tablet : ComposerLayout.phone;
     return ListenableBuilder(
       listenable: widget.focusNode,
-      builder: (context, child) => Material(
-        color: surface,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          side: BorderSide(
-            color: widget.focusNode.hasFocus ? focusedBorder : border,
-          ),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: child,
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          const horizontalPadding = 4.0;
-          final controlWidth = _controlHeight * (hasVoice ? 4 : 3);
-          final inputWidth =
-              constraints.maxWidth - controlWidth - 2 * horizontalPadding;
-          final textSize = MediaQuery.textScalerOf(context).scale(15);
-          final stacked = inputWidth < textSize * 6 + 12;
-          final showTray = widget.attachments.isNotEmpty;
-          final trayHeight = showTray ? 115.0 : 0.0;
-          final inputPadding = stacked ? 4.0 : 12.0;
-          final textLineHeight = textSize * 1.5;
-          final availableTextHeight =
-              constraints.maxHeight -
-              4 -
-              inputPadding * 2 -
-              (showTray ? trayHeight : 0) -
-              (stacked ? _controlHeight + 8 : 0);
-          final maxLines = (availableTextHeight / textLineHeight)
-              .clamp(1, 3)
-              .floor();
-          final input = recording
-              ? _voiceFeedback(hintInk, border)
-              : Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: TextField(
-                    controller: widget.controller,
-                    focusNode: widget.focusNode,
-                    minLines: 1,
-                    maxLines: maxLines,
-                    cursorColor: ink,
-                    style: TextStyle(color: ink, fontSize: 15, height: 1.5),
-                    onTap: () => _showMenu(null),
-                    onTapOutside: (event) =>
-                        dismissComposerOnOutsideTap(event, widget.focusNode),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        vertical: inputPadding,
-                      ),
-                      hintText: widget.hintText,
-                      hintStyle: TextStyle(color: hintInk),
-                      hintMaxLines: 1,
-                      border: InputBorder.none,
-                    ),
-                  ),
-                );
-          final add = TapRegion(
-            groupId: _menuTapGroup,
-            child: _toolbarButton(
-              '添加内容',
-              'assets/images/home_composer_add.svg',
-              expanded: _menu != null && _menu != _CompanionMenu.reasoning,
-              onPressed: () => _showMenu(
-                _menu == _CompanionMenu.root ? null : _CompanionMenu.root,
-              ),
+      builder: (context, _) {
+        final editing = widget.focusNode.hasFocus && !_keyboardDismissed;
+        final showTray = widget.attachments.isNotEmpty;
+        final expanded = editing || showTray;
+        return Material(
+          color: surface,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            side: BorderSide(
+              color: widget.focusNode.hasFocus ? focusedBorder : border,
             ),
-          );
-          return SingleChildScrollView(
-            primary: false,
-            reverse: true,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: horizontalPadding,
-                vertical: 2,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ?widget.draftHeader,
-                  if (showTray)
-                    HomeComposerAttachmentTray(
-                      attachments: widget.attachments,
-                      onRemove: widget.onRemoveAttachment ?? (_) {},
-                      onPreviewImage: widget.onPreviewAttachment,
-                      preparationStates:
-                          widget.attachmentPreparationStates ??
-                          const AlwaysStoppedAnimation({}),
-                      onRetry: widget.onRetryAttachment ?? (_) {},
-                    ),
-                  if (stacked)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-                      child: input,
-                    ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      add,
-                      if (stacked) const Spacer() else Expanded(child: input),
-                      TapRegion(
-                        groupId: _menuTapGroup,
-                        child: _toolbarButton(
-                          '思考强度 ${widget.reasoningSelection.reasoningLevel.label}',
-                          homeChatThinkingIconAsset,
-                          size: isLearningTablet(context) ? 19 : 17,
-                          expanded: _menu == _CompanionMenu.reasoning,
-                          onPressed: widget.reasoningEnabled
-                              ? () => _showMenu(
-                                  _menu == _CompanionMenu.reasoning
-                                      ? null
-                                      : _CompanionMenu.reasoning,
-                                )
-                              : null,
+            borderRadius: BorderRadius.circular(expanded ? layout.radius : 12),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final controlWidth = _controlHeight * (hasVoice ? 4 : 3);
+              final inputWidth = constraints.maxWidth - controlWidth - 8;
+              final textSize = MediaQuery.textScalerOf(context).scale(15);
+              final stacked = expanded || inputWidth < textSize * 4 + 12;
+              final padding = stacked
+                  ? layout.padding
+                  : const EdgeInsets.all(4);
+              final inputPadding = stacked ? 2.0 : 12.0;
+              final availableTextHeight =
+                  constraints.maxHeight -
+                  padding.vertical -
+                  inputPadding * 2 -
+                  (showTray ? 115 : 0) -
+                  (stacked ? _controlHeight : 0);
+              final maxLines = (availableTextHeight / (textSize * 1.5))
+                  .clamp(1, stacked ? 5 : 1)
+                  .floor();
+              final input = recording
+                  ? _voiceFeedback(hintInk, border)
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: TextField(
+                        controller: widget.controller,
+                        focusNode: widget.focusNode,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        minLines: 1,
+                        maxLines: maxLines,
+                        cursorColor: ink,
+                        style: TextStyle(color: ink, fontSize: 15, height: 1.5),
+                        onTap: () {
+                          if (_keyboardDismissed) {
+                            setState(() => _keyboardDismissed = false);
+                          }
+                          _showMenu(null);
+                        },
+                        onTapOutside: (event) => dismissComposerOnOutsideTap(
+                          event,
+                          widget.focusNode,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(
+                            vertical: inputPadding,
+                          ),
+                          hintText: widget.hintText,
+                          hintStyle: TextStyle(color: hintInk),
+                          hintMaxLines: 1,
+                          border: InputBorder.none,
                         ),
                       ),
-                      if (hasVoice) _voiceButton(),
-                      _sendButton(),
+                    );
+              final add = TapRegion(
+                groupId: _menuTapGroup,
+                child: _toolbarButton(
+                  '添加内容',
+                  'assets/images/home_composer_add.svg',
+                  expanded: _menu != null && _menu != _CompanionMenu.reasoning,
+                  onPressed: () => _showMenu(
+                    _menu == _CompanionMenu.root ? null : _CompanionMenu.root,
+                  ),
+                ),
+              );
+              return SingleChildScrollView(
+                primary: false,
+                reverse: true,
+                child: Padding(
+                  padding: padding,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ?widget.draftHeader,
+                      if (showTray)
+                        HomeComposerAttachmentTray(
+                          attachments: widget.attachments,
+                          onRemove: widget.onRemoveAttachment ?? (_) {},
+                          onPreviewImage: widget.onPreviewAttachment,
+                          preparationStates:
+                              widget.attachmentPreparationStates ??
+                              const AlwaysStoppedAnimation({}),
+                          onRetry: widget.onRetryAttachment ?? (_) {},
+                        ),
+                      // Keep one EditableText mounted across focus and IME changes.
+                      Stack(
+                        alignment: Alignment.bottomCenter,
+                        children: [
+                          Padding(
+                            padding: stacked
+                                ? const EdgeInsets.fromLTRB(
+                                    4,
+                                    0,
+                                    2,
+                                    _controlHeight,
+                                  )
+                                : EdgeInsets.only(
+                                    left: _controlHeight,
+                                    right: controlWidth - _controlHeight,
+                                  ),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minHeight: stacked
+                                    ? layout.minHeight -
+                                          padding.vertical -
+                                          _controlHeight
+                                    : 0,
+                              ),
+                              child: input,
+                            ),
+                          ),
+                          Row(
+                            children: [
+                              add,
+                              const Spacer(),
+                              TapRegion(
+                                groupId: _menuTapGroup,
+                                child: _toolbarButton(
+                                  '思考强度 ${widget.reasoningSelection.reasoningLevel.label}',
+                                  homeChatThinkingIconAsset,
+                                  size: isLearningTablet(context) ? 21 : 19,
+                                  expanded: _menu == _CompanionMenu.reasoning,
+                                  onPressed: widget.reasoningEnabled
+                                      ? () => _showMenu(
+                                          _menu == _CompanionMenu.reasoning
+                                              ? null
+                                              : _CompanionMenu.reasoning,
+                                        )
+                                      : null,
+                                ),
+                              ),
+                              if (hasVoice) ...[
+                                SizedBox(width: stacked ? layout.actionGap : 0),
+                                _voiceButton(),
+                              ],
+                              SizedBox(width: stacked ? layout.actionGap : 0),
+                              _sendButton(),
+                            ],
+                          ),
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -514,7 +555,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
       padding: EdgeInsets.zero,
       icon: _CompanionIcon(
         asset,
-        size: size ?? (isLearningTablet(context) ? 28 : 25.2),
+        size: size ?? (isLearningTablet(context) ? 30 : 28),
         tint: _toolbarIconTint(enabled: onPressed != null),
       ),
     ),
@@ -550,7 +591,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
             child: Center(
               child: _CompanionIcon(
                 'assets/images/home_composer_microphone.svg',
-                size: isLearningTablet(context) ? 28 : 25.2,
+                size: isLearningTablet(context) ? 30 : 28,
                 tint: _toolbarIconTint(),
               ),
             ),
@@ -694,7 +735,12 @@ class _CompanionIcon extends StatelessWidget {
     asset,
     width: size,
     height: size,
-    colorFilter: tint == null ? null : ColorFilter.mode(tint!, BlendMode.srcIn),
+    colorFilter: tint != null || Theme.of(context).brightness == Brightness.dark
+        ? ColorFilter.mode(
+            tint ?? Theme.of(context).colorScheme.onSurface,
+            BlendMode.srcIn,
+          )
+        : null,
     excludeFromSemantics: true,
   );
 }

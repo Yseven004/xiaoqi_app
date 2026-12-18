@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -9,7 +10,9 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/note.dart';
+import 'package:xiaoqi_app/widgets/agent_material_navigation.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
@@ -1160,6 +1163,66 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
     await tester.runAsync(() => history.delete({'主界面记录', '伴读记录', '未关联记录'}));
+  });
+
+  testWidgets('书籍出处只打开已校验的阅读器版本，保留页码或章节', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    for (final format in ['pdf', 'epub']) {
+      final file = File.fromUri(root.uri.resolve('source.$format'));
+      final bytes = [1, 2, 3, format.length];
+      final hash = sha256.convert(bytes).toString();
+      final book = await tester.runAsync(() async {
+        final id = await BookLibraryService().saveBook(
+          BookRecord(title: '引用 $format'),
+        );
+        await file.writeAsBytes(bytes);
+        await db.insert('book_sources', {
+          'book_id': id,
+          'format': format,
+          'is_primary': 1,
+          'file_path': file.path,
+          'status': 'ready',
+          'display_name': 'source.$format',
+          'content_hash': hash,
+          'created_at': '2026-12-18',
+          'updated_at': '2026-12-18',
+        });
+        return id;
+      });
+      final evidence = AgentMaterialEvidence(
+        id: 'ref',
+        materialId: 'book',
+        title: '引用',
+        version: hash,
+        page: format == 'pdf' ? 33 : null,
+        chapterId: format == 'epub' ? 'chapter-2' : null,
+      );
+      final record = AiConversationRecord.empty(bookId: book!);
+      final opened = <(int, int?, String?)>[];
+      Future<void> open() async {
+        await tester.runAsync(
+          () => openAgentMaterialEvidence(
+            context,
+            evidence,
+            record,
+            openLibrarySource: (source, citation) async {
+              opened.add((source.bookId, citation?.page, citation?.chapterId));
+            },
+          ),
+        );
+      }
+
+      await open();
+      expect(opened, [(book, evidence.page, evidence.chapterId)]);
+      expect(Navigator.of(context).canPop(), isFalse);
+      await tester.runAsync(() => file.writeAsBytes([9, 9, 9]));
+      await open();
+      expect(opened, hasLength(1));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('单本查询与任务列表都能取到 PDF 和 EPUB 的封面来源', () async {

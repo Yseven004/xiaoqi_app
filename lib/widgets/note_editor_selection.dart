@@ -526,8 +526,8 @@ class _NoteSelectionBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             boxShadow: const [
               BoxShadow(
-                color: Color(0x230B1020),
-                blurRadius: 14,
+                color: Color(0x180B1020),
+                blurRadius: 10,
                 offset: Offset(0, 3),
               ),
             ],
@@ -626,31 +626,34 @@ class _NoteSelectionAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = selected ? noteEditorSelection : noteEditorInk;
     final textVisible = icon == null || showLabel;
+    final compact = compactNoteEditor(context);
+    final size = compact ? 40.0 : 48.0;
     return Semantics(
       selected: selected,
       child: NoteEditorPressable(
         label: textVisible ? null : label,
+        targetSize: size,
         onTap: onTap,
         onTapWhenOpen: onTapWhenOpen,
         persistent: persistent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
         child: textVisible
             ? ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                constraints: BoxConstraints(minWidth: size, minHeight: size),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 10),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (icon != null) ...[
-                        Icon(icon, size: 18, color: color),
+                        Icon(icon, size: compact ? 16 : 18, color: color),
                         const SizedBox(width: 6),
                       ],
                       Flexible(
                         child: Text(
                           label,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: compact ? 13 : 14,
                             color: color,
                             fontWeight: FontWeight.w500,
                           ),
@@ -664,7 +667,7 @@ class _NoteSelectionAction extends StatelessWidget {
                   ),
                 ),
               )
-            : Icon(icon, size: 19, color: color),
+            : Icon(icon, size: compact ? 17 : 19, color: color),
       ),
     );
   }

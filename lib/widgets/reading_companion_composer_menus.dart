@@ -1,6 +1,5 @@
 part of 'reading_companion_composer.dart';
 
-const _paperclip = 'assets/icons/extension_market/detail/paperclip.svg';
 const _fileImage = 'assets/images/home_attachment_image.svg';
 const _line = Color(0xFFEBEBEB);
 
@@ -15,7 +14,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
             children: [
               _menuRow(
                 '文件',
-                const _CompanionIcon(_paperclip),
+                const Icon(PhosphorIconsRegular.paperclip, size: 19),
                 () => _showMenu(_CompanionMenu.files),
               ),
               _menuRow(
@@ -217,7 +216,10 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
                   if (subtitle != null)
                     Text(
                       subtitle,
-                      style: const TextStyle(color: _subtleInk, fontSize: 12),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
                     ),
                 ],
               ),

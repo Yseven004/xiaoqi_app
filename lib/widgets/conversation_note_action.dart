@@ -75,8 +75,7 @@ Future<Map<String, dynamic>> runConversationNoteAction({
   final assetName = localAttachment?.name ?? asset?['name']?.toString() ?? '附件';
   final assetMime =
       localAttachment?.mimeType ?? asset?['media_type']?.toString();
-  final visualFile =
-      asset != null && assetName.split('/').last == 'visualization.json';
+  final visualFile = asset != null && isChatVisualization(asset);
   if (action == 'attach' && asset != null && request['table_rows'] != null) {
     return {'ok': false, 'error': '请分别确认并插入每份成品'};
   }

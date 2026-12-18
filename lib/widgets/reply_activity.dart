@@ -503,6 +503,10 @@ class ReplyStatusHeader extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (activity != null) ...[
+            ReplyActivityIcon(activity, color: ink),
+            const SizedBox(width: 5),
+          ],
           Flexible(
             child: animated && !MediaQuery.disableAnimationsOf(context)
                 ? _ThinkingStatusText(text: text, style: style)
@@ -513,10 +517,6 @@ class ReplyStatusHeader extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
           ),
-          if (activity != null) ...[
-            const SizedBox(width: 5),
-            ReplyActivityIcon(activity, color: ink),
-          ],
           if (expanded != null)
             Icon(
               expanded! ? Icons.expand_more : Icons.chevron_right,

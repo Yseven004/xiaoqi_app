@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 import '../services/note_editor_visual_artifact.dart';
@@ -17,10 +18,12 @@ class TaskHtmlView extends StatefulWidget {
     required this.source,
     required this.interactive,
     required this.fallback,
+    this.loading,
   });
   final String title, source;
   final bool interactive;
   final Widget fallback;
+  final Widget? loading;
 
   @override
   State<TaskHtmlView> createState() => _TaskHtmlViewState();
@@ -86,11 +89,58 @@ class _TaskHtmlViewState extends State<TaskHtmlView> {
       children: [
         if (_view != null) _view!.build(context),
         if (!_ready || _view == null)
-          const ColoredBox(
-            color: Color(0xfff6f6f7),
-            child: Center(child: Text('正在打开网页…')),
-          ),
+          widget.loading ??
+              const ColoredBox(
+                color: Color(0xfff6f6f7),
+                child: Center(child: Text('正在打开网页…')),
+              ),
       ],
+    );
+  }
+}
+
+/// A visual's cover ratio applies to its thumbnail, never to the live page.
+class TaskVisualizationView extends StatelessWidget {
+  const TaskVisualizationView({super.key, required this.visual});
+  final TaskVisualization visual;
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = visual.preview;
+    final cover = ColoredBox(
+      color: Colors.white,
+      child: preview == null
+          ? Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  visual.summary,
+                  style: const TextStyle(color: Colors.black87),
+                ),
+              ),
+            )
+          : SvgPicture.string(
+              preview.previewSvg,
+              fit: BoxFit.contain,
+              semanticsLabel: visual.summary,
+            ),
+    );
+    final html = visual.interactiveHtml;
+    if (html == null) return cover;
+    return TaskHtmlView(
+      title: visual.title,
+      source: html,
+      interactive: true,
+      loading: cover,
+      fallback: Column(
+        children: [
+          Expanded(child: cover),
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: Text('交互页面暂不可用，已显示静态预览'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -121,6 +171,7 @@ class _TaskHtmlThumbnailState extends State<TaskHtmlThumbnail> {
     button: true,
     label: '打开网页 ${widget.title}',
     child: InkWell(
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       onTap: widget.onOpen,
       borderRadius: BorderRadius.circular(12),
       child: ClipRRect(

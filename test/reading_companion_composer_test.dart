@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
@@ -258,6 +259,102 @@ void main() {
     expect(canSend(), isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final width in [360.0, 800.0]) {
+    testWidgets('伴读输入框原位展开，收键盘保留草稿，暗色文件可见 $width', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 804);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      final controller = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(controller.dispose);
+      addTearDown(focusNode.dispose);
+      var selection = HomeChatModelSelection.initial;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: StatefulBuilder(
+              builder: (context, setState) => ReadingCompanionComposer(
+                controller: controller,
+                focusNode: focusNode,
+                reasoningSelection: selection,
+                onReasoningChanged: (value) =>
+                    setState(() => selection = selection.withReasoning(value)),
+                onVoiceLongPressStart: () {},
+                onVoiceLongPressEnd: () {},
+                onSend: () {},
+                onStop: () {},
+                onAddAttachment: (_) {},
+                onDrawingSelected: () {},
+                onCapabilitySelected: (_) {},
+                onOpenMarket: () {},
+                onSaveReviewDraft: (_) async {},
+                onReviseReviewDraft: (_) async {},
+                onDismissReviewDraft: () {},
+                onDeleteReviewDraft: (_) async {},
+                signedIn: true,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final input = find.byType(TextField);
+      final add = find.byTooltip('添加内容');
+      final editable = tester.state<EditableTextState>(
+        find.byType(EditableText),
+      );
+      double gap() => tester.getCenter(add).dy - tester.getCenter(input).dy;
+      expect(gap().abs(), lessThan(2));
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isTrue);
+      expect(gap(), greaterThan(32));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await tester.pumpAndSettle();
+      await tester.enterText(input, '翻到下一章');
+      final caret = controller.selection;
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(gap().abs(), lessThan(2));
+      expect(focusNode.hasFocus, isTrue);
+      expect(controller.text, '翻到下一章');
+      expect(controller.selection, caret);
+      expect(
+        tester.state<EditableTextState>(find.byType(EditableText)),
+        same(editable),
+      );
+
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      expect(gap(), greaterThan(32));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+      await tester.enterText(input, '');
+      await tester.pumpAndSettle();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isFalse);
+      expect(gap().abs(), lessThan(2));
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isFalse);
+      expect(find.text('文件'), findsOneWidget);
+      final file = find.byIcon(PhosphorIconsRegular.paperclip);
+      expect(file, findsOneWidget);
+      expect(
+        IconTheme.of(tester.element(file)).color!.computeLuminance(),
+        greaterThan(.45),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('companion changes reasoning without changing model or draft', (
     tester,

@@ -9,6 +9,8 @@ import 'package:markdown/markdown.dart' as md;
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
 import 'task_artifact_links.dart';
+import 'reply_content_action.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 Widget buildReplyTable(
   BuildContext context,
@@ -187,7 +189,13 @@ class _ReplyTableState extends State<ReplyTable> {
       final available = constraints.hasBoundedWidth
           ? constraints.maxWidth
           : MediaQuery.sizeOf(context).width - 40;
-      final style = DefaultTextStyle.of(context).style.merge(widget.style);
+      final base = DefaultTextStyle.of(context).style.merge(widget.style);
+      final compact = !isLearningTablet(context);
+      final style = compact
+          ? base.copyWith(fontSize: math.min(14.0, base.fontSize ?? 14.0))
+          : base;
+      final gap = compact ? 10.0 : 16.0;
+      final vertical = compact ? 14.0 : 22.0;
       final head = style.copyWith(fontWeight: FontWeight.w600);
       final scaler = MediaQuery.textScalerOf(context);
       final em = scaler.scale(style.fontSize ?? 16);
@@ -233,9 +241,24 @@ class _ReplyTableState extends State<ReplyTable> {
           painter.layout();
           natural = math.max(natural, painter.width);
         }
-        return natural.clamp(3.0 * em, 12.0 * em).toDouble() + 16;
+        return natural.clamp(3.0 * em, 12.0 * em).toDouble() + gap;
       });
-      final natural = widths.reduce((a, b) => a + b);
+      var natural = widths.reduce((a, b) => a + b);
+      // Share spare space between long columns before introducing scrolling.
+      if (compact && natural > available) {
+        final floor = 6 * em + gap;
+        final spare = widths.fold<double>(
+          0,
+          (sum, width) => sum + math.max(0, width - floor),
+        );
+        if (spare > 0) {
+          final ratio = math.min(1.0, (natural - available) / spare);
+          for (var i = 0; i < columns; i++) {
+            widths[i] -= math.max(0.0, widths[i] - floor) * ratio;
+          }
+          natural = widths.reduce((a, b) => a + b);
+        }
+      }
       if (natural < available) {
         for (var i = 0; i < columns; i++) {
           widths[i] *= available / natural;
@@ -249,9 +272,10 @@ class _ReplyTableState extends State<ReplyTable> {
       final line = Theme.of(
         context,
       ).colorScheme.onSurface.withValues(alpha: .12);
-      final limit = (MediaQuery.sizeOf(context).height * .46 / (em * 1.65 + 22))
-          .floor()
-          .clamp(4, 10);
+      final limit =
+          (MediaQuery.sizeOf(context).height * .46 / (em * 1.65 + vertical))
+              .floor()
+              .clamp(4, 10);
       final canFold = !widget.full && rows.length > limit + 2;
       final count = canFold && !_expanded ? limit + 1 : rows.length;
       final heights = List<double>.generate(count, (i) {
@@ -261,10 +285,10 @@ class _ReplyTableState extends State<ReplyTable> {
             text: measure(display(i, j)),
             style: i == 0 ? head : style,
           );
-          painter.layout(maxWidth: widths[j] - 16);
+          painter.layout(maxWidth: widths[j] - gap);
           height = math.max(height, painter.height);
         }
-        return height.ceilToDouble() + 22;
+        return height.ceilToDouble() + vertical;
       });
       painter.dispose();
       Widget cell(int i, int j) {
@@ -274,7 +298,7 @@ class _ReplyTableState extends State<ReplyTable> {
           width: widths[j],
           height: heights[i] - 1,
           child: Padding(
-            padding: const EdgeInsets.only(right: 16, top: 10),
+            padding: EdgeInsets.only(right: gap, top: (vertical - 2) / 2),
             child: Semantics(
               header: i == 0,
               sortKey: OrdinalSortKey((i * columns + j).toDouble()),
@@ -327,31 +351,6 @@ class _ReplyTableState extends State<ReplyTable> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: line),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: '复制全部表格',
-                      icon: const Icon(Icons.copy_outlined, size: 17),
-                      onPressed: _copy,
-                    ),
-                    if (!widget.full)
-                      IconButton(
-                        tooltip: '放大表格',
-                        icon: const Icon(Icons.open_in_full, size: 17),
-                        onPressed: _open,
-                      ),
-                  ],
-                ),
-              ),
-            ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -366,14 +365,30 @@ class _ReplyTableState extends State<ReplyTable> {
                 ),
               ],
             ),
-            if (canFold)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: () => setState(() => _expanded = !_expanded),
-                  child: Text(_expanded ? '收起' : '展开全部 ${rows.length - 1} 行'),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (canFold)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 14),
+                    child: ReplyContentAction(
+                      onPressed: () => setState(() => _expanded = !_expanded),
+                      label: _expanded ? '收起' : '展开全部 ${rows.length - 1} 行',
+                    ),
+                  ),
+                ReplyContentAction(
+                  label: '复制全部表格',
+                  icon: Icons.copy_outlined,
+                  onPressed: _copy,
                 ),
-              ),
+                if (!widget.full)
+                  ReplyContentAction(
+                    label: '放大表格',
+                    icon: Icons.open_in_full,
+                    onPressed: _open,
+                  ),
+              ],
+            ),
           ],
         ),
       );

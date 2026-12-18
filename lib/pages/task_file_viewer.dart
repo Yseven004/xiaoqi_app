@@ -84,7 +84,13 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
   String get _name => widget.file['name']?.toString() ?? '生成文件';
   String get _extension => taskFileExtension(widget.file);
   bool get _markdown => const {'md', 'markdown'}.contains(_extension);
-  bool get _html => taskHtmlWork(widget.file);
+  bool get _visual =>
+      _document?.visualization != null &&
+      widget.file['role'] != 'source' &&
+      widget.file['kind'] != 'source';
+  bool get _html =>
+      taskHtmlWork(widget.file) ||
+      (_visual && _document!.visualization!.interactiveHtml != null);
   bool get _image => const {
     'image/png',
     'image/jpeg',
@@ -697,6 +703,26 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       );
     }
     if (_extension == 'pdf') return _pdfView(_bytes!, _hash!);
+    if (_visual) {
+      final visual = doc.visualization!;
+      return IndexedStack(
+        index: _original ? 1 : 0,
+        sizing: StackFit.expand,
+        children: [
+          _target(
+            '可视化当前画面',
+            SizedBox.expand(
+              child: TaskVisualizationView(
+                key: ValueKey(_webRevision),
+                visual: visual,
+              ),
+            ),
+            quote: visual.summary,
+          ),
+          if (_original) _text(_source!),
+        ],
+      );
+    }
     if (_html && _source != null) {
       // Keep the same sandbox (including form state) behind the source view.
       return IndexedStack(
@@ -775,7 +801,10 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
         _entry(_Action.fullscreen, const Icon(Icons.fullscreen_rounded), '全屏'),
       if (_html && _source != null && !_original)
         _entry(_Action.reload, const Icon(Icons.refresh_rounded), '重新加载'),
-      if ((_html || _markdown || _document?.parts.isNotEmpty == true) &&
+      if ((_visual ||
+              _html ||
+              _markdown ||
+              _document?.parts.isNotEmpty == true) &&
           _source != null)
         _entry(
           _Action.source,

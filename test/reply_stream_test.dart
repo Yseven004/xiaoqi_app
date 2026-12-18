@@ -110,6 +110,13 @@ void main() {
     expect(find.text('日期'), findsOneWidget);
     expect(find.text('第20天'), findsNothing);
     final x = tester.getTopLeft(find.text('日期')).dx;
+    final expand = tester.getRect(find.text('展开全部 21 行'));
+    expect(expand.top, greaterThan(tester.getBottomLeft(find.text('第0天')).dy));
+    expect(expand.left, lessThanOrEqualTo(x));
+    expect(
+      tester.getCenter(find.byTooltip('复制全部表格')).dx,
+      greaterThan(expand.right),
+    );
     await tester.drag(find.text('阅读任务'), const Offset(-80, 0));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(find.text('日期')).dx, x);

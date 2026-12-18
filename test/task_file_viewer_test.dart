@@ -18,6 +18,8 @@ import 'package:xiaoqi_app/services/task_markdown_pdf.dart';
 import 'package:xiaoqi_app/widgets/agent_reply_markdown.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_controls.dart';
 import 'package:xiaoqi_app/widgets/task_artifact_links.dart';
+import 'package:xiaoqi_app/widgets/task_html_view.dart';
+import 'package:xiaoqi_app/widgets/conversation_note_visual.dart';
 import 'package:xiaoqi_app/widgets/reply_table.dart';
 
 const _file = {
@@ -81,6 +83,90 @@ Future<void> _menu(WidgetTester tester, String action) async {
 }
 
 void main() {
+  const html = '<!DOCTYPE html><html><body>竖版关系图</body></html>';
+  const chart = {
+    'schemaVersion': 1,
+    'title': '关系图',
+    'summary': '亲属关系摘要',
+    'interactiveHtml': html,
+  };
+  testWidgets('改名的可视化 JSON 打开交互内容，下载和查看原文保留原始文件', (tester) async {
+    const file = {
+      'name': 'visualization-portrait.json',
+      'media_type': 'application/json',
+    };
+    expect(isChatVisualization(file), isTrue);
+    final source = jsonEncode(chart);
+    final bytes = utf8.encode(source);
+    Uint8List? saved;
+    await _open(
+      tester,
+      _viewer(
+        file: file,
+        load: () async => bytes,
+        save: (name, data, hash) async {
+          saved = data;
+          return true;
+        },
+      ),
+    );
+    final view = tester.widget<TaskHtmlView>(find.byType(TaskHtmlView));
+    expect(view.source, html);
+    expect(view.interactive, isTrue);
+    expect(find.text(source), findsNothing);
+    await _menu(tester, '查看代码');
+    expect(find.text(source), findsOneWidget);
+    await _menu(tester, '返回预览');
+    await _menu(tester, '下载原文件');
+    expect(saved, same(bytes));
+  });
+
+  testWidgets('普通 JSON、源码与不支持的版本不执行 HTML', (tester) async {
+    for (final payload in [
+      {'interactiveHtml': html},
+      {...chart, 'schemaVersion': 2},
+      chart,
+    ]) {
+      final source = jsonEncode(payload);
+      await _open(
+        tester,
+        _viewer(
+          file: {
+            'name': 'data.json',
+            if (identical(payload, chart)) 'role': 'source',
+          },
+          load: () async => utf8.encode(source),
+        ),
+      );
+      expect(find.byType(TaskHtmlView), findsNothing);
+      expect(find.text(source), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('其他名字的静态可视化按内容预览，拒绝未校验的 SVG', (tester) async {
+    String encode(String svg) =>
+        jsonEncode({...chart, 'interactiveHtml': null, 'previewSvg': svg});
+    final source = encode(
+      '<svg viewBox="0 0 16 16"><rect width="16" height="16"/></svg>',
+    );
+    await _open(
+      tester,
+      _viewer(
+        file: const {'name': 'view.JSON'},
+        load: () async => utf8.encode(source),
+      ),
+    );
+    expect(find.byType(TaskVisualizationView), findsOneWidget);
+    expect(find.text(source), findsNothing);
+    expect(
+      NoteVisualArtifact.tryPreview(
+        utf8.encode(encode('<svg viewBox="0 0 16 16"><script/></svg>')),
+      ),
+      isNull,
+    );
+  });
+
   test('缩略图及详情共用同版本，账号切换、超额和失败不复用旧下载', () async {
     final a = utf8.encode('abc');
     final b = utf8.encode('xyz');

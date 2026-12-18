@@ -846,7 +846,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     if (!precise) AppToast.show(context, '已返回原文所在位置，未能精确高亮引文');
   }
 
-  Future<void> _openReadingEvidence(ReadingCompanionEvidence evidence) async {
+  Future<void> openReadingEvidence(ReadingCompanionEvidence evidence) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final request = ++_readingEvidenceRequest;
     _pendingReadingEvidence = null;
@@ -856,7 +856,14 @@ class ReadingCompanionState extends State<ReadingCompanion>
         await _revealReadingEvidence(current, evidence, request);
         return;
       }
-      final bookId = widget.bookId ?? widget.target?.source.bookId;
+      final target = widget.target?.source;
+      if (current == null && target != null && evidence.matchesSource(target)) {
+        setState(() {
+          _pendingReadingEvidence = (sourceId: target.id, evidence: evidence);
+        });
+        return;
+      }
+      final bookId = widget.bookId ?? target?.bookId;
       if (bookId == null) return;
       final sources = await widget.library.listSourcesForBook(bookId);
       if (!mounted || request != _readingEvidenceRequest) return;
@@ -936,7 +943,14 @@ class ReadingCompanionState extends State<ReadingCompanion>
     if (_chatOpen) _closeChat();
     _dismissExplanation();
     if (!precision) {
-      AppToast.show(context, evidence.page == null ? '已到原文所在章节' : '已到 PDF 原页');
+      AppToast.show(
+        context,
+        evidence.page == null
+            ? '已到原文所在章节'
+            : document._convertedPage == null
+            ? '已到 PDF 原页'
+            : '已到电子书对应位置',
+      );
     }
   }
 
@@ -1729,7 +1743,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                 Expanded(
                   child:
                       widget.discussionBuilder?.call(
-                        _openReadingEvidence,
+                        openReadingEvidence,
                         _messageId,
                         _discussionSeed,
                       ) ??
@@ -2617,7 +2631,14 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     unawaited(_loadInk());
   }
 
-  Future<void> _prepareBook() async {
+  Future<void>? _bookPreparation;
+
+  Future<void> _prepareBook() =>
+      _bookPreparation ??= _prepareBookOnce().whenComplete(() {
+        _bookPreparation = null;
+      });
+
+  Future<void> _prepareBookOnce() async {
     if (_preparingBook || _preparedBook != null) return;
     setState(() {
       _preparingBook = true;
@@ -4809,7 +4830,16 @@ class _CompanionDocumentState extends State<_CompanionDocument>
         page > document.pages.length) {
       return null;
     }
-    if (_convertedPage != null) {
+    // On a cold open, PDF readiness precedes the saved ebook mode. Let
+    // reflow finish before choosing how to reveal the cited source page.
+    if (_restoringEbook) {
+      await _prepareBook();
+      if (!mounted || cancelled() || !identical(_pdfDocumentRef, document)) {
+        return null;
+      }
+    }
+    if ((_convertedPage != null || _restoringEbook) &&
+        _preparedBook?.pages.containsKey(page) == true) {
       return _jumpReflowReadingEvidence(page, quote, cancelled, selection);
     }
     ++_ebookSwitchRevision;

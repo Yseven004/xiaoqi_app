@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdfrx/pdfrx.dart';
@@ -7,12 +8,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/models/book_library_item.dart';
 import 'package:xiaoqi_app/models/book_source.dart';
 import 'package:xiaoqi_app/models/reader_pagination.dart';
+import 'package:xiaoqi_app/models/reading_companion_evidence.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/ui_extension_slot.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/services/reader_pagination_preferences.dart';
 import 'package:xiaoqi_app/widgets/message_selection_action_card.dart';
 import 'package:xiaoqi_app/widgets/reading_companion.dart';
 import 'package:xiaoqi_app/widgets/reflow_document_pager.dart';
+
+import 'companion_pdf_preparation_support.dart';
 
 void main() {
   test(
@@ -127,10 +131,83 @@ void main() {
       await tester.pump();
       expect(find.text('Test reader.sidebar'), findsNothing);
       expect(overlay, findsNothing);
+      await finishCompanionPdfPreparation(tester);
       await tester.pumpWidget(const SizedBox());
-      await tester.pump();
+      await _flushPdfWorker(tester);
     },
   );
+
+  for (final ebook in [false, true]) {
+    testWidgets('从聊天直接进入原文时保留电子书偏好 $ebook 并定位引用页', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      const prefs = ReaderPaginationPreferences();
+      await prefs.saveCompanionEbook(bookId: 1, sourceId: 2, ebook: ebook);
+      await prefs.saveAnchor(
+        bookId: 1,
+        anchor: const PdfReaderAnchor(sourceId: '2', pageNumber: 2),
+      );
+      final file = await _newPdf(tester);
+      final hash = sha256.convert(_samplePdf().codeUnits).toString();
+      final library = _PdfLibrary(file.path, hash: hash);
+      final source = (await library.listSourcesForBook(1)).last;
+      final key = GlobalKey<ReadingCompanionState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReadingCompanion(
+            key: key,
+            bookId: 1,
+            library: library,
+            onPassageOpened: (_) {},
+            target: ReadingCompanionTarget(
+              title: '原文',
+              source: source,
+              sources: [source],
+            ),
+          ),
+        ),
+      );
+      final evidence = ReadingCompanionEvidence.fromJson({
+        'source_version': hash,
+        'page': 3,
+      })!;
+      var done = false;
+      final reveal = key.currentState!
+          .openReadingEvidence(evidence)
+          .then((_) => done = true);
+      bool arrived() {
+        if (!done || find.text('进度').evaluate().isEmpty) return false;
+        if (ebook) {
+          return find.byType(ReflowDocumentPager).evaluate().isNotEmpty;
+        }
+        final viewer = find.byType(PdfViewer);
+        if (viewer.evaluate().isEmpty) return false;
+        final controller = tester.widget<PdfViewer>(viewer).controller!;
+        return controller.isReady && controller.pageNumber == 3;
+      }
+
+      for (var i = 0; i < 320 && !arrived(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 12)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(done, isTrue);
+      await reveal;
+      expect(arrived(), isTrue);
+      expect(
+        find.byType(ReflowDocumentPager),
+        ebook ? findsOneWidget : findsNothing,
+      );
+      expect(await prefs.loadCompanionEbook(bookId: 1, sourceId: 2), ebook);
+      await tester.tap(find.text('进度'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.widget<Slider>(find.byType(Slider)).value, 3);
+      await finishCompanionPdfPreparation(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+      await _flushPdfWorker(tester);
+    });
+  }
 
   testWidgets('task PDF with a blank cover reflows and restores its page', (
     tester,
@@ -146,29 +223,7 @@ void main() {
       bookId: 1,
       anchor: savedPosition,
     );
-    final directory = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('companion-pdf-'),
-    ))!;
-    final previousCache = Pdfrx.cacheDirectoryPath;
-    Pdfrx.cacheDirectoryPath = directory.path;
-    addTearDown(() async {
-      Pdfrx.cacheDirectoryPath = previousCache;
-      for (var attempt = 0; ; attempt++) {
-        try {
-          await directory.delete(recursive: true);
-          break;
-        } on FileSystemException catch (error) {
-          if (!Platform.isWindows ||
-              error.osError?.errorCode != 32 ||
-              attempt >= 20) {
-            rethrow;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-      }
-    });
-    final file = File('${directory.path}/book.pdf');
-    await tester.runAsync(() => file.writeAsString(_samplePdf()));
+    final file = await _newPdf(tester);
     final reply = ValueNotifier('');
     addTearDown(reply.dispose);
     final reader = GlobalKey<ReadingCompanionState>();
@@ -518,17 +573,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
-    // The PDFium worker releases the OS handle on its own isolate. Flush
-    // notifications back to the widget-test zone before cleaning the file.
-    for (var i = 0; i < 5; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 20)),
-      );
-      await tester.pump();
-    }
+    await _flushPdfWorker(tester);
     expect(slider.value, 2);
     expect(tester.takeException(), isNull);
   });
+}
+
+// PDFium releases file handles on another isolate. Give both the worker
+// and the widget-test zone time to process the acknowledgements.
+Future<void> _flushPdfWorker(WidgetTester tester) async {
+  await finishCompanionPdfPreparation(tester);
+  for (var i = 0; i < 5; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
+
+Future<File> _newPdf(WidgetTester tester) async {
+  final directory = (await tester.runAsync(
+    () => Directory.systemTemp.createTemp('companion-pdf-'),
+  ))!;
+  final previousCache = Pdfrx.cacheDirectoryPath;
+  Pdfrx.cacheDirectoryPath = directory.path;
+  addTearDown(() async {
+    Pdfrx.cacheDirectoryPath = previousCache;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await directory.delete(recursive: true);
+        break;
+      } on FileSystemException catch (error) {
+        if (!Platform.isWindows ||
+            error.osError?.errorCode != 32 ||
+            attempt >= 20) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  });
+  final file = File('${directory.path}/book.pdf');
+  await tester.runAsync(() => file.writeAsString(_samplePdf()));
+  return file;
 }
 
 String _samplePdf() {
@@ -563,7 +650,8 @@ String _samplePdf() {
 }
 
 class _PdfLibrary extends BookLibraryService {
-  _PdfLibrary(this.path);
+  _PdfLibrary(this.path, {this.hash = ''});
+  final String hash;
 
   final String path;
 
@@ -580,7 +668,7 @@ class _PdfLibrary extends BookLibraryService {
         displayName: 'book-$id.pdf',
         filePath: path,
         fileSize: 0,
-        contentHash: '',
+        contentHash: hash,
         status: 'ready',
         isPrimary: id == 3,
         createdAt: '',

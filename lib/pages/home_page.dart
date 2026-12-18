@@ -106,6 +106,7 @@ import '../services/learning_notes_service.dart';
 import '../services/note_editor_visual_artifact.dart';
 import '../widgets/conversation_note_action.dart';
 import '../widgets/conversation_note_visual.dart';
+import '../widgets/reply_content_action.dart';
 import '../widgets/learning_notes_status_bar.dart';
 import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
@@ -128,6 +129,7 @@ import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/offline_speech_plugin.dart';
 import '../widgets/book_source_import.dart';
+import '../widgets/composer_layout.dart';
 import '../widgets/learning_controls.dart' show isLearningTablet;
 import '../widgets/learning_task_dialog.dart';
 import '../widgets/media_outline.dart';
@@ -467,7 +469,7 @@ Future<String> _currentDrawingAccountScope() async {
 String _drawingAccountScope(String email) =>
     'account_${sha256.convert(utf8.encode(email))}';
 
-const double _homeComposerTapTargetSize = 48;
+const double _homeComposerTapTargetSize = ComposerLayout.tapSize;
 const double _homeAssistantMarkdownSegmentSpacing = 8;
 
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
@@ -12520,6 +12522,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_readingCompanionOpen) unawaited(_startNewConversation());
   }
 
+  Future<void> _openCitedBook(
+    BookSourceRecord source,
+    ReadingCompanionEvidence? citation,
+  ) async {
+    final origin = _conversation;
+    final generation = ++_readingTaskGeneration;
+    final account = CapabilityCloudSync.instance.emailSessionRevision.value;
+    bool sameConversation() => _conversation?.id == origin?.id;
+    final item = await _bookLibrary.getBookLibraryItem(source.bookId);
+    if (!mounted ||
+        generation != _readingTaskGeneration ||
+        CapabilityCloudSync.instance.emailSessionRevision.value != account ||
+        !sameConversation()) {
+      return;
+    }
+    if (item == null) {
+      _showReplyError('此版本的资料暂不可用');
+      return;
+    }
+    await _openLearningBook(
+      item,
+      fromTaskId: origin?.bookId == source.bookId
+          ? origin?.learningTaskId
+          : null,
+      isOriginCurrent: sameConversation,
+      citedSource: source,
+      citation: citation,
+    );
+  }
+
   Future<void> _openLearningBook(
     BookLibraryItem item, {
     int? fromTaskId,
@@ -12527,6 +12559,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     bool Function()? isOriginCurrent,
     VoidCallback? onReaderReady,
     String? readingExample,
+    BookSourceRecord? citedSource,
+    ReadingCompanionEvidence? citation,
   }) async {
     final bookId = item.book.id;
     if (bookId == null) return;
@@ -12560,8 +12594,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             title: item.book.title,
             preferredSourceId: sourceId,
           );
-      var target = await resolve(null);
+      var target = await resolve(citedSource?.id);
       if (!current()) return;
+      // A citation must never fall back to another edition or prompt for import.
+      if (citedSource != null &&
+          (target == null ||
+              target.source.id != citedSource.id ||
+              target.source.contentHash != citedSource.contentHash ||
+              target.source.filePath != citedSource.filePath)) {
+        _showReplyError('此版本的资料暂不可用');
+        return;
+      }
       if (target == null) {
         final hasBody = await _bookLibrary.hasBookBody(bookId);
         if (!current()) return;
@@ -12587,15 +12630,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       onReaderReady?.call();
       _enterLearningReader(bookId, item.book.title, target, taskId: fromTaskId);
-      if (readingExample != null) {
+      if (readingExample != null || citation != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted &&
               _readingCompanionOpen &&
               revision.value == account &&
               identical(_companionTarget, target)) {
-            _readingCompanionKey.currentState?.useReadingExample(
-              readingExample,
-            );
+            final reader = _readingCompanionKey.currentState;
+            if (citation != null) {
+              unawaited(reader?.openReadingEvidence(citation));
+            } else if (readingExample != null) {
+              reader?.useReadingExample(readingExample);
+            }
           }
         });
       }
@@ -13013,6 +13059,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           insert: _useReplyCapability,
           child: _ConversationMessages(
             reportLink: _reportLink(),
+            openLibrarySource: _openCitedBook,
             revealInBook: revealInBook,
             readingEvidence: _streamingReadingEvidence,
             seed: seed,
@@ -15718,7 +15765,8 @@ class _HomeComposerState extends State<_HomeComposer> {
   @override
   Widget build(BuildContext context) {
     final phone = !isLearningTablet(context) && !widget.expanded;
-    final radius = phone ? 21.6 : 24.0;
+    final layout = phone ? ComposerLayout.phone : ComposerLayout.tablet;
+    final radius = layout.radius;
     final hideControls = phone && _thinkingOpen;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final panelOpen = widget.attachmentPanelOpen && !widget.expanded;
@@ -15742,11 +15790,7 @@ class _HomeComposerState extends State<_HomeComposer> {
               excluding: widget.voiceRecording,
               child: Container(
                 constraints: BoxConstraints(
-                  minHeight: widget.expanded
-                      ? 0
-                      : phone
-                      ? 102
-                      : 112,
+                  minHeight: widget.expanded ? 0 : layout.minHeight,
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.vertical(
@@ -15792,9 +15836,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                             ),
                     ),
                     child: Padding(
-                      padding: phone
-                          ? const EdgeInsets.fromLTRB(6, 7, 6, 4)
-                          : const EdgeInsets.all(8),
+                      padding: layout.padding,
                       child: Column(
                         mainAxisSize: widget.expanded
                             ? MainAxisSize.max
@@ -16037,7 +16079,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                     onChanged: widget.onModelSelectionChanged,
                                   ),
                                 ),
-                                SizedBox(width: phone ? 0 : 4),
+                                SizedBox(width: layout.actionGap),
                                 if (!widget.isEditingMessage)
                                   KeyedSubtree(
                                     key: _composerVoiceButtonKey,
@@ -16047,7 +16089,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                           'assets/images/home_composer_microphone.svg',
                                     ),
                                   ),
-                                SizedBox(width: phone ? 0 : 4),
+                                SizedBox(width: layout.actionGap),
                                 KeyedSubtree(
                                   key: _composerSendButtonKey,
                                   child:
@@ -17480,6 +17522,7 @@ class _ConversationMessages extends StatefulWidget {
   const _ConversationMessages({
     required this.readingPositions,
     this.reportLink,
+    required this.openLibrarySource,
     this.revealInBook,
     required this.readingEvidence,
     this.seed,
@@ -17534,6 +17577,8 @@ class _ConversationMessages extends StatefulWidget {
   });
 
   final AiConversationRecord record;
+  final Future<void> Function(BookSourceRecord, ReadingCompanionEvidence?)
+  openLibrarySource;
   final Future<void> Function(ReadingCompanionEvidence)? revealInBook;
   final ValueListenable<List<ReadingCompanionEvidence>> readingEvidence;
   final String? seed;
@@ -18388,7 +18433,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       item['media_type']?.toString().startsWith('image/') == true;
 
   bool _galleryItem(Map<String, Object?> item) =>
-      _isPhoto(item) || (isChatVisualization(item) && item['task_id'] != null);
+      _isPhoto(item) ||
+      (item['display_as_link'] != true &&
+          isChatVisualization(item) &&
+          item['task_id'] != null);
 
   Widget _mediaGroup(
     List<Map<String, Object?>> group,
@@ -18546,6 +18594,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                 downloading || saved || _openingArtifactKeys.contains(key)
                 ? null
                 : () => unawaited(_downloadArtifact(artifact)),
+            style: IconButton.styleFrom(
+              overlayColor: Colors.transparent,
+              splashFactory: NoSplash.splashFactory,
+            ),
             icon: Icon(
               saved
                   ? Icons.check
@@ -18562,9 +18614,13 @@ class _ConversationMessagesState extends State<_ConversationMessages>
           onPressed: downloading || saved || _openingArtifactKeys.contains(key)
               ? null
               : () => unawaited(_downloadArtifact(artifact)),
-          style: saved
-              ? TextButton.styleFrom(disabledForegroundColor: color)
-              : null,
+          style: TextButton.styleFrom(
+            disabledForegroundColor: saved ? color : null,
+            overlayColor: Colors.transparent,
+            splashFactory: NoSplash.splashFactory,
+            padding: EdgeInsets.zero,
+            alignment: Alignment.centerLeft,
+          ),
           child: downloading
               ? Row(
                   mainAxisSize: MainAxisSize.min,
@@ -18586,15 +18642,21 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     );
   }
 
-  Future<Uint8List> _artifactImageBytes(String taskId, String id) {
-    final key = '$taskId:$id';
+  String _imagePreviewKey(TaskFile artifact) {
+    final hash = artifact['sha256'];
+    return _artifactKey(artifact) + (hash == null ? '' : ':$hash');
+  }
+
+  Future<Uint8List> _artifactImageBytes(TaskFile artifact) {
+    final taskId = artifact['task_id'].toString();
+    final id = artifact['id'].toString();
+    final hash = artifact['sha256'];
+    final key = _imagePreviewKey(artifact);
     return _artifactPreviewFutures.putIfAbsent(key, () async {
       try {
-        return await CapabilityCloudSync.instance.downloadTaskArtifact(
-          taskId,
-          id,
-          cacheImage: true,
-        );
+        Future<Uint8List> download() => CapabilityCloudSync.instance
+            .downloadTaskArtifact(taskId, id, cacheImage: true);
+        return await _filePreviews.load(taskId, id, hash, download);
       } catch (_) {
         _artifactPreviewFutures.remove(key);
         rethrow;
@@ -18618,7 +18680,14 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     }
     final artifactId = artifact['id']!.toString();
     final taskId = artifact['task_id']?.toString() ?? '';
-    if (_galleryItem(artifact) && artifact['display_as_link'] == true) {
+    if (isChatVisualization(artifact) && artifact['display_as_link'] == true) {
+      return TaskFileLink(
+        file: artifact,
+        onOpen: () =>
+            unawaited(_previewDocumentArtifact(artifact, sourceId: sourceId)),
+      );
+    }
+    if (_isPhoto(artifact) && artifact['display_as_link'] == true) {
       return TaskFileLink(
         file: artifact,
         label: '查看生成的图片',
@@ -18631,46 +18700,69 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         isChatVisualization(artifact)) {
       final revision = _artifactSessionRevision.value;
       return FutureBuilder<Uint8List>(
-        key: ValueKey((taskId, artifactId, revision)),
-        future: _artifactImageBytes(taskId, artifactId),
+        key: ValueKey((taskId, artifactId, revision, artifact['sha256'])),
+        future: _artifactImageBytes(artifact),
         builder: (context, snapshot) {
           if (revision != _artifactSessionRevision.value) {
             return const SizedBox.shrink();
           }
-          if (snapshot.hasError) return const Text('可视化暂时无法预览');
-          final bytes = snapshot.data;
-          if (bytes == null) return const Text('正在准备可视化');
-          try {
-            final visual = NoteVisualArtifact.parse(bytes);
-            return GestureDetector(
-              onLongPressStart: (details) => unawaited(
-                _photoActions(
-                  details.globalPosition,
-                  () => renderChatVisualization(visual),
-                  '可视化.png',
-                ),
-              ),
-              child: ConversationNoteVisual(
-                artifact: visual,
-                onPreview: () => unawaited(
-                  _showImagePreview(
-                    artifact,
-                    imageGroup ?? [artifact],
-                    visual: visual,
-                  ),
-                ),
+          if (snapshot.hasError) {
+            return TaskFileLink(
+              file: artifact,
+              onOpen: () => unawaited(
+                _previewDocumentArtifact(artifact, sourceId: sourceId),
               ),
             );
-          } on Exception {
-            return const Text('可视化暂时无法预览');
           }
+          final bytes = snapshot.data;
+          if (bytes == null) return const Text('正在准备可视化');
+          final document = NoteVisualArtifact.tryPreview(bytes);
+          final visual = document?.preview;
+          if (visual == null) {
+            void open() => unawaited(
+              _previewDocumentArtifact(artifact, sourceId: sourceId),
+            );
+            if (document == null) {
+              return TaskFileLink(file: artifact, onOpen: open);
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  document.title,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                Text(document.summary),
+                ReplyContentAction(label: '打开交互版本', onPressed: open),
+              ],
+            );
+          }
+          return GestureDetector(
+            onLongPressStart: (details) => unawaited(
+              _photoActions(
+                details.globalPosition,
+                () => renderChatVisualization(visual),
+                '可视化.png',
+              ),
+            ),
+            child: ConversationNoteVisual(
+              artifact: visual,
+              onPreview: () => unawaited(
+                _showImagePreview(
+                  artifact,
+                  imageGroup ?? [artifact],
+                  visual: visual,
+                ),
+              ),
+            ),
+          );
         },
       );
     }
     final isImage =
         artifact['media_type']?.toString().startsWith('image/') == true;
     final preview = isImage && taskId.isNotEmpty && artifactId.isNotEmpty
-        ? _artifactImageBytes(taskId, artifactId)
+        ? _artifactImageBytes(artifact)
         : null;
     if (isImage) {
       return _assistantImageArtifact(
@@ -18799,11 +18891,13 @@ class _ConversationMessagesState extends State<_ConversationMessages>
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text('图片预览加载失败'),
-              TextButton(
+              ReplyContentAction(
                 onPressed: () => setState(
-                  () => _artifactPreviewFutures.remove(_artifactKey(artifact)),
+                  () => _artifactPreviewFutures.remove(
+                    _imagePreviewKey(artifact),
+                  ),
                 ),
-                child: const Text('重新加载'),
+                label: '重新加载',
               ),
             ],
           );
@@ -18847,32 +18941,54 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                     artifact['name']?.toString() ?? '图片.png',
                   ),
                 ),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () =>
-                        unawaited(_showImagePreview(artifact, imageGroup)),
-                    child: OutlinedMedia(
-                      radius: 14,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) => Image.memory(
-                          bytes,
-                          width: constraints.maxWidth,
-                          cacheWidth:
-                              (constraints.maxWidth *
-                                      MediaQuery.devicePixelRatioOf(context))
-                                  .ceil(),
-                          fit: BoxFit.fitWidth,
-                          errorBuilder: (context, error, stackTrace) =>
-                              const AspectRatio(
-                                aspectRatio: 3 / 4,
-                                child: Center(child: Text('图片格式无法预览')),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final provider = ResizeImage.resizeIfNeeded(
+                      (constraints.maxWidth *
+                              MediaQuery.devicePixelRatioOf(context))
+                          .ceil(),
+                      null,
+                      MemoryImage(bytes),
+                    );
+                    return Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        overlayColor: const WidgetStatePropertyAll(
+                          Colors.transparent,
+                        ),
+                        onTap: () => unawaited(
+                          _showImagePreview(
+                            artifact,
+                            imageGroup,
+                            thumbnail: Image(
+                              image: provider,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => const Center(
+                                child: Text(
+                                  '正在打开图片…',
+                                  style: TextStyle(color: Colors.white70),
+                                ),
                               ),
+                            ),
+                          ),
+                        ),
+                        child: OutlinedMedia(
+                          radius: 14,
+                          child: Image(
+                            image: provider,
+                            width: constraints.maxWidth,
+                            fit: BoxFit.fitWidth,
+                            errorBuilder: (context, error, stackTrace) =>
+                                const AspectRatio(
+                                  aspectRatio: 3 / 4,
+                                  child: Center(child: Text('图片格式无法预览')),
+                                ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -18886,6 +19002,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     Map<String, Object?> artifact,
     List<Map<String, Object?>> group, {
     NoteVisualArtifact? visual,
+    Widget? thumbnail,
   }) async {
     final revision = _artifactSessionRevision.value;
     final images = group.map((item) {
@@ -18897,13 +19014,27 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         return ChatImageSource(
           id: key,
           name: '${parsed?.title ?? '可视化'}.png',
+          preview: parsed == null
+              ? null
+              : Center(
+                  child: AspectRatio(
+                    aspectRatio: parsed.aspectRatio,
+                    child: ColoredBox(
+                      color: Colors.white,
+                      child: SvgPicture.string(
+                        parsed.previewSvg,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ),
           loadOriginal: () async {
             if (revision != _artifactSessionRevision.value) {
               throw StateError('账号已切换');
             }
             final data =
                 parsed ??
-                NoteVisualArtifact.parse(await _artifactImageBytes(taskId, id));
+                NoteVisualArtifact.parse(await _artifactImageBytes(item));
             final png = await renderChatVisualization(data);
             if (revision != _artifactSessionRevision.value) {
               throw StateError('账号已切换');
@@ -18915,7 +19046,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       return ChatImageSource(
         id: key,
         name: item['name']?.toString() ?? '生成图片.png',
-        loadOriginal: () => _artifactImageBytes(taskId, id),
+        preview: identical(item, artifact) ? thumbnail : null,
+        loadOriginal: () => _artifactImageBytes(item),
       );
     }).toList();
     await widget.onPreviewImages(images, group.indexOf(artifact));
@@ -18993,6 +19125,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
               locate: locate,
               load: () {
                 if (!isCurrent()) throw StateError('原文件不可用');
+                if (isChatVisualization(artifact)) {
+                  return _artifactImageBytes(artifact);
+                }
                 return _filePreviews.load(
                   taskId,
                   artifactId,
@@ -19698,10 +19833,10 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                                           children: [
                                             if (notice.isEmpty)
                                               const Text('这张图没能生成。'),
-                                            TextButton(
+                                            ReplyContentAction(
                                               onPressed: () => widget
                                                   .onRetryPhoto(row.message),
-                                              child: const Text('重试这张图'),
+                                              label: '重试这张图',
                                             ),
                                           ],
                                         ),
@@ -20172,6 +20307,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                       context,
                       source,
                       widget.record,
+                      openLibrarySource: widget.openLibrarySource,
                       revealInBook: widget.revealInBook,
                       question: question,
                     ),
@@ -20766,12 +20902,15 @@ class _MessageVersionSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = !alignVisibleTrailingEdge && !isLearningTablet(context);
+    final compact = !isLearningTablet(context);
     final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
     final digits = count.toString().length;
     final numberWidth = (36 + (digits - 1) * 20) * scale;
     final arrowWidth = compact ? 42.0 : 48.0;
     final side = compact ? 24.0 : 30.0;
+    final shift = alignVisibleTrailingEdge
+        ? (arrowWidth - (compact ? 8 : 10)) / 2
+        : 0.0;
     final width = numberWidth + 2 * side;
     Widget arrow(bool previous, VoidCallback? onPressed) => SizedBox(
       width: arrowWidth,
@@ -20813,7 +20952,7 @@ class _MessageVersionSwitcher extends StatelessWidget {
           Positioned(left: 0, top: 0, child: arrow(true, onPrevious)),
           Positioned(right: 0, top: 0, child: arrow(false, onNext)),
           Positioned(
-            left: alignVisibleTrailingEdge ? 47 : side,
+            left: side + shift,
             top: 0,
             width: numberWidth,
             height: 48,

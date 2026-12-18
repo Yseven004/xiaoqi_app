@@ -22,9 +22,11 @@ class ChatImageSource {
     required this.name,
     required this.loadOriginal,
     this.loadImage,
+    this.preview,
     this.attachment,
     this.pending = false,
   });
+  final Widget? preview;
   final String id;
   final String name;
   final Future<Uint8List> Function() loadOriginal;
@@ -265,14 +267,16 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
       final image = source.loadImage == null
           ? original
           : await source.loadImage!();
-      final codec = await ui.instantiateImageCodec(image);
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      final size = Size(
-        frame.image.width.toDouble(),
-        frame.image.height.toDouble(),
-      );
-      frame.image.dispose();
+      // Read dimensions without decoding the full frame twice.
+      final buffer = await ui.ImmutableBuffer.fromUint8List(image);
+      late final Size size;
+      try {
+        final descriptor = await ui.ImageDescriptor.encoded(buffer);
+        size = Size(descriptor.width.toDouble(), descriptor.height.toDouble());
+        descriptor.dispose();
+      } finally {
+        buffer.dispose();
+      }
       if (!mounted) return;
       final state = _ImageEditState(
         original,
@@ -867,6 +871,12 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
     );
   }
 
+  Widget _waitingImage(ChatImageSource source) =>
+      source.preview ??
+      const Center(
+        child: Text('正在打开图片…', style: TextStyle(color: Colors.white70)),
+      );
+
   Widget _imagePage(ChatImageSource source) {
     final state = _states[source.id];
     if (state == null) {
@@ -876,11 +886,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                 onPressed: () => _load(source),
                 child: const Text('图片加载失败，点击重试'),
               )
-            : const SizedBox(
-                width: 180,
-                height: 240,
-                child: ColoredBox(color: Color(0xFF202022)),
-              ),
+            : SizedBox.expand(child: _waitingImage(source)),
       );
     }
     final transform = _transforms.putIfAbsent(
@@ -1031,6 +1037,14 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                               state.image,
                               fit: BoxFit.contain,
                               gaplessPlayback: true,
+                              frameBuilder: (_, child, frame, _) =>
+                                  frame == null ? _waitingImage(source) : child,
+                              errorBuilder: (_, _, _) => const Center(
+                                child: Text(
+                                  '图片暂时无法显示',
+                                  style: TextStyle(color: Colors.white70),
+                                ),
+                              ),
                             ),
                           ),
                           if (editorReady)

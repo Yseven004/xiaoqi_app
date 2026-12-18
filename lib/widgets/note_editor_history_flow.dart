@@ -309,9 +309,11 @@ class _HistoryVersionPageState extends State<_HistoryVersionPage> {
                                 _versionTime(widget.version.updatedAt),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   color: noteEditorInk,
-                                  fontSize: 16,
+                                  fontSize: compactNoteEditor(context)
+                                      ? 14
+                                      : 16,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -426,15 +428,18 @@ class _HistoryButton extends StatelessWidget {
               ),
       ),
       child: Container(
-        width: 128,
-        constraints: const BoxConstraints(minHeight: 48),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        width: compactNoteEditor(context) ? 96 : 112,
+        constraints: BoxConstraints(
+          minHeight: compactNoteEditor(context) ? 36 : 40,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         alignment: Alignment.center,
         child: Text(
           label,
           textAlign: TextAlign.center,
           style: TextStyle(
             color: primary ? Colors.white : noteEditorInk,
+            fontSize: compactNoteEditor(context) ? 13 : 14,
             fontWeight: FontWeight.w600,
           ),
         ),

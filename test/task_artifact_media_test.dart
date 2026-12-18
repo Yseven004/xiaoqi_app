@@ -2,10 +2,109 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:xiaoqi_app/widgets/note_editor_media_players.dart';
 import 'package:xiaoqi_app/widgets/task_artifact_media.dart';
 
+class _VideoPlatform extends VideoPlayerPlatform {
+  @override
+  Future<void> init() async {}
+  @override
+  Future<int> createWithOptions(VideoCreationOptions options) async => 1;
+  @override
+  Stream<VideoEvent> videoEventsFor(int playerId) => Stream.value(
+    VideoEvent(
+      eventType: VideoEventType.initialized,
+      size: const Size(320, 180),
+      duration: const Duration(minutes: 1),
+    ),
+  );
+  @override
+  Widget buildViewWithOptions(VideoViewOptions options) =>
+      const ColoredBox(key: Key('test-video'), color: Colors.grey);
+  @override
+  Future<void> dispose(int playerId) async {}
+  @override
+  Future<void> play(int playerId) async {}
+  @override
+  Future<void> pause(int playerId) async {}
+  @override
+  Future<void> setVolume(int playerId, double volume) async {}
+  @override
+  Future<void> setLooping(int playerId, bool looping) async {}
+  @override
+  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
+  @override
+  Future<Duration> getPosition(int playerId) async => Duration.zero;
+}
+
 void main() {
+  for (final width in [360.0, 800.0]) {
+    testWidgets('笔记视频播放时收起控件，点画面唤回，内嵌和全屏一致 $width', (tester) async {
+      final original = VideoPlayerPlatform.instance;
+      VideoPlayerPlatform.instance = _VideoPlatform();
+      addTearDown(() => VideoPlayerPlatform.instance = original);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: NoteEditorVideoPlayer(
+                uri: Uri.parse('https://example.invalid/test.mp4'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final video = find.byKey(const Key('test-video'));
+      final play = find.byTooltip('播放视频');
+      final pause = find.byTooltip('暂停视频');
+      final fullscreen = find.byTooltip('全屏播放');
+      expect(tester.getCenter(play), tester.getCenter(video));
+      expect(
+        tester.getCenter(fullscreen).dx,
+        greaterThan(tester.getCenter(video).dx),
+      );
+      expect(
+        tester.getCenter(fullscreen).dy,
+        greaterThan(tester.getCenter(video).dy),
+      );
+      expect(find.byType(Slider), findsNothing);
+      for (final full in [false, true]) {
+        if (full) {
+          await tester.tap(fullscreen);
+          await tester.pumpAndSettle();
+          expect(find.byType(Slider), findsOneWidget);
+        }
+        await tester.tap(play);
+        await tester.pump();
+        expect(play, findsNothing);
+        expect(pause, findsNothing);
+        expect(fullscreen, findsNothing);
+        expect(find.byType(Slider), findsNothing);
+        expect(find.byTooltip('退出全屏'), findsNothing);
+        await tester.tap(video);
+        await tester.pump();
+        expect(pause, findsOneWidget);
+        await tester.pump(const Duration(seconds: 4));
+        expect(pause, findsNothing);
+        await tester.tap(video);
+        await tester.pump();
+        await tester.tap(pause);
+        await tester.pump(const Duration(seconds: 4));
+        expect(play, findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('退出全屏').first);
+      await tester.pumpAndSettle();
+      expect(fullscreen, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets(
     'video failure retains the glass download button and retry is independent',
     (tester) async {

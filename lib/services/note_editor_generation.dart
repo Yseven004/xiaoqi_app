@@ -357,7 +357,7 @@ class NoteGenerationService {
       (a) => image
           ? {'image/png', 'image/jpeg', 'image/webp'}.contains(a['media_type'])
           : a['media_type'] == 'application/json' &&
-                (a['workspace_path'] ?? a['name']) == 'visualization.json',
+                hasVisualizationName(a['workspace_path'] ?? a['name']),
     );
     if (files.isEmpty) throw _FinishedWithoutArtifact('生成任务没有交付指定文件');
     final meta = files.last;

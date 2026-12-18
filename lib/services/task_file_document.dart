@@ -9,6 +9,7 @@ import 'package:xml/xml.dart';
 
 import 'document_archive_safety.dart';
 import 'docx_document_service.dart';
+import 'note_editor_visual_artifact.dart';
 
 String verifiedTaskFileHash(Uint8List bytes, Object? expected) {
   if (bytes.isEmpty) throw const FormatException('这份文件是空的');
@@ -148,7 +149,13 @@ class TaskSheet {
 /// Office content here is deliberately marked as extracted text. It cannot
 /// replace an original or be used as a same-layout PDF.
 class TaskDocument {
-  const TaskDocument({this.source, this.parts = const [], this.notice});
+  const TaskDocument({
+    this.source,
+    this.parts = const [],
+    this.notice,
+    this.visualization,
+  });
+  final TaskVisualization? visualization;
   final String? source;
   final List<TaskDocumentPart> parts;
   final String? notice;
@@ -222,6 +229,12 @@ class TaskDocument {
       final source = utf8.decode(bytes);
       if (source.trim().isEmpty) {
         return const TaskDocument(notice: '文件里没有可显示的内容。');
+      }
+      if (ext == 'json' && bytes.length <= NoteVisualArtifact.maxBytes) {
+        final visual = NoteVisualArtifact.tryPreview(bytes);
+        if (visual != null) {
+          return TaskDocument(source: source, visualization: visual);
+        }
       }
       if (ext == 'html' || ext == 'htm') {
         return TaskDocument(source: source, parts: htmlSummary(source));

@@ -2,6 +2,8 @@ import 'dart:collection';
 
 import 'package:flutter/material.dart';
 
+import 'reply_content_action.dart';
+
 /// A chunk offset is scoped to the public model message, not the whole task.
 /// Keep a gap private until it is filled or the final snapshot supersedes it.
 class ReplyDeltas {
@@ -174,7 +176,7 @@ class _FoldReplyListsState extends State<FoldReplyLists> {
       final expanded = _open.contains(start);
       render(start, expanded ? i + 1 : items[limit]);
       children.add(
-        TextButton(
+        ReplyContentAction(
           onPressed: () => setState(() {
             if (expanded) {
               _open.remove(start);
@@ -182,7 +184,7 @@ class _FoldReplyListsState extends State<FoldReplyLists> {
               _open.add(start);
             }
           }),
-          child: Text(expanded ? '收起' : '展开全部 ${items.length} 项'),
+          label: expanded ? '收起' : '展开全部 ${items.length} 项',
         ),
       );
       from = i + 1;

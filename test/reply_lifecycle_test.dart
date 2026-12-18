@@ -134,11 +134,8 @@ void main() {
 
       await render('我在运行代码', 'executing');
       final top = tester.getTopLeft(find.text('我在运行代码'));
-      expect(top.dx, 0);
-      expect(
-        tester.getTopLeft(find.byType(ReplyActivityIcon)).dx,
-        greaterThan(tester.getTopRight(find.text('我在运行代码')).dx),
-      );
+      expect(top.dx, 21);
+      expect(tester.getTopLeft(find.byType(ReplyActivityIcon)).dx, 0);
       await tester.pump(const Duration(milliseconds: 550));
       expect(tester.getTopLeft(find.text('我在运行代码')), top);
       expect(find.byType(ShaderMask), findsOneWidget);
@@ -150,7 +147,7 @@ void main() {
       expect(tester.binding.transientCallbackCount, 0);
       expect(tester.getTopLeft(find.text('我在搜索资料')), top);
       await render('用时 4 秒', '', finished: true);
-      expect(tester.getTopLeft(find.text('用时 4 秒')), top);
+      expect(tester.getTopLeft(find.text('用时 4 秒')), Offset(0, top.dy));
     },
   );
 

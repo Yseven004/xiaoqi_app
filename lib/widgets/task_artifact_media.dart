@@ -78,7 +78,11 @@ class _TaskArtifactMediaState extends State<TaskArtifactMedia> {
           borderRadius: BorderRadius.circular(12),
           child: Stack(
             children: [
-              NoteEditorVideoPlayer(resolve: _resolve, onReleased: _release),
+              NoteEditorVideoPlayer(
+                resolve: _resolve,
+                onReleased: _release,
+                showInlineTimeline: true,
+              ),
               Positioned(
                 top: 8,
                 right: 8,

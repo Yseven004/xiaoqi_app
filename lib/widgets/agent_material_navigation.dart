@@ -21,9 +21,12 @@ Future<void> openAgentMaterialEvidence(
   BuildContext context,
   AgentMaterialEvidence evidence,
   AiConversationRecord record, {
+  required Future<void> Function(BookSourceRecord, ReadingCompanionEvidence?)
+  openLibrarySource,
   AiConversationMessage? question,
   Future<void> Function(ReadingCompanionEvidence)? revealInBook,
 }) async {
+  final originalBookId = record.bookId;
   final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
   bool sameAccount() =>
       CapabilityCloudSync.instance.emailSessionRevision.value == revision;
@@ -193,28 +196,12 @@ Future<void> openAgentMaterialEvidence(
         ...evidence.toJson(),
         'source_version': expectedVersion,
       });
-      if (revealInBook != null && anchor != null) {
+      final format = normalizeBookSourceFormat(source.format);
+      if (anchor != null && !anchor.matchesSource(source)) continue;
+      if (revealInBook != null && originalBookId == bookId && anchor != null) {
         await revealInBook(anchor);
-      } else if (normalizeBookSourceFormat(source.format) == 'pdf') {
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) => PdfSourceReaderPage(
-              path: file.path,
-              title: source.displayName,
-              initialPage: evidence.page ?? 1,
-            ),
-          ),
-        );
-      } else if (normalizeBookSourceFormat(source.format) == 'epub') {
-        await Navigator.of(context).push<void>(
-          MaterialPageRoute(
-            builder: (_) => EpubSourceReaderPage(
-              source: source,
-              bookLibraryService: library,
-              chapterId: evidence.chapterId,
-            ),
-          ),
-        );
+      } else if (format == 'pdf' || format == 'epub') {
+        await openLibrarySource(source, anchor);
       } else if ((await OpenFilex.open(file.path)).type != ResultType.done) {
         unavailable();
       }

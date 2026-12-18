@@ -5,6 +5,20 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 import 'package:xml/xml.dart';
 
+/// Filenames are only a hint for inline cards. The viewer also checks the
+/// document itself, so renamed exports and history links work.
+bool hasVisualizationName(Object? path) => RegExp(
+  r'^visualization(?:[-_. (].*)?\.json$',
+  caseSensitive: false,
+).hasMatch(path?.toString().trim().split(RegExp(r'[/\\]')).last ?? '');
+
+typedef TaskVisualization = ({
+  String title,
+  String summary,
+  String? interactiveHtml,
+  NoteVisualArtifact? preview,
+});
+
 class NoteVisualArtifact {
   NoteVisualArtifact._(
     this.title,
@@ -20,7 +34,23 @@ class NoteVisualArtifact {
 
   bool get hasInteraction => interactiveHtml != null;
 
-  factory NoteVisualArtifact.parse(List<int> bytes) {
+  factory NoteVisualArtifact.parse(List<int> bytes) =>
+      _read(bytes, requirePreview: true).preview!;
+
+  /// A file can have an interactive document without a usable thumbnail.
+  /// Never pass unvalidated SVG to the renderer or relax note import rules.
+  static TaskVisualization? tryPreview(List<int> bytes) {
+    try {
+      return _read(bytes, requirePreview: false);
+    } on Exception {
+      return null;
+    }
+  }
+
+  static TaskVisualization _read(
+    List<int> bytes, {
+    required bool requirePreview,
+  }) {
     if (bytes.isEmpty || bytes.length > maxBytes) {
       throw const FormatException('可视化文件大小无效');
     }
@@ -36,7 +66,40 @@ class NoteVisualArtifact {
       return value;
     }
 
-    final svg = field('previewSvg', 128 * 1024);
+    final title = field('title', 256);
+    final summary = field('summary', 4096);
+    final html = payload['interactiveHtml'] == null
+        ? null
+        : field('interactiveHtml', maxBytes);
+    NoteVisualArtifact? preview;
+    try {
+      final svg = field('previewSvg', 128 * 1024);
+      preview = NoteVisualArtifact._(
+        title,
+        summary,
+        html,
+        svg,
+        _validateSvg(svg),
+      );
+    } on Exception {
+      if (requirePreview ||
+          html == null ||
+          !RegExp(
+            r'^\s*(?:<!doctype\s+html\b|<html\b)',
+            caseSensitive: false,
+          ).hasMatch(html)) {
+        rethrow;
+      }
+    }
+    return (
+      title: title,
+      summary: summary,
+      interactiveHtml: html,
+      preview: preview,
+    );
+  }
+
+  static double _validateSvg(String svg) {
     if (RegExp(r'<!|<\?', caseSensitive: false).hasMatch(svg)) {
       throw const FormatException('预览格式不支持');
     }
@@ -133,15 +196,7 @@ class NoteVisualArtifact {
         }
       }
     }
-    return NoteVisualArtifact._(
-      field('title', 256),
-      field('summary', 4096),
-      payload['interactiveHtml'] == null
-          ? null
-          : field('interactiveHtml', maxBytes),
-      svg,
-      bounds[2]! / bounds[3]!,
-    );
+    return bounds[2]! / bounds[3]!;
   }
 
   String get sandboxDocument {

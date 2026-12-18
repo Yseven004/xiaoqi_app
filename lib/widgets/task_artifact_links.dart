@@ -15,6 +15,7 @@ String taskFileExtension(TaskFile file) {
   return extension?.group(1)?.toLowerCase() ??
       switch (file['media_type']?.toString().split(';').first) {
         'application/pdf' => 'pdf',
+        'application/json' => 'json',
         'text/markdown' => 'md',
         'text/html' => 'html',
         'text/plain' => 'txt',
@@ -182,6 +183,7 @@ class _PresentationCoverState extends State<PresentationCover> {
         button: true,
         label: '打开演示文稿 ${taskFileTitle(link.file)}',
         child: InkWell(
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           onTap: link.onOpen,
           child: Image(
             image: ResizeImage(
@@ -243,6 +245,7 @@ class TaskFileLink extends StatelessWidget {
       child: Tooltip(
         message: file['name']?.toString() ?? '',
         child: InkWell(
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           borderRadius: BorderRadius.circular(5),
           onTap: onOpen,
           child: ConstrainedBox(

@@ -4,19 +4,53 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../services/note_editor_visual_artifact.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
 import 'media_outline.dart';
+import 'task_html_view.dart';
+import 'reply_content_action.dart';
 
 bool isChatVisualization(Map<String, Object?> artifact) =>
-    (artifact['workspace_path'] ?? artifact['name'])
-        ?.toString()
-        .split('/')
-        .last ==
-    'visualization.json';
+    artifact['role'] != 'source' &&
+    artifact['kind'] != 'source' &&
+    hasVisualizationName(artifact['workspace_path'] ?? artifact['name']);
+
+Future<void> showInteractiveVisual(
+  BuildContext context,
+  NoteVisualArtifact artifact,
+) {
+  final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => guardPrivateAnnotationContent(
+        revision,
+        Scaffold(
+          appBar: AppBar(
+            title: Text(
+              artifact.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          body: SafeArea(
+            child: SizedBox.expand(
+              child: TaskVisualizationView(
+                visual: (
+                  title: artifact.title,
+                  summary: artifact.summary,
+                  interactiveHtml: artifact.interactiveHtml,
+                  preview: artifact,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
 
 /// Rasterize the validated vector, never the on-screen thumbnail or WebView.
 Future<Uint8List> renderChatVisualization(NoteVisualArtifact artifact) async {
@@ -68,40 +102,6 @@ class ConversationNoteVisual extends StatelessWidget {
   final NoteVisualArtifact artifact;
   final VoidCallback? onPreview;
 
-  Future<void> _open(BuildContext context) async {
-    final account = CapabilityCloudSync.instance.emailSessionRevision;
-    final revision = account.value;
-    try {
-      final controller = await openNoteVisualization(artifact);
-      if (!context.mounted || account.value != revision) return;
-      final view = PlatformWebViewWidget(
-        PlatformWebViewWidgetCreationParams(controller: controller),
-      );
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => guardPrivateAnnotationContent(
-            revision,
-            Scaffold(
-              appBar: AppBar(title: Text(artifact.title)),
-              body: Center(
-                child: AspectRatio(
-                  aspectRatio: artifact.aspectRatio,
-                  child: view.build(context),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    } on Object {
-      if (context.mounted) {
-        ScaffoldMessenger.maybeOf(
-          context,
-        )?.showSnackBar(const SnackBar(content: Text('当前设备可查看静态预览')));
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -111,6 +111,7 @@ class ConversationNoteVisual extends StatelessWidget {
         label: onPreview == null ? artifact.title : '预览图片：${artifact.title}',
         child: InkWell(
           onTap: onPreview,
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           child: OutlinedMedia(
             radius: 14,
             child: SvgPicture.string(
@@ -123,12 +124,12 @@ class ConversationNoteVisual extends StatelessWidget {
           ),
         ),
       ),
-      Text(artifact.summary),
       if (artifact.hasInteraction)
-        TextButton(
-          onPressed: () => _open(context),
-          child: const Text('打开交互版本'),
+        ReplyContentAction(
+          onPressed: () => showInteractiveVisual(context, artifact),
+          label: '打开交互版本',
         ),
+      Text(artifact.summary),
     ],
   );
 }

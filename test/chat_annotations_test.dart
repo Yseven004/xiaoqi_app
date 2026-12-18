@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -921,6 +922,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final bytes = await tester.runAsync(pictureBytes);
+      final fullImage = Completer<Uint8List>();
       List<ChatImageEdit>? completed;
       var attempts = 0;
       await tester.pumpWidget(
@@ -930,7 +932,8 @@ void main() {
               ChatImageSource(
                 id: 'a',
                 name: 'A.png',
-                loadOriginal: () async => bytes!,
+                preview: const Text('A 的缩略图'),
+                loadOriginal: () => fullImage.future,
               ),
               ChatImageSource(
                 id: 'b',
@@ -948,10 +951,14 @@ void main() {
           ),
         ),
       );
+      await tester.pump();
+      expect(find.text('A 的缩略图'), findsOneWidget);
+      fullImage.complete(bytes!);
       await waitFor(
         tester,
         () => find.byType(InteractiveViewer).evaluate().isNotEmpty,
       );
+      await waitFor(tester, () => find.text('A 的缩略图').evaluate().isEmpty);
       await tester.tap(find.text('注释'));
       await tester.pump();
       await tester.tapAt(
@@ -992,7 +999,7 @@ void main() {
       expect(completed, hasLength(2));
       expect(completed![0].annotations.single.comment, '第一张评论');
       expect(completed![1].annotations.single.comment, '第二张评论');
-      expect(completed![0].originalBytes, orderedEquals(bytes!));
+      expect(completed![0].originalBytes, orderedEquals(bytes));
     },
   );
 

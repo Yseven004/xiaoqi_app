@@ -8,13 +8,13 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
-import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../services/note_editor_block_ops.dart';
 import 'note_editor_media_layout.dart';
 import '../services/note_editor_visual_artifact.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
+import 'conversation_note_visual.dart' show showInteractiveVisual;
 import 'image_generation_glow.dart';
 import 'note_editor_host.dart';
 import 'note_editor_selection.dart';
@@ -1658,33 +1658,10 @@ class _SavedVisualState extends State<_SavedVisual> {
     final path = widget.path;
     _opening = true;
     try {
-      final controller = await openNoteVisualization(artifact);
-      if (!mounted ||
-          path != widget.path ||
-          _accountRevision !=
-              CapabilityCloudSync.instance.emailSessionRevision.value) {
+      if (_accountRevision !=
+          CapabilityCloudSync.instance.emailSessionRevision.value)
         return;
-      }
-      final view = PlatformWebViewWidget(
-        PlatformWebViewWidgetCreationParams(controller: controller),
-      );
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (context) => guardPrivateAnnotationContent(
-            _accountRevision,
-            Scaffold(
-              backgroundColor: Colors.white,
-              appBar: AppBar(title: Text(artifact.title)),
-              body: Center(
-                child: AspectRatio(
-                  aspectRatio: artifact.aspectRatio,
-                  child: view.build(context),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
+      await showInteractiveVisual(context, artifact);
     } catch (_) {
       if (mounted && path == widget.path) {
         ScaffoldMessenger.maybeOf(
