@@ -5,6 +5,7 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/ai_study_annotation/domain/inline_question.dart';
 import '../services/speech_recognition_service.dart';
+import 'pi_press_theme.dart';
 
 class _QuestionIcon extends StatelessWidget {
   const _QuestionIcon();
@@ -217,15 +218,16 @@ class _InlineQuestionPanelState extends State<InlineQuestionPanel>
   Widget _header(BuildContext context) {
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     final multi = _group.questions.length > 1;
+    final navStyle = TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: const Size(48, 48),
+    );
     final nav = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final delta in [-1, 1])
           TextButton(
-            style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(48, 48),
-            ),
+            style: PiPressTheme.buttonStyle(navStyle, 0),
             onPressed:
                 _busy ||
                     _recording ||

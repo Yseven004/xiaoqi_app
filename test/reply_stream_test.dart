@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/domain/ai_chat_process.dart';
@@ -70,6 +71,107 @@ void main() {
       expect(items.last.siteIcon, s.siteIcon);
     },
   );
+
+  testWidgets(
+    'short table intro is aligned with actions, source markup stays intact',
+    (tester) async {
+      const intro = '进度表：';
+      const data = '|日期|状态|\n|---|---|\n|周一|完成|';
+      const text = '$intro\n\n$data';
+      final layout = replyTableLayout(text);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GptMarkdown(
+              layout.text,
+              tableBuilder: layout.builder,
+              animation: GptMarkdownAnimation.none,
+              blockAnimation: GptMarkdownBlockAnimation.none,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(intro), findsOneWidget);
+      expect(
+        tester.getCenter(find.text(intro)).dy,
+        closeTo(tester.getCenter(find.byTooltip('放大表格')).dy, 1),
+      );
+      expect(replyTableLayout(text, keepSource: true).text, text);
+      for (final unchanged in [
+        '**进度表**：\n\n$data',
+        '$text\n\n$data',
+        '$intro\n\n|未完成',
+      ]) {
+        expect(replyTableLayout(unchanged).text, unchanged);
+      }
+    },
+  );
+
+  for (final tablet in [false, true]) {
+    testWidgets('table actions are bare and optically equal, tablet=$tablet', (
+      tester,
+    ) async {
+      final width = tablet ? 820.0 : 360.0;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 900);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ReplyTable(
+              rows: [
+                ['项目', '状态'],
+                ['阅读', '完成'],
+              ],
+              style: TextStyle(fontSize: 16),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final copy = find.byTooltip('复制全部表格');
+      final expand = find.byTooltip('放大表格');
+      expect(tester.getRect(expand).right, closeTo(width, .1));
+      expect(
+        tester.getRect(copy).right,
+        lessThanOrEqualTo(tester.getRect(expand).left),
+      );
+      expect(
+        tester.getRect(expand).bottom,
+        lessThanOrEqualTo(tester.getRect(find.text('项目')).top),
+      );
+      final icons = tester
+          .widgetList<SvgPicture>(find.byType(SvgPicture))
+          .toList();
+      expect(icons, hasLength(2));
+      expect(
+        (icons.first.bytesLoader as SvgAssetLoader).assetName,
+        'assets/images/home_reply_copy.svg',
+      );
+      expect(
+        (icons.last.bytesLoader as SvgAssetLoader).assetName,
+        'assets/images/home_composer_expand.svg',
+      );
+      expect(
+        icons.first.width! * 21.75 / 24,
+        closeTo(icons.last.width! * 176 / 256, .001),
+      );
+      for (final target in [copy, expand]) {
+        expect(tester.getSize(target), const Size.square(48));
+        final wrapper = find.ancestor(
+          of: target,
+          matching: find.byType(DecoratedBox),
+        );
+        expect(wrapper, findsNothing);
+      }
+      await tester.tap(expand);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('放大表格'), findsNothing);
+      expect(find.byTooltip('复制全部表格'), findsOneWidget);
+    });
+  }
 
   testWidgets('wide table keeps header, copies complete rows and can expand', (
     tester,

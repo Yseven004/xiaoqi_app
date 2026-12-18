@@ -105,6 +105,18 @@ void main() {
         LearningTaskMembership.removed,
       );
       expect(await store.ownsTask(first.id), isFalse);
+      expect(
+        await store.taskMembership(reading.id, bookId: bookId),
+        LearningTaskMembership.removed,
+      );
+      expect(
+        await store.taskMembership(reading.id, bookId: bookId + 1),
+        LearningTaskMembership.absent,
+      );
+      expect(
+        await store.taskMembership(first.id, bookId: bookId),
+        LearningTaskMembership.absent,
+      );
       expect((await store.knowledgeBases()).single.id, base);
       expect(
         await db.query('books', where: 'id = ?', whereArgs: [bookId]),

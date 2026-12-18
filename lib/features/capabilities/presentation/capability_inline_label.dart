@@ -233,8 +233,7 @@ class _InstalledCapabilityInlineLabelState
                   catalogId;
               name = catalogId == noteVisualizationSkillId
                   ? noteVisualizationDisplayName
-                  : (component['display_name'] ?? component['name'])
-                        ?.toString();
+                  : componentDisplayName(component, record.displayName);
               asset = marketCatalogIconPath(catalogId) ?? asset;
             }
           } else if (record != null) {
@@ -278,12 +277,12 @@ class _InstalledCapabilityInlineLabelState
       final art = snapshot.connectionState == ConnectionState.done
           ? snapshot.data
           : null;
-      final name = isBuiltinSkillCreator(_selection)
-          ? createSkillDisplayName
-          : _selection['display_name']?.toString() ??
-                art?.name ??
-                _selection['name']?.toString() ??
-                _role;
+      final name =
+          builtinSelectionIdentity(_selection)?.name ??
+          _selection['display_name']?.toString() ??
+          art?.name ??
+          _selection['name']?.toString() ??
+          _role;
       return CapabilityInlineLabel(
         name: widget.toolName == null ? name : '$name · ${widget.toolName}',
         role: _role,

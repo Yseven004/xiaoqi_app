@@ -27,6 +27,7 @@ import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
 import 'package:xiaoqi_app/widgets/learning_controls.dart';
 import 'package:xiaoqi_app/widgets/learning_glyph.dart';
 import 'package:xiaoqi_app/widgets/pi_pixel_scene.dart';
+import 'package:xiaoqi_app/widgets/learning_art.dart';
 import 'package:xiaoqi_app/widgets/pi_page.dart';
 
 class _Library extends Fake implements BookLibraryService {
@@ -808,9 +809,11 @@ void main() {
     expect(calls, 2);
     expect(find.text('新建定时任务'), findsOneWidget);
     expect(
-      tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
-      PiScene.setClock,
+      tester.widget<ArtTile>(find.byType(ArtTile)).asset,
+      'scheduled_empty',
     );
+    expect(find.text('比如，每周日自动整理读书笔记'), findsOneWidget);
+    expect(find.byType(PiPixelScene), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.runAsync(() async {
       await store.db.close();
@@ -1056,9 +1059,11 @@ void main() {
       await tester.tap(find.text('进入'));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<PiPixelScene>(find.byType(PiPixelScene)).scene,
-        PiScene.setClock,
+        tester.widget<ArtTile>(find.byType(ArtTile)).asset,
+        'scheduled_empty',
       );
+      expect(find.text('比如，每周日自动整理读书笔记'), findsOneWidget);
+      expect(find.byType(PiPixelScene), findsNothing);
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
         for (final (name, minute) in [
@@ -1379,7 +1384,7 @@ void main() {
     expect(committed!.single.text, '阅读记录');
   });
   for (final hasReports in [false, true]) {
-    testWidgets('取消最后一个任务只在无历史时显示调闹钟的 π，保留报告 $hasReports', (tester) async {
+    testWidgets('取消最后一个任务只在无历史时显示台历，保留报告 $hasReports', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -1428,7 +1433,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await open();
       expect(
-        find.byType(PiPixelScene),
+        find.byType(LearningCreationEmpty),
         hasReports ? findsNothing : findsOneWidget,
       );
       expect(find.text('新建'), hasReports ? findsOneWidget : findsNothing);
@@ -1727,7 +1732,8 @@ void main() {
       MaterialApp(home: ScheduledTasksPage(store: store!)),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(PiPixelScene), findsOneWidget);
+    expect(find.byType(LearningCreationEmpty), findsOneWidget);
+    expect(tester.getSize(find.byType(ArtTile)).width, 263);
     expect(find.text('创建第一个定时任务'), findsOneWidget);
     expect(find.byTooltip('筛选和排序'), findsNothing);
     _expectQuiet(find.text('新建定时任务'));

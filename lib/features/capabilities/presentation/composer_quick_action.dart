@@ -6,7 +6,7 @@ import 'skill_presentation.dart';
 
 enum ComposerQuickAction {
   createSkill(
-    'create-skill',
+    createSkillId,
     createSkillDisplayName,
     '插件',
     '说说你想做的事，让 π 帮你创建能重复使用的技能、插件或 MCP 工具',

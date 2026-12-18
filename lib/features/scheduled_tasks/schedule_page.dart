@@ -20,6 +20,7 @@ import '../../widgets/pi_pixel_scene.dart';
 import 'schedule_panel.dart';
 import 'schedule_art.dart';
 import '../../widgets/learning_glyph.dart';
+import '../../widgets/learning_art.dart';
 import 'report_files.dart';
 import 'report_actions.dart';
 import 'package:share_plus/share_plus.dart';
@@ -318,15 +319,17 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
                             hasScrollBody: false,
                             child: store.storageError != null
                                 ? _ReadFailure(onRetry: _refresh)
-                                : PiPageStateView(
-                                    art: const PiPixelScene(PiScene.setClock),
-                                    title: '创建第一个定时任务',
-                                    description: const Text('比如，让 π 每周日整理读书笔记'),
-                                    action: PiPageButton(
-                                      '新建定时任务',
-                                      _create,
-                                      add: true,
-                                      large: true,
+                                : Center(
+                                    child: LearningCreationEmpty(
+                                      art: const ArtTile(
+                                        'scheduled_empty',
+                                        Rect.fromLTWH(0, 0, 710, 628),
+                                        fit: BoxFit.contain,
+                                      ),
+                                      title: '创建第一个定时任务',
+                                      description: '比如，每周日自动整理读书笔记',
+                                      label: '新建定时任务',
+                                      onCreate: _create,
                                     ),
                                   ),
                           ),

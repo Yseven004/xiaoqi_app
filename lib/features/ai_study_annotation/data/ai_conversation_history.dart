@@ -94,6 +94,19 @@ class AiConversationMessage implements AgentReplyMetadata {
   final String? capabilityTagOrigin;
   final String capabilityScopeOperation;
 
+  /// An explicit selection asks what to do next. An inherited workflow,
+  /// attachment or quote must never be mistaken for an empty tag submission.
+  bool get isSelectionOnly =>
+      isUser &&
+      !isQuestionAnswer &&
+      capabilityTagOrigin == 'explicit' &&
+      capabilityMetadata != null &&
+      text.trim().isEmpty &&
+      (displayText ?? '').trim().isEmpty &&
+      (readingPassage ?? '').trim().isEmpty &&
+      annotations.isEmpty &&
+      attachments.isEmpty;
+
   // Older composers saved an explicit built-in skill alongside "clear".
   // An inherited workflow can carry the same metadata without a submitted tag.
   String get effectiveCapabilityScopeOperation {

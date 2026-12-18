@@ -22,7 +22,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ---
 
-`home_attachment_wechat.svg` uses paths from ByteDance IconPark, distributed in `@icon-park/svg` 1.4.2. The icon paths were adapted to transparent bubble interiors and the app's monochrome outline style. Source: https://github.com/bytedance/IconPark. License: Apache-2.0.
+`home_attachment_wechat.svg` uses the original monochrome double-bubble paths from WeChat Design’s [微信 Emblem CN V2.0](https://wechat.design/tool/brand/) (201116_微信_Emblem_CN_V2.0.ai, 2020-11-16). WeChat and its marks belong to Tencent. See the [WeChat brand guidelines](https://wechat.design/brand/main-brand/).
 
 ## Apache License
 

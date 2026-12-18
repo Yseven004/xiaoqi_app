@@ -295,9 +295,9 @@ class CapabilityTagTextController extends TextEditingController {
     Map<String, Object?>? metadata,
   ) sync* {
     for (final tag in _restoreTags(message, metadata)) {
-      final name = isBuiltinSkillCreator(tag.data)
-          ? createSkillDisplayName
-          : (tag.data['display_name'] ?? tag.data['name'])?.toString();
+      final name =
+          builtinSelectionIdentity(tag.data)?.name ??
+          (tag.data['display_name'] ?? tag.data['name'])?.toString();
       if (name != null && name.trim().isNotEmpty) yield name;
     }
   }
@@ -397,6 +397,10 @@ class CapabilityTagTextController extends TextEditingController {
       ..remove(_positions)
       ..remove(_offset)
       ..remove('display_name');
+    if (builtinSelectionIdentity(result) case final identity?) {
+      result['id'] = builtinExecutionId(result['id']! as String);
+      result['name'] = identity.name;
+    }
     for (final key in ['selected_capabilities', 'selected_mcp_connections']) {
       if (result[key] case final List values) {
         result[key] = [

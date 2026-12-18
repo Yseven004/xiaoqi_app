@@ -14,6 +14,55 @@ import 'package:xiaoqi_app/widgets/home_composer_menu.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_action_panel.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('工具状态只重试一次暂时性读取错误，不重放修改或跳过权限', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.capabilities.device_token.v1': 'test-token',
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': 'reader@example.test',
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final statuses = [503, 200, 403, 503, 503, 503];
+    final methods = <String>[];
+    final cloud = CapabilityCloudSync.forTesting(
+      MockClient((request) async {
+        if (request.url.path == '/health') {
+          return http.Response(
+            jsonEncode({
+              'release_id': releaseId,
+              'api_contract_version': apiContractVersion,
+            }),
+            200,
+          );
+        }
+        expect(request.url.path, '/v1/builtin-skill-settings');
+        methods.add(request.method);
+        final status = statuses.removeAt(0);
+        return http.Response(
+          jsonEncode({
+            if (status == 200) 'settings': {'find-skills': true},
+          }),
+          status,
+        );
+      }),
+    );
+    Future<void> select() =>
+        cloud.requireBuiltinSkillEnabled('find-skills', 'Find Skills');
+    await select();
+    expect(methods, ['GET', 'GET']);
+    await expectLater(select(), throwsStateError);
+    expect(methods.length, 3);
+    await expectLater(
+      cloud.setBuiltinSkillEnabled('find-skills', false),
+      throwsStateError,
+    );
+    expect(methods, ['GET', 'GET', 'GET', 'PUT']);
+    await expectLater(select(), throwsStateError);
+    expect(methods, ['GET', 'GET', 'GET', 'PUT', 'GET', 'GET']);
+  });
+
   testWidgets(
     'tools show only usable MCPs with market introductions and no status',
     (tester) async {

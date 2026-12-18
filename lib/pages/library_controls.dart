@@ -518,80 +518,58 @@ class _LibraryEmpty extends StatelessWidget {
   final double? availableHeight;
   @override
   Widget build(BuildContext context) {
+    if (!materials) {
+      return Center(
+        child: SingleChildScrollView(
+          child: LearningCreationEmpty(
+            art: const ArtTile(
+              'library_illustrations',
+              Rect.fromLTWH(358, 0, 472, 418),
+              fit: BoxFit.contain,
+            ),
+            title: '创建第一个知识库',
+            description: '按主题收好书籍、文件和链接',
+            label: '新建知识库',
+            onCreate: create,
+          ),
+        ),
+      );
+    }
     final tablet = isLearningTablet(context);
     // Use the actual space left after the banner and title, including
     // wrapped descriptions. Keep room for the label and the action.
     final height = availableHeight ?? MediaQuery.sizeOf(context).height;
     final materialArt = (height - 148).clamp(80.0, 218.0);
-    final artWidth = tablet
-        ? (materials ? materialArt : (height * .42).clamp(230.0, 490.0))
-        : (materials ? 140.0 : 263.0);
-    final content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          width: artWidth,
-          height: artWidth * (materials ? 246 / 252 : 418 / 472),
-          child: ArtTile(
-            'library_illustrations',
-            materials
-                ? const Rect.fromLTWH(106, 0, 252, 246)
-                : const Rect.fromLTWH(358, 0, 472, 418),
-            fit: BoxFit.contain,
+    final artWidth = tablet ? materialArt : 140.0;
+    return Padding(
+      padding: EdgeInsets.only(
+        top: tablet
+            ? ((height - materialArt - 116) * .34).clamp(12.0, 190.0)
+            : 57,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: artWidth,
+            height: artWidth * 246 / 252,
+            child: const ArtTile(
+              'library_illustrations',
+              Rect.fromLTWH(106, 0, 252, 246),
+              fit: BoxFit.contain,
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        if (materials)
+          const SizedBox(height: 12),
           Text(
             '还没有资料',
             style: TextStyle(
               color: BookFlowTheme.inkSecondary,
               fontSize: tablet ? 20 : 15,
             ),
-          )
-        else ...[
-          Text(
-            '创建第一个知识库',
-            style: TextStyle(
-              color: BookFlowTheme.ink,
-              fontWeight: FontWeight.bold,
-              fontSize: tablet ? 21 : 23,
-            ),
           ),
-          const SizedBox(height: 5),
-          Text(
-            '按主题收好书籍、文件和链接',
-            style: TextStyle(
-              color: BookFlowTheme.inkSecondary,
-              fontSize: tablet ? 18 : 14,
-            ),
-          ),
+          const SizedBox(height: 18),
+          LearningAction('添加资料', create, plus: true, large: true),
         ],
-        SizedBox(height: materials ? 18 : 23),
-        LearningAction(
-          materials ? '添加资料' : '新建知识库',
-          create,
-          plus: true,
-          large: true,
-        ),
-      ],
-    );
-    if (materials) {
-      return Padding(
-        padding: EdgeInsets.only(
-          top: tablet
-              ? ((height - materialArt - 116) * .34).clamp(12.0, 190.0)
-              : 57,
-        ),
-        child: content,
-      );
-    }
-    return Center(
-      child: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 42),
-          child: content,
-        ),
       ),
     );
   }

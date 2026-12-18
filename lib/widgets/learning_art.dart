@@ -3,7 +3,62 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../models/library_art.dart';
-import 'learning_controls.dart' show isLearningTablet;
+import '../config/book_flow_theme.dart';
+import 'learning_controls.dart' show LearningAction, isLearningTablet;
+
+/// Shared artwork slot and creation prompt for empty learning collections.
+class LearningCreationEmpty extends StatelessWidget {
+  const LearningCreationEmpty({
+    super.key,
+    required this.art,
+    required this.title,
+    required this.description,
+    required this.label,
+    required this.onCreate,
+  });
+
+  final ArtTile art;
+  final String title, description, label;
+  final VoidCallback? onCreate;
+
+  @override
+  Widget build(BuildContext context) {
+    final tablet = isLearningTablet(context);
+    final width = tablet
+        ? (MediaQuery.sizeOf(context).height * .42).clamp(230.0, 490.0)
+        : 263.0;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 42),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(width: width, height: width * 418 / 472, child: art),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: BookFlowTheme.ink,
+              fontWeight: FontWeight.bold,
+              fontSize: tablet ? 21 : 23,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            description,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: BookFlowTheme.inkSecondary,
+              fontSize: tablet ? 18 : 14,
+            ),
+          ),
+          const SizedBox(height: 23),
+          LearningAction(label, onCreate, plus: true, large: true),
+        ],
+      ),
+    );
+  }
+}
 
 /// A single decoded asset is shared by every cover on the shelf.
 class ArtTile extends StatefulWidget {

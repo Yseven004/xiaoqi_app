@@ -10,6 +10,17 @@
 - Before handing off an Agent change, report the capability mapping, any justified exceptions, and evidence for the affected cancellation/recovery, branching and tool identity behavior. Code compilation or tests passing alone do not establish architecture compliance. Any new model phase, execution-history owner or recovery mechanism that departs from the confirmed architecture requires updating the plan and explaining the deviation before implementing it. A previously documented deficiency is not approval to silently weaken the user's requested behavior.
 - Reference baseline: `docs/diagnostics/2026-11-15-genkit-1.0-reuse-repair-plan.md`. Recheck its version-dependent statements when dependencies change. These are mandatory design/review requirements; they do not imply that an automated architecture gate is already installed, and they do not authorize implementation when the user requested discussion only.
 
+## 工具定义先写调用时机
+
+新建或修改 π 的工具、技能发现描述和插件接口时，按以下顺序写给模型看的说明，市场简介继续面向用户。
+
+1. 第一句写用户意图和必要前提。相似工具写清分界，说明什么时候不用、该选哪个工具或应当先追问。只给标签时先问目的，不能据此读取资料或执行。
+2. 接着写功能、必要参数的可信来源、返回结果、权限与副作用。给出容易误判的成功、空结果和失败边界。工具名和 schema 保持稳定，权限仍由运行时校验。
+3. 对照验证应调用、不应调用和容易混淆的邻近场景。例如「找个能翻译的插件」查候选，「更新已安装的翻译插件」查个人安装记录，「翻译这句话」已有能力可做就直接完成。检查实际暴露的定义和调用轨迹。
+4. 用户点名或选中工具时，发现说明、进度与回复用同一展示名。版本、别名和组件 ID 只参与内部调用，不从展示名反推权限。第三方原始描述保持原意，不推测其适用条件。
+
+[OpenAI 函数调用指南](https://developers.openai.com/api/docs/guides/function-calling)和 [Anthropic 工具定义指南](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)都强调调用条件和边界。将时机放在首句是 π 的写作规范。
+
 ## 日常运行与 Agent 调试工作流
 
 日常运行 Flutter 客户端与调试 Genkit 服务端是不同操作。启动 App 使用项目根目录的 `./flutterw.cmd run`（项目 Flutter 包装入口）。排查 Agent、工具、技能/插件、流式、停止/继续/重新生成时，默认只启动本地服务和 Genkit Developer UI；不启动 Flutter App，也不要求用户先操作平板。只有问题明确属于 Flutter 展示/客户端状态/平台行为，或用户明确要求客户端/真机验收时，才启动 App。

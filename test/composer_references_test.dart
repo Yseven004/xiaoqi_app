@@ -14,6 +14,8 @@ import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_his
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
+import 'package:xiaoqi_app/models/chat_annotation.dart';
+import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/models/note.dart';
 import 'package:xiaoqi_app/models/note_attachment.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
@@ -86,6 +88,62 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     await db.close();
     await root.delete(recursive: true);
+  });
+
+  test('只发显式标签时先问用途，补充正文后按保留的标签解析资料', () async {
+    final controller = CapabilityTagTextController();
+    addTearDown(controller.dispose);
+    controller.insertCapability(label('notebook', book, '不'));
+    final tag = controller.messageMetadata();
+    final selection = AiConversationMessage(
+      text: controller.messageText,
+      isUser: true,
+      createdAt: DateTime.now(),
+      capabilityTagOrigin: 'explicit',
+      capabilityMetadata: tag,
+    );
+    expect(selection.isSelectionOnly, isTrue);
+    expect(CapabilityTagTextController.submittedLabels('', tag), ['不']);
+    expect(
+      selection.copyWith(capabilityTagOrigin: 'inherited').isSelectionOnly,
+      isFalse,
+    );
+    expect(selection.copyWith(readingPassage: '摘录').isSelectionOnly, isFalse);
+    expect(
+      selection
+          .copyWith(annotations: const [ChatAnnotation(id: 'a')])
+          .isSelectionOnly,
+      isFalse,
+    );
+    expect(
+      selection
+          .copyWith(
+            attachments: const [
+              HomeChatAttachment(
+                id: 'f',
+                name: 'a.txt',
+                path: '',
+                mimeType: 'text/plain',
+                byteLength: 1,
+                source: 'file',
+              ),
+            ],
+          )
+          .isSelectionOnly,
+      isFalse,
+    );
+    controller.setMessage('总结一下', tag);
+    final next = selection.copyWith(
+      text: controller.messageText,
+      capabilityMetadata: controller.messageMetadata(),
+    );
+    expect(next.isSelectionOnly, isFalse);
+    final refs = await resolve(
+      CapabilityTagTextController.sources(next.capabilityMetadata),
+    );
+    expect(refs.notes, isNotEmpty);
+    controller.setMessage('', null, isExplicit: false);
+    expect(controller.messageMetadata(), isNull);
   });
 
   test('资料、技能和连接器在编辑和恢复时保留位置，执行时仅留下工具', () {

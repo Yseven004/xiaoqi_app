@@ -303,7 +303,7 @@ class _SkillsPluginsComposerControlsState
         return;
       }
     }
-    if (const {'find-skills', 'skill-installer', memorySkill}.contains(id)) {
+    if (const {findSkillsId, skillInstallerId, memorySkill}.contains(id)) {
       unawaited(_recordUse('builtin:$id'));
     }
     widget.onCapabilitySelected({
@@ -521,7 +521,7 @@ class _SkillsPluginsComposerControlsState
         title: name,
         detail: intro,
         keywords: switch (id) {
-          'find-skills' => '查找技能 搜索插件',
+          findSkillsId => '查找技能 搜索插件',
           memorySkill => '记忆系统 个人偏好 记住 遗忘',
           _ => '安装技能 管理插件',
         },
@@ -634,7 +634,7 @@ class _SkillsPluginsComposerControlsState
               title: '快捷操作',
               groups: [
                 ComposerMenuGroup('快捷操作', [
-                  if (builtin('create-skill'))
+                  if (builtin(createSkillId))
                     quick(ComposerQuickAction.createSkill),
                   if (builtin(noteVisualizationSkillId) &&
                       settings?[superNotesId] != false)
@@ -656,18 +656,22 @@ class _SkillsPluginsComposerControlsState
                     kind == CapabilityKind.skill ? '技能' : '插件',
                     frequentMenuItems([
                       if (kind == CapabilityKind.skill && settings != null) ...[
-                        if (builtin('find-skills'))
+                        if (builtin(findSkillsId))
                           _builtinSkill(
-                            'find-skills',
-                            'Find Skills',
+                            findSkillsId,
+                            findSkillsName,
                             findSkillsIntro,
                           ),
                         if (builtin(memorySkill) && !widget.isReadingDiscussion)
-                          _builtinSkill(memorySkill, '记忆管理', memoryDescription),
-                        if (builtin('skill-installer'))
                           _builtinSkill(
-                            'skill-installer',
-                            'Skill Installer',
+                            memorySkill,
+                            memoryName,
+                            memoryDescription,
+                          ),
+                        if (builtin(skillInstallerId))
+                          _builtinSkill(
+                            skillInstallerId,
+                            skillInstallerName,
                             skillInstallerIntro,
                           ),
                       ],

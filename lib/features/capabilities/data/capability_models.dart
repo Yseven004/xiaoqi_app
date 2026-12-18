@@ -1,27 +1,30 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 
-const defaultMenuTools = {
-  'builtin:create-skill',
-  'builtin:note-visualize',
-  'builtin:conversation-notes',
-};
+export 'package:pi_resources/builtin_catalog.dart';
 
 bool toolMenuVisible(String key, Set<String> overrides) =>
     defaultMenuTools.contains(key) != overrides.contains(key);
 
-const createSkillDisplayName = '创建工具';
-const superNotesId = 'conversation-notes';
-const superNotesName = '超级笔记';
 const superNotesIntro = '只需对话，让π帮你做笔记并整理进笔记本';
 const findSkillsIntro = '说出想完成的任务，让 π 帮你寻找合适的技能、插件或连接器。';
 const skillInstallerIntro = '在聊天中安装、更新和管理自己的技能与插件。';
-const noteVisualizationSkillId = 'note-visualize';
-const noteVisualizationDisplayName = '创建可视化';
+
+/// Resolve only built-in identities. A personal package can use the same
+/// visible name or ID without inheriting a built-in binding.
+BuiltinIdentity? builtinSelectionIdentity(Map<String, Object?>? selection) {
+  if (selection?['type'] != 'builtin_skill' &&
+      !isBuiltinSkillCreator(selection)) {
+    return null;
+  }
+  final id = selection?['id'];
+  return id is String ? builtinAgentCatalog[builtinExecutionId(id)] : null;
+}
 
 bool isBuiltinSkillCreator(Map<String, Object?>? selection) =>
-    selection?['id'] == 'create-skill' &&
+    selection?['id'] == createSkillId &&
     (selection?['type'] == 'builtin_skill' || selection?['type'] == 'action');
 
 bool isInheritableCapability(Map<String, Object?>? selection) => const {
@@ -410,10 +413,7 @@ class CapabilityRecord {
   final String? publicationId;
   final int publishedRevision;
   final String? localOwnerEmail;
-  String get displayName =>
-      presentation['title']?.toString().trim().isNotEmpty == true
-      ? presentation['title'].toString()
-      : name;
+  String get displayName => capabilityDisplayName(name, presentation);
 
   bool get isDeleted => deletedAt != null;
   bool get isRetired => switch (origin) {

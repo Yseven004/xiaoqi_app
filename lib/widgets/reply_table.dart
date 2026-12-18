@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:markdown/markdown.dart' as md;
 
@@ -10,13 +11,50 @@ import '../features/capabilities/data/capability_cloud_sync.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
 import 'task_artifact_links.dart';
 import 'reply_content_action.dart';
+import 'pi_press_theme.dart';
 import 'learning_controls.dart' show isLearningTablet;
+
+// A short plain lead-in belongs on the same line as the two actions. Leave
+// annotated text, rich paragraphs and ambiguous/multiple tables untouched.
+({String text, TableBuilder builder}) replyTableLayout(
+  String text, {
+  bool keepSource = false,
+}) {
+  final original = (text: text, builder: buildReplyTable);
+  if (keepSource || !text.contains('|')) return original;
+  final match = RegExp(
+    r'^([\p{L}\p{N} ，、。,.（）()]{1,32}[：:])[ \t]*\r?\n\s*(?=\|)',
+    unicode: true,
+  ).firstMatch(text);
+  if (match == null) return original;
+  final body = text.substring(match.end);
+  final nodes = md.Document(
+    extensionSet: md.ExtensionSet.gitHubFlavored,
+  ).parseLines(body.split('\n'));
+  final tables = nodes.whereType<md.Element>().where(
+    (node) => node.tag == 'table',
+  );
+  if (tables.length != 1 || tables.first != nodes.first) return original;
+  return (
+    text: body,
+    builder: (context, rows, style, config) =>
+        _replyTable(context, rows, style, config, match[1]),
+  );
+}
 
 Widget buildReplyTable(
   BuildContext context,
   List<CustomTableRow> rows,
   TextStyle style,
   GptMarkdownConfig config,
+) => _replyTable(context, rows, style, config, null);
+
+Widget _replyTable(
+  BuildContext context,
+  List<CustomTableRow> rows,
+  TextStyle style,
+  GptMarkdownConfig config,
+  String? lead,
 ) {
   if (rows.isEmpty || rows.first.fields.isEmpty) return const SizedBox.shrink();
   final source = context.widget is GptMarkdown
@@ -27,6 +65,7 @@ Widget buildReplyTable(
   ];
   return ReplyTable(
     rows: labels,
+    lead: lead,
     linkedCells: _linkedCells(source?.data ?? '', labels),
     style: style,
     markdown: config,
@@ -91,6 +130,7 @@ class ReplyTable extends StatefulWidget {
     super.key,
     required this.rows,
     required this.style,
+    this.lead,
     this.full = false,
     this.cellBuilder,
     this.markdown,
@@ -99,6 +139,7 @@ class ReplyTable extends StatefulWidget {
 
   final List<List<String>> rows;
   final TextStyle style;
+  final String? lead;
   final bool full;
   final Widget Function(int row, int column, Widget cell)? cellBuilder;
   // Only reply tables interpret Markdown. Spreadsheet formulas and text are inert.
@@ -352,6 +393,30 @@ class _ReplyTableState extends State<ReplyTable> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (widget.lead case final lead?)
+                  Expanded(
+                    child: Text(lead, style: widget.markdown?.style ?? base),
+                  ),
+                _TableAction(
+                  label: '复制全部表格',
+                  asset: 'home_reply_copy',
+                  size: compact ? 16 : 18,
+                  onPressed: _copy,
+                ),
+                if (!widget.full)
+                  _TableAction(
+                    label: '放大表格',
+                    asset: 'home_composer_expand',
+                    // The copy strokes span 21.75 of 24 units, the two
+                    // expand corners span 176 of 256. Match visible bounds.
+                    size: (compact ? 16 : 18) * (21.75 / 24) / (176 / 256),
+                    onPressed: _open,
+                  ),
+              ],
+            ),
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (pin) section(0, 1),
@@ -365,33 +430,56 @@ class _ReplyTableState extends State<ReplyTable> {
                 ),
               ],
             ),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (canFold)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 14),
-                    child: ReplyContentAction(
-                      onPressed: () => setState(() => _expanded = !_expanded),
-                      label: _expanded ? '收起' : '展开全部 ${rows.length - 1} 行',
-                    ),
-                  ),
-                ReplyContentAction(
-                  label: '复制全部表格',
-                  icon: Icons.copy_outlined,
-                  onPressed: _copy,
+            if (canFold)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ReplyContentAction(
+                  onPressed: () => setState(() => _expanded = !_expanded),
+                  label: _expanded ? '收起' : '展开全部 ${rows.length - 1} 行',
                 ),
-                if (!widget.full)
-                  ReplyContentAction(
-                    label: '放大表格',
-                    icon: Icons.open_in_full,
-                    onPressed: _open,
-                  ),
-              ],
-            ),
+              ),
           ],
         ),
       );
     },
   );
+}
+
+class _TableAction extends StatelessWidget {
+  const _TableAction({
+    required this.label,
+    required this.asset,
+    required this.size,
+    required this.onPressed,
+  });
+
+  final String label;
+  final String asset;
+  final double size;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xFFBFC2C9)
+        : const Color(0xFF73777F);
+    return IconButton(
+      tooltip: label,
+      onPressed: onPressed,
+      style: PiPressTheme.buttonStyle(
+        IconButton.styleFrom(
+          minimumSize: const Size.square(48),
+          padding: EdgeInsets.zero,
+          backgroundColor: Colors.transparent,
+        ),
+        0,
+      ),
+      icon: SvgPicture.asset(
+        'assets/images/$asset.svg',
+        width: size,
+        height: size,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      ),
+    );
+  }
 }

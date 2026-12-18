@@ -35,15 +35,14 @@ class _BuiltinCapability {
 
   List<String> get chatExamples => examples;
 
-  String get switchId =>
-      id == 'conversation-notes-skill' ? 'conversation-notes' : id;
+  String get switchId => builtinExecutionId(id);
 
   String? unavailableLabel(Map<String, bool>? settings) {
     if (action != _BuiltinAction.chat || settings == null) return null;
     if (settings[switchId] == null) return '当前服务暂不支持';
-    if (switchId == noteVisualizationSkillId &&
-        settings['conversation-notes'] == false) {
-      return '超级笔记已停用';
+    final parentId = builtinAgentCatalog[switchId]?.parentId;
+    if (parentId != null && settings[parentId] == false) {
+      return '${builtinAgentCatalog[parentId]!.name}已停用';
     }
     return settings[switchId] == false ? '已停用' : null;
   }
@@ -62,19 +61,17 @@ class _BuiltinCapability {
     keywords: [category, ...chatExamples],
     aliases: switch (id) {
       'reading-companion' => const ['AI 伴读', '沉浸伴读'],
-      'conversation-notes' => const ['笔记插件', '对话笔记', '创建可视化'],
-      'drawing-board' => const ['绘图画板', '画板', '标注图片'],
-      'create-skill' => const [
-        'Create Skill',
-        '生成技能',
-        '创建技能',
-        '创建插件',
-        '生成 MCP',
+      superNotesId => const [
+        '笔记插件',
+        notesDetailName,
+        noteVisualizationDisplayName,
       ],
+      'drawing-board' => const ['绘图画板', '画板', '标注图片'],
+      createSkillId => const ['Create Skill', '生成技能', '创建技能', '创建插件', '生成 MCP'],
       memorySkill => const ['记忆系统', '查阅记忆', '记住', '更新记忆', '遗忘记忆'],
       compressionSkill => const ['压缩上下文', '精简对话', '压缩对话'],
-      'find-skills' => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
-      'skill-installer' => const ['安装技能', '安装插件', '管理技能', '管理插件'],
+      findSkillsId => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
+      skillInstallerId => const ['安装技能', '安装插件', '管理技能', '管理插件'],
       'markitdown' => const ['Microsoft', '微软', 'MarkItDown'],
       _ => const [],
     },
@@ -97,7 +94,7 @@ const _builtinPlugins = <_BuiltinCapability>[
     superNotesId,
     superNotesName,
     superNotesIntro,
-    '对话笔记',
+    notesDetailName,
     examples: [
       '帮我记下一个读书方法。每读完一章，合上书，凭记忆写下三个要点。',
       '帮我列一份两天一夜的露营清单，按用途分类，存成笔记。',
@@ -110,7 +107,7 @@ const _builtinPlugins = <_BuiltinCapability>[
         '3. 让笔记图文并茂\n聊天中生成的图片、表格和可视化图表，都可以让 π 插入笔记的指定位置。例如将每周的训练记录整理成表格，插在训练计划下面，方便日后查看。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.chat,
-    skills: ['conversation-notes-skill', noteVisualizationSkillId],
+    skills: [notesDetailId, noteVisualizationSkillId],
     tools: [('manage_notes', '查找、整理和保存笔记')],
   ),
   _BuiltinCapability(
@@ -134,8 +131,8 @@ const _builtinPlugins = <_BuiltinCapability>[
     tools: [_readMaterial],
   ),
   _BuiltinCapability(
-    'create-skill',
-    '创建工具',
+    createSkillId,
+    createSkillDisplayName,
     '告诉 π 你想做什么，把任何想法变成能反复使用的插件/技能以及MCP。',
     '工具创作',
     examples: [
@@ -251,8 +248,8 @@ const _builtinPlugins = <_BuiltinCapability>[
 
 final _builtinSkills = <_BuiltinCapability>[
   _BuiltinCapability(
-    'find-skills',
-    'Find Skills',
+    findSkillsId,
+    findSkillsName,
     findSkillsIntro,
     '扩展发现',
     examples: [
@@ -265,7 +262,7 @@ final _builtinSkills = <_BuiltinCapability>[
         '1. 从任务出发查找\nπ 会先看已有工具和市场里的选项。如果还没找到合适的，你也可以允许 π 联网查找公开项目。\n\n'
         '2. 看懂各自的区别\nπ 会说明工具来自哪里、能做什么，以及是否需要登录或额外授权。只想比较时，可以先看结果，再决定装哪个。',
     website: 'https://www.skills.sh/vercel-labs/skills/find-skills',
-    upstream: 'Find Skills',
+    upstream: findSkillsName,
     developer: 'Vercel Labs（上游），第七世界（适配）',
     sourceAsset: 'assets/builtin_plugins/market_documents/find-skills.md',
     tools: [
@@ -275,8 +272,8 @@ final _builtinSkills = <_BuiltinCapability>[
     ],
   ),
   _BuiltinCapability(
-    'skill-installer',
-    'Skill Installer',
+    skillInstallerId,
+    skillInstallerName,
     skillInstallerIntro,
     '扩展管理',
     examples: [
@@ -293,7 +290,7 @@ final _builtinSkills = <_BuiltinCapability>[
   ),
   _BuiltinCapability(
     memorySkill,
-    '记忆管理',
+    memoryName,
     memoryDescription,
     '个人偏好',
     version: memoryVersion,
@@ -334,8 +331,8 @@ const _builtinPluginSkills = <_BuiltinCapability>[
     tools: [_findBook, _inspectBook],
   ),
   _BuiltinCapability(
-    'conversation-notes-skill',
-    '对话笔记',
+    notesDetailId,
+    notesDetailName,
     '在聊天中查找、续写和合并笔记。',
     '笔记管理',
     examples: [
@@ -350,8 +347,8 @@ const _builtinPluginSkills = <_BuiltinCapability>[
     tools: [('manage_notes', '查找、整理和保存笔记')],
   ),
   _BuiltinCapability(
-    'note-visualize',
-    '创建可视化',
+    noteVisualizationSkillId,
+    noteVisualizationDisplayName,
     '把文字、步骤或数据整理成容易看懂的图。',
     '图解',
     examples: [
@@ -396,9 +393,7 @@ Future<void> _startBuiltinChat(
   if (item.id == compressionSkill) return;
   final skill = item.action != _BuiltinAction.chat
       ? null
-      : item.id == 'conversation-notes-skill'
-      ? _builtinById['conversation-notes']
-      : item;
+      : _builtinById[item.switchId];
   if (skill != null && await cloud.hasEmailSession) {
     try {
       await cloud.requireBuiltinSkillEnabled(skill.id, skill.name);
@@ -415,7 +410,7 @@ Future<void> _startBuiltinChat(
           ? const {}
           : {'type': 'builtin_skill', 'id': skill.id, 'name': skill.name},
       prompt: prompt,
-      startNewChat: skill?.id == 'create-skill',
+      startNewChat: skill?.id == createSkillId,
     ),
   );
 }

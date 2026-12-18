@@ -129,6 +129,27 @@ class MainActivity : FlutterActivity() {
             "xiaoqi_app/runtime_config",
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "shareToWechat" -> {
+                    val url = call.argument<String>("url")
+                    val uri = url?.let { android.net.Uri.parse(it) }
+                    if (uri?.scheme !in setOf("https", "http") || uri?.host.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            setPackage("com.tencent.mm")
+                            putExtra(Intent.EXTRA_TEXT, url)
+                        }
+                        try {
+                            startActivity(send)
+                            result.success(true)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.success(false)
+                        } catch (_: SecurityException) {
+                            result.success(false)
+                        }
+                    }
+                }
                 "openWechat" -> {
                     val intent = packageManager.getLaunchIntentForPackage("com.tencent.mm")
                     if (intent == null) {

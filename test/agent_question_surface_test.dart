@@ -1,13 +1,69 @@
 import 'package:a2ui_core/a2ui_core.dart' as a2ui;
 import 'package:a2ui_flutter/a2ui_flutter.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/config/agent_surface_theme.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/domain/inline_question.dart';
 import 'package:xiaoqi_app/pages/home_page.dart'
     show agentQuestionCatalogForTesting, buildAgentQuestionOverlayLayout;
 
+void expectQuietPrevious(WidgetTester tester) {
+  final previous = tester.widget<TextButton>(
+    find.widgetWithText(TextButton, '上一题'),
+  );
+  final style = previous.style!;
+  expect(previous.onPressed, isNotNull);
+  expect(
+    style.overlayColor!.resolve({WidgetState.pressed}),
+    Colors.transparent,
+  );
+  expect(style.elevation!.resolve({WidgetState.pressed}), 0);
+  expect(style.splashFactory, NoSplash.splashFactory);
+  expect(style.overlayColor!.resolve({WidgetState.focused})?.a, greaterThan(0));
+}
+
 void main() {
+  for (final width in [360.0, 800.0]) {
+    testWidgets('neither question arrow paints a pressed overlay at $width', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 804);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await _showQuestions(tester, overlay: true, inline: true);
+      for (final direction in ['下一题', '上一题']) {
+        final label = find.text(direction);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find
+              .ancestor(of: label, matching: find.byType(RepaintBoundary))
+              .first,
+        );
+        Future<List<int>?> pixels() => tester.runAsync(() async {
+          final image = await boundary.toImage();
+          try {
+            return (await image.toByteData())!.buffer.asUint8List();
+          } finally {
+            image.dispose();
+          }
+        });
+        final before = await pixels();
+        expect(before, isNotEmpty);
+        final press = await tester.startGesture(tester.getCenter(label));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(listEquals(before, await pixels()), isTrue, reason: direction);
+        await press.up();
+        await tester.pumpAndSettle();
+        expect(
+          find.text(direction == '下一题' ? '要补充什么？' : '用哪种形式？'),
+          findsOneWidget,
+        );
+      }
+    });
+  }
   testWidgets(
     'ordinary A2UI questions skip one, swipe and collapse without interrupting',
     (tester) async {
@@ -26,6 +82,7 @@ void main() {
       await tester.tap(find.text('跳过'));
       await tester.pumpAndSettle();
       expect(find.text('要补充什么？'), findsOneWidget);
+      expectQuietPrevious(tester);
       expect((actions.last.context['draft'] as Map)['format'], {
         'skipped': true,
       });
@@ -96,6 +153,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('要补充什么？'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '保留日期');
+    expectQuietPrevious(tester);
     await tester.tap(find.text('上一题'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('下一题'));

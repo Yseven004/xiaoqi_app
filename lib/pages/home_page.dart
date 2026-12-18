@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min, pi, sin;
-import 'dart:ui' show ImageByteFormat, ImageFilter;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart'
     show
@@ -40,7 +40,6 @@ import '../services/account_paths.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import '../services/account_preferences.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
@@ -48,6 +47,8 @@ import '../features/scheduled_tasks/schedule_editor.dart';
 import '../features/scheduled_tasks/schedule_page.dart';
 import '../features/scheduled_tasks/scheduled_tasks.dart';
 import '../features/ai_study_annotation/data/ai_conversation_history.dart';
+import '../features/ai_study_annotation/data/chat_share.dart';
+import 'chat_share_page.dart';
 import '../features/ai_study_annotation/domain/ai_chat_web_source.dart';
 import '../features/ai_study_annotation/domain/ai_chat_process.dart';
 import '../features/ai_study_annotation/domain/reply_lifecycle.dart';
@@ -85,6 +86,7 @@ import '../services/agent_memory_store.dart';
 import '../services/agent_memory_http.dart';
 import 'memory_device_action.dart';
 import 'package:pi_resources/memory.dart';
+import 'package:pi_resources/output_format_request.dart';
 import '../services/task_artifact_downloads.dart';
 import '../services/task_file_document.dart';
 import '../widgets/task_artifact_links.dart';
@@ -4283,7 +4285,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .toList();
       ++_annotationDraftEpoch;
       unawaited(_persistAnnotationDraft().catchError((Object _) {}));
-      if (_composerController.messageText == rawText &&
+      // Leave the chip visible and removable for the requested follow-up.
+      if (!userMessage.isSelectionOnly &&
+          _composerController.messageText == rawText &&
           jsonEncode(_composerController.messageMetadata()) ==
               jsonEncode(selectedCapability)) {
         _composerController.setMessage('', null, isExplicit: false);
@@ -4999,6 +5003,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     List<AiConversationMessage> history,
   ) async {
     final aiMessages = <Map<String, Object?>>[];
+    final selectionOnly = history.lastOrNull?.isSelectionOnly == true;
     AiConversationMessage? user;
     for (final message in history.where((item) => !item.isDeletedMarker)) {
       if (message.isUser) user = message;
@@ -5050,7 +5055,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ];
       for (final attachment in message.attachments) {
         if (attachment.isAnnotationExplanation) continue;
-        final ready = await _prepareAttachment(attachment);
+        final ready = selectionOnly
+            ? attachment
+            : await _prepareAttachment(attachment);
         parts.add({
           'type': 'text',
           'text': '附件《${ready.name}》（资料 ID：${ready.id}）',
@@ -5389,13 +5396,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     bool isCurrent() => _isCurrentRequest(generation, conversationId);
     if (!isCurrent()) return null;
     final conversationBookName = conversation?.bookName.trim() ?? '';
-    final bookId =
+    final associatedBookId =
         conversation?.bookId ??
         (conversationBookName.isNotEmpty &&
                 conversationBookName == _selectedReadingTaskBookName.trim()
             ? _selectedReadingTaskBookId
             : null);
-    final resumesBookTask = resumeTaskId != null && bookId != null;
+    final resumesBookTask = resumeTaskId != null && associatedBookId != null;
     var learningTaskId = conversation?.learningTaskId;
     String? usageTaskTitle;
     final resumesLearningTask = resumeTaskId != null && learningTaskId != null;
@@ -5428,6 +5435,53 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             isCurrent: isCurrent,
           );
     if (!isCurrent()) return null;
+    final selectionOnly =
+        question.isSelectionOnly &&
+        textContinuationOf == null &&
+        !hasAnnotationBatch &&
+        !readingDiscussion;
+    final formatOnly =
+        !readingDiscussion &&
+        resumeTaskId == null &&
+        textContinuationOf == null &&
+        !hasAnnotationBatch &&
+        !question.isQuestionAnswer &&
+        question.capabilityMetadata == null &&
+        question.workReferenceQuestionId == null &&
+        question.attachments.isEmpty &&
+        question.annotations.isEmpty &&
+        (question.readingPassage ?? '').trim().isEmpty &&
+        missingFormatSubject(question.text) != null &&
+        !history
+            .takeWhile((m) => m.id != question.id)
+            .any((m) => m.isUser && !m.isDeletedMarker);
+    final skipImplicitSources = selectionOnly || formatOnly;
+    // Existing history keeps the task association. A removed task must not
+    // keep supplying its old book as ambient context in ordinary chat.
+    LearningSpaceStore? activeTaskStore;
+    if (learningTaskId case final taskId? when resumeTaskId == null) {
+      try {
+        final store = await LearningSpaceStore.open();
+        switch (await store.taskMembership(taskId)) {
+          case LearningTaskMembership.active:
+            activeTaskStore = store;
+          case LearningTaskMembership.removed:
+            learningTaskId = null;
+          case LearningTaskMembership.absent:
+            throw const AiException('这条会话不在当前账号的学习任务中');
+        }
+      } on StateError {
+        throw const AiException('无法确认学习任务归属，请重试');
+      }
+      if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+        return null;
+      }
+    }
+    final detached =
+        conversation?.learningTaskId != null && learningTaskId == null;
+    final bookId = skipImplicitSources || (detached && !readingDiscussion)
+        ? null
+        : associatedBookId;
     final passage = conversationId == _companionConversationId
         ? _readingPassage
         : null;
@@ -5450,12 +5504,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               message.isDeletedMarker ||
               message.workId != workId,
         );
-    final readingContext = firstQuestionInWork && !resumesBookTask
+    final readingContext =
+        bookId != null && firstQuestionInWork && !resumesBookTask
         ? await loadReadingTaskContext(_bookLibrary, bookId, sourceId: sourceId)
         : '';
     if (!isCurrent()) return null;
     final materials = <Map<String, Object?>>[
-      if (!resumesBookTask && !resumesLearningTask)
+      if (!skipImplicitSources && !resumesBookTask && !resumesLearningTask)
         ...await _agentTaskMaterials(
           history,
           workId: workId,
@@ -5464,39 +5519,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
     ];
     final readingMaterialIssues = <Map<String, String>>[];
-    if (learningTaskId case final taskId? when resumeTaskId == null) {
+    if (!skipImplicitSources &&
+        activeTaskStore != null &&
+        learningTaskId != null) {
       try {
-        final store = await LearningSpaceStore.open();
-        switch (await store.taskMembership(taskId)) {
-          case LearningTaskMembership.active:
-            usageTaskTitle = (await store.tasks())
-                .where((task) => task.id == taskId)
-                .firstOrNull
-                ?.title;
-            materials.addAll(
-              await _learningKnowledgeMaterials(
-                store,
-                taskId,
-                query: question.text,
-                isCurrent: isCurrent,
-                issues: readingMaterialIssues,
-              ),
-            );
-          case LearningTaskMembership.removed:
-            learningTaskId = null;
-          case LearningTaskMembership.absent:
-            throw const AiException('这条会话不在当前账号的学习任务中');
-        }
+        usageTaskTitle = (await activeTaskStore.tasks())
+            .where((task) => task.id == learningTaskId)
+            .firstOrNull
+            ?.title;
+        materials.addAll(
+          await _learningKnowledgeMaterials(
+            activeTaskStore,
+            learningTaskId,
+            query: question.text,
+            isCurrent: isCurrent,
+            issues: readingMaterialIssues,
+          ),
+        );
       } on StateError {
+        if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+          return null;
+        }
+        if (associatedBookId != null) throw const AiException('无法核实任务书籍，请重试');
         learningTaskId = null;
-        if (isCurrent()) _showReplyError('暂时无法读取任务知识库');
+        _showReplyError('暂时无法读取任务知识库');
       }
     }
     var references = ComposerReferences.empty;
     final labels = CapabilityTagTextController.sources(
       presentChatMessage(conversation, question).capability,
     );
-    if (labels.isNotEmpty && isCurrent() && resumeTaskId == null) {
+    if (!selectionOnly &&
+        labels.isNotEmpty &&
+        isCurrent() &&
+        resumeTaskId == null) {
       try {
         final store = await LearningSpaceStore.open();
         references = await ComposerReferences.resolve(store, labels, isCurrent);
@@ -5702,16 +5758,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ? 'question_answer'
         : currentTurnText.trim().isNotEmpty || submitted.annotations.isNotEmpty
         ? null
-        : submitted.capability != null &&
-              submitted.capability?['type'] != 'source'
+        : selectionOnly
         ? 'capability_only'
         : materials.isNotEmpty
         ? 'attachment_only'
         : null;
-    final skillRevisionDraft = await _skillRevisionDraft(question);
+    final skillRevisionDraft = selectionOnly
+        ? null
+        : await _skillRevisionDraft(question);
     final notesService = LearningNotesService.instance;
-    final notesScope = await notesService.accountScope();
-    final nativeNotesEnabled = await notesService.selected(capability);
+    final notesScope = selectionOnly ? null : await notesService.accountScope();
+    final nativeNotesEnabled =
+        !selectionOnly && await notesService.selected(capability);
     if (nativeNotesEnabled) notesService.processing(conversationId);
     final turnMetadata = <String, dynamic>{
       'inline_questions': true,
@@ -10760,455 +10818,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _shareReply(AiConversationMessage message) async {
     final record = _conversation;
     if (record == null) return;
-    final rounds = <_ChatShareRound>[];
-    for (final answer in record.messages.where((item) => !item.isUser)) {
-      final question = record.nodeById(answer.parentMessageId ?? '');
-      if (question == null || !question.isUser || answer.isIncomplete) continue;
-      final questionText = question.isQuestionAnswer
-          ? '补充回答'
-          : presentChatMessage(record, question).text.trim();
-      final answerText = chatReplyPlainText(record, answer).trim();
-      if (questionText.isEmpty || answerText.isEmpty) continue;
-      rounds.add(
-        _ChatShareRound(
-          messageId: answer.id,
-          question: questionText,
-          answer: answerText,
-          sources: answer.agentWebSources,
+    final rounds = ChatShareRound.fromConversation(record);
+    if (!rounds.any((round) => round.messageId == message.id)) {
+      AppToast.show(
+        context,
+        message.isIncomplete || message.agentTaskPending
+            ? '回复尚未完成，暂时无法分享'
+            : '这条回复没有可分享的正文',
+      );
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => guardPrivateAnnotationContent(
+          revision,
+          ChatSharePage(
+            rounds: rounds,
+            initialId: message.id,
+            links: ChatShareLinks(record.id),
+          ),
         ),
-      );
-    }
-    if (!rounds.any((round) => round.messageId == message.id)) return;
-    final selected = <String>{message.id};
-    final previewKeys = <int, GlobalKey>{};
-    final preferences = await SharedPreferences.getInstance();
-    var storageKey = 'chat-share.${record.id}.${message.id}';
-    var shareId = preferences.getString('$storageKey.id');
-    var shareUrl = preferences.getString('$storageKey.url');
-    var busy = false;
-    final revokedShareIds = <String>{};
-    final existingSharesFuture = CapabilityCloudSync.instance.listChatShares();
-    if (shareId != null) {
-      try {
-        await CapabilityCloudSync.instance.associateChatShare(
-          shareId,
-          conversationId: record.id,
-        );
-      } on Object {
-        // Deletion retries association before revoking this conversation's shares.
-      }
-    }
-    if (!mounted) return;
-
-    List<_ChatShareRound> selectedRounds() => rounds
-        .where((round) => selected.contains(round.messageId))
-        .toList(growable: false);
-
-    List<_ChatShareRound> previewRounds() {
-      const maxAnswerCharacters = 4200;
-      final result = <_ChatShareRound>[];
-      for (final round in selectedRounds()) {
-        final parts = _splitShareAnswer(round.answer, maxAnswerCharacters);
-        for (var index = 0; index < parts.length; index++) {
-          result.add(
-            _ChatShareRound(
-              messageId: round.messageId,
-              question: index == 0 ? round.question : '${round.question}（续）',
-              answer: parts[index],
-              sources: index == parts.length - 1 ? round.sources : const [],
-            ),
-          );
-        }
-      }
-      return result;
-    }
-
-    List<List<_ChatShareRound>> previewPages() {
-      final pages = <List<_ChatShareRound>>[];
-      var current = <_ChatShareRound>[];
-      var characters = 0;
-      for (final round in previewRounds()) {
-        final length = round.question.length + round.answer.length;
-        if (current.isNotEmpty && characters + length > 4800) {
-          pages.add(current);
-          current = <_ChatShareRound>[];
-          characters = 0;
-        }
-        current.add(round);
-        characters += length;
-      }
-      if (current.isNotEmpty) pages.add(current);
-      return pages;
-    }
-
-    Future<void> shareImages() async {
-      final directory = await getTemporaryDirectory();
-      final pixelRatio = MediaQuery.devicePixelRatioOf(context).clamp(1.5, 2.5);
-      final files = <XFile>[];
-      final pages = previewPages();
-      for (var index = 0; index < pages.length; index++) {
-        final boundary = previewKeys[index]?.currentContext?.findRenderObject();
-        if (boundary is! RenderRepaintBoundary) continue;
-        final image = await boundary.toImage(pixelRatio: pixelRatio);
-        final data = await image.toByteData(format: ImageByteFormat.png);
-        image.dispose();
-        if (data == null) continue;
-        final file = File(
-          '${directory.path}${Platform.pathSeparator}xiaoqi-share-${message.id}-${index + 1}.png',
-        );
-        await file.writeAsBytes(data.buffer.asUint8List(), flush: true);
-        files.add(XFile(file.path, mimeType: 'image/png'));
-      }
-      if (files.isEmpty) throw StateError('长图生成失败');
-      await SharePlus.instance.share(
-        ShareParams(files: files, text: '来自 π 的问答'),
-      );
-    }
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          Future<void> run(Future<void> Function() action) async {
-            if (busy) return;
-            setSheetState(() => busy = true);
-            try {
-              await action();
-            } catch (error) {
-              if (mounted) AppToast.show(this.context, '分享失败，请重试');
-            } finally {
-              if (sheetContext.mounted) setSheetState(() => busy = false);
-            }
-          }
-
-          return SafeArea(
-            child: Material(
-              color: Colors.white,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(24),
-              ),
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  14,
-                  20,
-                  20 + MediaQuery.viewInsetsOf(context).bottom,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 36,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFD4D7DC),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const Text(
-                        '选择要分享的问答',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (final round in rounds)
-                        CheckboxListTile(
-                          value: selected.contains(round.messageId),
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          title: Text(
-                            round.question,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onChanged: busy
-                              ? null
-                              : (checked) {
-                                  if (checked != true && selected.length == 1) {
-                                    return;
-                                  }
-                                  setSheetState(() {
-                                    checked == true
-                                        ? selected.add(round.messageId)
-                                        : selected.remove(round.messageId);
-                                    final ids = selected.toList()..sort();
-                                    storageKey =
-                                        'chat-share.${record.id}.${ids.join('-')}';
-                                    shareId = preferences.getString(
-                                      '$storageKey.id',
-                                    );
-                                    shareUrl = preferences.getString(
-                                      '$storageKey.url',
-                                    );
-                                  });
-                                },
-                        ),
-                      if (shareUrl != null) ...[
-                        const SizedBox(height: 4),
-                        SelectableText(
-                          shareUrl!,
-                          style: const TextStyle(
-                            color: Color(0xFF3158D8),
-                            fontSize: 13,
-                          ),
-                        ),
-                      ],
-                      FutureBuilder<List<Map<String, dynamic>>>(
-                        future: existingSharesFuture,
-                        builder: (context, snapshot) {
-                          if (!snapshot.hasData) {
-                            if (snapshot.hasError) {
-                              return const Padding(
-                                padding: EdgeInsets.only(top: 8),
-                                child: Text(
-                                  '已有链接暂时无法读取',
-                                  style: TextStyle(
-                                    color: Color(0xFF858A92),
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              );
-                            }
-                            return const SizedBox.shrink();
-                          }
-                          final existing = snapshot.data!
-                              .where((item) {
-                                final linkedConversation =
-                                    item['conversation_id']?.toString().trim();
-                                return linkedConversation == record.id ||
-                                    linkedConversation == null ||
-                                    linkedConversation.isEmpty;
-                              })
-                              .where(
-                                (item) => !revokedShareIds.contains(
-                                  item['id']?.toString(),
-                                ),
-                              )
-                              .toList(growable: false);
-                          if (existing.isEmpty) return const SizedBox.shrink();
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  '已有公开链接',
-                                  style: TextStyle(
-                                    color: Color(0xFF62666D),
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                for (final item in existing)
-                                  ListTile(
-                                    dense: true,
-                                    contentPadding: EdgeInsets.zero,
-                                    title: SelectableText(
-                                      item['url']?.toString() ?? '',
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    subtitle: Text(
-                                      item['conversation_id'] == record.id
-                                          ? '本会话'
-                                          : '旧链接，未关联会话',
-                                      style: const TextStyle(fontSize: 11),
-                                    ),
-                                    trailing: Wrap(
-                                      spacing: 0,
-                                      children: [
-                                        IconButton(
-                                          tooltip: '复制链接',
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: busy
-                                              ? null
-                                              : () => run(() async {
-                                                  await Clipboard.setData(
-                                                    ClipboardData(
-                                                      text:
-                                                          item['url']
-                                                              ?.toString() ??
-                                                          '',
-                                                    ),
-                                                  );
-                                                  if (mounted) {
-                                                    AppToast.show(
-                                                      this.context,
-                                                      '链接已复制',
-                                                    );
-                                                  }
-                                                }),
-                                          icon: const Icon(
-                                            Icons.copy_outlined,
-                                            size: 18,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          tooltip: '撤销链接',
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: busy
-                                              ? null
-                                              : () => run(() async {
-                                                  final id = item['id']
-                                                      ?.toString();
-                                                  if (id == null) return;
-                                                  await CapabilityCloudSync
-                                                      .instance
-                                                      .revokeChatShare(id);
-                                                  revokedShareIds.add(id);
-                                                  if (shareId == id) {
-                                                    await preferences.remove(
-                                                      '$storageKey.id',
-                                                    );
-                                                    await preferences.remove(
-                                                      '$storageKey.url',
-                                                    );
-                                                    shareId = null;
-                                                    shareUrl = null;
-                                                  }
-                                                  if (mounted) {
-                                                    AppToast.show(
-                                                      this.context,
-                                                      '公开链接已撤销',
-                                                    );
-                                                  }
-                                                }),
-                                          icon: const Icon(
-                                            Icons.link_off_outlined,
-                                            size: 18,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      for (final entry in previewPages().indexed)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: RepaintBoundary(
-                            key: previewKeys.putIfAbsent(
-                              entry.$1,
-                              () => GlobalKey(),
-                            ),
-                            child: _ChatSharePreview(rounds: entry.$2),
-                          ),
-                        ),
-                      if (previewPages().length > 1)
-                        Text(
-                          '内容较长，将生成 ${previewPages().length} 张清晰图片',
-                          style: const TextStyle(
-                            color: Color(0xFF70747C),
-                            fontSize: 12,
-                          ),
-                        ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          _ChatShareAction(
-                            icon: Icons.image_outlined,
-                            label: '生成长图',
-                            enabled: !busy,
-                            onTap: () => run(shareImages),
-                          ),
-                          _ChatShareAction(
-                            icon: Icons.link,
-                            label: shareUrl == null ? '复制公开链接' : '复制链接',
-                            enabled: !busy,
-                            onTap: () => run(() async {
-                              if (shareUrl == null) {
-                                final result = await CapabilityCloudSync
-                                    .instance
-                                    .createChatShare(
-                                      conversationId: record.id,
-                                      rounds: [
-                                        for (final round in selectedRounds())
-                                          round.toJson(),
-                                      ],
-                                    );
-                                shareId = result['id']?.toString();
-                                shareUrl = result['url']?.toString();
-                                if (shareId == null || shareUrl == null) {
-                                  throw StateError('分享链接无效');
-                                }
-                                await preferences.setString(
-                                  '$storageKey.id',
-                                  shareId!,
-                                );
-                                await preferences.setString(
-                                  '$storageKey.url',
-                                  shareUrl!,
-                                );
-                              }
-                              await Clipboard.setData(
-                                ClipboardData(text: shareUrl!),
-                              );
-                              if (mounted) AppToast.show(this.context, '链接已复制');
-                            }),
-                          ),
-                          _ChatShareAction(
-                            icon: Icons.ios_share_outlined,
-                            label: '系统分享',
-                            enabled: !busy,
-                            onTap: () => run(() async {
-                              await SharePlus.instance.share(
-                                ShareParams(
-                                  text:
-                                      shareUrl ??
-                                      selectedRounds()
-                                          .map(
-                                            (round) =>
-                                                '提问：${round.question}\n\n回答：${round.answer}',
-                                          )
-                                          .join('\n\n——\n\n'),
-                                ),
-                              );
-                            }),
-                          ),
-                          if (shareId != null)
-                            _ChatShareAction(
-                              icon: Icons.link_off,
-                              label: '撤销链接',
-                              enabled: !busy,
-                              destructive: true,
-                              onTap: () => run(() async {
-                                await CapabilityCloudSync.instance
-                                    .revokeChatShare(shareId!);
-                                await preferences.remove('$storageKey.id');
-                                await preferences.remove('$storageKey.url');
-                                if (!sheetContext.mounted) return;
-                                setSheetState(() {
-                                  shareId = null;
-                                  shareUrl = null;
-                                });
-                                if (mounted)
-                                  AppToast.show(this.context, '公开链接已撤销');
-                              }),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
       ),
     );
   }
@@ -12583,11 +12214,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       if (fromTaskId != null) {
         final store = await LearningSpaceStore.open();
-        final ownsTask = await store.ownsTask(fromTaskId);
+        final membership = await store.taskMembership(
+          fromTaskId,
+          bookId: citedSource == null ? null : bookId,
+        );
         if (!current()) return;
-        if (!ownsTask) {
-          _showReplyError('这项学习任务不在当前账号');
-          return;
+        switch (membership) {
+          case LearningTaskMembership.absent:
+            _showReplyError('这项学习任务不在当前账号或书籍已变更');
+            return;
+          case LearningTaskMembership.removed:
+            if (citedSource == null) {
+              _showReplyError('这项学习任务已移除');
+              return;
+            }
+            // Open only the same account's exact cited edition, never
+            // recreate the task or attach it to the reader.
+            fromTaskId = null;
+          case LearningTaskMembership.active:
+            break;
         }
       }
       Future<ReadingCompanionTarget?> resolve(int? sourceId) =>
@@ -17232,6 +16877,7 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
                         children: [
                           if (!_paused && _index > 0)
                             TextButton(
+                              style: PiPressTheme.buttonStyle(null, 0),
                               onPressed: () => _navigate(-1),
                               child: const Text('上一题'),
                             ),
@@ -17246,6 +16892,7 @@ class _AgentQuestionPanelSurfaceState extends State<_AgentQuestionPanelSurface>
                             )
                           else if (_index < _questions.length - 1)
                             FilledButton(
+                              style: PiPressTheme.buttonStyle(null, 0),
                               onPressed: () => _navigate(1),
                               child: const Text('下一题'),
                             )
@@ -20298,14 +19945,26 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       linkKnownRepositories(text, sources),
       metadata?.agentProcessDetails ?? const [],
     );
+    final layout = replyTableLayout(
+      text,
+      keepSource:
+          isStreaming ||
+          context
+                  .dependOnInheritedWidgetOfExactType<
+                    ChatInlineAnnotationScope
+                  >()
+                  ?.annotations
+                  .isNotEmpty ==
+              true,
+    );
     return Align(
       alignment: Alignment.centerLeft,
       child: Theme(
         data: _assistantMarkdownTheme,
         child: ChatAnnotatedMarkdown(
           markdown: GptMarkdown(
-            text,
-            tableBuilder: buildReplyTable,
+            layout.text,
+            tableBuilder: layout.builder,
             style: replyBodyStyle(context),
             styleSheet: dark
                 ? const GptMarkdownStyleSheet()
@@ -20373,193 +20032,6 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       ),
     );
   }
-}
-
-class _ChatShareRound {
-  const _ChatShareRound({
-    required this.messageId,
-    required this.question,
-    required this.answer,
-    required this.sources,
-  });
-
-  final String messageId;
-  final String question;
-  final String answer;
-  final List<AiChatWebSource> sources;
-
-  Map<String, Object?> toJson() => {
-    'question': question,
-    'answer': answer,
-    'sources': [
-      for (final source in sources) {'title': source.title, 'url': source.url},
-    ],
-  };
-}
-
-class _ChatSharePreview extends StatelessWidget {
-  const _ChatSharePreview({required this.rounds});
-
-  final List<_ChatShareRound> rounds;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    color: const Color(0xFFF5F6F8),
-    padding: const EdgeInsets.all(18),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Text(
-          'π',
-          style: TextStyle(
-            color: Color(0xFF24272C),
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        for (final round in rounds) ...[
-          const SizedBox(height: 14),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 320),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF7F7F8),
-                borderRadius: BorderRadius.circular(22),
-              ),
-              child: Text(
-                round.question,
-                style: const TextStyle(fontSize: 15, height: 1.5),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              border: Border.all(color: const Color(0xFFE6E8EC)),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GptMarkdown(
-                  round.answer,
-                  tableBuilder: buildReplyTable,
-                  style: const TextStyle(
-                    color: Color(0xFF303134),
-                    fontSize: 15,
-                    height: 1.55,
-                  ),
-                  animation: GptMarkdownAnimation.none,
-                  blockAnimation: GptMarkdownBlockAnimation.none,
-                  useDollarSignsForLatex: false,
-                ),
-                if (round.sources.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  const Divider(height: 1),
-                  const SizedBox(height: 10),
-                  Text(
-                    '${round.sources.length} 个网页来源',
-                    style: const TextStyle(
-                      color: Color(0xFF686D75),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  for (var index = 0; index < round.sources.length; index++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(
-                        '[${index + 1}] ${round.sources[index].title} · ${round.sources[index].siteName.isNotEmpty ? round.sources[index].siteName : round.sources[index].url}',
-                        style: const TextStyle(
-                          color: Color(0xFF3158D8),
-                          fontSize: 12,
-                          height: 1.4,
-                        ),
-                      ),
-                    ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ],
-    ),
-  );
-}
-
-List<String> _splitShareAnswer(String answer, int maxCharacters) {
-  if (answer.length <= maxCharacters) return [answer];
-  final pages = <String>[];
-  final current = StringBuffer();
-  var currentLength = 0;
-  void flush() {
-    if (currentLength == 0) return;
-    pages.add(current.toString().trim());
-    current.clear();
-    currentLength = 0;
-  }
-
-  for (final paragraph in answer.split('\n')) {
-    final line = paragraph.isEmpty ? '\n' : '$paragraph\n';
-    final codePoints = line.runes.toList(growable: false);
-    if (codePoints.length > maxCharacters) {
-      flush();
-      for (var start = 0; start < codePoints.length; start += maxCharacters) {
-        pages.add(
-          String.fromCharCodes(
-            codePoints.skip(start).take(maxCharacters),
-          ).trim(),
-        );
-      }
-      continue;
-    }
-    if (currentLength + codePoints.length > maxCharacters) flush();
-    current.write(line);
-    currentLength += codePoints.length;
-  }
-  flush();
-  return pages.where((page) => page.isNotEmpty).toList(growable: false);
-}
-
-class _ChatShareAction extends StatelessWidget {
-  const _ChatShareAction({
-    required this.icon,
-    required this.label,
-    required this.enabled,
-    required this.onTap,
-    this.destructive = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool enabled;
-  final VoidCallback onTap;
-  final bool destructive;
-
-  @override
-  Widget build(BuildContext context) => SizedBox(
-    width: 112,
-    height: 48,
-    child: OutlinedButton.icon(
-      onPressed: enabled ? onTap : null,
-      icon: Icon(icon, size: 19),
-      label: Text(label),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: destructive
-            ? const Color(0xFFB33A4A)
-            : const Color(0xFF30343A),
-        side: const BorderSide(color: Color(0xFFDDE0E5)),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-      ),
-    ),
-  );
 }
 
 class _ImageGenerationProgress extends StatelessWidget {

@@ -236,15 +236,15 @@ class LearningSpaceStore {
     return await taskMembership(id) == LearningTaskMembership.active;
   }
 
-  Future<LearningTaskMembership> taskMembership(int id) async {
+  Future<LearningTaskMembership> taskMembership(int id, {int? bookId}) async {
     await checkAccount();
     final rows = await _db.rawQuery(
       '''
       SELECT m.removed FROM $_tasks t
       LEFT JOIN $_taskManagement m ON m.task_id = t.id
-      WHERE t.id = ? AND t.scope = ?
+      WHERE t.id = ? AND t.scope = ? ${bookId == null ? '' : 'AND t.book_id = ?'}
     ''',
-      [id, scope],
+      [id, scope, ?bookId],
     );
     await checkAccount();
     if (rows.isEmpty) return LearningTaskMembership.absent;

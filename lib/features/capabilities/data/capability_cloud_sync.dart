@@ -357,21 +357,31 @@ class CapabilityCloudSync {
     final session = _emailSessionRevision.value;
     try {
       await loadBuiltinSkillSettings();
-    } catch (_) {
+    } catch (error) {
+      _checkCapabilitySession(session);
+      if (error is CapabilityCloudResponseError && error.status == 401) {
+        throw StateError('登录已失效，请重新登录后再选择「$name」。');
+      }
+      if (error is TimeoutException ||
+          error is SocketException ||
+          error is http.ClientException) {
+        throw StateError('网络连接中断，请检查网络后再选择「$name」。');
+      }
       throw StateError('无法确认「$name」的启用状态，请稍后重试。');
     }
     if (session != _emailSessionRevision.value) {
       throw StateError('账号已切换，请重新选择。');
     }
     final settings = _builtinSkillSettings.value;
+    final parentId = builtinAgentCatalog[id]?.parentId;
     if (settings?[id] == null ||
-        (id == noteVisualizationSkillId &&
-            settings?['conversation-notes'] == null)) {
+        (parentId != null && settings?[parentId] == null)) {
       throw StateError('当前服务暂不支持「$name」，请稍后重试。');
     }
-    if (id == noteVisualizationSkillId &&
-        settings?['conversation-notes'] == false) {
-      throw StateError('请先在「我的 → 官方内置」中启用超级笔记。');
+    if (parentId != null && settings?[parentId] == false) {
+      throw StateError(
+        '请先在「我的 → 官方内置」中启用${builtinAgentCatalog[parentId]!.name}。',
+      );
     }
     if (settings?[id] == false) {
       throw StateError('请先在「我的 → 官方内置」中启用$name。');
@@ -387,9 +397,23 @@ class CapabilityCloudSync {
     final previous = queued != null && queued.$1 == session
         ? queued.$2
         : Future<void>.value();
-    final operation = previous.then(
-      (_) => _readBuiltinSkillSettings(session, change),
-    );
+    final operation = previous.then((_) async {
+      try {
+        await _readBuiltinSkillSettings(session, change);
+      } catch (error) {
+        // A transient read can be retried once. Never replay a visibility
+        // change or fall back to a cached permission.
+        if (change != null ||
+            capabilitySyncFailureFor(error)?.canRetry != true ||
+            (error is CapabilityCloudResponseError &&
+                (error.status == 401 || error.status == 429))) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        _checkCapabilitySession(session);
+        await _readBuiltinSkillSettings(session, null);
+      }
+    });
     _builtinSkillSettingsQueue = (session, operation.catchError((Object _) {}));
     return operation;
   }

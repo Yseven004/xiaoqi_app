@@ -19,6 +19,46 @@ import 'package:xiaoqi_app/features/capabilities/presentation/created_skill_repl
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 
 void main() {
+  test('聊天标签和执行请求使用同一能力目录，保留独立安装的身份', () {
+    for (final entry in builtinAgentCatalog.entries) {
+      final label = {'type': 'builtin_skill', 'id': entry.key, 'name': '旧名'};
+      expect(CapabilityTagTextController.submittedLabels('', label), [
+        entry.value.name,
+      ]);
+      final sent = CapabilityTagTextController.executionMetadata(label);
+      expect(sent['name'], entry.value.name);
+      expect(sent['id'], entry.key);
+    }
+    for (final quick in [
+      ComposerQuickAction.createSkill,
+      ComposerQuickAction.visualize,
+      ComposerQuickAction.superNotes,
+    ]) {
+      expect(quick.label, builtinAgentCatalog[quick.id]?.name);
+    }
+    final detail = {
+      'type': 'builtin_skill',
+      'id': notesDetailId,
+      'name': notesDetailName,
+    };
+    expect(
+      CapabilityTagTextController.executionMetadata(detail)['id'],
+      superNotesId,
+    );
+    final personal = {
+      ...detail,
+      'type': 'plugin',
+      'display_name': '私人笔记',
+      'version_id': 'v3',
+    };
+    expect(CapabilityTagTextController.submittedLabels('', personal), ['私人笔记']);
+    expect(CapabilityTagTextController.executionMetadata(personal), {
+      ...detail,
+      'type': 'plugin',
+      'version_id': 'v3',
+    });
+  });
+
   testWidgets(
     'built-in visualization supersedes old installed packages and keeps its artwork',
     (tester) async {
