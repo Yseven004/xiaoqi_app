@@ -695,6 +695,11 @@ void main() {
   testWidgets(
     'draft photo opens edge to edge and closes back to its composer',
     (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 780);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
       final bytes = await tester.runAsync(pictureBytes);
       await tester.pumpWidget(
         MaterialApp(
@@ -749,6 +754,36 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('标注'), findsOneWidget);
       expect(find.byTooltip('下载原图'), findsOneWidget);
+      final photo = find.descendant(of: viewer, matching: find.byType(Image));
+      final transform = tester
+          .widget<InteractiveViewer>(viewer)
+          .transformationController!;
+      transform.value = Matrix4.identity()
+        ..translateByDouble(-90, -195, 0, 1)
+        ..scaleByDouble(1.5, 1.5, 1, 1);
+      await tester.pumpAndSettle();
+      final original = tester.getRect(photo);
+      expect(original.width, closeTo(540, .1));
+      await tester.tap(find.text('注释'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(photo), original);
+      await tester.tapAt(original.bottomCenter - const Offset(0, 12));
+      await tester.pumpAndSettle();
+      final pin = tester.getRect(find.byType(ChatAnnotationPin));
+      await tester.tap(find.byType(TextField));
+      for (final inset in [160.0, 360.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(photo), original);
+        expect(transform.value.getMaxScaleOnAxis(), 1.5);
+        expect(tester.getRect(find.byType(ChatAnnotationPin)), pin);
+        final field = tester.getRect(find.byType(ChatAnnotationInput));
+        expect(field.bottom, lessThanOrEqualTo(780 - inset));
+        expect(field.overlaps(pin), isFalse);
+      }
+      await tester.tap(find.text('注释'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(photo), original);
       await tester.tap(find.byTooltip('关闭预览'));
       await tester.pumpAndSettle();
       expect(find.text('草稿图片'), findsOneWidget);
@@ -903,6 +938,43 @@ void main() {
         tester.getCenter(find.byType(InteractiveViewer).first),
       );
       await tester.pumpAndSettle();
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      tester.view.devicePixelRatio = 1;
+      for (final width in [360.0, 800.0]) {
+        tester.view.physicalSize = Size(width, 810);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        final photo = find.descendant(
+          of: find.byType(InteractiveViewer).first,
+          matching: find.byType(Image),
+        );
+        final photoBefore = tester.getRect(photo);
+        final pinBefore = tester.getRect(find.byType(ChatAnnotationPin));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+        await tester.pumpAndSettle();
+        final pin = tester.getRect(find.byType(ChatAnnotationPin));
+        expect(pin, pinBefore);
+        expect(tester.getRect(photo), photoBefore);
+        final input = tester.getRect(find.byType(ChatAnnotationInput));
+        expect(input.width, width < 600 ? 252 : 320);
+        expect(input.overlaps(pin), isFalse);
+        expect(input.bottom, lessThanOrEqualTo(500));
+        await tester.enterText(find.byType(TextField), '一行\n二行\n三行\n四行');
+        await tester.pumpAndSettle();
+        expect(tester.getRect(photo), photoBefore);
+        expect(
+          tester.getRect(find.byType(ChatAnnotationInput)).bottom,
+          lessThanOrEqualTo(500),
+        );
+        expect(
+          tester.getRect(find.byType(ChatAnnotationInput)).overlaps(pin),
+          isFalse,
+        );
+      }
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '这里加大字号');
       await tester.tap(find.byTooltip('确认评论'));
       await tester.pumpAndSettle();
@@ -1006,6 +1078,11 @@ void main() {
   testWidgets(
     'marking stays in the image viewer without a board card or route',
     (tester) async {
+      List<ChatImageEdit>? completed;
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final directory = (await tester.runAsync(
         () => Directory.systemTemp.createTemp('xiaoqi-inline-drawing-'),
       ))!;
@@ -1036,7 +1113,9 @@ void main() {
             initialIndex: 0,
             conversationId: 'test',
             accountScope: 'test',
-            onComplete: (_) async {},
+            onComplete: (edits) async {
+              completed = edits;
+            },
           ),
         ),
       );
@@ -1057,6 +1136,7 @@ void main() {
       expect(find.byType(DrawingBoardPage), findsOneWidget);
       expect(find.byKey(const ValueKey('drawing-canvas-card')), findsNothing);
       expect(find.byKey(const ValueKey('drawing-finish-button')), findsNothing);
+      expect(find.byTooltip('完成标注').hitTestable(), findsOneWidget);
       expect(find.byKey(const ValueKey('drawing-tool-1')), findsOneWidget);
       expect(find.byType(Dialog), findsNothing);
       await waitFor(
@@ -1085,13 +1165,11 @@ void main() {
       final exported = await tester.runAsync(surface.export);
       expect(exported, isNotNull);
       tester.view.physicalSize = const Size(600, 1000);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpAndSettle();
       final resized = await tester.runAsync(surface.export);
       expect(resized!.pngBytes, orderedEquals(exported!.pngBytes));
+      expect(find.byTooltip('完成标注').hitTestable(), findsOneWidget);
       final imageRect = tester.getRect(
         find.byKey(const ValueKey('inline-drawing:inline')),
       );
@@ -1121,6 +1199,17 @@ void main() {
         painter.controller.value.background,
         isA<ImageBackgroundDrawable>(),
       );
+      await tester.tap(find.byKey(const ValueKey('drawing-tool-1')));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        tester.getCenter(find.byType(FlutterPainter)),
+        const Offset(60, 25),
+      );
+      await tester.pump();
+      await tester.tap(find.byTooltip('完成标注'));
+      await waitFor(tester, () => completed != null);
+      expect(completed!.single.drawingDraftPath, isNotEmpty);
+      expect(completed!.single.imageBytes, isNot(orderedEquals(bytes!)));
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     },

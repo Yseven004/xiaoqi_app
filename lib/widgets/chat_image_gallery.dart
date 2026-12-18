@@ -15,6 +15,7 @@ import '../services/home_chat_drawing_draft_store.dart';
 import '../services/image_gallery_save.dart';
 import 'app_toast.dart';
 import 'chat_annotation_controls.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 class ChatImageSource {
   const ChatImageSource({
@@ -208,8 +209,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
   bool _zoomed = false;
   bool _closing = false;
 
-  bool get _fullScreenBrowse =>
-      widget.fullScreenPreview && !_drawing && !_commentMode;
+  bool get _edgeToEdge => widget.fullScreenPreview && !_drawing;
 
   ChatImageSource get _source => widget.images[_index];
   _ImageEditState? get _current => _states[_source.id];
@@ -590,6 +590,26 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
 
   @override
   Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    final editorHeight = phone ? 56.0 : 68.0;
+    final toolPadding = phone ? 10.0 : 12.0;
+    final toolSize = phone ? const Size(76, 38) : const Size(88, 48);
+    final safe = MediaQuery.viewPaddingOf(context);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final footer = safe.bottom + toolSize.height + 2 * toolPadding;
+    final countHeight = widget.images.length > 1
+        ? 6 + MediaQuery.textScalerOf(context).scale(14) * 1.5
+        : 0.0;
+    // In full-screen previews the controls overlay the photo. In the regular
+    // viewer only the part of the keyboard above the footer covers the page.
+    final commentInsets = _edgeToEdge
+        ? EdgeInsets.only(
+            top: safe.top + countHeight + editorHeight,
+            bottom: math.max(footer, keyboard),
+          )
+        : EdgeInsets.only(bottom: math.max(0.0, keyboard - footer));
+    final buttonText = Theme.of(context).textTheme.labelLarge;
+    final toolLabel = phone ? buttonText?.copyWith(fontSize: 13) : buttonText;
     final total = widget.images.fold<int>(
       0,
       (n, s) =>
@@ -605,6 +625,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF0D0D0F),
+        // Keep the image, zoom transform and all annotation coordinates fixed.
         resizeToAvoidBottomInset: false,
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
@@ -623,68 +644,108 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                   )
                 : null,
             editor: SizedBox(
-              height: 68,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 120),
-                curve: Curves.easeOut,
-                opacity: _commentMode ? 1 : 0,
-                child: IgnorePointer(
-                  ignoring: !_commentMode,
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Container(
-                        padding: const EdgeInsets.only(left: 18, right: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF303032),
-                          borderRadius: BorderRadius.circular(22),
-                          border: Border.all(color: const Color(0xFF48484A)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                total == 0 ? '点击图片以添加注释点位' : '$total 条注释',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14,
+              height: editorHeight,
+              child: _drawing
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          IconButton(
+                            tooltip: '关闭预览',
+                            onPressed: _saving ? null : _close,
+                            icon: const Icon(Icons.close, color: Colors.white),
+                          ),
+                          IconButton(
+                            tooltip: '完成标注',
+                            onPressed: _saving ? null : _finish,
+                            icon: CircleAvatar(
+                              radius: phone ? 17 : 20,
+                              backgroundColor: Colors.white,
+                              child: Icon(
+                                Icons.check_rounded,
+                                size: phone ? 20 : 24,
+                                color: const Color(0xff252525),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : AnimatedOpacity(
+                      duration: const Duration(milliseconds: 120),
+                      curve: Curves.easeOut,
+                      opacity: _commentMode ? 1 : 0,
+                      child: IgnorePointer(
+                        ignoring: !_commentMode,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Container(
+                              padding: EdgeInsets.only(
+                                left: phone ? 14 : 18,
+                                right: phone ? 0 : 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF303032),
+                                borderRadius: BorderRadius.circular(22),
+                                border: Border.all(
+                                  color: const Color(0xFF48484A),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            TextButton(
-                              onPressed: _saving ? null : _finish,
-                              style: TextButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: const Color(0xFF252525),
-                                minimumSize: const Size(64, 40),
-                                shape: const StadiumBorder(),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      total == 0 ? '点击图片以添加注释点位' : '$total 条注释',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: phone ? 12 : 14,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  TextButton(
+                                    onPressed: _saving ? null : _finish,
+                                    style: TextButton.styleFrom(
+                                      backgroundColor: Colors.white,
+                                      foregroundColor: const Color(0xFF252525),
+                                      minimumSize: phone
+                                          ? const Size(54, 32)
+                                          : const Size(64, 40),
+                                      padding: phone
+                                          ? const EdgeInsets.symmetric(
+                                              horizontal: 12,
+                                            )
+                                          : null,
+                                      textStyle: toolLabel,
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    child: Text(_saving ? '保存中…' : '完成'),
+                                  ),
+                                  IconButton(
+                                    tooltip: '关闭预览',
+                                    onPressed: _saving ? null : _close,
+                                    icon: svg.SvgPicture.asset(
+                                      'assets/icons/chat_note_editor/x.svg',
+                                      width: 22,
+                                      height: 22,
+                                      colorFilter: const ColorFilter.mode(
+                                        Colors.white,
+                                        BlendMode.srcIn,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              child: Text(_saving ? '保存中…' : '完成'),
                             ),
-                            IconButton(
-                              tooltip: '关闭预览',
-                              onPressed: _saving ? null : _close,
-                              icon: svg.SvgPicture.asset(
-                                'assets/icons/chat_note_editor/x.svg',
-                                width: 22,
-                                height: 22,
-                                colorFilter: const ColorFilter.mode(
-                                  Colors.white,
-                                  BlendMode.srcIn,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-              ),
             ),
             pages: PageView.builder(
               key: _pageViewKey,
@@ -707,10 +768,11 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                 });
                 unawaited(_load(_source));
               },
-              itemBuilder: (context, index) => _imagePage(widget.images[index]),
+              itemBuilder: (context, index) =>
+                  _imagePage(widget.images[index], commentInsets),
             ),
             tools: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
+              padding: EdgeInsets.symmetric(vertical: toolPadding),
               child: Container(
                 decoration: BoxDecoration(
                   color: const Color(0xFF28282A),
@@ -730,7 +792,9 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                               ? Colors.white
                               : Colors.transparent,
                           shape: const StadiumBorder(),
-                          minimumSize: const Size(88, 48),
+                          minimumSize: toolSize,
+                          textStyle: toolLabel,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         child: const Text('标注'),
                       ),
@@ -741,7 +805,9 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                             ? null
                             : _toggleCommentMode,
                         style: TextButton.styleFrom(
-                          minimumSize: const Size(88, 48),
+                          minimumSize: toolSize,
+                          textStyle: toolLabel,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           shape: const StadiumBorder(),
                           backgroundColor: _commentMode
                               ? Colors.white
@@ -769,44 +835,58 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
     required Widget pages,
     required Widget tools,
   }) {
-    if (_fullScreenBrowse) {
+    if (_edgeToEdge) {
       return Stack(
         fit: StackFit.expand,
         children: [
           pages,
-          if (count != null)
+          if (_commentMode)
             Align(
               alignment: Alignment.topCenter,
-              child: SafeArea(bottom: false, child: count),
-            ),
-          Align(
-            alignment: Alignment.topRight,
-            child: SafeArea(
-              minimum: const EdgeInsets.all(6),
-              child: IconButton(
-                tooltip: '关闭预览',
-                onPressed: _close,
-                style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xA628282A),
+              child: SafeArea(
+                bottom: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [?count, editor],
                 ),
-                icon: svg.SvgPicture.asset(
-                  'assets/icons/chat_note_editor/x.svg',
-                  width: 22,
-                  height: 22,
-                  colorFilter: const ColorFilter.mode(
-                    Colors.white,
-                    BlendMode.srcIn,
+              ),
+            )
+          else ...[
+            if (count != null)
+              Align(
+                alignment: Alignment.topCenter,
+                child: SafeArea(bottom: false, child: count),
+              ),
+            Align(
+              alignment: Alignment.topRight,
+              child: SafeArea(
+                minimum: const EdgeInsets.all(6),
+                child: IconButton(
+                  tooltip: '关闭预览',
+                  onPressed: _close,
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xA628282A),
+                  ),
+                  icon: svg.SvgPicture.asset(
+                    'assets/icons/chat_note_editor/x.svg',
+                    width: 22,
+                    height: 22,
+                    colorFilter: const ColorFilter.mode(
+                      Colors.white,
+                      BlendMode.srcIn,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+          ],
           Positioned(
             left: 0,
             right: 0,
             bottom: 0,
             child: SafeArea(
               top: false,
+              maintainBottomViewPadding: true,
               minimum: const EdgeInsets.symmetric(horizontal: 8),
               child: Row(
                 children: [
@@ -877,7 +957,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
         child: Text('正在打开图片…', style: TextStyle(color: Colors.white70)),
       );
 
-  Widget _imagePage(ChatImageSource source) {
+  Widget _imagePage(ChatImageSource source, EdgeInsets commentInsets) {
     final state = _states[source.id];
     if (state == null) {
       return Center(
@@ -938,37 +1018,37 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                       rect.top + _newPoint!.dy * rect.height,
                     ),
                   );
-            final fieldWidth = math.min(320.0, math.max(0.0, size.width - 64));
-            var fieldLeft = anchor == null ? 0.0 : anchor.dx + 26;
-            if (fieldLeft + fieldWidth > size.width - 12) {
-              fieldLeft = (anchor?.dx ?? 0) - fieldWidth - 26;
-            }
-            fieldLeft = fieldLeft.clamp(
-              12.0,
-              math.max(12.0, size.width - fieldWidth - 12),
-            );
-            final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-            final inputMaxTop = math.max(
-              8.0,
-              math.min(size.height - 140, size.height - keyboardInset - 100),
-            );
-            var fieldTop = ((anchor?.dy ?? 0.0) - 40)
-                .clamp(8.0, inputMaxTop)
-                .toDouble();
             final downloadRect = Rect.fromLTWH(
               visible.right - 64,
               visible.bottom - 64,
               48,
               48,
             );
-            if (Rect.fromLTWH(
-              fieldLeft,
-              fieldTop,
-              fieldWidth,
-              100,
-            ).overlaps(downloadRect)) {
-              fieldTop = math.max(8.0, downloadRect.top - 112);
-            }
+            // Position relative to the rendered pin, including edge clamping.
+            // Anchor one edge so a growing comment expands away from the pin.
+            final pin = pinTopLeft(anchor ?? Offset.zero) & const Size(48, 54);
+            final fieldWidth = math.min(
+              isLearningTablet(context) ? 320.0 : 252.0,
+              math.max(0.0, size.width - 24),
+            );
+            final fieldLeft = (pin.center.dx - fieldWidth / 2)
+                .clamp(12.0, math.max(12.0, size.width - fieldWidth - 12))
+                .toDouble();
+            final topLimit = commentInsets.top + 8;
+            final bottomLimit = size.height - commentInsets.bottom - 8;
+            // A pin may be under the keyboard. Dock its field above the IME
+            // without panning or rescaling the image to reveal that pin.
+            final above = math.min(pin.top - 8, bottomLimit);
+            final below = pin.bottom + 8;
+            final belowLimit =
+                !_edgeToEdge &&
+                    fieldLeft + fieldWidth > downloadRect.left &&
+                    downloadRect.top > below + 48
+                ? math.min(downloadRect.top - 8, bottomLimit)
+                : bottomLimit;
+            final spaceAbove = above - topLimit;
+            final spaceBelow = belowLimit - below;
+            final placeAbove = spaceAbove >= 104 || spaceAbove >= spaceBelow;
             final editorReady =
                 source.id == _source.id &&
                 state.draftPath != null &&
@@ -1104,7 +1184,7 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                     ),
                   ),
                 if (!_drawing &&
-                    !_fullScreenBrowse &&
+                    !_edgeToEdge &&
                     !visible.isEmpty &&
                     visible.width >= 64 &&
                     visible.height >= 64)
@@ -1115,32 +1195,41 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                 if (!_drawing && source.id == _source.id && anchor != null)
                   Positioned(
                     left: fieldLeft,
-                    top: fieldTop,
+                    top: placeAbove ? null : below,
+                    bottom: placeAbove ? size.height - above : null,
                     width: fieldWidth,
-                    child: ChatAnnotationInput(
-                      controller: _comment,
-                      optional: true,
-                      onSubmit: () {
-                        if (_comment.text.trim().isEmpty) {
-                          AppToast.show(context, '请输入评论');
-                          return;
-                        }
-                        setState(_commitComment);
-                        FocusScope.of(context).unfocus();
-                      },
-                      onDelete: _activeComment == null
-                          ? null
-                          : () {
-                              setState(() {
-                                state.annotations = state.annotations
-                                    .where((a) => a.id != _activeComment)
-                                    .toList();
-                                _activeComment = null;
-                                _newPoint = null;
-                                _comment.clear();
-                              });
-                              FocusScope.of(context).unfocus();
-                            },
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: math.max(
+                          0.0,
+                          placeAbove ? spaceAbove : spaceBelow,
+                        ),
+                      ),
+                      child: ChatAnnotationInput(
+                        controller: _comment,
+                        optional: true,
+                        onSubmit: () {
+                          if (_comment.text.trim().isEmpty) {
+                            AppToast.show(context, '请输入评论');
+                            return;
+                          }
+                          setState(_commitComment);
+                          FocusScope.of(context).unfocus();
+                        },
+                        onDelete: _activeComment == null
+                            ? null
+                            : () {
+                                setState(() {
+                                  state.annotations = state.annotations
+                                      .where((a) => a.id != _activeComment)
+                                      .toList();
+                                  _activeComment = null;
+                                  _newPoint = null;
+                                  _comment.clear();
+                                });
+                                FocusScope.of(context).unfocus();
+                              },
+                      ),
                     ),
                   ),
               ],

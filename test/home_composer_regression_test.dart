@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -14,7 +15,10 @@ import 'package:xiaoqi_app/models/agent_material_evidence.dart';
 import 'package:xiaoqi_app/models/note.dart';
 import 'package:xiaoqi_app/widgets/agent_material_navigation.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
+import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
+import 'package:xiaoqi_app/widgets/chat_annotation_controls.dart';
+import 'package:xiaoqi_app/widgets/home_composer_attachment_tray.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
 import 'package:xiaoqi_app/widgets/home_chat_model_selector.dart';
 import 'package:xiaoqi_app/widgets/media_outline.dart';
@@ -32,6 +36,17 @@ import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_tex
 import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
 
 const _canvas = ValueKey('image-border-regression');
+
+Future<File> _whiteImage(Directory root) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawColor(Colors.white, BlendMode.src);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(124, 104);
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  picture.dispose();
+  return File('${root.path}/white.png').writeAsBytes(png!.buffer.asUint8List());
+}
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
@@ -232,8 +247,10 @@ void main() {
   });
 
   testWidgets('切回长会话的首个可见画面就是离开前的位置，不闪过列表底部', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(420, 960));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 960);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     final history = AiConversationHistoryService.instance;
     await tester.runAsync(() async {
       final now = DateTime.now();
@@ -324,6 +341,37 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: HomePage()));
     await _settle(tester);
     await verifyReturn();
+    final jump = find.bySemanticsLabel('跳到回复底部');
+    for (final (width, diameter, arrow) in [
+      (420.0, 38.0, 18.0),
+      (800.0, 40.0, 20.0),
+    ]) {
+      tester.view.physicalSize = Size(width, 960);
+      await _settle(tester);
+      expect(tester.getSize(jump), const Size.square(46));
+      final messageArea = tester.getRect(
+        find.ancestor(of: jump, matching: find.byType(Stack)).first,
+      );
+      expect(messageArea.right - tester.getRect(jump).right, closeTo(10, .1));
+      expect(messageArea.bottom - tester.getRect(jump).bottom, closeTo(12, .1));
+      expect(
+        tester.getSize(
+          find.descendant(of: jump, matching: find.byType(CustomPaint)).first,
+        ),
+        Size.square(diameter),
+      );
+      expect(
+        tester.getSize(
+          find.descendant(of: jump, matching: find.byType(SvgPicture)),
+        ),
+        Size.square(arrow),
+      );
+    }
+    // A tap outside the visible circle still uses the original hit target.
+    await tester.tapAt(tester.getRect(jump).centerRight - const Offset(1, 0));
+    await _settle(tester);
+    expect(offset(), 0);
+    expect(jump, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
     await tester.runAsync(() => history.delete({'长会话', '短会话'}));
@@ -483,6 +531,84 @@ void main() {
     });
   }
 
+  testWidgets('带图草稿的注释贴齐缩略图底边，键盘弹出时工具栏完整可用', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 740);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      final now = DateTime.now();
+      await AiConversationHistoryService.instance.save(
+        AiConversationRecord(
+          id: 'photo-draft',
+          title: '检查注释草稿',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            AiConversationMessage(text: '测试消息', isUser: true, createdAt: now),
+          ],
+        ),
+      );
+      final file = await _whiteImage(root);
+      final photo = HomeChatAttachment(
+        id: 'photo',
+        name: 'white.png',
+        path: file.path,
+        mimeType: 'image/png',
+        byteLength: file.lengthSync(),
+        source: 'image',
+        imageAnnotations: const [
+          ChatAnnotation(id: 'pin', attachmentId: 'photo', comment: '这里'),
+        ],
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'home-chat-draft-attachments:photo-draft',
+        jsonEncode([photo.toJson()]),
+      );
+    });
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+    await _settle(tester);
+    await tester.tap(find.text('检查注释草稿').first);
+    await _settle(tester);
+    final image = find.descendant(
+      of: find.byType(HomeComposerAttachmentTray),
+      matching: find.byType(Image),
+    );
+    final chip = find.byType(ChatAnnotationTray);
+    for (final size in [const Size(800, 1080), const Size(360, 740)]) {
+      tester.view.physicalSize = size;
+      await _settle(tester);
+      expect(find.text('1 条注释'), findsOneWidget);
+      expect(
+        tester.getTopLeft(chip).dx,
+        greaterThan(tester.getTopRight(image).dx),
+      );
+      expect(
+        tester.getBottomLeft(chip).dy,
+        closeTo(tester.getBottomLeft(image).dy, .1),
+      );
+    }
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.controller is CapabilityTagTextController,
+    );
+    await tester.enterText(field, '一\n二\n三\n四\n五');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 350);
+    await _settle(tester);
+    final tools = find.byType(ComposerActionCapsule);
+    expect(tools.hitTestable(), findsNWidgets(3));
+    expect(tester.getTopLeft(tools.first).dy, greaterThanOrEqualTo(44));
+    expect(
+      tester.getBottomLeft(tools.first).dy,
+      lessThanOrEqualTo(tester.getTopLeft(image).dy),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
   testWidgets('主界面顶栏按宽度放置新建会话，保留标题和伴读入口', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 804);
@@ -582,6 +708,63 @@ void main() {
       );
       expect(tester.getSize(copy).width, w < 600 ? 16 : 18);
       expect(tester.getSize(retry), tester.getSize(copy));
+      if (w == 360 || w == 800) {
+        final more = find.byTooltip('更多回复操作');
+        expect(more.hitTestable(), findsOneWidget);
+        final style = tester
+            .widget<IconButton>(
+              find.byWidgetPredicate(
+                (w) => w is IconButton && w.tooltip == '更多回复操作',
+              ),
+            )
+            .style!;
+        const pressed = {WidgetState.pressed};
+        expect(style.overlayColor?.resolve(pressed), Colors.transparent);
+        expect(style.elevation?.resolve(pressed), 0);
+        expect(style.splashFactory, NoSplash.splashFactory);
+        expect(find.byTooltip('赞'), findsNothing);
+        await tester.tap(more);
+        await _settle(tester);
+        final first = tester.getCenter(find.byTooltip('赞'));
+        final card = find
+            .ancestor(
+              of: find.byTooltip('赞'),
+              matching: find.byWidgetPredicate(
+                (w) => w is Material && w.shape is RoundedRectangleBorder,
+              ),
+            )
+            .first;
+        expect(tester.widget<Material>(card).color, Colors.white);
+        expect(
+          tester.getSize(card),
+          w == 360 ? const Size(208, 48) : const Size(232, 52),
+        );
+        var rightEdge = 0.0;
+        for (final action in ['赞', '踩', '分享', '删除']) {
+          final button = find.byTooltip(action).hitTestable();
+          expect(button, findsOneWidget);
+          expect(
+            find.descendant(of: button, matching: find.byType(SvgPicture)),
+            findsOneWidget,
+          );
+          expect(find.text(action), findsNothing);
+          expect(tester.getCenter(button).dy, closeTo(first.dy, .1));
+          final rect = tester.getRect(button);
+          expect(rect.left, greaterThanOrEqualTo(rightEdge));
+          expect(rect.right, lessThanOrEqualTo(w));
+          rightEdge = rect.right;
+        }
+        if (w == 360) {
+          await tester.tap(find.byTooltip('赞'));
+          await _settle(tester);
+          expect(find.text('谢谢你的鼓励'), findsOneWidget);
+          await tester.tap(find.byTooltip('关闭').hitTestable().last);
+        } else {
+          await tester.tapAt(const Offset(8, 8));
+        }
+        await _settle(tester);
+        expect(find.byTooltip('赞'), findsNothing);
+      }
       final titleBox = tester.renderObject<RenderParagraph>(title);
       expect(titleBox.didExceedMaxLines, isFalse);
     }
@@ -1247,17 +1430,7 @@ void main() {
   });
 
   testWidgets('白底缩略图的描边实际绘制在图片上层，原图保持白色', (tester) async {
-    final file = File('${root.path}/white.png');
-    await tester.runAsync(() async {
-      final recorder = ui.PictureRecorder();
-      Canvas(recorder).drawColor(Colors.white, BlendMode.src);
-      final picture = recorder.endRecording();
-      final image = await picture.toImage(124, 104);
-      final png = await image.toByteData(format: ui.ImageByteFormat.png);
-      await file.writeAsBytes(png!.buffer.asUint8List());
-      image.dispose();
-      picture.dispose();
-    });
+    final file = (await tester.runAsync(() => _whiteImage(root)))!;
     tester.view.physicalSize = const Size(460, 170);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);

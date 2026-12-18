@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'learning_controls.dart' show isLearningTablet;
+
 Future<T?> showAnnotationSheet<T>(
   BuildContext context, {
   required WidgetBuilder builder,
@@ -624,8 +626,12 @@ class _AnnotationTextFieldState extends State<AnnotationTextField>
     onTapUpOutside: (_) => _focus.unfocus(),
     style:
         widget.style ??
-        const TextStyle(color: Color(0xFF202124), fontSize: 16, height: 1.45),
-    decoration: const InputDecoration(
+        TextStyle(
+          color: const Color(0xFF202124),
+          fontSize: isLearningTablet(context) ? 16 : 14,
+          height: 1.45,
+        ),
+    decoration: InputDecoration(
       border: InputBorder.none,
       enabledBorder: InputBorder.none,
       focusedBorder: InputBorder.none,
@@ -634,8 +640,10 @@ class _AnnotationTextFieldState extends State<AnnotationTextField>
       focusedErrorBorder: InputBorder.none,
       counterText: '',
       hintText: '写下注释…',
-      hintStyle: TextStyle(color: Color(0xFF60646A)),
-      contentPadding: EdgeInsets.symmetric(vertical: 8),
+      hintStyle: const TextStyle(color: Color(0xFF60646A)),
+      contentPadding: EdgeInsets.symmetric(
+        vertical: isLearningTablet(context) ? 8 : 6,
+      ),
       isDense: true,
     ),
   );

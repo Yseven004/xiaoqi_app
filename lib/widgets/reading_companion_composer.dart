@@ -45,6 +45,7 @@ class ReadingCompanionComposer extends StatefulWidget {
     required this.onDeleteReviewDraft,
     this.reviewDraft,
     this.draftHeader,
+    this.annotationTray,
     this.onSearchFocusChanged,
     required this.signedIn,
     this.requestLogin,
@@ -91,6 +92,7 @@ class ReadingCompanionComposer extends StatefulWidget {
   final VoidCallback onDismissReviewDraft;
   final Future<void> Function(CapabilityDraft) onDeleteReviewDraft;
   final Widget? draftHeader;
+  final Widget? annotationTray;
   final ValueChanged<bool>? onSearchFocusChanged;
   final bool signedIn;
   final Future<bool> Function()? requestLogin;
@@ -395,8 +397,11 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       ?widget.draftHeader,
-                      if (showTray)
+                      if (!showTray)
+                        ?widget.annotationTray
+                      else
                         HomeComposerAttachmentTray(
+                          annotationTray: widget.annotationTray,
                           attachments: widget.attachments,
                           onRemove: widget.onRemoveAttachment ?? (_) {},
                           onPreviewImage: widget.onPreviewAttachment,

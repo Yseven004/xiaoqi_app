@@ -320,9 +320,11 @@ Future<T?> showPiMenuCard<T>(
   Rect? globalAnchor,
   bool alignLeft = false,
   bool grouped = false,
+  bool capsule = false,
 }) {
   final theme = Theme.of(anchor);
   final dark = width != null && theme.brightness == Brightness.dark;
+  final radius = BorderRadius.circular(capsule ? 999 : 14);
   FocusManager.instance.primaryFocus?.unfocus();
   final nav = Navigator.of(anchor);
   final labels = MaterialLocalizations.of(anchor);
@@ -384,9 +386,9 @@ Future<T?> showPiMenuCard<T>(
                   data: theme,
                   child: PiPressTheme(
                     child: DecoratedBox(
-                      decoration: const BoxDecoration(
-                        borderRadius: BorderRadius.all(Radius.circular(14)),
-                        boxShadow: [
+                      decoration: BoxDecoration(
+                        borderRadius: radius,
+                        boxShadow: const [
                           BoxShadow(
                             color: Color(0x15000000),
                             blurRadius: 16,
@@ -403,7 +405,7 @@ Future<T?> showPiMenuCard<T>(
                         color: dark ? theme.colorScheme.surface : Colors.white,
                         surfaceTintColor: Colors.transparent,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: radius,
                           side: BorderSide(
                             color: dark
                                 ? theme.dividerColor
@@ -413,7 +415,9 @@ Future<T?> showPiMenuCard<T>(
                         clipBehavior: Clip.antiAlias,
                         child: SingleChildScrollView(
                           primary: false,
-                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          padding: capsule
+                              ? EdgeInsets.zero
+                              : const EdgeInsets.symmetric(vertical: 6),
                           child: SizedBox(
                             width: width,
                             child: Builder(builder: builder),

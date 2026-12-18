@@ -13,6 +13,7 @@ import 'annotation_editor_back.dart';
 import 'annotation_sheet.dart';
 import 'app_toast.dart';
 import 'chat_annotated_markdown.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 /// Keep source links selectable, with an explicit blue independent of theme.
 InlineSpan chatAnnotationLinkSpan(LinkBuildDetails link) {
@@ -115,77 +116,89 @@ class ChatAnnotationInput extends StatelessWidget {
   final String submitLabel;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    elevation: 3,
-    shadowColor: const Color(0x22000000),
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(28),
-      side: const BorderSide(color: Color(0xFFE1E2E5)),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.only(left: 18, right: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: TextField(
-              controller: controller,
-              focusNode: focusNode,
-              autofocus: autofocus,
-              minLines: 1,
-              maxLines: 4,
-              maxLength: 4000,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) {
-                if (!requireText || controller.text.trim().isNotEmpty) {
-                  onSubmit();
-                }
-              },
-              style: const TextStyle(color: Color(0xFF282828), fontSize: 15),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                counterText: '',
-                hintText: optional ? '添加可选评论…' : '添加评论…',
-                contentPadding: const EdgeInsets.symmetric(vertical: 14),
-              ),
-            ),
-          ),
-          if (onDelete != null)
-            IconButton(
-              tooltip: '删除这条注释',
-              onPressed: onDelete,
-              icon: SvgPicture.asset(
-                'assets/icons/chat_note_editor/trash.svg',
-                width: 19,
-                height: 19,
-              ),
-            ),
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: controller,
-            builder: (context, value, _) {
-              final enabled = !requireText || value.text.trim().isNotEmpty;
-              return IconButton(
-                tooltip: submitLabel,
-                onPressed: enabled ? onSubmit : null,
-                icon: Container(
-                  width: 34,
-                  height: 34,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: enabled
-                        ? const Color(0xFF252525)
-                        : const Color(0xFFB8B8B8),
-                    shape: BoxShape.circle,
-                  ),
-                  child: chatAnnotationIcon('arrow-up', size: 21),
-                ),
-              );
-            },
-          ),
-        ],
+  Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    return Material(
+      color: Colors.white,
+      elevation: 3,
+      shadowColor: const Color(0x22000000),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(28),
+        side: const BorderSide(color: Color(0xFFE1E2E5)),
       ),
-    ),
-  );
+      child: Padding(
+        padding: EdgeInsets.only(left: phone ? 12 : 18, right: phone ? 0 : 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                autofocus: autofocus,
+                minLines: 1,
+                maxLines: 4,
+                maxLength: 4000,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  if (!requireText || controller.text.trim().isNotEmpty) {
+                    onSubmit();
+                  }
+                },
+                style: TextStyle(
+                  color: const Color(0xFF282828),
+                  fontSize: phone ? 13 : 15,
+                ),
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  counterText: '',
+                  hintText: optional ? '添加可选评论…' : '添加评论…',
+                  isDense: phone,
+                  contentPadding: EdgeInsets.symmetric(
+                    vertical: phone ? 8 : 14,
+                  ),
+                ),
+              ),
+            ),
+            if (onDelete != null)
+              IconButton(
+                tooltip: '删除这条注释',
+                onPressed: onDelete,
+                icon: SvgPicture.asset(
+                  'assets/icons/chat_note_editor/trash.svg',
+                  width: phone ? 16 : 19,
+                  height: phone ? 16 : 19,
+                ),
+              ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: controller,
+              builder: (context, value, _) {
+                final enabled = !requireText || value.text.trim().isNotEmpty;
+                return IconButton(
+                  tooltip: submitLabel,
+                  onPressed: enabled ? onSubmit : null,
+                  icon: Container(
+                    width: phone ? 28 : 34,
+                    height: phone ? 28 : 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: enabled
+                          ? const Color(0xFF252525)
+                          : const Color(0xFFB8B8B8),
+                      shape: BoxShape.circle,
+                    ),
+                    child: chatAnnotationIcon(
+                      'arrow-up',
+                      size: phone ? 17 : 21,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Future<String?> showChatAnnotationComment(
@@ -606,7 +619,9 @@ class _ChatAnnotationCommentPopoverState
           constraints.maxHeight -
           math.max(media.viewInsets.bottom, media.padding.bottom);
       final width = math.max(0.0, constraints.maxWidth - 24);
-      final fieldWidth = widget.dockToKeyboard ? width : math.min(width, 360.0);
+      final fieldWidth = widget.dockToKeyboard
+          ? width
+          : math.min(width, isLearningTablet(context) ? 360.0 : 252.0);
       final origin =
           (Overlay.of(context, rootOverlay: true).context.findRenderObject()
                   as RenderBox)
@@ -678,79 +693,99 @@ class ChatAnnotationTray extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onRemove;
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: Alignment.centerLeft,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 0, 4),
-      child: Material(
-        color: Colors.white,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: Color(0xFFD5D8DE)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+  Widget build(BuildContext context) {
+    final tablet = isLearningTablet(context);
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final line = ink.withValues(alpha: .16);
+    final height = math.max(
+      tablet ? 34.0 : 30.0,
+      MediaQuery.textScalerOf(context).scale(tablet ? 13 : 12) * 1.5 + 8,
+    );
+    // Keep both actions easy to hit above the compact, bottom-aligned outline.
+    return Align(
+      alignment: Alignment.bottomLeft,
+      widthFactor: 1,
+      heightFactor: 1,
+      child: SizedBox(
+        height: math.max(48.0, height),
+        child: Stack(
+          alignment: Alignment.bottomLeft,
           children: [
-            InkWell(
-              onTap: onTap,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: SizedBox(
-                  height: 48,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      chatAnnotationIcon(
-                        'comment',
-                        color: const Color(0xFF555B62),
-                        size: 18,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${annotations.length} 条注释',
-                        style: const TextStyle(
-                          color: Color(0xFF303134),
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: height,
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  shape: StadiumBorder(side: BorderSide(color: line)),
                 ),
               ),
             ),
-            Container(width: 1, height: 24, color: const Color(0xFFD5D8DE)),
-            const SizedBox(width: 8),
-            IconButton(
-              tooltip: '删除所有注释',
-              onPressed: onRemove,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              icon: Container(
-                width: 34,
-                height: 34,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFF2F2F2),
-                  shape: BoxShape.circle,
-                ),
-                child: SvgPicture.asset(
-                  'assets/icons/chat_note_editor/x.svg',
-                  width: 16,
-                  height: 16,
-                  colorFilter: const ColorFilter.mode(
-                    Color(0xFF303134),
-                    BlendMode.srcIn,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                InkWell(
+                  onTap: onTap,
+                  child: Container(
+                    height: math.max(48.0, height),
+                    alignment: Alignment.bottomCenter,
+                    padding: const EdgeInsets.only(left: 11, right: 9),
+                    child: SizedBox(
+                      height: height,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          chatAnnotationIcon(
+                            'comment',
+                            color: ink,
+                            size: tablet ? 15 : 14,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '${annotations.length} 条注释',
+                            style: TextStyle(
+                              color: ink,
+                              fontSize: tablet ? 13 : 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                SizedBox(
+                  height: height,
+                  child: Center(
+                    child: Container(width: 1, height: 14, color: line),
+                  ),
+                ),
+                InkWell(
+                  onTap: onRemove,
+                  child: Tooltip(
+                    message: '删除所有注释',
+                    child: SizedBox(
+                      width: 36,
+                      height: math.max(48.0, height),
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: SizedBox(
+                          height: height,
+                          child: Icon(Icons.close, size: 15, color: ink),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 Future<void> showChatAnnotationReview(

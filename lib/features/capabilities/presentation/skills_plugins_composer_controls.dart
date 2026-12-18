@@ -969,7 +969,14 @@ class _SkillsPluginsComposerControlsState
             },
           ),
         ),
-        portal,
+        // Reserve the entire toolbar before giving the draft its scrollable area.
+        Flexible(
+          child: SingleChildScrollView(
+            primary: false,
+            reverse: true,
+            child: portal,
+          ),
+        ),
       ],
     );
   }

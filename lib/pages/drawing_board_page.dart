@@ -12,6 +12,7 @@ import 'package:image/image.dart' as raster;
 import 'package:image_picker/image_picker.dart';
 
 import '../services/home_chat_drawing_draft_store.dart';
+import '../widgets/learning_controls.dart' show isLearningTablet;
 import '../widgets/media_outline.dart';
 
 part 'drawing_annotation.dart';
@@ -1884,6 +1885,7 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
 
   Widget _buildToolbar(ColorScheme colors, Size cardSize) => LayoutBuilder(
     builder: (context, constraints) {
+      final phoneMarkup = widget.embedded && !isLearningTablet(context);
       final ultraCompact = cardSize.width < 300;
       final compact = cardSize.width < 420;
       final sideWidth = ultraCompact
@@ -1891,12 +1893,16 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
           : compact
           ? 36.0
           : 44.0;
-      final toolSize = ultraCompact
+      final toolSize = phoneMarkup && !ultraCompact
+          ? 32.0
+          : ultraCompact
           ? 26.0
           : compact
           ? 38.0
           : 44.0;
-      final iconSize = ultraCompact
+      final iconSize = phoneMarkup
+          ? 17.0
+          : ultraCompact
           ? 18.0
           : compact
           ? 20.0

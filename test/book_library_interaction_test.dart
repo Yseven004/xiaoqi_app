@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/models/book_library_item.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
+import 'package:xiaoqi_app/models/library_art.dart';
 import 'package:xiaoqi_app/widgets/book_pdf_import_sheet.dart';
+import 'package:xiaoqi_app/widgets/learning_art.dart';
 
 final class _PickedFile extends PlatformFile {
   @override
@@ -27,6 +29,37 @@ BookLibraryItem _item(int id, String title) => BookLibraryItem(
 );
 
 void main() {
+  testWidgets('手机知识库横幅增高，取景预览与详情一致，封面和平板比例不变', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const art = LibraryArt(0);
+    for (final width in [360.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 1080);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Column(
+            children: [
+              const BoundCover(art, banner: true),
+              CoverViewport(
+                art: art,
+                path: null,
+                banner: true,
+                onChange: (_) {},
+              ),
+              const BoundCover(art),
+            ],
+          ),
+        ),
+      );
+      final covers = find.byType(BoundCover);
+      final banner = tester.getSize(covers.first);
+      expect(banner.aspectRatio, closeTo(width < 600 ? 2.5 : 3.88, .001));
+      expect(tester.getSize(find.byType(CoverViewport)), banner);
+      expect(tester.getSize(covers.last).aspectRatio, closeTo(1.42, .001));
+    }
+  });
+
   testWidgets(
     'existing book selection waits for explicit import confirmation',
     (tester) async {

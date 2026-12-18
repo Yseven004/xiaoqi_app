@@ -131,7 +131,10 @@ import '../services/offline_speech_plugin.dart';
 import '../widgets/book_source_import.dart';
 import '../widgets/composer_layout.dart';
 import '../widgets/learning_controls.dart' show isLearningTablet;
+import '../widgets/learning_glyph.dart' show LearningGlyph, Mark;
 import '../widgets/learning_task_dialog.dart';
+import '../widgets/pi_page.dart' show showPiMenuCard;
+import '../widgets/pi_press_theme.dart' show PiPressTheme;
 import '../widgets/media_outline.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_sidebar_host.dart';
@@ -13149,9 +13152,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
         if (_showScrollToBottom && !_composerExpanded)
           Positioned(
-            right: 16,
+            right: _readingCompanionOpen ? 16 : 10,
             bottom: 12,
             child: _ScrollToBottomButton(
+              compact: !_readingCompanionOpen,
               isGenerating: _isGenerating,
               onPressed: _jumpToLatestMessage,
             ),
@@ -13358,7 +13362,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           ),
                         ],
                       )
-                    : _annotations.isNotEmpty
+                    : null,
+                annotationTray:
+                    _editingQuestion == null && _annotations.isNotEmpty
                     ? ChatAnnotationTray(
                         annotations: _annotations,
                         onTap: _reviewAnnotations,
@@ -14556,7 +14562,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       alignment: Alignment.bottomCenter,
                                       child: ConstrainedBox(
                                         constraints: BoxConstraints(
-                                          maxHeight: expanded
+                                          maxHeight:
+                                              expanded ||
+                                                  _attachments.isNotEmpty ||
+                                                  _annotations.isNotEmpty
                                               ? constraints.maxHeight
                                               : constraints.maxHeight * .65,
                                         ),
@@ -15763,7 +15772,9 @@ class _HomeComposerState extends State<_HomeComposer> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildComposer);
+
+  Widget _buildComposer(BuildContext context, BoxConstraints bounds) {
     final phone = !isLearningTablet(context) && !widget.expanded;
     final layout = phone ? ComposerLayout.phone : ComposerLayout.tablet;
     final radius = layout.radius;
@@ -15779,6 +15790,14 @@ class _HomeComposerState extends State<_HomeComposer> {
     final keyboardReveal = widget.resizeToAvoidBottomInset
         ? (1 - keyboardInset / panelHeight).clamp(0.0, 1.0).toDouble()
         : 1.0;
+    final annotationTray =
+        !widget.isEditingMessage && widget.annotations.isNotEmpty
+        ? ChatAnnotationTray(
+            annotations: widget.annotations,
+            onTap: widget.onReviewAnnotations ?? () {},
+            onRemove: widget.onRemoveAnnotations ?? () {},
+          )
+        : null;
     final composerCard = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: widget.voiceRecording ? null : _requestKeyboard,
@@ -15866,15 +15885,15 @@ class _HomeComposerState extends State<_HomeComposer> {
                                 ],
                               ),
                             ),
-                          if (!widget.isEditingMessage &&
-                              widget.annotations.isNotEmpty)
-                            ChatAnnotationTray(
-                              annotations: widget.annotations,
-                              onTap: widget.onReviewAnnotations ?? () {},
-                              onRemove: widget.onRemoveAnnotations ?? () {},
+                          if (widget.attachments.isEmpty &&
+                              annotationTray != null)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: annotationTray,
                             ),
                           if (widget.attachments.isNotEmpty)
                             HomeComposerAttachmentTray(
+                              annotationTray: annotationTray,
                               onPreviewImage: widget.onPreviewImage,
                               attachments: widget.attachments,
                               preparationStates:
@@ -16227,45 +16246,52 @@ class _HomeComposerState extends State<_HomeComposer> {
       mainAxisSize: widget.expanded ? MainAxisSize.max : MainAxisSize.min,
       children: [
         if (!widget.expanded)
-          SkillsPluginsComposerControls(
-            isReadingSpace: true,
-            compactHome: phone,
-            hideToolbar: hideControls,
-            contextSnapshot: widget.contextSnapshot,
-            contextBusy: widget.contextBusy,
-            onCompressContext: widget.onCompressContext,
-            trailingControl: widget.mascot,
-            onRequestLogin: widget.onRequestLogin,
-            isSignedIn: widget.isSignedIn,
-            composer: composerCard,
-            editorTapRegionGroup: _capabilityEditorTapRegionGroup,
-            onOpenMarket: widget.onOpenMarket,
-            dismissMenu: panelOpen || panelPending || widget.voiceRecording,
-            onOpenMenu: () {
-              widget.focusNode.unfocus();
-              if (panelOpen || panelPending) widget.onToggleAttachmentPanel();
-            },
-            onCapabilitySelected: widget.onCapabilitySelected,
-            onDrawingSelected: widget.onDrawingSelected,
-            reviewDraft: widget.pendingSkillDraftReview,
-            onSaveReviewDraft: widget.onSaveSkillDraft,
-            onReviseReviewDraft: widget.onReviseSkillDraft,
-            onDismissReviewDraft: widget.onDismissSkillDraftReview,
-            onDeleteReviewDraft: widget.onDeleteSkillDraft,
-            onSearchFocusChanged: widget.onReadingTaskSearchFocusChanged,
-            taskTitle: widget.learningTask?.title ?? '学习任务',
-            taskArt: _taskArt(),
-            taskMenuBuilder: (host, reopen) => ReadingTaskSwitcher(
-              host: host,
-              library: widget.bookLibrary,
-              onStartIndependent: widget.onStartIndependent,
-              selectedTask: widget.learningTask,
-              onSelectTask: widget.onSelectLearningTask,
-              onTasksRemoved: widget.onLearningTasksRemoved,
-              onCreateTask: () async {
-                host.close();
-                if (await widget.onCreateLearningTask() && mounted) reopen();
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: widget.pendingSkillDraftReview == null
+                  ? bounds.maxHeight
+                  : double.infinity,
+            ),
+            child: SkillsPluginsComposerControls(
+              isReadingSpace: true,
+              compactHome: phone,
+              hideToolbar: hideControls,
+              contextSnapshot: widget.contextSnapshot,
+              contextBusy: widget.contextBusy,
+              onCompressContext: widget.onCompressContext,
+              trailingControl: widget.mascot,
+              onRequestLogin: widget.onRequestLogin,
+              isSignedIn: widget.isSignedIn,
+              composer: composerCard,
+              editorTapRegionGroup: _capabilityEditorTapRegionGroup,
+              onOpenMarket: widget.onOpenMarket,
+              dismissMenu: panelOpen || panelPending || widget.voiceRecording,
+              onOpenMenu: () {
+                widget.focusNode.unfocus();
+                if (panelOpen || panelPending) widget.onToggleAttachmentPanel();
               },
+              onCapabilitySelected: widget.onCapabilitySelected,
+              onDrawingSelected: widget.onDrawingSelected,
+              reviewDraft: widget.pendingSkillDraftReview,
+              onSaveReviewDraft: widget.onSaveSkillDraft,
+              onReviseReviewDraft: widget.onReviseSkillDraft,
+              onDismissReviewDraft: widget.onDismissSkillDraftReview,
+              onDeleteReviewDraft: widget.onDeleteSkillDraft,
+              onSearchFocusChanged: widget.onReadingTaskSearchFocusChanged,
+              taskTitle: widget.learningTask?.title ?? '学习任务',
+              taskArt: _taskArt(),
+              taskMenuBuilder: (host, reopen) => ReadingTaskSwitcher(
+                host: host,
+                library: widget.bookLibrary,
+                onStartIndependent: widget.onStartIndependent,
+                selectedTask: widget.learningTask,
+                onSelectTask: widget.onSelectLearningTask,
+                onTasksRemoved: widget.onLearningTasksRemoved,
+                onCreateTask: () async {
+                  host.close();
+                  if (await widget.onCreateLearningTask() && mounted) reopen();
+                },
+              ),
             ),
           )
         else
@@ -17353,10 +17379,12 @@ Widget? savedAgentProcessSummary(
 
 class _ScrollToBottomButton extends StatefulWidget {
   const _ScrollToBottomButton({
+    required this.compact,
     required this.isGenerating,
     required this.onPressed,
   });
 
+  final bool compact;
   final bool isGenerating;
   final VoidCallback onPressed;
 
@@ -17405,6 +17433,9 @@ class _ScrollToBottomButtonState extends State<_ScrollToBottomButton>
 
   @override
   Widget build(BuildContext context) {
+    final tablet = isLearningTablet(context);
+    final diameter = widget.compact ? (tablet ? 40.0 : 38.0) : 46.0;
+    final arrow = widget.compact ? (tablet ? 20.0 : 18.0) : 22.0;
     return Semantics(
       button: true,
       label: widget.isGenerating ? '跳到最新回复，正在生成' : '跳到回复底部',
@@ -17417,12 +17448,14 @@ class _ScrollToBottomButtonState extends State<_ScrollToBottomButton>
         child: AnimatedOpacity(
           duration: const Duration(milliseconds: 100),
           opacity: _pressed ? .72 : 1,
-          child: SizedBox.square(
-            dimension: 46,
+          // Only shrink the visible circle, keeping the original hit area.
+          child: Container(
+            width: 46,
+            height: 46,
+            padding: EdgeInsets.all((46 - diameter) / 2),
             child: AnimatedBuilder(
               animation: _ringController,
               builder: (context, child) => CustomPaint(
-                size: const Size.square(46),
                 painter: _ScrollToBottomRingPainter(
                   progress: _ringController.value,
                   animated: widget.isGenerating && !_reduceMotion,
@@ -17457,8 +17490,8 @@ class _ScrollToBottomButtonState extends State<_ScrollToBottomButton>
                         child: Center(
                           child: SvgPicture.asset(
                             'assets/icons/chat_note_editor/scroll_to_bottom.svg',
-                            width: 22,
-                            height: 22,
+                            width: arrow,
+                            height: arrow,
                           ),
                         ),
                       ),
@@ -20750,31 +20783,18 @@ class _ReplyActionBar extends StatelessWidget {
     required double touchSize,
     required double iconSize,
     required VoidCallback? onPressed,
-    Color? color,
   }) {
     final enabled = onPressed != null;
     final iconColor = enabled
-        ? color ?? const Color(0xFF73777F)
+        ? const Color(0xFF73777F)
         : const Color(0xFFC2C6CC);
-    final icon = asset.endsWith('.svg')
-        ? SvgPicture.asset(
-            asset,
-            width: iconSize,
-            height: iconSize,
-            excludeFromSemantics: true,
-            colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
-          )
-        : ColorFiltered(
-            colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
-            child: Image.asset(
-              asset,
-              width: iconSize,
-              height: iconSize,
-              fit: BoxFit.contain,
-              filterQuality: FilterQuality.high,
-              excludeFromSemantics: true,
-            ),
-          );
+    final icon = SvgPicture.asset(
+      asset,
+      width: iconSize,
+      height: iconSize,
+      excludeFromSemantics: true,
+      colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+    );
     return SizedBox(
       width: touchSize,
       height: 48,
@@ -20792,6 +20812,83 @@ class _ReplyActionBar extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _showMore(BuildContext anchor) async {
+    final tablet = isLearningTablet(anchor);
+    final picked = await showPiMenuCard<VoidCallback>(
+      anchor,
+      alignLeft: true,
+      capsule: true,
+      width: tablet ? 232 : 208,
+      builder: (context) {
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final size = tablet ? 18.0 : 16.0;
+        Widget action(
+          String asset,
+          String label,
+          VoidCallback? callback, {
+          bool destructive = false,
+        }) {
+          final color = callback == null
+              ? theme.disabledColor
+              : destructive
+              ? scheme.error
+              : scheme.onSurface;
+          return Expanded(
+            child: IconButton(
+              tooltip: label,
+              padding: EdgeInsets.zero,
+              onPressed: callback == null
+                  ? null
+                  : () => Navigator.of(context).pop<VoidCallback>(callback),
+              icon: SvgPicture.asset(
+                'assets/images/$asset.svg',
+                width: size,
+                height: size,
+                excludeFromSemantics: true,
+                colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+              ),
+            ),
+          );
+        }
+
+        return SizedBox(
+          height: tablet ? 52 : 48,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              action(
+                'home_reply_feedback_helpful',
+                '赞',
+                () => onFeedback(_ReplyFeedbackKind.helpful),
+              ),
+              action(
+                'home_reply_feedback_improve',
+                '踩',
+                () => onFeedback(_ReplyFeedbackKind.improve),
+              ),
+              action('home_message_share', '分享', onShare),
+              Center(
+                child: Container(
+                  width: 1,
+                  height: tablet ? 20 : 18,
+                  color: scheme.onSurface.withValues(alpha: .14),
+                ),
+              ),
+              action(
+                'home_reply_delete',
+                '删除',
+                isSelectingVersion ? null : onDelete,
+                destructive: true,
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (anchor.mounted) picked?.call();
   }
 
   @override
@@ -20818,34 +20915,22 @@ class _ReplyActionBar extends StatelessWidget {
           iconSize: iconSize,
           onPressed: onCopy,
         ),
-        _button(
-          asset: 'assets/images/home_reply_feedback_helpful.svg',
-          label: '回复有帮助',
-          touchSize: touchSize,
-          iconSize: iconSize,
-          onPressed: () => onFeedback(_ReplyFeedbackKind.helpful),
-        ),
-        _button(
-          asset: 'assets/images/home_reply_feedback_improve.svg',
-          label: '回复需改进',
-          touchSize: touchSize,
-          iconSize: iconSize,
-          onPressed: () => onFeedback(_ReplyFeedbackKind.improve),
-        ),
-        _button(
-          asset: 'assets/images/home_message_share.svg',
-          label: '分享',
-          touchSize: touchSize,
-          iconSize: iconSize,
-          onPressed: onShare,
-        ),
-        _button(
-          asset: 'assets/images/home_reply_delete.svg',
-          label: '删除',
-          touchSize: touchSize,
-          iconSize: iconSize,
-          onPressed: isSelectingVersion ? null : onDelete,
-          color: const Color(0xFFA47D84),
+        SizedBox(
+          width: touchSize,
+          height: 48,
+          child: Builder(
+            builder: (anchor) => IconButton(
+              tooltip: '更多回复操作',
+              style: PiPressTheme.buttonStyle(null, 0),
+              padding: EdgeInsets.zero,
+              onPressed: () => _showMore(anchor),
+              icon: LearningGlyph(
+                Mark.more,
+                size: iconSize,
+                color: const Color(0xFF73777F),
+              ),
+            ),
+          ),
         ),
       ];
       return SizedBox(

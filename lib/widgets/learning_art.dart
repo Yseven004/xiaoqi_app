@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../models/library_art.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 /// A single decoded asset is shared by every cover on the shelf.
 class ArtTile extends StatefulWidget {
@@ -209,6 +210,12 @@ Framing _displayFrame(
   return frame;
 }
 
+// The editor and detail page must frame the same part of the image.
+double _coverAspect(BuildContext context, bool banner) {
+  if (!banner) return 1.42;
+  return isLearningTablet(context) ? 3.88 : 2.5;
+}
+
 class BoundCover extends StatelessWidget {
   const BoundCover(
     this.art, {
@@ -225,12 +232,12 @@ class BoundCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final i = art.index;
-    final tablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+    final tablet = isLearningTablet(context);
     final radius = BorderRadius.circular(
       tablet ? (banner ? 12 : (compact ? 7 : 10)) : (banner ? 7 : 5),
     );
     return AspectRatio(
-      aspectRatio: banner ? 3.88 : 1.42,
+      aspectRatio: _coverAspect(context, banner),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: const Color(0xfff3f1eb),
@@ -330,7 +337,7 @@ class _ViewportState extends State<CoverViewport> {
     builder: (_, box) {
       final size = Size(
         box.maxWidth,
-        box.maxWidth / (widget.banner ? 3.88 : 1.42),
+        box.maxWidth / _coverAspect(context, widget.banner),
       );
       final fitted =
           image *

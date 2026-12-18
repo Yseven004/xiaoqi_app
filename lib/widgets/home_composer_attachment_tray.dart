@@ -10,9 +10,13 @@ import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import 'media_outline.dart';
 
+const _thumbnailSize = 76.0;
+const _cardTop = 3.0;
+
 class HomeComposerAttachmentTray extends StatelessWidget {
   const HomeComposerAttachmentTray({
     required this.attachments,
+    this.annotationTray,
     required this.preparationStates,
     required this.onPreviewImage,
     required this.onRemove,
@@ -21,6 +25,7 @@ class HomeComposerAttachmentTray extends StatelessWidget {
   });
 
   final List<HomeChatAttachment> attachments;
+  final Widget? annotationTray;
   final ValueListenable<Map<String, AttachmentPreparationState>>
   preparationStates;
   final ValueChanged<HomeChatAttachment>? onPreviewImage;
@@ -58,6 +63,23 @@ class HomeComposerAttachmentTray extends StatelessWidget {
                   FocusManager.instance.primaryFocus?.unfocus();
                   onRetry(item);
                 },
+              ),
+            if (annotationTray != null)
+              // A drawing label or upload error can extend below the image.
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight:
+                      _cardTop +
+                      (attachments.any((item) => item.isImage)
+                          ? _thumbnailSize
+                          : 64),
+                ),
+                child: Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  alignment: AlignmentDirectional.bottomStart,
+                  child: annotationTray,
+                ),
               ),
           ],
         ),
@@ -113,7 +135,7 @@ class _AttachmentCard extends StatelessWidget {
   Widget build(BuildContext context) => Stack(
     children: [
       Padding(
-        padding: const EdgeInsets.only(top: 3, right: 8),
+        padding: const EdgeInsets.only(top: _cardTop, right: 8),
         child: item.isImage ? _image(context) : _file(context),
       ),
       Positioned(
@@ -167,8 +189,8 @@ class _AttachmentCard extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: onPreview,
           child: Container(
-            width: 76,
-            height: 76,
+            width: _thumbnailSize,
+            height: _thumbnailSize,
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(
               color: const Color(0xFFF0F2F4),
@@ -185,8 +207,10 @@ class _AttachmentCard extends StatelessWidget {
                   Image.file(
                     File(item.path),
                     fit: BoxFit.cover,
-                    cacheWidth: (76 * MediaQuery.devicePixelRatioOf(context))
-                        .ceil(),
+                    cacheWidth:
+                        (_thumbnailSize *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .ceil(),
                     excludeFromSemantics: true,
                     errorBuilder: (_, _, _) =>
                         const ColoredBox(color: Color(0xFFF0F2F4)),

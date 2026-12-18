@@ -16,6 +16,7 @@ import '../services/speech_recognition_service.dart';
 import 'annotation_editor_back.dart';
 import 'annotation_sheet.dart';
 import 'app_toast.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 const _ink = Color(0xFF232427);
 const _quiet = Color(0xFF5D626A);
@@ -892,7 +893,11 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
     builder: (context, constraints) => ValueListenableBuilder<TextEditingValue>(
       valueListenable: _controller,
       builder: (context, value, _) {
-        const style = TextStyle(color: _ink, fontSize: 16, height: 1.45);
+        final style = TextStyle(
+          color: _ink,
+          fontSize: isLearningTablet(context) ? 16 : 14,
+          height: 1.45,
+        );
         var textWidth = constraints.maxWidth;
         if (_audio.isNotEmpty && !value.text.contains('\n')) {
           final painter = TextPainter(
