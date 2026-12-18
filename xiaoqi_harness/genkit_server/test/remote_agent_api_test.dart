@@ -1346,8 +1346,11 @@ void main() {
           'conversation_id': 'conversation-share-test',
           'rounds': [
             {
-              'question': '公开问题一',
-              'answer': '公开回答一',
+              'question': '公开问题一<script>bad()</script>',
+              'answer':
+                  '公开回答一 **加粗**\n\n|项目|状态|\n|---|---|\n|阅读|完成|'
+                  '\n\n<img src=x onerror=bad()> [钓鱼](javascript:bad) '
+                  '![外部图片](https://example.com/private.png)',
               'sources': [
                 {'title': '来源', 'url': 'https://example.com/article'},
               ],
@@ -1371,6 +1374,17 @@ void main() {
       expect(publicResponse.headers.value('cache-control'), 'no-store');
       expect(html, contains('公开问题一'));
       expect(html, contains('公开回答二'));
+      expect(html, contains('分享的对话'));
+      expect(html, contains('内容由 AI 生成，仅供参考'));
+      expect(html, contains('<strong>加粗</strong>'));
+      expect(html, contains('<th>项目</th>'));
+      expect(html, contains('<td>完成</td>'));
+      expect(html, contains('&lt;script&gt;'));
+      expect(html, isNot(contains('<script')));
+      expect(html, isNot(contains('<img')));
+      expect(html, isNot(contains('href="javascript:')));
+      expect(html, isNot(contains('private.png')));
+      expect(html, contains('>来源</a>'));
       expect(html, isNot(contains('不能公开')));
 
       final oldCreate = await http.postUrl(

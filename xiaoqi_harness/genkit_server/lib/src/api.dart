@@ -12,6 +12,7 @@ import 'capability_keywords.dart';
 import 'capability_scope.dart';
 import 'artifact_context.dart';
 import 'release.dart';
+import 'chat_share_page.dart';
 import 'execution_limits.dart';
 import 'skill_market.dart';
 import 'scheduled_tasks.dart';
@@ -7422,7 +7423,6 @@ class XiaoqiApi {
   }
 
   Future<Response> _publicChatShare(Request request, String rawId) async {
-    String escape(Object? value) => const HtmlEscape().convert('$value');
     try {
       final id = _safeId(rawId, '分享 ID');
       final record = store.get('chat-share/$id');
@@ -7439,29 +7439,14 @@ class XiaoqiApi {
                 'sources': value['sources'],
               },
             ];
-      final content = rounds.map((round) {
-        final sources = (round['sources'] as List? ?? const [])
-            .whereType<Map>()
-            .map((source) {
-              final url = escape(source['url']);
-              final title = escape(source['title']);
-              return '<li><a href="$url" rel="nofollow noopener noreferrer">$title</a></li>';
-            })
-            .join();
-        return '<section class="card q"><div class="label">提问</div>${escape(round['question'])}</section>'
-            '<section class="card answer"><div class="label">回答</div>${escape(round['answer'])}'
-            '${sources.isEmpty ? '' : '<div class="sources"><div class="label">网页来源</div><ol>$sources</ol></div>'}</section>';
-      }).join();
-      final html =
-          '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>小栖分享</title><style>body{margin:0;background:#f5f6f8;color:#24272c;font:16px/1.7 system-ui,sans-serif}.page{max-width:760px;margin:auto;padding:32px 20px 64px}.brand{font-weight:700;margin-bottom:24px}.card{background:#fff;border:1px solid #e6e8ec;border-radius:20px;padding:22px;white-space:pre-wrap;overflow-wrap:anywhere}.q{background:#f0f2ff;margin-top:22px;margin-bottom:12px}.answer{margin-bottom:22px}.label{font-size:13px;color:#747982;margin-bottom:6px}a{color:#3158d8}.sources{margin-top:18px}</style></head><body><main class="page"><div class="brand">小栖</div>$content</main></body></html>''';
       return Response.ok(
-        html,
+        renderChatSharePage(rounds),
         headers: const {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'content-security-policy':
-              "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'",
+              "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
           'referrer-policy': 'no-referrer',
         },
       );
