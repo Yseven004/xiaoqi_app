@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../../widgets/learning_controls.dart';
 import '../../../widgets/pi_press_theme.dart';
 
 const marketInk = Color(0xFF191919);
@@ -97,6 +98,42 @@ Widget marketIcon(String name, {double size = 22, Color? color}) =>
           : ColorFilter.mode(color, BlendMode.srcIn),
     );
 
+/// The sliver, preview limits and rows must agree on the same column count.
+enum MarketCatalogLayout {
+  tablet,
+  phone;
+
+  static bool usesTwoColumns(BuildContext context, double width) =>
+      isLearningTablet(context) &&
+      MarketGrid.usesTwoColumns(
+        context,
+        width,
+        MarketGrid.defaultMinTwoColumnWidth,
+      );
+
+  static MarketCatalogLayout resolve(BuildContext context) =>
+      isLearningTablet(context) ? tablet : phone;
+
+  static MarketCatalogLayout of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_CatalogScope>()?.layout ??
+      tablet;
+
+  double get titleSize => this == tablet ? 15 : LearningPhone.body;
+  double get caption => this == tablet ? 13 : LearningPhone.caption;
+  double get rowHeight => this == tablet ? 71 : LearningPhone.rowHeight;
+  double get iconSize => this == tablet ? 40 : LearningPhone.icon;
+  double get iconGap => this == tablet ? 12 : LearningPhone.iconGap;
+}
+
+class _CatalogScope extends InheritedWidget {
+  const _CatalogScope(this.layout, {required super.child});
+  final MarketCatalogLayout layout;
+
+  @override
+  bool updateShouldNotify(_CatalogScope oldWidget) =>
+      layout != oldWidget.layout;
+}
+
 class MarketCatalogGrid extends StatelessWidget {
   const MarketCatalogGrid({required this.children, super.key});
 
@@ -105,28 +142,32 @@ class MarketCatalogGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      if (!MarketGrid.usesTwoColumns(
+      final pair = MarketCatalogLayout.usesTwoColumns(
         context,
         constraints.maxWidth,
-        MarketGrid.defaultMinTwoColumnWidth,
-      )) {
-        return Column(children: children);
-      }
-      return Table(
-        columnWidths: const {1: FixedColumnWidth(18)},
-        defaultVerticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
-        children: [
-          for (var index = 0; index < children.length; index += 2)
-            TableRow(
-              children: [
-                children[index],
-                const SizedBox.shrink(),
-                index + 1 < children.length
-                    ? children[index + 1]
-                    : const SizedBox.shrink(),
-              ],
-            ),
-        ],
+      );
+      final layout = MarketCatalogLayout.resolve(context);
+      return _CatalogScope(
+        layout,
+        child: pair
+            ? Table(
+                columnWidths: const {1: FixedColumnWidth(18)},
+                defaultVerticalAlignment:
+                    TableCellVerticalAlignment.intrinsicHeight,
+                children: [
+                  for (var index = 0; index < children.length; index += 2)
+                    TableRow(
+                      children: [
+                        children[index],
+                        const SizedBox.shrink(),
+                        index + 1 < children.length
+                            ? children[index + 1]
+                            : const SizedBox.shrink(),
+                      ],
+                    ),
+                ],
+              )
+            : Column(children: children),
       );
     },
   );
@@ -145,16 +186,7 @@ class MarketCatalogRow extends StatelessWidget {
     super.key,
   });
 
-  static const iconSize = 40.0;
-  static const iconGap = 12.0;
-  static const actionGap = 8.0;
-  static const minHeight = 71.0;
   static const divider = Border(bottom: BorderSide(color: Color(0xFFF0F0F0)));
-  static const _summaryStyle = TextStyle(
-    fontSize: 13,
-    height: 1.3,
-    color: marketMuted,
-  );
 
   final String name, description;
   final Widget icon, action;
@@ -164,12 +196,13 @@ class MarketCatalogRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final layout = MarketCatalogLayout.of(context);
       final content = Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
         child: Row(
           children: [
-            SizedBox.square(dimension: iconSize, child: icon),
-            const SizedBox(width: iconGap),
+            SizedBox.square(dimension: layout.iconSize, child: icon),
+            SizedBox(width: layout.iconGap),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -179,8 +212,8 @@ class MarketCatalogRow extends StatelessWidget {
                     maxLines: 1,
                     softWrap: false,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 15,
+                    style: TextStyle(
+                      fontSize: layout.titleSize,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -190,7 +223,11 @@ class MarketCatalogRow extends StatelessWidget {
                     maxLines: 1,
                     softWrap: false,
                     overflow: TextOverflow.ellipsis,
-                    style: _summaryStyle,
+                    style: TextStyle(
+                      fontSize: layout.caption,
+                      height: 1.3,
+                      color: marketMuted,
+                    ),
                   ),
                 ],
               ),
@@ -205,7 +242,7 @@ class MarketCatalogRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: minHeight),
+              constraints: BoxConstraints(minHeight: layout.rowHeight),
               child: Row(
                 children: [
                   Expanded(
@@ -217,7 +254,7 @@ class MarketCatalogRow extends StatelessWidget {
                             child: content,
                           ),
                   ),
-                  const SizedBox(width: actionGap),
+                  const SizedBox(width: 8),
                   if (actionFeedback == null)
                     action
                   else
@@ -239,8 +276,8 @@ class MarketCatalogRow extends StatelessWidget {
             ),
             if (footer != null)
               Padding(
-                padding: const EdgeInsets.only(
-                  left: iconSize + iconGap,
+                padding: EdgeInsets.only(
+                  left: layout.iconSize + layout.iconGap,
                   bottom: 10,
                 ),
                 child: footer!,
@@ -262,11 +299,17 @@ Widget marketRowButton(
       context,
       OutlinedButton.styleFrom(
         foregroundColor: marketInk,
-        minimumSize: const Size(58, 36),
+        minimumSize: isLearningTablet(context)
+            ? const Size(58, 36)
+            : const Size(52, LearningPhone.actionHeight),
         tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         side: const BorderSide(color: Color(0xFF8E8E8E)),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(
+            isLearningTablet(context) ? 10 : LearningPhone.actionRadius,
+          ),
+        ),
       ),
     ),
     onPressed: onPressed,
@@ -287,7 +330,9 @@ Widget marketRowButton(
           child: Text(
             label,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 13),
+            style: TextStyle(
+              fontSize: isLearningTablet(context) ? 13 : LearningPhone.caption,
+            ),
           ),
         ),
       ],
@@ -316,8 +361,12 @@ class MarketRowSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final toggle = Transform.scale(
-      scale: .77,
+    final layout = MarketCatalogLayout.of(context);
+    final scaled = Transform.scale(
+      scale: switch (layout) {
+        MarketCatalogLayout.tablet => .77,
+        MarketCatalogLayout.phone => .65,
+      },
       alignment: Alignment.centerRight,
       transformHitTests: false,
       child: Switch(
@@ -335,6 +384,18 @@ class MarketRowSwitch extends StatelessWidget {
         materialTapTargetSize: MaterialTapTargetSize.padded,
       ),
     );
+    // Reduce the painted track, retain a separate 48 dp hit area.
+    final toggle = layout == MarketCatalogLayout.tablet
+        ? scaled
+        : SizedBox.square(
+            dimension: 48,
+            child: OverflowBox(
+              alignment: Alignment.centerRight,
+              minWidth: 60,
+              maxWidth: 60,
+              child: scaled,
+            ),
+          );
     return _alwaysOn
         ? Semantics(
             label: '$name，已开启，不可关闭',
@@ -470,6 +531,8 @@ Widget marketSegmentedSwitch(
   required ValueChanged<int>? onSelected,
   required double width,
   double height = 48,
+  double fontSize = 17,
+  bool expandTapTarget = false,
 }) {
   final scale = marketSegmentScale(context);
   // The market artwork defines these proportions at 48 dp high. Keep the
@@ -477,7 +540,46 @@ Widget marketSegmentedSwitch(
   final proportions = height * scale / 48;
   final outerRadius = BorderRadius.circular(13 * proportions);
   final innerRadius = BorderRadius.circular(10 * proportions);
-  return SizedBox(
+  final buttons = Row(
+    children: [
+      for (var index = 0; index < labels.length; index++)
+        Expanded(
+          child: Semantics(
+            selected: selectedIndex == index,
+            child: TextButton(
+              onPressed: onSelected == null ? null : () => onSelected(index),
+              style:
+                  TextButton.styleFrom(
+                    minimumSize: Size.zero,
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: selectedIndex == index
+                        ? marketInk
+                        : marketMuted,
+                    shape: RoundedRectangleBorder(borderRadius: innerRadius),
+                    textStyle: TextStyle(
+                      fontSize: fontSize,
+                      fontFamilyFallback: const ['NotoSansCJKSC'],
+                      fontWeight: selectedIndex == index
+                          ? FontWeight.w500
+                          : FontWeight.w400,
+                    ),
+                    animationDuration: Duration.zero,
+                    splashFactory: NoSplash.splashFactory,
+                  ).copyWith(
+                    overlayColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.pressed)
+                          ? Colors.transparent
+                          : null,
+                    ),
+                  ),
+              child: Center(child: Text(labels[index])),
+            ),
+          ),
+        ),
+    ],
+  );
+  final track = SizedBox(
     width: width * scale,
     height: height * scale,
     child: DecoratedBox(
@@ -524,52 +626,22 @@ Widget marketSegmentedSwitch(
                 ),
               ),
             ),
-            Row(
-              children: [
-                for (var index = 0; index < labels.length; index++)
-                  Expanded(
-                    child: Semantics(
-                      selected: selectedIndex == index,
-                      child: TextButton(
-                        onPressed: onSelected == null
-                            ? null
-                            : () => onSelected(index),
-                        style:
-                            TextButton.styleFrom(
-                              minimumSize: Size.zero,
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              foregroundColor: selectedIndex == index
-                                  ? marketInk
-                                  : marketMuted,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: innerRadius,
-                              ),
-                              textStyle: TextStyle(
-                                fontSize: 17,
-                                fontFamilyFallback: const ['NotoSansCJKSC'],
-                                fontWeight: selectedIndex == index
-                                    ? FontWeight.w500
-                                    : FontWeight.w400,
-                              ),
-                              animationDuration: Duration.zero,
-                              splashFactory: NoSplash.splashFactory,
-                            ).copyWith(
-                              overlayColor: WidgetStateProperty.resolveWith(
-                                (states) => states.contains(WidgetState.pressed)
-                                    ? Colors.transparent
-                                    : null,
-                              ),
-                            ),
-                        child: Center(child: Text(labels[index])),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            if (!expandTapTarget) buttons,
           ],
         ),
       ),
+    ),
+  );
+  if (!expandTapTarget) return track;
+  return SizedBox(
+    width: width * scale,
+    height: (height * scale).clamp(48.0, double.infinity),
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        track,
+        Positioned.fill(child: buttons),
+      ],
     ),
   );
 }
@@ -941,6 +1013,7 @@ Widget marketEmptyState({
   required String title,
   required String message,
   Widget? leading,
+  bool compact = false,
   EdgeInsetsGeometry padding = const EdgeInsets.only(top: 84, bottom: 24),
 }) => Padding(
   padding: padding,
@@ -950,7 +1023,10 @@ Widget marketEmptyState({
       Text(
         title,
         textAlign: TextAlign.center,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          fontSize: compact ? LearningPhone.section : 17,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       const SizedBox(height: 8),
       ConstrainedBox(
@@ -958,10 +1034,10 @@ Widget marketEmptyState({
         child: Text(
           message,
           textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 14,
+          style: TextStyle(
+            fontSize: compact ? LearningPhone.label : 14,
             color: marketMuted,
-            height: 1.65,
+            height: compact ? 1.5 : 1.65,
           ),
         ),
       ),

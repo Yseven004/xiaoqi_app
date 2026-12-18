@@ -24,6 +24,7 @@ import 'package:xiaoqi_app/features/scheduled_tasks/schedule_materials.dart';
 import 'package:xiaoqi_app/models/book_library_query.dart';
 import 'package:xiaoqi_app/services/book_library_service.dart';
 import 'package:xiaoqi_app/widgets/reading_space_sidebar.dart';
+import 'package:xiaoqi_app/widgets/learning_controls.dart';
 import 'package:xiaoqi_app/widgets/learning_glyph.dart';
 import 'package:xiaoqi_app/widgets/pi_pixel_scene.dart';
 import 'package:xiaoqi_app/widgets/pi_page.dart';
@@ -705,7 +706,10 @@ void main() {
       expect(image.name, '任务附件-1.png');
       expect(image.hash, file['sha256']);
       final stale = ScheduleAttachment(
-        image.index, image.mime, image.size, hash: 'stale',
+        image.index,
+        image.mime,
+        image.size,
+        hash: 'stale',
       );
       await expectLater(
         store.attachmentBytes(r, stale),
@@ -1082,6 +1086,32 @@ void main() {
         await s.tick();
       });
       await tester.pumpAndSettle();
+      final phone = device == 'phone';
+      final header = tester.widget<AppBar>(find.byType(AppBar));
+      expect(header.toolbarHeight, phone ? 54 : 64);
+      expect((header.title! as Text).style!.fontSize, phone ? 18 : 21);
+      expect(
+        find.byType(LearningSearch),
+        phone ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.byType(LearningAction),
+        phone ? findsOneWidget : findsNothing,
+      );
+      if (phone) {
+        expect(tester.getTopLeft(find.text('定时任务')).dx, 48);
+        final button = find.byType(LearningAction);
+        expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+        expect(
+          tester
+              .getSize(
+                find.descendant(of: button, matching: find.byType(Container)),
+              )
+              .height,
+          26,
+        );
+        expect(tester.widget<Text>(find.text('新建')).style!.fontSize, 12);
+      }
       await tester.tap(find.byTooltip('筛选和排序'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
@@ -1603,6 +1633,78 @@ void main() {
       await s.db.close();
       s.dispose();
     });
+  });
+
+  testWidgets('首页与历史页共用筛选图标尺寸，手机收紧任务间距和详情开关并保留触控范围', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = (await tester.runAsync(() async {
+      final s = ScheduledTasks(
+        db: await databaseFactoryFfi.openDatabase(
+          inMemoryDatabasePath,
+          options: OpenDatabaseOptions(singleInstance: false),
+        ),
+        clock: () => day(14, 8),
+        automatic: false,
+        request: (_, _) async => {},
+        checkActive: () {},
+      );
+      await s.initialize();
+      await s.save(task());
+      return s;
+    }))!;
+    addTearDown(() async {
+      await store.db.close();
+      store.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: ScheduledTasksPage(store: store)),
+    );
+    await _waitFor(tester, find.text('我的任务'));
+    final icon = find.byWidgetPredicate(
+      (w) => w is LearningGlyph && w.mark == Mark.sortDescending,
+    );
+    for (final width in [800.0, 360.0]) {
+      tester.view.physicalSize = Size(width, 1100);
+      await tester.pumpAndSettle();
+      final phone = width < 600;
+      expect(tester.widget<LearningGlyph>(icon).size, phone ? 20 : 26);
+      final filter = tester.getRect(find.byTooltip('筛选和排序'));
+      expect(filter.size, const Size.square(48));
+      final heading = tester.getCenter(find.text('我的任务'));
+      expect(heading.dy - filter.bottom, closeTo(phone ? 28 : 40, 1));
+    }
+    await tester.tap(find.text('阅读摘要').first);
+    await _waitFor(tester, find.text('历史结果'));
+    final control = find.byType(Switch);
+    for (final width in [360.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 1100);
+      await tester.pumpAndSettle();
+      final box = tester.renderObject<RenderBox>(control);
+      final screenWidth =
+          (box.localToGlobal(Offset(box.size.width, 0)) -
+                  box.localToGlobal(Offset.zero))
+              .dx;
+      expect(
+        screenWidth / box.size.width,
+        closeTo(width < 600 ? .77 : 1, .001),
+      );
+      expect(box.size.height, greaterThanOrEqualTo(48));
+    }
+    await tester.tap(find.byTooltip('搜索历史结果'));
+    await tester.pumpAndSettle();
+    await _waitFor(tester, find.text('还没有执行结果'));
+    for (final width in [800.0, 360.0]) {
+      tester.view.physicalSize = Size(width, 1100);
+      await tester.pumpAndSettle();
+      expect(tester.widget<LearningGlyph>(icon).size, width < 600 ? 20 : 26);
+    }
+    await tester.tap(find.byTooltip('筛选结果'));
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((w) => w is PopupMenuItem), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('手机窄屏空状态可打开创建弹窗和取消，不创建记录', (tester) async {

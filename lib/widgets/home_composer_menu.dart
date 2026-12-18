@@ -3,6 +3,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import 'horizontal_fade_text.dart';
+
 enum ComposerMenuStyle { standard, phoneTasks, phoneTools }
 
 /// Marks the chat area below the actual header, including any safe-area inset.
@@ -857,10 +859,18 @@ class _ItemRow extends StatelessWidget {
                                       ),
                                       SizedBox(width: compact ? 7 : 12),
                                       Expanded(
-                                        child: _MenuDescription(
+                                        child: HorizontalFadeText(
                                           key: ValueKey(description),
                                           text: description,
-                                          compact: compact,
+                                          style: TextStyle(
+                                            fontSize: compact ? 12.5 : 14,
+                                            letterSpacing: compact ? 0 : null,
+                                            height: 1.3,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurface
+                                                .withValues(alpha: .69),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -937,72 +947,6 @@ class _EmptyMenu extends StatelessWidget {
           ),
         ),
       ],
-    ),
-  );
-}
-
-class _MenuDescription extends StatefulWidget {
-  const _MenuDescription({
-    super.key,
-    required this.text,
-    required this.compact,
-  });
-
-  final String text;
-  final bool compact;
-
-  @override
-  State<_MenuDescription> createState() => _MenuDescriptionState();
-}
-
-class _MenuDescriptionState extends State<_MenuDescription> {
-  final _controller = ScrollController(keepScrollOffset: false);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  // Read extents at paint time so the first frame and width changes fade
-  // only the side(s) that actually have more text.
-  Shader _fade(Rect bounds) {
-    final position = _controller.position;
-    final edge = math.min(.25, 14 / bounds.width);
-    return LinearGradient(
-      colors: [
-        if (position.extentBefore > .5) Colors.transparent else Colors.white,
-        Colors.white,
-        Colors.white,
-        if (position.extentAfter > .5) Colors.transparent else Colors.white,
-      ],
-      stops: [0, edge, 1 - edge, 1],
-    ).createShader(bounds);
-  }
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _controller,
-    builder: (context, child) => ShaderMask(
-      blendMode: BlendMode.dstIn,
-      shaderCallback: _fade,
-      child: child,
-    ),
-    child: SingleChildScrollView(
-      controller: _controller,
-      scrollDirection: Axis.horizontal,
-      physics: const ClampingScrollPhysics(),
-      child: Text(
-        widget.text.replaceAll(RegExp(r'[\r\n]+'), ' '),
-        maxLines: 1,
-        softWrap: false,
-        style: TextStyle(
-          fontSize: widget.compact ? 12.5 : 14,
-          letterSpacing: widget.compact ? 0 : null,
-          height: 1.3,
-          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .69),
-        ),
-      ),
     ),
   );
 }

@@ -27,6 +27,7 @@ class _ToolDialog extends StatelessWidget {
     this.leading,
     this.onClose,
     this.addMenu = false,
+    this.compact = false,
     this.busy = false,
     this.problem,
     this.actions,
@@ -37,15 +38,18 @@ class _ToolDialog extends StatelessWidget {
   final List<Widget> children;
   final Widget? leading, actions;
   final VoidCallback? onClose;
-  final bool busy, addMenu;
+  final bool busy, addMenu, compact;
 
   Widget _heading(BuildContext context) {
-    final compact = leading != null && MediaQuery.sizeOf(context).width < 420;
+    final compactIcon =
+        leading != null && MediaQuery.sizeOf(context).width < 420;
     final heading = Text(
       title!,
-      textAlign: addMenu ? TextAlign.start : TextAlign.center,
+      textAlign: compact || addMenu ? TextAlign.start : TextAlign.center,
       style: TextStyle(
         fontSize: compact
+            ? LearningPhone.title
+            : compactIcon
             ? 20
             : addMenu
             ? 25
@@ -58,7 +62,7 @@ class _ToolDialog extends StatelessWidget {
     return Row(
       children: [
         leading!,
-        SizedBox(width: compact ? 10 : 14),
+        SizedBox(width: compact || compactIcon ? 10 : 14),
         Expanded(child: heading),
       ],
     );
@@ -76,14 +80,29 @@ class _ToolDialog extends StatelessWidget {
         surfaceTintColor: Colors.transparent,
         insetAnimationDuration: Duration.zero,
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(compact ? 18 : 25),
+        ),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: addMenu ? 488 : 432),
+          constraints: BoxConstraints(
+            maxWidth: compact
+                ? 300
+                : addMenu
+                ? 488
+                : 432,
+          ),
           child: Stack(
             children: [
               SingleChildScrollView(
-                padding: addMenu
+                padding: compact
+                    ? EdgeInsets.fromLTRB(
+                        18,
+                        18,
+                        18,
+                        actions == null && subtitle == null ? 12 : 16,
+                      )
+                    : addMenu
                     ? EdgeInsets.fromLTRB(
                         MediaQuery.sizeOf(context).width < 500 ? 18 : 32,
                         28,
@@ -99,7 +118,9 @@ class _ToolDialog extends StatelessWidget {
                       Semantics(
                         header: true,
                         child: Padding(
-                          padding: addMenu
+                          padding: compact
+                              ? const EdgeInsets.only(right: 26)
+                              : addMenu
                               ? const EdgeInsets.only(right: 48)
                               : const EdgeInsets.symmetric(horizontal: 22),
                           child: _heading(context),
@@ -109,18 +130,20 @@ class _ToolDialog extends StatelessWidget {
                       const SizedBox(height: 10),
                       Text(
                         subtitle!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           color: marketMuted,
-                          fontSize: 15,
+                          fontSize: compact ? LearningPhone.label : 15,
                           height: 1.5,
                         ),
-                        textAlign: leading == null
+                        textAlign: !compact && leading == null
                             ? TextAlign.center
                             : TextAlign.start,
                       ),
                     ],
                     if (title != null && children.isNotEmpty)
-                      const SizedBox(height: 24),
+                      SizedBox(
+                        height: compact ? (subtitle == null ? 10 : 14) : 24,
+                      ),
                     ...children,
                     if (problem != null) ...[
                       const SizedBox(height: 14),
@@ -137,20 +160,28 @@ class _ToolDialog extends StatelessWidget {
                       ),
                     ],
                     if (actions != null) ...[
-                      const SizedBox(height: 22),
+                      SizedBox(height: compact ? 12 : 22),
                       actions!,
                     ],
                   ],
                 ),
               ),
               Positioned(
-                top: addMenu ? 20 : 2,
-                right: addMenu ? 18 : 2,
+                top: compact
+                    ? 6
+                    : addMenu
+                    ? 20
+                    : 2,
+                right: compact
+                    ? 4
+                    : addMenu
+                    ? 18
+                    : 2,
                 child: IconButton(
                   tooltip: '关闭',
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.close_rounded,
-                    size: 20,
+                    size: compact ? 18 : 20,
                     color: Color(0xFF8D8E96),
                   ),
                   onPressed: busy
@@ -173,6 +204,7 @@ Widget _dialogActions(
   VoidCallback? onRight, {
   bool busy = false,
   bool auth = false,
+  bool compact = false,
 }) {
   Widget button(String label, VoidCallback? onTap, bool primary) =>
       FilledButton(
@@ -189,14 +221,17 @@ Widget _dialogActions(
                 : auth
                 ? marketInk
                 : _blue,
-            minimumSize: const Size(0, 48),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(15),
+            minimumSize: Size(0, compact ? 36 : 48),
+            padding: EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: compact ? 7 : 12,
             ),
-            textStyle: const TextStyle(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(compact ? 9 : 15),
+            ),
+            textStyle: TextStyle(
               fontFamily: 'NotoSansCJKSC',
-              fontSize: 16,
+              fontSize: compact ? LearningPhone.body : 16,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -211,7 +246,9 @@ Widget _dialogActions(
       if (auth && left.isEmpty) return primary;
       final secondary = button(left, onLeft, false);
       if (bounds.maxWidth <
-          MediaQuery.textScalerOf(context).scale(16) *
+          MediaQuery.textScalerOf(
+                    context,
+                  ).scale(compact ? LearningPhone.body : 16) *
                   (left.length + right.length + 2) +
               36) {
         return Column(
@@ -231,6 +268,7 @@ Widget _dialogActions(
 }
 
 Widget _sourceChoices({
+  required bool compact,
   required Widget firstIcon,
   required String first,
   required VoidCallback? onFirst,
@@ -249,22 +287,31 @@ Widget _sourceChoices({
         TextButton.styleFrom(
           backgroundColor: background,
           foregroundColor: marketInk,
-          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 17),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(17),
+          padding: EdgeInsets.symmetric(
+            horizontal: 5,
+            vertical: compact ? 10 : 17,
           ),
-          minimumSize: const Size(0, 122),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(compact ? 12 : 17),
+          ),
+          minimumSize: Size(0, compact ? 84 : 122),
         ),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox.square(dimension: 49, child: icon),
-          const SizedBox(height: 11),
+          SizedBox.square(
+            dimension: compact ? 32 : 49,
+            child: compact ? FittedBox(child: icon) : icon,
+          ),
+          SizedBox(height: compact ? 6 : 11),
           Text(
             label,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: compact ? LearningPhone.body : 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ],
       ),
@@ -296,6 +343,7 @@ Widget _sourceChoices({
 
 Widget _linkInput(
   TextEditingController controller, {
+  required bool compact,
   required String hint,
   required String label,
   required VoidCallback onClear,
@@ -310,9 +358,18 @@ Widget _linkInput(
   enableSuggestions: false,
   decoration: InputDecoration(
     labelText: label,
+    isDense: compact ? true : null,
+    contentPadding: compact ? const EdgeInsets.all(10) : null,
+    prefixIconConstraints: compact
+        ? const BoxConstraints.tightFor(width: 36, height: 42)
+        : null,
     hintText: hint,
     border: OutlineInputBorder(borderRadius: BorderRadius.circular(11)),
-    prefixIcon: const Icon(Icons.link_rounded, color: Color(0xFF9980FF)),
+    prefixIcon: Icon(
+      Icons.link_rounded,
+      size: compact ? 19 : null,
+      color: const Color(0xFF9980FF),
+    ),
     suffixIcon: controller.text.isEmpty
         ? null
         : IconButton(
@@ -330,11 +387,12 @@ Widget _linkInput(
 Widget _addMenu(BuildContext context, {required bool canCreate}) {
   // Match the shared composer-create.svg outline across all three actions.
   const outline = Color(0xFF554D73);
-  final narrow = MediaQuery.sizeOf(context).width < 500;
-  final iconSize = narrow ? 34.0 : 44.0;
+  final phone = !isLearningTablet(context);
+  final iconSize = phone ? 26.0 : 44.0;
   return _ToolDialog(
     title: '添加工具',
     addMenu: true,
+    compact: phone,
     children: [
       for (final option in _AddTool.values)
         ListTile(
@@ -344,8 +402,8 @@ Widget _addMenu(BuildContext context, {required bool canCreate}) {
               : null,
           onTap: () => Navigator.pop(context, option),
           contentPadding: EdgeInsets.zero,
-          minTileHeight: narrow ? 74 : 92,
-          horizontalTitleGap: narrow ? 14 : 24,
+          minTileHeight: phone ? 54 : 92,
+          horizontalTitleGap: phone ? 12 : 24,
           minLeadingWidth: iconSize,
           leading: SvgPicture.asset(
             switch (option) {
@@ -368,14 +426,20 @@ Widget _addMenu(BuildContext context, {required bool canCreate}) {
               size: iconSize,
             ),
           ),
-          title: Text(switch (option) {
-            _AddTool.connect => '接入 MCP 连接器',
-            _AddTool.importTool => '导入插件或技能',
-            _AddTool.create => '让 π 帮我创建',
-          }, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          trailing: const Icon(
+          title: Text(
+            switch (option) {
+              _AddTool.connect => '接入 MCP 连接器',
+              _AddTool.importTool => '导入插件或技能',
+              _AddTool.create => '让 π 帮我创建',
+            },
+            style: TextStyle(
+              fontSize: phone ? LearningPhone.section : 18,
+              fontWeight: phone ? FontWeight.w500 : FontWeight.w600,
+            ),
+          ),
+          trailing: Icon(
             Icons.chevron_right,
-            size: 22,
+            size: phone ? 18 : 22,
             color: marketMuted,
           ),
         ),

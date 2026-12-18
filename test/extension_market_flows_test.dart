@@ -13,7 +13,11 @@ import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
+import 'package:xiaoqi_app/widgets/learning_controls.dart';
+import 'package:xiaoqi_app/widgets/horizontal_fade_text.dart';
 import 'package:xiaoqi_app/widgets/pi_activity.dart';
 import 'package:xiaoqi_app/widgets/pi_mascot.dart';
 
@@ -149,6 +153,91 @@ void main() {
     'url': 'https://service.example/mcp',
     'revision': 1,
   };
+
+  testWidgets('手机市场复用知识库控件并保持单列，平板保留双列和原尺寸', (tester) async {
+    await _open(tester, size: const Size(390, 900));
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    final title = find.text('市场').first;
+    final first = find.text('超级笔记');
+    final second = find.text('超级阅读插件');
+    for (final (width, scale, icon, name, paired) in [
+      (320.0, 1.0, 32.0, 14.0, false),
+      (360.0, 1.0, 32.0, 14.0, false),
+      (412.0, 1.0, 32.0, 14.0, false),
+      (360.0, 1.35, 32.0, 14.0, false),
+      (600.0, 1.0, 40.0, 15.0, true),
+      (800.0, 1.0, 40.0, 15.0, true),
+    ]) {
+      tester.view.physicalSize = Size(width, 1100);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpAndSettle();
+      final phone = width < 600;
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byType(LearningAction),
+        phone ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.byType(LearningSearch),
+        phone ? findsOneWidget : findsNothing,
+      );
+      expect(tester.widget<Text>(title).style!.fontSize, phone ? 18 : 21);
+      expect(tester.widget<Text>(first).style!.fontSize, name);
+      for (final tab in [find.text('市场').last, find.text('我的')]) {
+        expect(tester.widget<Text>(tab).style!.fontSize, phone ? 17 : 19);
+      }
+      expect(
+        tester
+            .renderObject<RenderParagraph>(find.text('插件'))
+            .text
+            .style!
+            .fontSize,
+        phone ? 14 : 17,
+      );
+      expect(
+        tester.getSize(find.byType(SkillPresentationIcon).first),
+        Size.square(icon),
+      );
+      expect(tester.getCenter(first).dy == tester.getCenter(second).dy, paired);
+      if (phone) {
+        expect(tester.getTopLeft(title).dx, 48);
+        final segment = tester.getRect(find.text('插件'));
+        if (scale == 1) {
+          expect(segment.center.dy, closeTo(tester.getCenter(title).dy, 2));
+          expect(segment.left, greaterThan(tester.getTopRight(title).dx));
+          expect(
+            segment.right,
+            lessThan(tester.getTopLeft(find.text('添加')).dx),
+          );
+        } else {
+          expect(segment.top, greaterThan(tester.getBottomLeft(title).dy));
+        }
+        expect(
+          tester.getSize(find.byType(MarketRowSwitch).first).height,
+          greaterThanOrEqualTo(48),
+        );
+      }
+    }
+    tester.view.physicalSize = const Size(390, 900);
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('技能'));
+    expect(
+      tester.getCenter(find.text('Find Skills')).dy,
+      lessThan(tester.getCenter(find.text('Skill Installer')).dy),
+    );
+    expect(
+      tester.getSize(find.byType(SkillPresentationIcon).first),
+      const Size.square(32),
+    );
+    await tester.enterText(find.byType(TextField), 'Installer');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(find.text('Find Skills'), findsNothing);
+    await _tap(tester, find.byTooltip('清除搜索'));
+    expect(find.text('Find Skills'), findsOneWidget);
+  });
 
   testWidgets(
     'legacy catalog and ready installations omit only the retired built-in',
@@ -323,7 +412,7 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('云文档'), findsNothing);
-      await _tap(tester, find.text('市场'));
+      await _tap(tester, find.text('市场').last);
       await _tap(tester, find.text('连接'));
       await _tap(tester, find.text('取消'));
       await _tap(tester, find.text('我的'));
@@ -498,7 +587,7 @@ void main() {
         {'menu_item': 'mcp:pending', 'visible': true},
       ]);
       expect(find.text('云文档'), findsOneWidget);
-      await _tap(tester, find.text('市场'));
+      await _tap(tester, find.text('市场').last);
       await _tap(tester, find.text('已连接'));
       await _tap(tester, find.byTooltip('更多操作'));
       expect(find.text('停用'), findsNothing);
@@ -507,6 +596,54 @@ void main() {
       expect(overrides, isEmpty);
     },
   );
+
+  testWidgets('手机和平板的长示例独立横滑，点击仍带入完整原文', (tester) async {
+    final long = List.filled(8, '摘出这一章的重点并说明每个观点的依据。').join();
+    ExtensionChatRequest? request;
+    await _open(
+      tester,
+      size: const Size(360, 800),
+      returned: (value) => request = value,
+      respond: (req) => req.url.path == '/v1/capabilities'
+          ? {
+              'items': [
+                {
+                  ..._skill,
+                  'presentation': {
+                    'examples': [long, '第二条示例', '第三条示例'],
+                  },
+                },
+              ],
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('技能'));
+    await _tap(tester, find.text('书摘复习卡'));
+    for (final width in [360.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 1100);
+      await tester.pumpAndSettle();
+      expect(find.byType(HorizontalFadeText), findsNWidgets(3));
+      final text = find.text(long);
+      expect(tester.widget<Text>(text).maxLines, 1);
+      final first = find.byType(HorizontalFadeText).first;
+      final second = find.text('第二条示例');
+      final top = tester.getTopLeft(text);
+      final next = tester.getTopLeft(second);
+      await tester.drag(first, const Offset(-140, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(text).dx, lessThan(top.dx));
+      expect(tester.getTopLeft(text).dy, top.dy);
+      expect(tester.getTopLeft(second), next);
+      expect(request, isNull);
+      await tester.drag(first, const Offset(2400, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(text).dx, closeTo(top.dx, 0.1));
+    }
+    await tester.tap(find.byType(HorizontalFadeText).first);
+    await tester.pumpAndSettle();
+    expect(request?.prompt, long);
+  });
 
   testWidgets(
     'the add menu leaves space for three actions on tablet and phone',
@@ -543,12 +680,16 @@ void main() {
           .first;
       for (final (width, height, dialogWidth) in [
         (800.0, 1280.0, 488.0),
-        (360.0, 720.0, 328.0),
+        (360.0, 720.0, 300.0),
       ]) {
         tester.view.physicalSize = Size(width, height);
         await tester.pumpAndSettle();
         expect(tester.getSize(panel()).width, dialogWidth);
-        expect(tester.getSize(panel()).height, greaterThanOrEqualTo(328));
+        final phone = width < 600;
+        expect(
+          tester.getSize(panel()).height,
+          phone ? inInclusiveRange(208, 260) : greaterThanOrEqualTo(328),
+        );
         expect(tester.getCenter(panel()), Offset(width / 2, height / 2));
         const labels = ['接入 MCP 连接器', '导入插件或技能', '让 π 帮我创建'];
         expect(
@@ -560,16 +701,16 @@ void main() {
             find.widgetWithText(ListTile, label),
           );
           final icon = tester.getSize(find.byWidget(tile.leading!));
-          expect(icon, Size.square(width < 500 ? 34 : 44));
-          expect((tile.title! as Text).style?.fontSize, 18);
-          expect((tile.trailing! as Icon).size, 22);
+          expect(icon, Size.square(phone ? 26 : 44));
+          expect((tile.title! as Text).style?.fontSize, phone ? 15 : 18);
+          expect((tile.trailing! as Icon).size, phone ? 18 : 22);
         }
         final options = labels
             .map(
               (label) => tester.getRect(find.widgetWithText(ListTile, label)),
             )
             .toList();
-        expect(options[0].height, greaterThanOrEqualTo(width < 500 ? 74 : 92));
+        expect(options[0].height, greaterThanOrEqualTo(phone ? 54 : 92));
         expect(
           options[1].center.dy - options[0].center.dy,
           closeTo(options[2].center.dy - options[1].center.dy, 0.1),
@@ -640,7 +781,7 @@ void main() {
     },
   );
   testWidgets(
-    'the detail menu retains its original size and focus without touch or mouse overlays',
+    'detail menu is compact on phones, retains 48 dp targets and keyboard focus',
     (tester) async {
       await _open(tester, size: const Size(768, 1024));
       await _tap(tester, find.text('我的'));
@@ -669,7 +810,8 @@ void main() {
           of: edit,
           matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
         );
-        expect(tester.getSize(row), const Size(176, 48));
+        final phone = size.width < 600;
+        expect(tester.getSize(row), Size(phone ? 128 : 176, 48));
         final actual = tester
             .renderObject<RenderParagraph>(edit)
             .text
@@ -677,49 +819,51 @@ void main() {
             .fontSize;
         expect(
           actual,
-          Theme.of(tester.element(edit)).textTheme.labelLarge!.fontSize,
+          phone
+              ? 13
+              : Theme.of(tester.element(edit)).textTheme.labelLarge!.fontSize,
         );
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
       }
     },
   );
-  testWidgets(
-    'phone and tablet details retain the original text sizes and only inherit system scaling',
-    (tester) async {
-      await _open(tester);
-      await _tap(tester, find.text('我的'));
-      await _tap(tester, find.text('官方内置'));
-      await _tap(tester, find.text('ISBN 扫描器'));
-      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      for (final width in [360.0, 680.0, 800.0]) {
-        tester.view.physicalSize = Size(width, 1280);
-        for (final scale in [1.0, 1.2]) {
-          tester.platformDispatcher.textScaleFactorTestValue = scale;
-          await tester.pumpAndSettle();
-          for (final (label, sp) in [
-            ('插件详情', 20.0),
-            ('ISBN 扫描器', 22.0),
-            ('扫一扫书背的条码', 14.0),
-            ('操作示例', 19.0),
-            ('给家里的纸质书建目录时', 15.0),
-            ('整理书架时', 15.0),
-            ('去知识库扫描', 17.0),
-          ]) {
-            final paragraph = tester.renderObject<RenderParagraph>(
-              find.textContaining(label),
-            );
-            expect(paragraph.text.style!.fontSize, sp, reason: label);
-            expect(
-              paragraph.textScaler.scale(sp),
-              closeTo(sp * scale, 0.01),
-              reason: label,
-            );
-          }
+  testWidgets('details respect system scaling and keep the tablet layout', (
+    tester,
+  ) async {
+    await _open(tester);
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('ISBN 扫描器'));
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final width in [360.0, 680.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 1280);
+      for (final scale in [1.0, 1.2]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        await tester.pumpAndSettle();
+        for (final (label, phoneSize, tabletSize) in [
+          ('插件详情', 16.0, 20.0),
+          ('ISBN 扫描器', 16.0, 22.0),
+          ('扫一扫书背的条码', 11.5, 14.0),
+          ('操作示例', 14.0, 19.0),
+          ('给家里的纸质书建目录时', 12.0, 15.0),
+          ('整理书架时', 12.5, 15.0),
+          ('去知识库扫描', 13.0, 17.0),
+        ]) {
+          final sp = width < 600 ? phoneSize : tabletSize;
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.textContaining(label),
+          );
+          expect(paragraph.text.style!.fontSize, sp, reason: label);
+          expect(
+            paragraph.textScaler.scale(sp),
+            closeTo(sp * scale, 0.01),
+            reason: label,
+          );
         }
       }
-    },
-  );
+    }
+  });
   testWidgets('context compression is a shortcut without a chat action', (
     tester,
   ) async {

@@ -94,48 +94,171 @@ class LearningInset extends StatelessWidget {
   );
 }
 
+/// Phone sizes shared by the knowledge library and its management lists.
+/// Keep the visual button size separate from the Material tap target.
+abstract final class LearningPhone {
+  static const gutter = 18.0;
+  static const toolbar = 54.0;
+  static const leading = 48.0;
+  static const title = 18.0;
+  static const section = 15.0;
+  static const body = 14.0;
+  static const label = 13.0;
+  static const caption = 12.0;
+  static const actionHeight = 26.0;
+  static const actionRadius = 5.0;
+  static const searchHeight = 40.0;
+  static const rowHeight = 64.0;
+  static const icon = 32.0;
+  static const iconGap = 10.0;
+}
+
+class LearningAction extends StatelessWidget {
+  const LearningAction(
+    this.text,
+    this.onPressed, {
+    super.key,
+    this.plus = false,
+    this.large = false,
+  });
+  final String text;
+  final VoidCallback? onPressed;
+  final bool plus, large;
+  @override
+  Widget build(BuildContext context) {
+    final tablet = isLearningTablet(context);
+    return TextButton(
+      style: TextButton.styleFrom(
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(0, 46),
+      ),
+      onPressed: onPressed,
+      child: Container(
+        constraints: BoxConstraints(
+          minWidth: tablet ? 78 : 0,
+          minHeight: tablet
+              ? (large ? 48 : 40)
+              : (large ? 36 : LearningPhone.actionHeight),
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: large
+              ? 22
+              : plus
+              ? 12
+              : 14,
+          vertical: 4,
+        ),
+        decoration: BoxDecoration(
+          color: onPressed == null ? Colors.black38 : const Color(0xff252525),
+          borderRadius: BorderRadius.circular(
+            tablet ? 10 : (large ? 7 : LearningPhone.actionRadius),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (plus) ...[
+              LearningGlyph(
+                Mark.plus,
+                size: tablet ? (large ? 16 : 14) : (large ? 13 : 10),
+                color: Colors.white,
+              ),
+              SizedBox(width: large ? 9 : 6),
+            ],
+            Text(
+              text,
+              style: TextStyle(
+                fontSize: tablet
+                    ? (large ? 18 : 16)
+                    : (large ? LearningPhone.body : LearningPhone.caption),
+                color: Colors.white,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class LearningSearch extends StatelessWidget {
   const LearningSearch({
     super.key,
     required this.controller,
     required this.focusNode,
     required this.hint,
-    required this.onChanged,
+    this.onChanged,
+    this.outlined = false,
+    this.onClear,
+    this.textInputAction,
+    this.fillColor,
   });
 
+  final bool outlined;
+  final VoidCallback? onClear;
+  final TextInputAction? textInputAction;
+  final Color? fillColor;
   final TextEditingController controller;
   final FocusNode focusNode;
   final String hint;
-  final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onChanged;
 
   @override
   Widget build(BuildContext context) => TextField(
+    textInputAction: textInputAction,
     controller: controller,
     focusNode: focusNode,
     onTapOutside: (_) => focusNode.unfocus(),
     onChanged: onChanged,
     style: TextStyle(
-      fontSize: isLearningTablet(context) ? 18 : 14,
+      fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
       color: const Color(0xff191919),
     ),
     decoration: InputDecoration(
       isDense: true,
       hintText: hint,
       hintStyle: TextStyle(
-        fontSize: isLearningTablet(context) ? 18 : 14,
+        fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
         color: const Color(0xff707070),
       ),
-      contentPadding: const EdgeInsets.fromLTRB(0, 10, 12, 10),
+      contentPadding: outlined
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
+          : const EdgeInsets.fromLTRB(0, 10, 12, 10),
+      suffixIcon: onClear == null || controller.text.isEmpty
+          ? null
+          : IconButton(
+              tooltip: '清除搜索',
+              onPressed: onClear,
+              icon: const LearningGlyph(Mark.close, size: 14),
+            ),
       prefixIconConstraints: isLearningTablet(context)
           ? const BoxConstraints(minWidth: 52, minHeight: 48)
-          : const BoxConstraints(minWidth: 40, minHeight: 40),
+          : BoxConstraints(
+              minWidth: outlined ? 36 : 40,
+              minHeight: LearningPhone.searchHeight,
+            ),
       prefixIcon: const Center(
         widthFactor: 1,
         heightFactor: 1,
         child: LearningGlyph(Mark.search, color: Color(0xff595959)),
       ),
       filled: true,
-      fillColor: const Color(0xfff4f4f4),
+      fillColor:
+          fillColor ?? (outlined ? Colors.white : const Color(0xfff4f4f4)),
+      enabledBorder: outlined
+          ? OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xffdedee0)),
+            )
+          : null,
+      focusedBorder: outlined
+          ? OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: const BorderSide(color: Color(0xffa8a8ab)),
+            )
+          : null,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(10),
         borderSide: BorderSide.none,

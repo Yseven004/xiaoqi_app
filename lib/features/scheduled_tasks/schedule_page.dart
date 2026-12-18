@@ -81,7 +81,7 @@ class _ScheduleEntryState extends State<ScheduleEntry> {
       return PiPressTheme(
         child: Scaffold(
           backgroundColor: Colors.white,
-          appBar: piPageHeader(context, '定时任务'),
+          appBar: piPageHeader(context, '定时任务', management: true),
           body: PiPageBody(
             child: CustomScrollView(
               slivers: [
@@ -218,6 +218,7 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
       openScheduleReport(source, store, r, _follow);
 
   Widget _filter(BuildContext context) => PiPageMenu<Object>(
+    management: true,
     tooltip: '筛选和排序',
     filter: true,
     grouped: true,
@@ -289,6 +290,7 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
           appBar: piPageHeader(
             ctx,
             '定时任务',
+            management: true,
             actions: [if (!empty) PiPageButton('新建', _create, add: true)],
           ),
           body: PiPageBody(
@@ -324,6 +326,7 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
                                       '新建定时任务',
                                       _create,
                                       add: true,
+                                      large: true,
                                     ),
                                   ),
                           ),
@@ -356,7 +359,11 @@ class _ScheduledTasksPageState extends State<ScheduledTasksPage>
                           ),
                         if (items.isNotEmpty) ...[
                           SliverToBoxAdapter(
-                            child: PiSection('我的任务', trailing: updating),
+                            child: PiSection(
+                              '我的任务',
+                              compactTop: true,
+                              trailing: updating,
+                            ),
                           ),
                           SliverList.builder(
                             itemCount: items.length,
@@ -644,6 +651,7 @@ class _TaskMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PiPageMenu<String>(
+      management: true,
       tooltip: '任务操作',
       items: [
         if (!detail) piMenuItem(context, 'edit', '编辑', icon: Mark.pencil),
@@ -821,11 +829,17 @@ class _PlanPage extends StatelessWidget {
         }
         final short = task.title.split(RegExp(r'[。，！？\n]')).first.trim();
         final name = short.isEmpty ? task.title : short;
+        final toggle = Switch.adaptive(
+          value: task.enabled,
+          activeTrackColor: piPageBlue,
+          onChanged: (_) => _toggle(ctx, store, task),
+        );
         return Scaffold(
           backgroundColor: Colors.white,
           appBar: piPageHeader(
             ctx,
             '任务详情',
+            management: true,
             actions: [
               TextButton(
                 onPressed: () => editScheduledTask(ctx, store, existing: task),
@@ -866,11 +880,14 @@ class _PlanPage extends StatelessWidget {
                     ),
                     Semantics(
                       label: '启用任务',
-                      child: Switch.adaptive(
-                        value: task.enabled,
-                        activeTrackColor: piPageBlue,
-                        onChanged: (_) => _toggle(ctx, store, task),
-                      ),
+                      child: l.tablet
+                          ? toggle
+                          : Transform.scale(
+                              scale: .77,
+                              alignment: Alignment.centerRight,
+                              transformHitTests: false,
+                              child: toggle,
+                            ),
                     ),
                   ],
                 ),
@@ -1084,7 +1101,11 @@ class _ResultsPageState extends State<_ResultsPage>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.white,
-    appBar: piPageHeader(context, widget.taskId == null ? '全部结果' : '历史结果'),
+    appBar: piPageHeader(
+      context,
+      widget.taskId == null ? '全部结果' : '历史结果',
+      management: true,
+    ),
     body: PiPageBody(
       child: Column(
         children: [
@@ -1094,6 +1115,7 @@ class _ResultsPageState extends State<_ResultsPage>
             hint: '搜索结果',
             changed: _change,
             filter: PiPageMenu<_ResultFilter>(
+              management: true,
               tooltip: '筛选结果',
               filter: true,
               active: filter != _ResultFilter.all,
@@ -1324,6 +1346,7 @@ class _ReportPageState extends State<_ReportPage>
       appBar: piPageHeader(
         context,
         '执行记录',
+        management: true,
         actions: [
           IconButton(
             tooltip: '删除本次记录',
@@ -1471,10 +1494,10 @@ class _ReportPageState extends State<_ReportPage>
           }
         case '导出 PDF':
         case '导出 Markdown':
-          await ReportFilePreview(widget.store, r).open(
-            context,
-            pdf: action == '导出 PDF',
-          );
+          await ReportFilePreview(
+            widget.store,
+            r,
+          ).open(context, pdf: action == '导出 PDF');
         case '重新生成':
           final task = widget.store.byId(r.taskId);
           if (task == null) return;
@@ -1569,6 +1592,7 @@ class _ReportPageState extends State<_ReportPage>
       appBar: piPageHeader(
         context,
         '报告详情',
+        management: true,
         actions: [
           IconButton(
             tooltip: '复制报告',
@@ -1581,6 +1605,7 @@ class _ReportPageState extends State<_ReportPage>
           ),
           Builder(
             builder: (button) => PiPageMenu<String>(
+              management: true,
               tooltip: '报告操作',
               enabled: !_saving,
               onSelected: (v) {
@@ -1638,26 +1663,46 @@ class _ReportPageState extends State<_ReportPage>
                       if (r.synced case final ts?)
                         Text('资料已同步至 ${stampText(ts)}', style: l.secondary),
                       Divider(height: l.tablet ? 58 : 36, color: piPageLine),
-                      SelectionArea(child: Theme(
-                        data: replyMarkdownTheme(Theme.of(context)),
-                        child: FoldReplyLists(text: r.reportBody, builder: (body) => GptMarkdown(
-                          body, style: replyBodyStyle(context),
-                          styleSheet: Theme.of(context).brightness == Brightness.dark
-                              ? const GptMarkdownStyleSheet() : replyMarkdownStyle,
-                          tableBuilder: buildReplyTable,
-                          inlineLinkBuilder: (link) => agentSourceSpan(link, const [], const []),
-                          onLinkTap: (url, _) async {
-                            final uri = Uri.tryParse(url);
-                            if (uri != null && const {'https', 'http'}.contains(uri.scheme) &&
-                                uri.host.isNotEmpty && uri.userInfo.isEmpty) {
-                              await launchUrl(uri, mode: LaunchMode.externalApplication);
-                            }
-                          },
-                          animation: GptMarkdownAnimation.none, blockAnimation: GptMarkdownBlockAnimation.none,
-                          useDollarSignsForLatex: false,
-                          imageBuilder: (_, _, _, _) => const Text('外部图片未加载'),
-                        )),
-                      )),
+                      SelectionArea(
+                        child: Theme(
+                          data: replyMarkdownTheme(Theme.of(context)),
+                          child: FoldReplyLists(
+                            text: r.reportBody,
+                            builder: (body) => GptMarkdown(
+                              body,
+                              style: replyBodyStyle(context),
+                              styleSheet:
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? const GptMarkdownStyleSheet()
+                                  : replyMarkdownStyle,
+                              tableBuilder: buildReplyTable,
+                              inlineLinkBuilder: (link) =>
+                                  agentSourceSpan(link, const [], const []),
+                              onLinkTap: (url, _) async {
+                                final uri = Uri.tryParse(url);
+                                if (uri != null &&
+                                    const {
+                                      'https',
+                                      'http',
+                                    }.contains(uri.scheme) &&
+                                    uri.host.isNotEmpty &&
+                                    uri.userInfo.isEmpty) {
+                                  await launchUrl(
+                                    uri,
+                                    mode: LaunchMode.externalApplication,
+                                  );
+                                }
+                              },
+                              animation: GptMarkdownAnimation.none,
+                              blockAnimation: GptMarkdownBlockAnimation.none,
+                              useDollarSignsForLatex: false,
+                              imageBuilder: (_, _, _, _) =>
+                                  const Text('外部图片未加载'),
+                            ),
+                          ),
+                        ),
+                      ),
                       if (r.notebooks.isNotEmpty) ...[
                         const Divider(height: 36, color: piPageLine),
                         Text('本期笔记本', style: l.heading),
@@ -1684,7 +1729,13 @@ class _ReportPageState extends State<_ReportPage>
                         Text('本期附件', style: l.heading),
                         for (final f in r.attachments)
                           ReportAttachmentView(
-                            key: ValueKey((r.taskId, r.due, f.index, f.hash, f.mime)),
+                            key: ValueKey((
+                              r.taskId,
+                              r.due,
+                              f.index,
+                              f.hash,
+                              f.mime,
+                            )),
                             store: widget.store,
                             report: r,
                             file: f,

@@ -21,6 +21,9 @@ import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
 import '../features/capabilities/presentation/market_authoring_ui.dart';
 import '../features/capabilities/presentation/market_ui.dart';
+import '../widgets/learning_controls.dart';
+import '../widgets/horizontal_fade_text.dart';
+import '../widgets/learning_glyph.dart';
 import '../features/capabilities/presentation/market_search.dart';
 import '../features/capabilities/presentation/market_skill_editor.dart';
 import '../features/capabilities/presentation/skill_presentation.dart';
@@ -2081,6 +2084,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     }
   }
 
+  bool get _phone => !isLearningTablet(context);
+  double get _sectionSize => _phone ? LearningPhone.section : 19;
   String get _label => _kind == ExtensionKind.skill ? '技能' : '插件';
 
   bool _isOffline(_MarketEntry entry) =>
@@ -2116,9 +2121,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       return const SizedBox(width: 48, height: 48);
     }
     if (entry.builtIn && !settings.containsKey(entry.id)) {
-      return const Text(
+      return Text(
         '暂不支持',
-        style: TextStyle(color: marketMuted, fontSize: 13),
+        style: TextStyle(
+          color: marketMuted,
+          fontSize: _phone ? LearningPhone.caption : 13,
+        ),
       );
     }
     // Only a legacy runtime disablement needs an explicit restore action.
@@ -2236,9 +2244,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final offline = _isOffline(entry);
     final installed = offline ? _offlineSpeech.installed : entry.installed;
     if (installed && !busy && error == null) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 8),
-        child: Text('已安装', style: TextStyle(color: marketMuted, fontSize: 13)),
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Text(
+          '已安装',
+          style: TextStyle(
+            color: marketMuted,
+            fontSize: _phone ? LearningPhone.caption : 13,
+          ),
+        ),
       );
     }
     return marketRowButton(
@@ -2307,7 +2321,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           : IconButton(
               tooltip: '查看 ${entry.name} 详情',
               onPressed: () => _open(entry),
-              icon: const Icon(Icons.chevron_right, size: 20),
+              icon: Icon(Icons.chevron_right, size: _phone ? 18 : 20),
             );
     }
     final problem = busy || entry.kind == ExtensionKind.mcp
@@ -2318,10 +2332,12 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     return MarketCatalogRow(
       name: entry.name,
       description: entry.description,
-      icon: SkillPresentationIcon(
-        entry.presentation,
-        size: MarketCatalogRow.iconSize,
-        defaultAsset: entry.defaultIcon,
+      icon: Builder(
+        builder: (context) => SkillPresentationIcon(
+          entry.presentation,
+          size: MarketCatalogLayout.of(context).iconSize,
+          defaultAsset: entry.defaultIcon,
+        ),
       ),
       action: action,
       onTap: draftOnly ? () => _edit(draft: draft) : () => _open(entry),
@@ -2437,8 +2453,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             Expanded(
               child: Text(
                 _groupTitle(group),
-                style: const TextStyle(
-                  fontSize: 19,
+                style: TextStyle(
+                  fontSize: _sectionSize,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -2452,11 +2468,16 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   ),
                 ),
                 onPressed: () => _showGroup(group),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('查看全部', style: TextStyle(fontSize: 15)),
-                    Icon(Icons.chevron_right_rounded, size: 18),
+                    Text(
+                      '查看全部',
+                      style: TextStyle(
+                        fontSize: _phone ? LearningPhone.label : 15,
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, size: _phone ? 16 : 18),
                   ],
                 ),
               ),
@@ -2469,13 +2490,16 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         constraints: BoxConstraints(minHeight: math.max(0, height)),
         child: Center(
           child: marketEmptyState(
+            compact: _phone,
             leading: PiMascot(
-              homeWidth: market ? 82 : 90,
+              homeWidth: _phone ? (market ? 70 : 76) : (market ? 82 : 90),
               activity: PiActivity(pose: market ? PiPose.peek : PiPose.box),
             ),
             title: market ? '市场里还没有$_label' : '还没有$_label',
             message: market ? '有新的公开作品时会出现在这里。' : '去市场安装，或点右上角「添加」导入或创建。',
-            padding: const EdgeInsets.only(top: 24, bottom: 64),
+            padding: _phone
+                ? const EdgeInsets.only(top: 26, bottom: 40)
+                : const EdgeInsets.only(top: 24, bottom: 64),
           ),
         ),
       );
@@ -2504,6 +2528,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
         if (failure != null) {
           if (failure is StateError && failure.message == '请先登录个人账号') {
             return marketEmptyState(
+              compact: _phone,
               title: '登录后查看$_label',
               message: '登录后可以查看已安装和自己创建的$_label。',
             );
@@ -2522,11 +2547,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     groups.removeWhere((g) => counts[g] == 0);
     if (groups.isEmpty) return _emptyLibrary(height: height);
     final scaler = MediaQuery.textScalerOf(context);
-    final header = math.max(48.0, scaler.scale(19) * 1.5 + 12);
+    final layout = MarketCatalogLayout.resolve(context);
+    final header = math.max(48.0, scaler.scale(_sectionSize) * 1.5 + 12);
     final row =
         math.max(
-          MarketCatalogRow.minHeight,
-          23.0 + scaler.scale(15) * 1.5 + scaler.scale(13) * 1.3,
+          layout.rowHeight,
+          23.0 +
+              scaler.scale(layout.titleSize) * 1.5 +
+              scaler.scale(layout.caption) * 1.3,
         ) +
         1;
     final rows = math.max(
@@ -2576,12 +2604,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
   Widget _contentSliver(BuildContext context, double contentWidth) {
     Widget box(Widget child) => SliverToBoxAdapter(child: child);
     if (_searchPending) return box(_skeleton());
-    final columns =
-        MarketGrid.usesTwoColumns(
-          context,
-          contentWidth,
-          MarketGrid.defaultMinTwoColumnWidth,
-        )
+    final columns = MarketCatalogLayout.usesTwoColumns(context, contentWidth)
         ? 2
         : 1;
     final group = _fullGroup;
@@ -2717,43 +2740,57 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     if (mounted) AppToast.show(context, '已复制链接');
   }
 
-  Widget _searchField() => TextField(
-    controller: _search,
-    focusNode: _searchFocus,
-    autofocus: false,
-    onTapOutside: (_) =>
-        _searchFocus.unfocus(disposition: UnfocusDisposition.scope),
-    decoration: InputDecoration(
-      hintText: _fullGroup == _MarketGroup.agent ? '搜索组件' : '搜索$_label',
-      prefixIcon: Padding(
-        padding: const EdgeInsets.all(10),
-        child: marketIcon('search-light'),
-      ),
-      suffixIcon: _search.text.isEmpty
-          ? null
-          : IconButton(
-              tooltip: '清除搜索',
-              onPressed: _clearSearch,
-              icon: marketIcon('close', size: 17),
+  Widget _searchField() => _phone
+      ? LearningSearch(
+          controller: _search,
+          focusNode: _searchFocus,
+          hint: _fullGroup == _MarketGroup.agent ? '搜索组件' : '搜索$_label',
+          outlined: true,
+          onClear: _clearSearch,
+        )
+      : TextField(
+          controller: _search,
+          focusNode: _searchFocus,
+          autofocus: false,
+          onTapOutside: (_) =>
+              _searchFocus.unfocus(disposition: UnfocusDisposition.scope),
+          decoration: InputDecoration(
+            hintText: _fullGroup == _MarketGroup.agent ? '搜索组件' : '搜索$_label',
+            prefixIcon: Padding(
+              padding: const EdgeInsets.all(10),
+              child: marketIcon('search-light'),
             ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFF888888), width: 2),
-      ),
-    ),
-  );
+            suffixIcon: _search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清除搜索',
+                    onPressed: _clearSearch,
+                    icon: marketIcon('close', size: 17),
+                  ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFFE0E0E0)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFF888888), width: 2),
+            ),
+          ),
+        );
 
   Widget _kindSwitch(double width) => marketSegmentedSwitch(
     context,
     labels: const ['插件', '技能'],
     selectedIndex: _kind == ExtensionKind.plugin ? 0 : 1,
     width: width,
+    height: _phone ? 36 : 48,
+    expandTapTarget: _phone,
+    fontSize: _phone ? LearningPhone.body : 17,
     onSelected: (index) {
       final kind = index == 0 ? ExtensionKind.plugin : ExtensionKind.skill;
       if (_kind == kind) return;
@@ -2778,7 +2815,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       children: [
         for (final scope in _MarketScope.values)
           Padding(
-            padding: const EdgeInsets.only(right: 24),
+            padding: EdgeInsets.only(right: _phone ? 6 : 24),
             child: _scopeTab(scope),
           ),
       ],
@@ -2800,24 +2837,32 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           setState(() => _scope = scope);
           if (scope == _MarketScope.mine) unawaited(_loadBuiltinSettings());
         },
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: selected ? marketInk : Colors.transparent,
-                width: 2,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: _phone ? 48 : 0),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                constraints: const BoxConstraints(minHeight: 48),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: selected ? marketInk : Colors.transparent,
+                      width: 2,
+                    ),
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  scope == _MarketScope.market ? '市场' : '我的',
+                  style: TextStyle(
+                    fontSize: _phone ? 17 : _sectionSize,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? marketInk : marketMuted,
+                  ),
+                ),
               ),
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            scope == _MarketScope.market ? '市场' : '我的',
-            style: TextStyle(
-              fontSize: 19,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-              color: selected ? marketInk : marketMuted,
-            ),
+            ],
           ),
         ),
       ),
@@ -2871,23 +2916,33 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           ),
         ),
         if (!inMarket)
-          const Tooltip(
+          Tooltip(
+            textStyle: _phone
+                ? const TextStyle(
+                    fontSize: LearningPhone.caption,
+                    color: Colors.white,
+                  )
+                : null,
+            constraints: _phone ? const BoxConstraints(maxWidth: 276) : null,
+            padding: _phone
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
+                : null,
             triggerMode: TooltipTriggerMode.tap,
-            showDuration: Duration(seconds: 4),
+            showDuration: const Duration(seconds: 4),
             message: '关闭显示开关后，工具会从弹窗和搜索中隐藏。\nπ 仍可使用已授权的工具。',
             child: SizedBox(
               height: 48,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
+                  const Text(
                     '在工具弹窗显示',
                     style: TextStyle(fontSize: 12, color: marketMuted),
                   ),
-                  SizedBox(width: 4),
+                  const SizedBox(width: 4),
                   Icon(
                     Icons.info_outline_rounded,
-                    size: 15,
+                    size: _phone ? 13 : 15,
                     color: marketMuted,
                   ),
                 ],
@@ -2901,7 +2956,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             icon: AnimatedRotation(
               turns: _refreshTurns,
               duration: const Duration(milliseconds: 420),
-              child: const Icon(Icons.refresh_rounded, size: 24),
+              child: Icon(Icons.refresh_rounded, size: _phone ? 18 : 24),
             ),
           ),
       ],
@@ -2932,12 +2987,69 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 14,
+          fontSize: _phone ? LearningPhone.label : 14,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
         ),
       ),
     ),
   );
+
+  Widget _phoneHeader(double width) {
+    final group = _fullGroup;
+    final scale = marketSegmentScale(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    const segmentWidth = 124.0;
+    const spacing = 6.0;
+    final requiredWidth =
+        LearningPhone.leading +
+        2 * scaler.scale(LearningPhone.title) +
+        2 * spacing +
+        segmentWidth * scale +
+        28 +
+        2 * scaler.scale(LearningPhone.caption) +
+        LearningPhone.gutter;
+    final wrap = group == null && (width < requiredWidth || scale > 1.12);
+    return Column(
+      children: [
+        SizedBox(
+          height: math.max(
+            LearningPhone.toolbar,
+            scaler.scale(LearningPhone.title) * 1.5 + 6,
+          ),
+          child: NavigationToolbar(
+            middleSpacing: spacing,
+            leading: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                LearningBack(
+                  onPressed: group == null ? null : () => _showGroup(null),
+                ),
+                Flexible(
+                  child: Text(
+                    group == null ? '市场' : _groupTitle(group),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: LearningPhone.title,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            middle: group == null && !wrap ? _kindSwitch(segmentWidth) : null,
+            trailing: group == null
+                ? Padding(
+                    padding: const EdgeInsets.only(right: LearningPhone.gutter),
+                    child: LearningAction('添加', _addTool),
+                  )
+                : null,
+          ),
+        ),
+        if (wrap) _kindSwitch(134),
+      ],
+    );
+  }
 
   Widget _topBar() => LayoutBuilder(
     builder: (context, constraints) {
@@ -2956,7 +3068,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             ),
             const Flexible(
               child: Text(
-                '插件与技能',
+                '市场',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700),
@@ -3072,16 +3184,31 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   constraints: const BoxConstraints(maxWidth: 1040),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final inset = constraints.maxWidth <= 600 ? 20.0 : 32.0;
+                      final showBuiltins =
+                          _scope == _MarketScope.mine &&
+                          _officialSelected &&
+                          _fullGroup == null;
+                      final inset = _phone
+                          ? LearningPhone.gutter
+                          : (constraints.maxWidth <= 600 ? 20.0 : 32.0);
                       return CustomScrollView(
                         controller: _scroll,
                         slivers: [
+                          if (_phone)
+                            SliverToBoxAdapter(
+                              child: _phoneHeader(constraints.maxWidth),
+                            ),
                           SliverPadding(
-                            padding: EdgeInsets.fromLTRB(inset, 14, inset, 10),
+                            padding: EdgeInsets.fromLTRB(
+                              inset,
+                              _phone ? 0 : 14,
+                              inset,
+                              _phone ? (showBuiltins ? 0 : 6) : 10,
+                            ),
                             sliver: SliverToBoxAdapter(
                               child: Column(
                                 children: [
-                                  if (_fullGroup case final group?)
+                                  if (_fullGroup case final group? when !_phone)
                                     Row(
                                       children: [
                                         marketIconButton(
@@ -3100,12 +3227,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                                         ),
                                       ],
                                     )
-                                  else ...[
-                                    _topBar(),
-                                    const SizedBox(height: 8),
+                                  else if (_fullGroup == null) ...[
+                                    if (!_phone) ...[
+                                      _topBar(),
+                                      const SizedBox(height: 8),
+                                    ],
                                     _scopeTabs(),
                                   ],
-                                  const SizedBox(height: 12),
+                                  SizedBox(height: _phone ? 8 : 12),
                                   _searchField(),
                                   if (_fullGroup == null) ...[
                                     const SizedBox(height: 8),
@@ -3156,6 +3285,7 @@ class _McpRowButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
     final (background, foreground) = switch (state) {
       _McpAction.connect => (Colors.white, marketInk),
       _McpAction.connected => (
@@ -3174,11 +3304,17 @@ class _McpRowButton extends StatelessWidget {
         style: PiPressTheme.localStyle(
           context,
           TextButton.styleFrom(
-            minimumSize: const Size(76, 32),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            minimumSize: phone
+                ? const Size(52, LearningPhone.actionHeight)
+                : const Size(76, 32),
+            padding: phone
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 3)
+                : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             tapTargetSize: MaterialTapTargetSize.padded,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(
+                phone ? LearningPhone.actionRadius : 9,
+              ),
             ),
             side: state == _McpAction.connect
                 ? const BorderSide(color: Color(0xFFA3A3A4))
@@ -3206,7 +3342,12 @@ class _McpRowButton extends StatelessWidget {
               const Icon(Icons.refresh_rounded, size: 16),
               const SizedBox(width: 4),
             ],
-            Text(state.label, style: const TextStyle(fontSize: 13)),
+            Flexible(
+              child: Text(
+                state.label,
+                style: TextStyle(fontSize: phone ? LearningPhone.caption : 13),
+              ),
+            ),
           ],
         ),
       ),
@@ -3288,27 +3429,30 @@ class _MarketRowSkeleton extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: MarketCatalogRow.minHeight,
-    decoration: const BoxDecoration(border: MarketCatalogRow.divider),
-    child: Row(
-      children: [
-        block(MarketCatalogRow.iconSize, width: MarketCatalogRow.iconSize),
-        const SizedBox(width: MarketCatalogRow.iconGap),
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              FractionallySizedBox(widthFactor: .82, child: block(12)),
-              const SizedBox(height: 6),
-              FractionallySizedBox(widthFactor: .53, child: block(9)),
-            ],
+  Widget build(BuildContext context) {
+    final layout = MarketCatalogLayout.of(context);
+    return Container(
+      height: layout.rowHeight,
+      decoration: const BoxDecoration(border: MarketCatalogRow.divider),
+      child: Row(
+        children: [
+          block(layout.iconSize, width: layout.iconSize),
+          SizedBox(width: layout.iconGap),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FractionallySizedBox(widthFactor: .82, child: block(12)),
+                const SizedBox(height: 6),
+                FractionallySizedBox(widthFactor: .53, child: block(9)),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 16),
-        block(24, width: 48),
-      ],
-    ),
-  );
+          const SizedBox(width: 16),
+          block(24, width: 48),
+        ],
+      ),
+    );
+  }
 }

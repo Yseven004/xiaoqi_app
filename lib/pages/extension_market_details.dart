@@ -692,65 +692,97 @@ class _DetailMenuState extends State<_DetailMenu> {
   }
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<_DetailMenuAction>(
-    position: PopupMenuPosition.under,
-    tooltip: '更多操作',
-    enabled: !widget.busy && !_running,
-    color: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    constraints: const BoxConstraints.tightFor(width: 176),
-    style: PiPressTheme.buttonStyle(),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-    icon: marketIcon('dots', size: 22),
-    onSelected: _select,
-    itemBuilder: (_) => [
-      for (final (index, action) in widget.actions.indexed) ...[
-        if (index > 0 && action.destructive)
-          const PopupMenuDivider(height: 9, color: marketLine),
-        PopupMenuItem<_DetailMenuAction>(
-          value: action,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: [
-                SizedBox.square(
-                  dimension: 20,
-                  child: switch (action.icon) {
-                    'refresh' => const Icon(Icons.refresh_rounded, size: 20),
-                    'history' => const Icon(Icons.history_rounded, size: 20),
-                    'show' => const Icon(Icons.visibility_outlined, size: 20),
-                    'hide' => const Icon(
-                      Icons.visibility_off_outlined,
-                      size: 20,
-                    ),
-                    'publish' => const Icon(
-                      Icons.ios_share_rounded,
-                      size: 20,
-                      color: _blue,
-                    ),
-                    _ => marketIcon(action.icon, size: 20),
-                  },
+  Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    final iconSize = phone ? 17.0 : 20.0;
+    // Allow wider cards for longer actions and large accessibility text.
+    final width = phone
+        ? widget.actions
+              .fold<double>(
+                128,
+                (width, action) => math.max(
+                  width,
+                  54 +
+                      MediaQuery.textScalerOf(
+                            context,
+                          ).scale(LearningPhone.label) *
+                          action.label.characters.length,
                 ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Text(
-                    action.label,
-                    style: TextStyle(
-                      color: action.destructive
-                          ? const Color(0xFFB3261E)
-                          : action.icon == 'publish'
-                          ? _blue
-                          : marketInk,
+              )
+              .clamp(
+                128.0,
+                MediaQuery.sizeOf(context).width.clamp(148.0, 300.0) - 20,
+              )
+              .toDouble()
+        : 176.0;
+    return PopupMenuButton<_DetailMenuAction>(
+      position: PopupMenuPosition.under,
+      tooltip: '更多操作',
+      enabled: !widget.busy && !_running,
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      constraints: BoxConstraints.tightFor(width: width),
+      menuPadding: phone ? EdgeInsets.zero : null,
+      elevation: phone ? 2 : null,
+      style: PiPressTheme.buttonStyle(),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(phone ? 12 : 18),
+      ),
+      icon: phone
+          ? const LearningGlyph(Mark.more)
+          : marketIcon('dots', size: 22),
+      onSelected: _select,
+      itemBuilder: (_) => [
+        for (final (index, action) in widget.actions.indexed) ...[
+          if (index > 0 && action.destructive)
+            PopupMenuDivider(height: phone ? 1 : 9, color: marketLine),
+          PopupMenuItem<_DetailMenuAction>(
+            value: action,
+            padding: phone ? const EdgeInsets.symmetric(horizontal: 14) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  SizedBox.square(
+                    dimension: iconSize,
+                    child: switch (action.icon) {
+                      'refresh' => Icon(Icons.refresh_rounded, size: iconSize),
+                      'history' => Icon(Icons.history_rounded, size: iconSize),
+                      'show' => Icon(Icons.visibility_outlined, size: iconSize),
+                      'hide' => Icon(
+                        Icons.visibility_off_outlined,
+                        size: iconSize,
+                      ),
+                      'publish' => Icon(
+                        Icons.ios_share_rounded,
+                        size: iconSize,
+                        color: _blue,
+                      ),
+                      _ => marketIcon(action.icon, size: iconSize),
+                    },
+                  ),
+                  SizedBox(width: phone ? 9 : 12),
+                  Flexible(
+                    child: Text(
+                      action.label,
+                      style: TextStyle(
+                        fontSize: phone ? LearningPhone.label : null,
+                        color: action.destructive
+                            ? const Color(0xFFB3261E)
+                            : action.icon == 'publish'
+                            ? _blue
+                            : marketInk,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ],
-    ],
-  );
+    );
+  }
 }
 
 class _DetailRow {
@@ -791,27 +823,30 @@ class _DetailSection extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          header: true,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 19,
-              height: 1.3,
-              fontWeight: FontWeight.w700,
+  Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: phone ? 14 : 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: phone ? LearningPhone.body : 19,
+                height: 1.3,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 10),
-        child,
-      ],
-    ),
-  );
+          SizedBox(height: phone ? 7 : 10),
+          child,
+        ],
+      ),
+    );
+  }
 }
 
 class _DetailIntroduction extends StatefulWidget {
@@ -824,16 +859,20 @@ class _DetailIntroduction extends StatefulWidget {
 
 class _DetailIntroductionState extends State<_DetailIntroduction> {
   static const _previewLines = 3;
-  static const _style = TextStyle(fontSize: 15, height: 1.35, color: marketInk);
+
   bool _expanded = false;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final phone = !isLearningTablet(context);
+      final style = phone
+          ? const TextStyle(fontSize: 12.5, height: 1.5, color: marketInk)
+          : const TextStyle(fontSize: 15, height: 1.35, color: marketInk);
       final painter = TextPainter(
         text: TextSpan(
           text: widget.text,
-          style: DefaultTextStyle.of(context).style.merge(_style),
+          style: DefaultTextStyle.of(context).style.merge(style),
         ),
         maxLines: _previewLines,
         ellipsis: '…',
@@ -847,13 +886,13 @@ class _DetailIntroductionState extends State<_DetailIntroduction> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_expanded || !canExpand)
-            SelectableText(widget.text, style: _style)
+            SelectableText(widget.text, style: style)
           else
             Text(
               widget.text,
               maxLines: _previewLines,
               overflow: TextOverflow.ellipsis,
-              style: _style,
+              style: style,
             ),
           if (canExpand)
             Semantics(
@@ -863,7 +902,10 @@ class _DetailIntroductionState extends State<_DetailIntroduction> {
                     TextButton.styleFrom(
                       foregroundColor: marketMuted,
                       padding: const EdgeInsetsDirectional.only(end: 8),
-                      minimumSize: const Size(0, 44),
+                      minimumSize: Size(0, phone ? 30 : 44),
+                      tapTargetSize: phone
+                          ? MaterialTapTargetSize.shrinkWrap
+                          : null,
                       splashFactory: NoSplash.splashFactory,
                     ).copyWith(
                       overlayColor: WidgetStateProperty.resolveWith(
@@ -880,7 +922,12 @@ class _DetailIntroductionState extends State<_DetailIntroduction> {
                   _expanded ? 'caret-up' : 'caret-down',
                   size: 15,
                 ),
-                label: Text(_expanded ? '收起介绍' : '显示更多'),
+                label: Text(
+                  _expanded ? '收起介绍' : '显示更多',
+                  style: phone
+                      ? const TextStyle(fontSize: LearningPhone.caption)
+                      : null,
+                ),
               ),
             ),
         ],
@@ -906,6 +953,10 @@ class _DetailListState extends State<_DetailList> {
     super.dispose();
   }
 
+  double get _icon => isLearningTablet(context) ? 38 : 28;
+  double get _name => isLearningTablet(context) ? 15 : LearningPhone.label;
+  double get _caption => isLearningTablet(context) ? 13 : 11.5;
+
   Widget _row(_DetailRow row) => InkWell(
     onTap: row.onTap,
     borderRadius: BorderRadius.circular(12),
@@ -915,7 +966,7 @@ class _DetailListState extends State<_DetailList> {
         children: [
           SkillPresentationIcon(
             row.presentation,
-            size: 38,
+            size: _icon,
             defaultAsset: row.icon,
           ),
           const SizedBox(width: 12),
@@ -930,7 +981,7 @@ class _DetailListState extends State<_DetailList> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    fontSize: 15,
+                    fontSize: _name,
                     height: 1.3,
                     fontFamily: row.monospace ? 'monospace' : null,
                   ),
@@ -940,8 +991,8 @@ class _DetailListState extends State<_DetailList> {
                     row.description,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
+                    style: TextStyle(
+                      fontSize: _caption,
                       height: 1.3,
                       color: marketMuted,
                     ),
@@ -959,7 +1010,8 @@ class _DetailListState extends State<_DetailList> {
     final rows = widget.rows;
     final scaler = MediaQuery.textScalerOf(context);
     final rowHeight =
-        12.0 + math.max(38.0, (scaler.scale(15) + scaler.scale(13)) * 1.3);
+        (isLearningTablet(context) ? 12.0 : 11.0) +
+        math.max(_icon, (scaler.scale(_name) + scaler.scale(_caption)) * 1.3);
     return Material(
       color: _detailGroupColor,
       clipBehavior: Clip.antiAlias,
@@ -1114,15 +1166,21 @@ Future<void> showExtensionToolDetails(
   );
 }
 
-PreferredSizeWidget _detailAppBar(String label, {Widget? topAction}) => AppBar(
+PreferredSizeWidget _detailAppBar(
+  String label, {
+  Widget? topAction,
+  bool phone = false,
+}) => AppBar(
   title: Text(
     label,
-    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+    style: TextStyle(fontSize: phone ? 16 : 20, fontWeight: FontWeight.w700),
   ),
-  leading: Builder(
-    builder: (context) =>
-        marketIconButton('back', '返回', () => Navigator.maybePop(context)),
-  ),
+  leading: phone
+      ? const LearningBack()
+      : Builder(
+          builder: (context) =>
+              marketIconButton('back', '返回', () => Navigator.maybePop(context)),
+        ),
   centerTitle: true,
   toolbarHeight: 54,
   backgroundColor: Colors.white,
@@ -1414,13 +1472,13 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
     return _marketExamples(_skillExamples(widget.source));
   }
 
-  Widget _identity() {
+  Widget _identity(bool phone) {
     final description = _entry.description;
     return Row(
       children: [
         SkillPresentationIcon(
           _entry.presentation,
-          size: 54,
+          size: phone ? 38 : 54,
           defaultAsset: _entry.kind.name,
         ),
         const SizedBox(width: 12),
@@ -1435,8 +1493,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                 children: [
                   Text(
                     _entry.name,
-                    style: const TextStyle(
-                      fontSize: 22,
+                    style: TextStyle(
+                      fontSize: phone ? 16 : 22,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1448,9 +1506,9 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                         border: Border.all(color: marketLine),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: phone ? 6 : 8,
+                          vertical: phone ? 2 : 4,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -1467,8 +1525,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                             const SizedBox(width: 5),
                             Text(
                               status,
-                              style: const TextStyle(
-                                fontSize: 12,
+                              style: TextStyle(
+                                fontSize: phone ? 11 : 12,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -1483,8 +1541,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                   padding: const EdgeInsets.only(top: 3),
                   child: Text(
                     description,
-                    style: const TextStyle(
-                      fontSize: 14,
+                    style: TextStyle(
+                      fontSize: phone ? 11.5 : 14,
                       color: marketMuted,
                       height: 1.4,
                     ),
@@ -1501,13 +1559,18 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
   @override
   Widget build(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkExamples());
+    final phone = !isLearningTablet(context);
     final prompts = _examples;
     final introduction = _entry.detailIntroduction;
     return Theme(
       data: PiPressTheme.data(marketTheme(context)),
       child: Scaffold(
         backgroundColor: Colors.white,
-        appBar: _detailAppBar(_title, topAction: widget.topAction),
+        appBar: _detailAppBar(
+          _title,
+          topAction: widget.topAction,
+          phone: phone,
+        ),
         body: SafeArea(
           top: false,
           bottom: widget.actionLabel == null,
@@ -1517,7 +1580,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
               return SingleChildScrollView(
                 key: _viewport,
                 controller: _scroll,
-                padding: EdgeInsets.fromLTRB(side, 13, side, 8),
+                padding: EdgeInsets.fromLTRB(side, phone ? 6 : 13, side, 8),
                 child: Center(
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 760),
@@ -1526,8 +1589,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _identity(),
-                          const SizedBox(height: 22),
+                          _identity(phone),
+                          SizedBox(height: phone ? 14 : 22),
                           ?widget.uiPermissions,
                           ?widget.packageRequirements,
                           if (prompts.isNotEmpty)
@@ -1565,9 +1628,14 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        const Text(
+                                        Text(
                                           '连接后以实际授权的工具为准',
-                                          style: TextStyle(color: marketMuted),
+                                          style: TextStyle(
+                                            color: marketMuted,
+                                            fontSize: phone
+                                                ? LearningPhone.caption
+                                                : null,
+                                          ),
                                         ),
                                         const SizedBox(height: 8),
                                         _DetailList(widget.tools),
@@ -1630,7 +1698,9 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
             ? null
             : SafeArea(
                 top: false,
-                minimum: const EdgeInsets.fromLTRB(18, 5, 18, 14),
+                minimum: phone
+                    ? const EdgeInsets.fromLTRB(18, 4, 18, 9)
+                    : const EdgeInsets.fromLTRB(18, 5, 18, 14),
                 child: Center(
                   heightFactor: 1,
                   child: ConstrainedBox(
@@ -1641,15 +1711,25 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                         onPressed: widget.working ? null : widget.onAction,
                         style: PiPressTheme.buttonStyle(
                           FilledButton.styleFrom(
-                            minimumSize: const Size(48, 48),
+                            minimumSize: Size(48, phone ? 36 : 48),
+                            padding: phone
+                                ? const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 6,
+                                  )
+                                : null,
                             backgroundColor: Colors.black,
                             foregroundColor: Colors.white,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(13),
+                              borderRadius: BorderRadius.circular(
+                                phone ? 10 : 13,
+                              ),
                             ),
-                            textStyle: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
+                            textStyle: TextStyle(
+                              fontSize: phone ? LearningPhone.label : 17,
+                              fontWeight: phone
+                                  ? FontWeight.w600
+                                  : FontWeight.w700,
                               fontFamily: 'NotoSansCJKSC',
                             ),
                           ),
@@ -1713,64 +1793,69 @@ class _DetailInformation extends StatelessWidget {
         : null;
     return _DetailSection(
       '信息',
-      Column(
-        children: [
-          if (entry.kind == ExtensionKind.mcp)
-            _infoRow('类型', const Text('MCP 连接器')),
-          if (originalName case final name? when name != entry.name)
-            _infoRow('原名称', Text(name)),
-          _infoRow(
-            '开发者',
-            developerEditor ??
-                InkWell(
-                  onTap: onDeveloper,
-                  child: Text(developer.isEmpty ? entry.developer : developer),
-                ),
-          ),
-          _infoRow(
-            '版本',
-            Text(version.isEmpty ? this.version ?? entry.version : version),
-          ),
-          if (source.isNotEmpty) _infoRow('导入来源', Text(source)),
-          if (link != null)
+      DefaultTextStyle.merge(
+        style: TextStyle(fontSize: isLearningTablet(context) ? null : 12.5),
+        child: Column(
+          children: [
+            if (entry.kind == ExtensionKind.mcp)
+              _infoRow('类型', const Text('MCP 连接器')),
+            if (originalName case final name? when name != entry.name)
+              _infoRow('原名称', Text(name)),
             _infoRow(
-              '链接',
-              Align(
-                alignment: Alignment.centerLeft,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(4),
-                  onTap: () => _openWebsite(context, link),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.language,
-                          size: 18,
-                          color: Color(0xFF005AC8),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            label.isNotEmpty
-                                ? label
-                                : projectLabel ??
-                                      entry.projectLabel ??
-                                      (link.host == 'github.com' &&
-                                              link.pathSegments.length >= 2
-                                          ? link.pathSegments[1]
-                                          : link.host),
-                            style: const TextStyle(color: Color(0xFF005AC8)),
+              '开发者',
+              developerEditor ??
+                  InkWell(
+                    onTap: onDeveloper,
+                    child: Text(
+                      developer.isEmpty ? entry.developer : developer,
+                    ),
+                  ),
+            ),
+            _infoRow(
+              '版本',
+              Text(version.isEmpty ? this.version ?? entry.version : version),
+            ),
+            if (source.isNotEmpty) _infoRow('导入来源', Text(source)),
+            if (link != null)
+              _infoRow(
+                '链接',
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () => _openWebsite(context, link),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.language,
+                            size: 18,
+                            color: Color(0xFF005AC8),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              label.isNotEmpty
+                                  ? label
+                                  : projectLabel ??
+                                        entry.projectLabel ??
+                                        (link.host == 'github.com' &&
+                                                link.pathSegments.length >= 2
+                                            ? link.pathSegments[1]
+                                            : link.host),
+                              style: const TextStyle(color: Color(0xFF005AC8)),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1866,94 +1951,105 @@ class _DetailExamplesState extends State<_DetailExamples>
   }
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(18),
-    child: Stack(
-      children: [
-        Positioned.fill(
-          child: ColoredBox(
-            color: const Color(0xFFE0F1F9),
-            child: RepaintBoundary(
-              child: TickerMode(
-                enabled:
-                    widget.visible &&
-                    _foreground &&
-                    !MediaQuery.disableAnimationsOf(context),
-                child: _clouds,
+  Widget build(BuildContext context) {
+    // Editing keeps the multiline form. Only the example text pans.
+    final phone = widget.editors == null && !isLearningTablet(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: ColoredBox(
+              color: const Color(0xFFE0F1F9),
+              child: RepaintBoundary(
+                child: TickerMode(
+                  enabled:
+                      widget.visible &&
+                      _foreground &&
+                      !MediaQuery.disableAnimationsOf(context),
+                  child: _clouds,
+                ),
               ),
             ),
           ),
-        ),
-        Center(
-          child: FractionallySizedBox(
-            widthFactor: 818 / 1016,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Column(
-                children: [
-                  for (
-                    var i = 0;
-                    i < (widget.editors?.length ?? widget.prompts.length);
-                    i++
-                  )
-                    Material(
-                      type: MaterialType.transparency,
-                      child: InkWell(
-                        customBorder: const StadiumBorder(),
-                        onTap: widget.onTap == null
-                            ? null
-                            : () => widget.onTap!(widget.prompts[i]),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Ink(
-                            decoration: const ShapeDecoration(
-                              color: Color(0x9EFFFFFF),
-                              shape: StadiumBorder(
-                                side: BorderSide(color: Color(0xCFFFFFFF)),
-                              ),
+          Center(
+            child: FractionallySizedBox(
+              widthFactor: phone ? .95 : 818 / 1016,
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: phone ? 7 : 16),
+                child: Column(
+                  children: [
+                    for (
+                      var i = 0;
+                      i < (widget.editors?.length ?? widget.prompts.length);
+                      i++
+                    )
+                      Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          customBorder: const StadiumBorder(),
+                          onTap: widget.onTap == null
+                              ? null
+                              : () => widget.onTap!(widget.prompts[i]),
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              vertical: phone ? 6 : 5,
                             ),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 38),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 15,
-                                  vertical: 6,
+                            child: Ink(
+                              decoration: const ShapeDecoration(
+                                color: Color(0x9EFFFFFF),
+                                shape: StadiumBorder(
+                                  side: BorderSide(color: Color(0xCFFFFFFF)),
                                 ),
-                                child:
-                                    widget.editors?[i] ??
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            widget.prompts[i],
-                                            style: const TextStyle(
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w400,
-                                              height: 1.35,
-                                              color: Color(0xFF1E2C35),
+                              ),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  minHeight: phone ? 28 : 38,
+                                ),
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: phone ? 10 : 15,
+                                    vertical: phone ? 5 : 6,
+                                  ),
+                                  child:
+                                      widget.editors?[i] ??
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: HorizontalFadeText(
+                                              key: ValueKey(widget.prompts[i]),
+                                              text: widget.prompts[i],
+                                              style: TextStyle(
+                                                fontSize: phone
+                                                    ? LearningPhone.caption
+                                                    : 15,
+                                                fontWeight: FontWeight.w400,
+                                                height: 1.35,
+                                                color: Color(0xFF1E2C35),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        marketIcon(
-                                          'arrow-right',
-                                          size: 18,
-                                          color: const Color(0xFF253641),
-                                        ),
-                                      ],
-                                    ),
+                                          SizedBox(width: phone ? 6 : 10),
+                                          marketIcon(
+                                            'arrow-right',
+                                            size: phone ? 14 : 18,
+                                            color: const Color(0xFF253641),
+                                          ),
+                                        ],
+                                      ),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }

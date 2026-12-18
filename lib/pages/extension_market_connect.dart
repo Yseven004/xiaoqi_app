@@ -1062,7 +1062,9 @@ class _ConnectDialogState extends State<_ConnectDialog>
 
   Widget _success(String personalToken) {
     final c = _pending!;
+    final phone = !isLearningTablet(context);
     return _ToolDialog(
+      compact: phone,
       title: '已连接${c.name}',
       subtitle: '选择一个示例带入聊天，可以修改后再发送。',
       busy: _busy,
@@ -1077,6 +1079,7 @@ class _ConnectDialogState extends State<_ConnectDialog>
                 id: c.id,
                 prompt: _examples[_selected],
               )),
+        compact: phone,
       ),
       children: [
         RadioGroup<int>(
@@ -1091,7 +1094,10 @@ class _ConnectDialogState extends State<_ConnectDialog>
                   contentPadding: EdgeInsets.zero,
                   title: Text(
                     prompt,
-                    style: const TextStyle(fontSize: 15, height: 1.5),
+                    style: TextStyle(
+                      fontSize: phone ? LearningPhone.label : 15,
+                      height: 1.5,
+                    ),
                   ),
                   value: i,
                 ),

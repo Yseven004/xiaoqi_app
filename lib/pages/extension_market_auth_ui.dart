@@ -45,30 +45,35 @@ class _AuthPanel extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => _ToolDialog(
-    addMenu: true,
-    title: title,
-    leading: _authIcon(
-      iconAsset ?? '${marketAssets}detail/add-mcp.svg',
-      MediaQuery.sizeOf(context).width < 500 ? 34 : 44,
-      Icons.hub_outlined,
-    ),
-    subtitle: subtitle,
-    busy: busy,
-    onClose: onClose,
-    problem: problem,
-    actions: primary == null
-        ? null
-        : _dialogActions(
-            secondary ?? '',
-            busy ? null : onSecondary,
-            primary!,
-            busy ? null : onPrimary,
-            auth: true,
-            busy: busy,
-          ),
-    children: children,
-  );
+  Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    return _ToolDialog(
+      compact: phone,
+      addMenu: true,
+      title: title,
+      leading: _authIcon(
+        iconAsset ?? '${marketAssets}detail/add-mcp.svg',
+        phone ? 24 : 44,
+        Icons.hub_outlined,
+      ),
+      subtitle: subtitle,
+      busy: busy,
+      onClose: onClose,
+      problem: problem,
+      actions: primary == null
+          ? null
+          : _dialogActions(
+              secondary ?? '',
+              busy ? null : onSecondary,
+              primary!,
+              busy ? null : onPrimary,
+              auth: true,
+              compact: phone,
+              busy: busy,
+            ),
+      children: children,
+    );
+  }
 }
 
 enum _AuthArt { browser, key, waiting, warning }
@@ -111,18 +116,21 @@ class _AuthOption extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final narrow = MediaQuery.sizeOf(context).width < 500;
+    final phone = !isLearningTablet(context);
     return ListTile(
       onTap: onTap,
-      minTileHeight: narrow ? 78 : 92,
-      minVerticalPadding: 12,
+      minTileHeight: phone ? 64 : 92,
+      minVerticalPadding: phone ? 8 : 12,
       contentPadding: EdgeInsets.zero,
       titleAlignment: ListTileTitleAlignment.center,
-      horizontalTitleGap: narrow ? 12 : 18,
-      leading: _authArt(art, narrow ? 38 : 50),
+      horizontalTitleGap: phone ? 10 : 18,
+      leading: _authArt(art, phone ? 28 : 50),
       title: Text(
         title,
-        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          fontSize: phone ? LearningPhone.section : 18,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       subtitle: Column(
         mainAxisSize: MainAxisSize.min,
@@ -131,9 +139,9 @@ class _AuthOption extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             subtitle,
-            style: const TextStyle(
+            style: TextStyle(
               color: marketMuted,
-              fontSize: 15,
+              fontSize: phone ? LearningPhone.label : 15,
               height: 1.45,
             ),
           ),
@@ -142,7 +150,11 @@ class _AuthOption extends StatelessWidget {
       ),
       trailing: onTap == null
           ? null
-          : const Icon(Icons.chevron_right, color: marketMuted),
+          : Icon(
+              Icons.chevron_right,
+              size: phone ? 18 : null,
+              color: marketMuted,
+            ),
     );
   }
 }
@@ -163,9 +175,9 @@ class _AuthLink extends StatelessWidget {
           foregroundColor: _blue,
           minimumSize: const Size(0, 48),
           padding: EdgeInsets.zero,
-          textStyle: const TextStyle(
+          textStyle: TextStyle(
             fontFamily: 'NotoSansCJKSC',
-            fontSize: 15,
+            fontSize: isLearningTablet(context) ? 15 : LearningPhone.label,
             fontWeight: FontWeight.w500,
           ),
         ),
@@ -241,7 +253,7 @@ class _AuthInputState extends State<_AuthInput> {
     widget.onChanged(value);
   }
 
-  Widget _suffix() {
+  Widget _suffix(bool phone) {
     if (widget.token) {
       return IconButton(
         tooltip: _revealed ? '隐藏令牌' : '显示令牌',
@@ -269,7 +281,12 @@ class _AuthInputState extends State<_AuthInput> {
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
               ),
-              child: const Text('粘贴'),
+              child: Text(
+                '粘贴',
+                style: phone
+                    ? const TextStyle(fontSize: LearningPhone.label)
+                    : null,
+              ),
             )
           : IconButton(
               tooltip: '清除链接',
@@ -290,34 +307,44 @@ class _AuthInputState extends State<_AuthInput> {
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: widget.controller,
-    onChanged: widget.onChanged,
-    enabled: !widget.busy,
-    obscureText: widget.token && !_revealed,
-    autocorrect: false,
-    enableSuggestions: false,
-    enableIMEPersonalizedLearning: false,
-    keyboardType: widget.token
-        ? TextInputType.visiblePassword
-        : TextInputType.url,
-    textInputAction: TextInputAction.done,
-    decoration: InputDecoration(
-      hintText: widget.token ? '访问令牌' : 'https://example.com/mcp',
-      hintStyle: TextStyle(
-        fontSize: MediaQuery.sizeOf(context).width < 400 ? 13 : 16,
-        color: marketMuted,
+  Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context);
+    return TextField(
+      controller: widget.controller,
+      onChanged: widget.onChanged,
+      enabled: !widget.busy,
+      obscureText: widget.token && !_revealed,
+      autocorrect: false,
+      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
+      keyboardType: widget.token
+          ? TextInputType.visiblePassword
+          : TextInputType.url,
+      textInputAction: TextInputAction.done,
+      decoration: InputDecoration(
+        isDense: phone ? true : null,
+        contentPadding: phone
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 10)
+            : null,
+        prefixIconConstraints: phone
+            ? const BoxConstraints.tightFor(width: 36, height: 42)
+            : null,
+        hintText: widget.token ? '访问令牌' : 'https://example.com/mcp',
+        hintStyle: TextStyle(
+          fontSize: phone ? LearningPhone.caption : 16,
+          color: marketMuted,
+        ),
+        errorText: widget.error,
+        errorMaxLines: 5,
+        prefixIcon: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: widget.token
+              ? _authArt(_AuthArt.key, phone ? 21 : 28)
+              : marketIcon('link', size: phone ? 18 : 24, color: _authOutline),
+        ),
+        suffixIcon: _suffix(phone),
       ),
-      errorText: widget.error,
-      errorMaxLines: 5,
-      prefixIcon: Center(
-        widthFactor: 1,
-        heightFactor: 1,
-        child: widget.token
-            ? _authArt(_AuthArt.key, 28)
-            : marketIcon('link', size: 24, color: _authOutline),
-      ),
-      suffixIcon: _suffix(),
-    ),
-  );
+    );
+  }
 }

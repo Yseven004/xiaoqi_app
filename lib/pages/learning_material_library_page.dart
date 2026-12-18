@@ -383,18 +383,18 @@ class _LearningEditorState<T> extends State<_LearningEditor<T>>
             child: const LearningBack(),
           ),
           leadingWidth: tablet ? 70 : 50,
-          toolbarHeight: tablet ? 80 : 54,
+          toolbarHeight: tablet ? 80 : LearningPhone.toolbar,
           actionsPadding: EdgeInsets.only(right: inset),
           titleSpacing: 0,
           title: Text(
             widget.title,
             style: TextStyle(
-              fontSize: tablet ? 21 : 18,
+              fontSize: tablet ? 21 : LearningPhone.title,
               fontWeight: FontWeight.bold,
             ),
           ),
           actions: [
-            _InkAction(
+            LearningAction(
               _saving ? '保存中…' : widget.action,
               _saving ? null : _save,
             ),
@@ -994,10 +994,10 @@ class _LearningMaterialLibraryPageState
             backgroundColor: BookFlowTheme.canvas,
             surfaceTintColor: Colors.transparent,
             foregroundColor: BookFlowTheme.ink,
-            toolbarHeight: tablet ? 80 : 54,
+            toolbarHeight: tablet ? 80 : LearningPhone.toolbar,
             actionsPadding: EdgeInsets.only(right: inset),
             automaticallyImplyLeading: false,
-            leadingWidth: _searching ? 0 : (tablet ? 70 : 48),
+            leadingWidth: _searching ? 0 : (tablet ? 70 : LearningPhone.leading),
             leading: _searching
                 ? null
                 : Padding(
@@ -1023,7 +1023,7 @@ class _LearningMaterialLibraryPageState
                         ? '知识库'
                         : '关联知识库',
                     style: BookFlowTheme.pageTitle.copyWith(
-                      fontSize: tablet ? 21 : 18,
+                      fontSize: tablet ? 21 : LearningPhone.title,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -2075,7 +2075,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
                                   children: [
                                     Expanded(child: _types(materials)),
                                     const SizedBox(width: 5),
-                                    _InkAction(
+                                    LearningAction(
                                       _importing ? '正在导入…' : '添加资料',
                                       _busy
                                           ? null

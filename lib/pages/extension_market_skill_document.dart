@@ -38,7 +38,8 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
     return FutureBuilder<String>(
       future: _source,
       builder: (_, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) return _preview(null);
+        if (snapshot.connectionState != ConnectionState.done)
+          return _preview(null);
         if (snapshot.hasError) {
           return _preview(null, message: '原文暂时无法读取');
         }
@@ -48,6 +49,7 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
   }
 
   Widget _preview(String? source, {String? message}) {
+    final phone = !isLearningTablet(context);
     final lines = _documentLines(source ?? '').take(2).toList();
     return Material(
       color: _detailGroupColor,
@@ -58,23 +60,30 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
             ? null
             : () => _openSkillSource(context, source: source),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 13, 14, 14),
+          padding: phone
+              ? const EdgeInsets.fromLTRB(14, 10, 12, 10)
+              : const EdgeInsets.fromLTRB(16, 13, 14, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'SKILL.md',
                       style: TextStyle(
-                        fontSize: 18,
+                        fontSize: phone ? LearningPhone.body : 18,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
                   if (source != null) ...[
-                    const Text('查看全文'),
+                    Text(
+                      '查看全文',
+                      style: phone
+                          ? const TextStyle(fontSize: LearningPhone.caption)
+                          : null,
+                    ),
                     const SizedBox(width: 3),
                     marketIcon('caret-right', size: 14),
                   ],
@@ -87,7 +96,14 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
                 const _SkillSourcePlaceholder()
               else
                 for (final (i, line) in lines.indexed)
-                  _sourceLine(i + 1, line, wrap: false),
+                  _sourceLine(
+                    i + 1,
+                    line,
+                    wrap: false,
+                    style: phone
+                        ? _sourceStyle.copyWith(fontSize: LearningPhone.caption)
+                        : _sourceStyle,
+                  ),
             ],
           ),
         ),
@@ -202,6 +218,7 @@ Widget _sourceLine(
   int number,
   String line, {
   required bool wrap,
+  TextStyle style = _sourceStyle,
   double gutter = 30,
   bool highlighted = false,
 }) => ColoredBox(
@@ -215,7 +232,7 @@ Widget _sourceLine(
           child: Text(
             '$number',
             textAlign: TextAlign.end,
-            style: _sourceStyle.copyWith(color: marketMuted),
+            style: style.copyWith(color: marketMuted),
           ),
         ),
       ),
@@ -227,8 +244,8 @@ Widget _sourceLine(
           softWrap: wrap,
           overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
           style: line == '---'
-              ? _sourceStyle.copyWith(color: const Color(0xFF914B0B))
-              : _sourceStyle,
+              ? style.copyWith(color: const Color(0xFF914B0B))
+              : style,
         ),
       ),
     ],

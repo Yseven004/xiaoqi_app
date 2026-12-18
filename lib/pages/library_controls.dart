@@ -137,7 +137,7 @@ Future<_ArtChoice?> _adjustArtwork(
                             style: TextStyle(fontSize: tablet ? 16 : 12),
                           ),
                         ),
-                        _InkAction(
+                        LearningAction(
                           '完成',
                           () => Navigator.pop(dialog, (art: art, path: path)),
                         ),
@@ -507,69 +507,6 @@ class _CropLines extends CustomPainter {
   bool shouldRepaint(_CropLines oldDelegate) => false;
 }
 
-class _InkAction extends StatelessWidget {
-  const _InkAction(
-    this.text,
-    this.onPressed, {
-    this.plus = false,
-    this.large = false,
-  });
-  final String text;
-  final VoidCallback? onPressed;
-  final bool plus, large;
-  @override
-  Widget build(BuildContext context) {
-    final tablet = isLearningTablet(context);
-    return TextButton(
-      style: TextButton.styleFrom(
-        padding: EdgeInsets.zero,
-        minimumSize: const Size(0, 46),
-      ),
-      onPressed: onPressed,
-      child: Container(
-        constraints: BoxConstraints(
-          minWidth: tablet ? 78 : 0,
-          minHeight: tablet ? (large ? 48 : 40) : (large ? 36 : 26),
-        ),
-        padding: EdgeInsets.symmetric(
-          horizontal: large
-              ? 22
-              : plus
-              ? 12
-              : 14,
-          vertical: 4,
-        ),
-        decoration: BoxDecoration(
-          color: onPressed == null ? Colors.black38 : const Color(0xff252525),
-          borderRadius: BorderRadius.circular(tablet ? 10 : (large ? 7 : 5)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (plus) ...[
-              LearningGlyph(
-                Mark.plus,
-                size: tablet ? (large ? 16 : 14) : (large ? 13 : 10),
-                color: Colors.white,
-              ),
-              SizedBox(width: large ? 9 : 6),
-            ],
-            Text(
-              text,
-              style: TextStyle(
-                fontSize: tablet ? (large ? 18 : 16) : (large ? 14 : 12),
-                color: Colors.white,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _LibraryEmpty extends StatelessWidget {
   const _LibraryEmpty(
     this.create, {
@@ -631,7 +568,7 @@ class _LibraryEmpty extends StatelessWidget {
           ),
         ],
         SizedBox(height: materials ? 18 : 23),
-        _InkAction(
+        LearningAction(
           materials ? '添加资料' : '新建知识库',
           create,
           plus: true,

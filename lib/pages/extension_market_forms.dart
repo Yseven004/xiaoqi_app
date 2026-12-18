@@ -651,8 +651,10 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
   );
 
   Widget _importDialog() {
+    final phone = !isLearningTablet(context);
     if (_busy || _loadingPolicy) {
       return _ToolDialog(
+        compact: phone,
         title: '导入插件或技能',
         busy: true,
         actions: _jobId == null
@@ -681,6 +683,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     if (_inspection != null) {
       if (candidates.isEmpty) {
         return _ToolDialog(
+          compact: phone,
           title: '未找到可添加的作品',
           subtitle: '请检查链接位置，或确认压缩包中有插件清单或 SKILL.md。',
           children: [
@@ -690,6 +693,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       }
       if (candidates.length > 1 && _selected == null) {
         return _ToolDialog(
+          compact: phone,
           title: '选择要添加的作品',
           children: [
             for (final c in candidates)
@@ -734,6 +738,7 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
           const {'partial', 'supported'}.contains(candidate['status']);
       final source = _inspection?['source_url'] ?? _file?.name ?? _url.text;
       return _ToolDialog(
+        compact: phone,
         problem: _error,
         actions: _dialogActions(
           _expanded ? '收起详情' : '查看详情',
@@ -746,26 +751,33 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
               ? '添加到我的技能'
               : '添加到我的插件',
           supported ? () => _install(candidate) : _clearSource,
+          compact: phone,
         ),
         children: [
           Center(
             child: SkillPresentationIcon(
               presentation,
               defaultAsset: skill ? 'file-text' : 'extension',
-              size: 64,
+              size: phone ? 44 : 64,
             ),
           ),
           const SizedBox(height: 10),
           Text(
             name,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: phone ? 16 : 22,
+            ),
           ),
           const SizedBox(height: 4),
           Text(
             '${author ?? '开发者未提供'} · ${skill ? '技能' : '插件'}',
             textAlign: TextAlign.center,
-            style: const TextStyle(color: marketMuted, fontSize: 15),
+            style: TextStyle(
+              color: marketMuted,
+              fontSize: phone ? LearningPhone.label : 15,
+            ),
           ),
           if (summary != null) ...[
             const SizedBox(height: 14),
@@ -829,13 +841,21 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
     }
     if (_link || _url.text.isNotEmpty) {
       return _ToolDialog(
+        compact: phone,
         title: widget.update == null ? '粘贴链接' : '检查并更新',
         subtitle: '支持公开 GitHub 仓库、子目录或 π 市场作品链接',
         problem: _error,
-        actions: _dialogActions('返回', _clearSource, '继续', _inspect),
+        actions: _dialogActions(
+          '返回',
+          _clearSource,
+          '继续',
+          _inspect,
+          compact: phone,
+        ),
         children: [
           _linkInput(
             _url,
+            compact: phone,
             label: '作品链接',
             hint: 'https://github.com/…',
             onClear: () => setState(_url.clear),
@@ -845,11 +865,13 @@ class _PackageImportDialogState extends State<_PackageImportDialog> {
       );
     }
     return _ToolDialog(
+      compact: phone,
       title: widget.update == null ? '导入插件或技能' : '检查并更新',
       subtitle: '所选文件将上传给 π 自动识别并检查内容',
       problem: _error,
       children: [
         _sourceChoices(
+          compact: phone,
           firstIcon: const Icon(
             Icons.folder_rounded,
             color: Color(0xFF559BFF),

@@ -59,15 +59,23 @@ class AgentSystemComponents extends StatelessWidget {
             child: MarketCatalogRow(
               name: a.title,
               description: _summary(a),
-              icon: SkillPresentationIcon({
-                'asset_path': a.id == 'memory'
-                    ? '${marketAssets}detail/database.svg'
-                    : '${marketAssets}components/${a.id}.svg',
-              }, size: MarketCatalogRow.iconSize),
-              action: const Icon(
-                Icons.chevron_right_rounded,
-                color: marketMuted,
-                size: 22,
+              icon: Builder(
+                builder: (context) => SkillPresentationIcon({
+                  'asset_path': a.id == 'memory'
+                      ? '${marketAssets}detail/database.svg'
+                      : '${marketAssets}components/${a.id}.svg',
+                }, size: MarketCatalogLayout.of(context).iconSize),
+              ),
+              action: Builder(
+                builder: (context) => Icon(
+                  Icons.chevron_right_rounded,
+                  color: marketMuted,
+                  size:
+                      MarketCatalogLayout.of(context) ==
+                          MarketCatalogLayout.tablet
+                      ? 22
+                      : 18,
+                ),
               ),
             ),
           ),

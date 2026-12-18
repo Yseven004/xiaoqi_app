@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' show SemanticsRole;
 import 'package:flutter/material.dart';
+import 'learning_controls.dart';
 import 'learning_glyph.dart';
 import 'pi_press_theme.dart';
 
@@ -14,14 +15,14 @@ const piPageLine = Color(0xffebebed);
 class PiPageLayout {
   PiPageLayout(BuildContext context)
     : fontFamily = Theme.of(context).textTheme.bodyMedium?.fontFamily,
-      tablet = MediaQuery.sizeOf(context).shortestSide >= 600;
+      tablet = isLearningTablet(context);
   final String? fontFamily;
   final bool tablet;
-  double get gutter => tablet ? 32 : 18;
+  double get gutter => tablet ? 32 : LearningPhone.gutter;
   double get body => tablet ? 16 : 15;
-  double get caption => tablet ? 15 : 13;
+  double get caption => tablet ? 15 : LearningPhone.caption;
   double get title => tablet ? 21 : 20;
-  double get section => tablet ? 19 : 18;
+  double get section => tablet ? 19 : LearningPhone.section;
   double get rowTitle => tablet ? 17 : 16;
   double get gap => tablet ? 20 : 14;
   double get menuFont => tablet ? 16 : 15;
@@ -45,8 +46,10 @@ AppBar piPageHeader(
   BuildContext context,
   String title, {
   List<Widget> actions = const [],
+  bool management = false,
 }) {
   final l = PiPageLayout(context);
+  final compact = management && !l.tablet;
   final inset =
       math.max(0.0, (MediaQuery.sizeOf(context).width - 980) / 2) + l.gutter;
   return AppBar(
@@ -54,24 +57,26 @@ AppBar piPageHeader(
       title,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
-      style: l.type(l.title, bold: true),
+      style: l.type(compact ? LearningPhone.title : l.title, bold: true),
     ),
     centerTitle: false,
-    toolbarHeight: l.tablet ? 64 : 56,
+    toolbarHeight: compact ? LearningPhone.toolbar : (l.tablet ? 64 : 56),
     titleSpacing: l.tablet ? 2 : 0,
-    leadingWidth: inset + 36,
-    leading: Padding(
-      padding: EdgeInsets.only(left: inset - 12),
-      child: IconButton(
-        tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-        onPressed: () => Navigator.maybePop(context),
-        icon: LearningGlyph(
-          Mark.back,
-          size: l.tablet ? 22 : 20,
-          color: piPageInk,
-        ),
-      ),
-    ),
+    leadingWidth: compact ? LearningPhone.leading : inset + 36,
+    leading: compact
+        ? const LearningBack()
+        : Padding(
+            padding: EdgeInsets.only(left: inset - 12),
+            child: IconButton(
+              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+              onPressed: () => Navigator.maybePop(context),
+              icon: LearningGlyph(
+                Mark.back,
+                size: l.tablet ? 22 : 20,
+                color: piPageInk,
+              ),
+            ),
+          ),
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
     elevation: 0,
@@ -100,8 +105,24 @@ class PiPageSearch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l = PiPageLayout(context);
+    if (!l.tablet) {
+      return LearningSearch(
+        controller: controller,
+        focusNode: focus,
+        hint: hint,
+        outlined: true,
+        fillColor: filled ? Colors.white : const Color(0x30ffffff),
+        textInputAction: TextInputAction.search,
+        onChanged: (_) => changed(),
+        onClear: () {
+          focus.unfocus();
+          controller.clear();
+          changed();
+        },
+      );
+    }
     OutlineInputBorder border(Color c) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(l.tablet ? 11 : 10),
+      borderRadius: BorderRadius.circular(11),
       borderSide: BorderSide(color: c),
     );
     return TextField(
@@ -115,34 +136,24 @@ class PiPageSearch extends StatelessWidget {
       decoration: InputDecoration(
         hintText: hint,
         hintStyle: l.type(l.body, color: const Color(0xff5b5d62)),
-        prefixIconConstraints: BoxConstraints(
-          minWidth: l.tablet ? 53 : 44,
-          minHeight: 48,
-        ),
+        prefixIconConstraints: BoxConstraints(minWidth: 53, minHeight: 48),
         prefixIcon: Center(
           widthFactor: 1,
           heightFactor: 1,
-          child: LearningGlyph(
-            Mark.search,
-            size: l.tablet ? 20 : 17,
-            color: piPageInk,
-          ),
+          child: LearningGlyph(Mark.search, size: 20, color: piPageInk),
         ),
         suffixIcon: controller.text.isEmpty
             ? null
             : IconButton(
                 tooltip: '清除搜索',
-                icon: LearningGlyph(Mark.close, size: l.tablet ? 17 : 14),
+                icon: LearningGlyph(Mark.close, size: 17),
                 onPressed: () {
                   focus.unfocus();
                   controller.clear();
                   changed();
                 },
               ),
-        contentPadding: EdgeInsets.symmetric(
-          vertical: l.tablet ? 12 : 11,
-          horizontal: 12,
-        ),
+        contentPadding: EdgeInsets.symmetric(vertical: 12, horizontal: 12),
         isDense: true,
         filled: true,
         fillColor: filled ? Colors.white : const Color(0x30ffffff),
@@ -162,14 +173,18 @@ class PiPageButton extends StatelessWidget {
     this.plain = false,
     this.danger = false,
     this.add = false,
+    this.large = false,
     this.outlined = false,
   });
   final String label;
   final VoidCallback? onTap;
-  final bool secondary, danger, add, plain, outlined;
+  final bool secondary, danger, add, large, plain, outlined;
   @override
   Widget build(BuildContext context) {
     final l = PiPageLayout(context);
+    if (add && !l.tablet) {
+      return LearningAction(label, onTap, plus: true, large: large);
+    }
     return FilledButton(
       style: PiPressTheme.buttonStyle(
         FilledButton.styleFrom(
@@ -424,17 +439,23 @@ class PiPageMenu<T> extends StatelessWidget {
     required this.items,
     required this.onSelected,
     this.filter = false,
+    this.management = false,
     this.grouped = false,
     this.active = false,
     this.enabled = true,
   });
   final String tooltip;
-  final bool filter, grouped, active, enabled;
+  final bool filter, grouped, active, enabled, management;
   final List<PopupMenuEntry<T>> items;
   final ValueChanged<T> onSelected;
   @override
   Widget build(BuildContext context) {
     final l = PiPageLayout(context);
+    final iconSize = switch ((l.tablet, management)) {
+      (true, _) => filter ? 26.0 : 23.0,
+      (false, true) => filter ? 20.0 : 14.0,
+      (false, false) => filter ? 22.0 : 20.0,
+    };
     return IconButton(
       style: PiPressTheme.buttonStyle(),
       constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
@@ -442,7 +463,7 @@ class PiPageMenu<T> extends StatelessWidget {
       padding: EdgeInsets.zero,
       icon: LearningGlyph(
         filter ? Mark.sortDescending : Mark.more,
-        size: filter ? (l.tablet ? 26 : 22) : (l.tablet ? 23 : 20),
+        size: iconSize,
         color: active ? piPageBlue : piPageInk,
       ),
       onPressed: enabled
@@ -568,14 +589,20 @@ class PiPageBody extends StatelessWidget {
 }
 
 class PiSection extends StatelessWidget {
-  const PiSection(this.title, {super.key, this.trailing});
+  const PiSection(
+    this.title, {
+    super.key,
+    this.trailing,
+    this.compactTop = false,
+  });
   final String title;
   final Widget? trailing;
+  final bool compactTop;
   @override
   Widget build(BuildContext context) {
     final l = PiPageLayout(context);
     return Container(
-      margin: EdgeInsets.only(top: l.tablet ? 16 : 10),
+      margin: EdgeInsets.only(top: l.tablet ? 16 : (compactTop ? 4 : 10)),
       constraints: const BoxConstraints(minHeight: 48),
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: piPageLine)),
@@ -650,15 +677,17 @@ class PiListRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       child: Container(
-        constraints: BoxConstraints(minHeight: l.tablet ? 78 : 72),
+        constraints: BoxConstraints(
+          minHeight: l.tablet ? 78 : LearningPhone.rowHeight,
+        ),
         decoration: const BoxDecoration(
           border: Border(bottom: BorderSide(color: piPageLine)),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: EdgeInsets.symmetric(vertical: l.tablet ? 10 : 8),
         child: Row(
           children: [
             SizedBox.square(
-              dimension: l.tablet ? 48 : 40,
+              dimension: l.tablet ? 48 : LearningPhone.icon,
               child: Stack(
                 clipBehavior: Clip.none,
                 alignment: Alignment.center,
@@ -669,7 +698,7 @@ class PiListRow extends StatelessWidget {
                 ],
               ),
             ),
-            SizedBox(width: l.tablet ? 16 : 12),
+            SizedBox(width: l.tablet ? 16 : LearningPhone.iconGap),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -678,7 +707,10 @@ class PiListRow extends StatelessWidget {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: l.type(l.rowTitle, bold: true),
+                    style: l.type(
+                      l.tablet ? l.rowTitle : LearningPhone.body,
+                      bold: true,
+                    ),
                   ),
                   const SizedBox(height: 3),
                   Text.rich(
@@ -803,7 +835,10 @@ class PiListSkeleton extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (search) ...[SizedBox(height: l.tablet ? 11 : 6), block(48)],
+          if (search) ...[
+            SizedBox(height: l.tablet ? 11 : 6),
+            block(l.tablet ? 48 : LearningPhone.searchHeight),
+          ],
           for (var section = 0; section < groups; section++) ...[
             if (groups > 1) ...[
               const SizedBox(height: 30),
@@ -813,11 +848,15 @@ class PiListSkeleton extends StatelessWidget {
             ],
             for (var i = 0; i < 2; i++) ...[
               SizedBox(
-                height: l.tablet ? 78 : 72,
+                height: l.tablet ? 78 : LearningPhone.rowHeight,
                 child: Row(
                   children: [
-                    block(40, width: 40, radius: section == 0 ? 20 : 8),
-                    const SizedBox(width: 18),
+                    block(
+                      l.tablet ? 40 : LearningPhone.icon,
+                      width: l.tablet ? 40 : LearningPhone.icon,
+                      radius: section == 0 ? 20 : 8,
+                    ),
+                    SizedBox(width: l.tablet ? 18 : LearningPhone.iconGap),
                     Expanded(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,

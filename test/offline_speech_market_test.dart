@@ -150,7 +150,7 @@ void main() {
         findsOneWidget,
       );
       Future<void> tapText(String text) async {
-        final finder = find.text(text);
+        final finder = text == '市场' ? find.text(text).last : find.text(text);
         if (finder.hitTestable().evaluate().isEmpty) {
           await tester.ensureVisible(finder);
           await tester.pumpAndSettle();
@@ -224,7 +224,7 @@ void main() {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
       }
-      expect(widths, [176, 176]);
+      expect(widths, [128, 128]);
 
       await tapText('我的');
       await filterSpeech();
