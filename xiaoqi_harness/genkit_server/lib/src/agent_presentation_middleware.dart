@@ -275,11 +275,29 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
                 'unavailable',
               }.contains(resultStatus))
             status = 'failed';
-          if (resultStatus == 'budget_exhausted') status = 'skipped';
-          if (resultStatus == 'awaiting_network_permission') status = 'waiting';
+          if (status != 'failed') {
+            status = switch (resultStatus) {
+              'budget_exhausted' ||
+              'declined' ||
+              'not_executed' ||
+              'skipped' => 'skipped',
+              'cancelled' || 'stopped' => 'stopped',
+              'awaiting_network_permission' || 'waiting_for_user' => 'waiting',
+              'unknown' ||
+              'incomplete' ||
+              'partially_completed' => 'incomplete',
+              _ => status,
+            };
+          }
         }
       }
-      onEvent({'type': 'tool_returned', 'tool': tool, 'status': status});
+      onEvent({
+        'type': 'tool_returned',
+        'tool': tool,
+        'status': status,
+        if (request.toolRequest.ref != null)
+          'tool_ref': request.toolRequest.ref,
+      });
       return result;
     } on Object {
       onEvent({
@@ -287,6 +305,8 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
             ? 'tool_cancelled'
             : 'tool_failed',
         'tool': tool,
+        if (request.toolRequest.ref != null)
+          'tool_ref': request.toolRequest.ref,
       });
       rethrow;
     }

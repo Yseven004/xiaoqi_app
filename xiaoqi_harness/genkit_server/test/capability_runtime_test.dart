@@ -15,6 +15,7 @@ void main() {
     'explicit-partial',
     'scope-withdraw-unavailable',
     'scope-keep-unavailable',
+    'scope-keep-running',
     'scope-withdraw-followup',
     'scope-withdraw-code',
     'scope-reprepare-code',
@@ -219,7 +220,7 @@ void main() {
             };
             if (scenario.startsWith('scope-') &&
                 prompt['latest_user_request'] != '请整理成两页视觉学习笔记') {
-              final keep = scenario == 'scope-keep-unavailable';
+              final keep = scenario.startsWith('scope-keep-');
               final followup = prompt['latest_user_request'] == '再简短一点';
               if (followup)
                 expect(
@@ -272,7 +273,7 @@ void main() {
               scenario.startsWith('text-only') ||
               scenario == 'implicit-text-skill' ||
               (scenario.startsWith('scope-') &&
-                  scenario != 'scope-keep-unavailable');
+                  !scenario.startsWith('scope-keep-'));
           final tools = (body['tools'] as List? ?? const []).whereType<Map>();
           final alias = RegExp(
             r'skill-[a-f0-9]{24}',
@@ -324,7 +325,7 @@ void main() {
             input = {'skillName': alias};
           } else if (taskMode &&
               scenario.startsWith('scope-') &&
-              scenario != 'scope-keep-unavailable') {
+              !scenario.startsWith('scope-keep-')) {
             final needsCode =
                 scenario == 'scope-withdraw-code' ||
                 (scenario == 'scope-reprepare-code' &&
@@ -544,7 +545,7 @@ void main() {
             }
           } else if (taskMode && scenario != 'missing') {
             if ((scenario == 'implicit' ||
-                    scenario == 'scope-keep-unavailable') &&
+                    scenario.startsWith('scope-keep-')) &&
                 !called('use_skill')) {
               tool = 'use_skill';
               input = {'skillName': alias};
@@ -995,7 +996,19 @@ void main() {
               expect(result['tool_operation_count'], 1);
             }
           } else if (scenario.startsWith('scope-')) {
-            final keep = scenario == 'scope-keep-unavailable';
+            final keep = scenario.startsWith('scope-keep-');
+            if (scenario == 'scope-keep-running') {
+              expect(
+                (result['events'] as List).whereType<Map>().where(
+                  (e) => e['type'] == 'steering_applied' && e['sequence'] == 2,
+                ),
+                hasLength(1),
+              );
+              expect(
+                jsonEncode(requests),
+                contains('Each page needs its own real image.'),
+              );
+            }
             expect(result['missing'], keep, reason: jsonEncode(result));
             expect(result['generated'], keep ? 2 : 0);
             expect(result['active'], hasLength(keep ? 1 : 0));
@@ -1282,6 +1295,7 @@ void main() {
             'missing',
             'explicit-partial',
             'scope-keep-unavailable',
+            'scope-keep-running',
             'mcp-error',
             'mcp-partial-selection',
             'mcp-partial-startup',

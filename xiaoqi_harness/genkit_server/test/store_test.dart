@@ -74,6 +74,46 @@ void main() {
     store.close();
   });
 
+  test(
+    'session head follows update time when sibling creation dates match',
+    () async {
+      final store = CloudStore(root: directory.path);
+      addTearDown(store.close);
+      final sessions = CloudSessionStore(store);
+      const scope = {'tenant_id': 'owner'};
+      for (final id in ['root', 'z-earlier', 'a-later']) {
+        await sessions.saveSnapshot(
+          id,
+          (_) => SessionSnapshot(
+            snapshotId: id,
+            sessionId: 'siblings',
+            parentId: id == 'root' ? null : 'root',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: id == 'a-later'
+                ? '2026-12-01T00:03:00Z'
+                : '2026-12-01T00:01:00Z',
+            state: SessionState(sessionId: 'siblings', messages: const []),
+          ),
+          context: scope,
+        );
+      }
+      expect(
+        (await sessions.getSnapshot(
+          sessionId: 'siblings',
+          context: scope,
+        ))?.snapshotId,
+        'a-later',
+      );
+      expect(
+        (await sessions.getSnapshot(
+          snapshotId: 'z-earlier',
+          context: scope,
+        ))?.snapshotId,
+        'z-earlier',
+      );
+    },
+  );
+
   test('persists Genkit snapshots under an authenticated tenant', () async {
     final store = CloudStore(root: directory.path);
     final sessions = CloudSessionStore(store);

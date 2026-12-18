@@ -51,6 +51,65 @@ AiConversationRecord conversation(List<AiConversationMessage> path) =>
     );
 
 void main() {
+  test(
+    'attachment-only answers survive replay and stay scoped to their task',
+    () {
+      const image = {'id': 'cover', 'media_type': 'image/png'};
+      final files = replyArtifacts(
+        't',
+        [
+          null,
+          {
+            'task_id': 'previous',
+            'artifacts': [
+              {'id': 'old'},
+            ],
+          },
+          {
+            'task_id': 't',
+            'artifacts': [
+              image,
+              {'id': 'other', 'task_id': 'not-t'},
+              {'id': 'secret', 'internal': true},
+              {'id': 'report', 'media_type': 'application/pdf'},
+            ],
+          },
+        ],
+        delivered: [
+          image,
+          {'id': 'diagram', 'media_type': 'image/png', 'image_offset': 5},
+        ],
+        imageOffset: 2,
+      );
+      final msg = answer('a', text: '').copyWith(
+        outputArtifacts: files,
+        agentProcessStatus: replyProcessStatus('partially_completed'),
+      );
+      final saved = AiConversationMessage.fromJson(msg.toJson());
+      expect(hasReplyOutput(saved), isTrue);
+      expect(saved.outputArtifacts.map((a) => a['id']), [
+        'cover',
+        'report',
+        'diagram',
+      ]);
+      expect(saved.outputArtifacts.map((a) => a['image_offset']), [2, null, 5]);
+      expect(saved.outputArtifacts.every((a) => a['task_id'] == 't'), isTrue);
+      expect(saved.agentProcessStatus, 'incomplete');
+      expect(saved.isIncomplete, isFalse);
+    },
+  );
+
+  test('partial delivery and truncation never report success', () {
+    expect(replyProcessStatus('partially_completed'), 'incomplete');
+    expect(replyProcessStatus(null, incomplete: true), 'incomplete');
+    expect(
+      replyProcessStatus('waiting_for_user', incomplete: true),
+      'waiting_for_user',
+    );
+    expect(replyProcessStatus('completed'), 'completed');
+    expect(replyProcessStatus('failed'), 'failed');
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('重试覆盖原位置，任务登记和恢复不会把旧版本夹在用户与新进度之间', () {

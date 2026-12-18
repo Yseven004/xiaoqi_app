@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:genkit/experimental.dart'
     show SessionSnapshot, SessionStore, SnapshotMutator, generateUuidV4;
-import 'package:genkit/genkit.dart' show GenkitException, StatusCode;
+import 'package:genkit/genkit.dart'
+    show GenkitException, Message, Role, StatusCode;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'companion_annotation_repository.dart';
@@ -517,6 +518,43 @@ class CloudSessionStore implements SessionStore {
     return owner == null || owner == context?['_annotation_account'];
   }
 
+  // Older ordinary chats have no separate private-session claim. Consult the
+  // server's authenticated task binding before exposing their history to a
+  // client. Never infer an account from user-supplied message metadata.
+  bool _visibleToCaller(
+    String tenant,
+    SessionSnapshot snapshot,
+    Map<String, dynamic>? context,
+  ) {
+    if (context?['_authenticated_device_key'] == null) return true;
+    final custom = snapshot.state?.custom;
+    final replayedTask = custom is Map ? custom['task_id'] : null;
+    for (final message
+        in snapshot.state?.messages?.reversed ?? const <Message>[]) {
+      if (message.role != Role.user) continue;
+      final turn = message.metadata?['xiaoqi_agent_turn'];
+      final id = turn is Map ? turn['task_id'] : null;
+      if (id is! String || !_taskId.hasMatch(id)) continue;
+      final task = _store.get('task/$tenant/$id')?.value;
+      // A transport retry can return the same result in a fresh session.
+      // The server sets custom.task_id without changing the original binding.
+      if (task == null ||
+          task['agent_session_id'] != snapshot.sessionId &&
+              id != replayedTask) {
+        continue;
+      }
+      final owner = task['_request_account'] ?? task['annotation_account'];
+      if (owner != null && owner != context?['_annotation_account'])
+        return false;
+      if (owner == null &&
+          task['device_id'] != null &&
+          task['device_id'] != context?['device_id'])
+        return false;
+      return true;
+    }
+    return true;
+  }
+
   @override
   Future<SessionSnapshot?> getSnapshot({
     String? snapshotId,
@@ -535,6 +573,8 @@ class CloudSessionStore implements SessionStore {
       if (ownerSessionId != null &&
           !_annotationSessionVisible(tenant, ownerSessionId, context))
         return null;
+      if (snapshot != null && !_visibleToCaller(tenant, snapshot, context))
+        return null;
       return snapshot;
     }
 
@@ -548,15 +588,17 @@ class CloudSessionStore implements SessionStore {
     if (leaves.isEmpty) {
       throw StateError('Agent session contains a cyclic snapshot history.');
     }
-    leaves.sort((left, right) {
-      final leftTime = DateTime.tryParse(left.createdAt);
-      final rightTime = DateTime.tryParse(right.createdAt);
-      if (leftTime != null && rightTime != null) {
-        return leftTime.compareTo(rightTime);
-      }
-      return left.createdAt.compareTo(right.createdAt);
-    });
-    return leaves.last;
+    // Genkit 1.0.2 inherits createdAt from the parent on each turn.
+    // Only updatedAt distinguishes sibling branches in that case.
+    int timestamp(SessionSnapshot s) =>
+        (DateTime.tryParse(s.updatedAt ?? '') ?? DateTime.tryParse(s.createdAt))
+            ?.microsecondsSinceEpoch ??
+        0;
+    final latest = leaves.reduce((a, b) => timestamp(a) > timestamp(b) ? a : b);
+    if (!_visibleToCaller(tenant, latest, context)) {
+      throw GenkitException('会话不存在', status: StatusCode.notFound);
+    }
+    return latest;
   }
 
   @override
@@ -666,6 +708,7 @@ class CloudSessionStore implements SessionStore {
     }
   }
 
+  static final _taskId = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
   static final _safeAgentId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
   static String _tenant(Map<String, dynamic>? context) {

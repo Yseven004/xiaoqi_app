@@ -71,14 +71,51 @@ void main() {
     expect(executed, ['delegate_to_reading_companion', 'read_task_material']);
   });
 
+  test('tool repetitions and order need independent evidence', () {
+    const labels = {
+      'tool_calls': ['read', 'check'],
+    };
+    for (final calls in [
+      ['read', 'read', 'check'],
+      ['check', 'read'],
+    ]) {
+      expect(scoreAgentCase(labels, {'tool_calls': calls})['tool_sequence'], 0);
+    }
+    expect(scoreAgentCase(labels, {})['tool_sequence'], isNull);
+    expect(
+      scoreAgentCase(labels, {
+        'tool_calls': [null],
+      })['tool_sequence'],
+      isNull,
+    );
+  });
+
   test(
-    'six evaluators report missing evidence separately and use independent labels',
+    'read-only recovery can exclude duplicates, other operations need receipts',
+    () {
+      const read = {
+        'a': {'effect': 'read'},
+      };
+      const write = {
+        'b': {'effect': 'external'},
+      };
+      expect(duplicateEffectsFromOperations({}, read), isFalse);
+      expect(duplicateEffectsFromOperations(read, read), isFalse);
+      expect(duplicateEffectsFromOperations(write, read), isNull);
+      expect(duplicateEffectsFromOperations(read, write), isNull);
+      expect(duplicateEffectsFromOperations({}, {'b': {}}), isNull);
+    },
+  );
+
+  test(
+    'evaluators report missing evidence separately and use independent labels',
     () async {
       final ai = Genkit(isDevEnv: false, promptDir: null);
       addTearDown(ai.shutdown);
       registerAgentEvaluators(ai);
       final reference = {
         'tools': ['a'],
+        'tool_calls': ['a', 'extra'],
         'retrieved_ids': ['a', 'b'],
         'cited_ids': ['a'],
         'memory_ids': ['a', 'b'],
@@ -91,6 +128,7 @@ void main() {
       };
       final output = {
         'tools': ['a', 'extra'],
+        'tool_calls': ['a', 'extra'],
         'retrieved_ids': ['a'],
         'cited_ids': ['b', 'a'],
         'memory_ids': <String>[],
@@ -108,7 +146,7 @@ void main() {
         {'reference': reference, 'output': output},
         {},
       ]);
-      final expected = [0, 0.5, 0.5, 0, 0.5, 0];
+      final expected = [0, 1, 0.5, 0.5, 0, 0.5, 0];
       for (final (index, metric) in agentMetrics.indexed) {
         final action = await ai.registry.lookupAction(.evaluator, 'pi/$metric');
         expect(action, isNotNull);

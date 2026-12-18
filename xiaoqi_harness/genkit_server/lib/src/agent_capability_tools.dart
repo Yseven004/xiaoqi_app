@@ -59,7 +59,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'personal_tool',
-      '用户要使用或制作个人 MCP 工具时调用。查找公开扩展用 search_capability_market。仅在个人范围查找、创建或试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
+      '仅用于用户自制的个人 MCP 工具。查看已安装插件或技能只用 manage_personal_capability。查找公开扩展用 search_capability_market。仅在个人范围查找、创建或试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
       const {
         'action': {
           'type': 'string',
@@ -183,7 +183,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'manage_personal_capability',
-      '用户要查看或管理本人安装、或已选定安装来源时调用。找公开候选用 search_capability_market。查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
+      '查看已安装的技能或插件只用此工具的 list，空列表也是有效结果。管理安装或已选定安装来源时也用此工具。找公开候选用 search_capability_market。查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
       const {
         'action': {
           'type': 'string',

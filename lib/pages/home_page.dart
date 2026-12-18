@@ -178,19 +178,6 @@ class _AgentTaskFailure extends AiException {
   final bool restoreQuestionSubmission;
 }
 
-List<Map<String, Object?>> _distinctTaskArtifacts(
-  Iterable<Map<String, Object?>> items,
-) {
-  final ids = <(Object?, String)>{};
-  return [
-    for (final item in items)
-      if (item['internal'] != true &&
-          (item['id'] is! String ||
-              ids.add((item['task_id'], item['id'] as String))))
-        item,
-  ];
-}
-
 class _AgentStreamPresentation implements AgentReplyMetadata {
   @override
   List<Map<String, Object?>> get agentProcessDetails => details;
@@ -5537,7 +5524,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       } on StateError {
-        if (!isCurrent() || cloud.emailSessionRevision.value != accountRevision) {
+        if (!isCurrent() ||
+            cloud.emailSessionRevision.value != accountRevision) {
           return null;
         }
         if (associatedBookId != null) throw const AiException('无法核实任务书籍，请重试');
@@ -6266,8 +6254,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               if (photos.isNotEmpty && isCurrent()) {
                 final process = _agentStreamPresentation.value;
                 _agentStreamPresentation.value = process.copyWith(
-                  images: _placeImages(
-                    _distinctTaskArtifacts([...photos, ...process.images]),
+                  images: placeReplyImages(
+                    distinctTaskArtifacts([...photos, ...process.images]),
                     process.imageOffset ?? _streamingReplyBuffer.length,
                   ),
                   imagePending: false,
@@ -6440,8 +6428,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               response.state?['reading_evidence'] ??
                   backgroundTask['reading_evidence'],
             );
+            final backgroundArtifacts = replyArtifacts(
+              taskId,
+              response.artifacts.map((a) => a.metadata),
+              delivered: _taskArtifacts(backgroundTask['artifacts']),
+              imageOffset:
+                  backgroundTask['image_offset'] as int? ??
+                  response.state?['image_offset'] as int?,
+            );
+            final status = replyProcessStatus(
+              backgroundTask['status'] as String?,
+              incomplete:
+                  response.finishReason ==
+                      genkit_client.AgentFinishReason.length ||
+                  response.state?['process_status'] == 'incomplete',
+            );
+            final summary = status == 'completed' ? '已完成' : '生成未完成';
             if (cloud.emailSessionRevision.value == accountRevision &&
                 (backgroundText.isNotEmpty ||
+                    backgroundArtifacts.isNotEmpty ||
                     bookSearchId != null ||
                     resultCards.isNotEmpty ||
                     readingEvidence.any((source) => source.showsAsA2ui)) &&
@@ -6452,6 +6457,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   'partially_completed',
                 }.contains(backgroundTask['status'])) {
               final stored = await _historyService.get(conversationId);
+              if (cloud.emailSessionRevision.value != accountRevision ||
+                  _stoppingTaskIds.contains(taskId) ||
+                  _pendingPauses.containsKey(question.id)) {
+                return null;
+              }
               final storedQuestion = stored?.nodeById(question.id);
               if (stored != null && storedQuestion?.agentTaskId == taskId) {
                 final snapshotId = response.snapshotId ?? chat.snapshotId;
@@ -6475,8 +6485,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           .where((source) => source.url.startsWith('http'))
                           .toList(growable: false)
                     : backgroundSources;
+                final files = distinctTaskArtifacts([
+                  ...?alreadySaved?.outputArtifacts,
+                  if (continuing) ...incomplete!.outputArtifacts,
+                  ...backgroundArtifacts,
+                ]);
                 final answer =
                     alreadySaved?.copyWith(
+                      outputArtifacts: files,
+                      agentProcessStatus: status,
+                      agentProcessSummary: status == 'incomplete'
+                          ? summary
+                          : alreadySaved.agentProcessSummary,
                       agentResultCards: alreadySaved.agentResultCards.isEmpty
                           ? resultCards
                           : alreadySaved.agentResultCards,
@@ -6494,17 +6514,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                           storedQuestion?.problemAttemptStageId,
                       agentSessionId: response.sessionId ?? chat.sessionId,
                       agentSnapshotId: snapshotId,
-                      agentProcessSummary: '已完成',
+                      outputArtifacts: files,
+                      agentProcessSummary: summary,
                       agentProcessDetails: settleChatProcessDetails(
                         backgroundProcessDetails,
-                        status: 'completed',
+                        status: status,
                       ),
                       agentProcessDurationMs:
                           response.state?['process_elapsed_ms'] as int? ??
                           DateTime.now()
                               .difference(backgroundStartedAt)
                               .inMilliseconds,
-                      agentProcessStatus: 'completed',
+                      agentProcessStatus: status,
                       agentWebSources: finalBackgroundSources,
                       materialEvidence: responseMaterials is List
                           ? AgentMaterialEvidence.fromPayload(responseMaterials)
@@ -6546,10 +6567,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (createdSkill != null) {
                   unawaited(_refreshCreatedSkills());
                 }
-                if (const {
-                  'succeeded',
-                  'completed',
-                }.contains(backgroundTask['status'])) {
+                if (status == 'completed') {
                   unawaited(_sidebarStatus.recordCompleted(finalized, answer));
                 }
               }
@@ -7095,17 +7113,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         response.state?['reading_evidence'],
       );
 
-      final reportedArtifacts = <Map<String, Object?>>[];
-      for (final artifact in response.artifacts) {
-        final metadata = artifact.metadata;
-        if (metadata?['task_id'] == taskId && metadata?['artifacts'] is List) {
-          reportedArtifacts.addAll(_taskArtifacts(metadata!['artifacts']));
-        }
-      }
       final media = _agentStreamPresentation.value;
-      final artifacts = _placeImages(
-        _distinctTaskArtifacts([...reportedArtifacts, ...media.images]),
-        media.imageOffset ?? response.state?['image_offset'] as int?,
+      final artifacts = replyArtifacts(
+        taskId,
+        response.artifacts.map((a) => a.metadata),
+        delivered: media.images,
+        imageOffset:
+            media.imageOffset ?? response.state?['image_offset'] as int?,
       );
       if (reply.trim().isEmpty &&
           artifacts.isEmpty &&
@@ -7115,18 +7129,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         throw const AiException('AI没有返回可用内容，请重试');
       }
       _prefetchArtifactImages(artifacts);
-      final processStatus = switch (turnTaskStatus) {
-        'waiting_for_user' ||
-        'awaiting_network_permission' ||
-        'blocked' ||
-        'failed' => turnTaskStatus!,
-        _ => 'completed',
-      };
+      final processStatus = replyProcessStatus(
+        turnTaskStatus,
+        incomplete:
+            response.finishReason == genkit_client.AgentFinishReason.length ||
+            response.state?['process_status'] == 'incomplete',
+      );
       final processSummary = switch (processStatus) {
         'waiting_for_user' => '需要处理',
         'awaiting_network_permission' => '需要授权',
         'blocked' => '需要处理',
-        'failed' => '生成未完成',
+        'failed' || 'incomplete' => '生成未完成',
         _ => _agentProcessSummary(),
       };
       final durationMs = _finishAgentReasoningClock();
@@ -8976,7 +8989,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _isGenerating ||
         current.nodeById(parentId)?.agentTaskId != taskId)
       return;
-    final images = _placeImages(
+    final images = placeReplyImages(
       _taskArtifacts(
         task['artifacts'],
       ).where((item) => item['task_id'] == taskId),
@@ -8997,7 +9010,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         )
         .lastOrNull;
     if (previous == null && current.messages.lastOrNull?.id != parentId) return;
-    final merged = _distinctTaskArtifacts([
+    final merged = distinctTaskArtifacts([
       ...images,
       ...?previous?.outputArtifacts,
     ]);
@@ -9377,6 +9390,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         cloud.emailSessionRevision.value == accountRevision;
     var cancelled = false;
     var paused = false;
+    String? settledStatus;
+    var incompleteDelivery = false;
     var waitingForInput = false;
     try {
       final events = deliveryExpired
@@ -9391,8 +9406,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               'reading_evidence',
               'web_sources',
               'book_search_reference',
-            }.contains(event['type']))
+            }.contains(event['type'])) {
           continue;
+        }
         switch (event['type']) {
           case 'assistant_delta':
             _streamingReplyBuffer.write(event['text']?.toString() ?? '');
@@ -9430,6 +9446,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             }
             break;
           case 'completed':
+            settledStatus = event['status']?.toString() ?? settledStatus;
             completedText = event['text']?.toString();
             skillDocument = event['draft']?.toString();
             skillFiles = _taskSkillFiles(event['files']);
@@ -9437,7 +9454,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               event[CreatedSkillReceipt.field],
               taskId: taskId,
             );
-            artifacts = _taskArtifacts(event['artifacts']);
+            artifacts = distinctTaskArtifacts([
+              ..._taskArtifacts(event['artifacts']),
+              ...artifacts,
+            ]);
             _prefetchArtifactImages(artifacts);
             break;
           case 'artifacts_ready':
@@ -9464,6 +9484,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             break;
           case 'status':
             final status = event['status']?.toString();
+            if (status == 'partially_completed') settledStatus = status;
             cancelled = status == 'cancelled';
             paused = status == 'paused';
             waitingForInput = remoteAgentTurn && status == 'waiting_for_user';
@@ -9579,17 +9600,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 .whereType<genkit.TextPart>()
                 .map((part) => part.text)
                 .join();
-            artifacts = _taskArtifacts(task?['artifacts']);
           }
         }
-        if (task?['result'] case final String result when result.isNotEmpty)
+        if (task?['result'] case final String result when result.isNotEmpty) {
           resultText = result;
-        artifacts = _placeImages(
-          _distinctTaskArtifacts([
-            ..._taskArtifacts(task?['artifacts']),
-            ...artifacts,
-          ]),
-          task?['image_offset'] as int?,
+        }
+        incompleteDelivery =
+            snapshot.finishReason == genkit_client.AgentFinishReason.length ||
+            snapshot.custom?['process_status'] == 'incomplete';
+        artifacts = replyArtifacts(
+          taskId,
+          snapshot.artifacts.map((a) => a.metadata),
+          delivered: [..._taskArtifacts(task?['artifacts']), ...artifacts],
+          imageOffset:
+              task?['image_offset'] as int? ??
+              snapshot.custom?['image_offset'] as int?,
         );
         final merged = mergeChatProcessDetails([
           ..._agentProcessDetails,
@@ -9635,6 +9660,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
       if (!isCurrent()) return;
       if (result.trim().isEmpty &&
+          artifacts.isEmpty &&
           _agentStreamPresentation.value.bookSearchId == null &&
           resultCards.isEmpty &&
           !readingEvidence.any((source) => source.showsAsA2ui)) {
@@ -9646,10 +9672,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ..clear()
         ..write(result);
       _flushStreamingReply(generation, conversationId);
+      final status = replyProcessStatus(
+        task?['status'] as String? ?? settledStatus,
+        incomplete: incompleteDelivery,
+      );
+      final summary = status == 'completed' ? _agentProcessSummary() : '生成未完成';
       _agentStreamPresentation.value = _agentStreamPresentation.value.copyWith(
-        currentStep: '已完成',
+        currentStep: status == 'completed' ? '已完成' : summary,
         phase: 'answer',
-        processStatus: 'completed',
+        processStatus: status,
         completed: true,
       );
       final incompleteAnswer = continuationMessageId == null
@@ -9668,8 +9699,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           createdSkill: createdSkill,
           agentSnapshotId: agentSnapshotId,
           agentSessionId: agentSessionId,
-          agentProcessSummary: _agentProcessSummary(),
-          agentProcessStatus: 'completed',
+          agentProcessSummary: summary,
+          agentProcessStatus: status,
           agentWebSources: _agentWebSources,
           readingEvidence: readingEvidence,
           resultCards: resultCards,
@@ -9684,8 +9715,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           createdSkill: createdSkill,
           agentSnapshotId: agentSnapshotId,
           agentSessionId: agentSessionId,
-          agentProcessSummary: _agentProcessSummary(),
-          agentProcessStatus: 'completed',
+          agentProcessSummary: summary,
+          agentProcessStatus: status,
           agentWebSources: _agentWebSources,
           readingEvidence: readingEvidence,
           resultCards: resultCards,
@@ -9816,22 +9847,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   List<Map<String, Object?>> _taskArtifacts(Object? value) => value is List
-      ? _distinctTaskArtifacts(
+      ? distinctTaskArtifacts(
           value.whereType<Map>().map(Map<String, Object?>.from),
         )
       : const [];
-
-  List<Map<String, Object?>> _placeImages(
-    Iterable<Map<String, Object?>> items,
-    int? offset,
-  ) => [
-    for (final item in items)
-      if (item['media_type']?.toString().startsWith('image/') == true &&
-          offset != null)
-        {...item, 'image_offset': item['image_offset'] ?? offset}
-      else
-        item,
-  ];
 
   void _prefetchArtifactImages(List<Map<String, Object?>> artifacts) {
     for (final artifact in artifacts) {
@@ -9919,7 +9938,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final durationMs = _finishAgentReasoningClock();
     final activeProcess = _agentStreamPresentation.value;
     if (isIncomplete && activeProcess.images.isNotEmpty) {
-      outputArtifacts = _distinctTaskArtifacts([
+      outputArtifacts = distinctTaskArtifacts([
         ...outputArtifacts,
         ...activeProcess.images,
       ]);
@@ -10165,7 +10184,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               answer.agentTaskId;
     final parent = current.nodeById(answer.parentMessageId ?? '');
     CapabilityDraft? skillDraft;
-    outputArtifacts = _distinctTaskArtifacts([
+    outputArtifacts = distinctTaskArtifacts([
       ...?outputArtifacts,
       if (isIncomplete) ...activeProcess.images,
       ...answer.outputArtifacts,
@@ -17754,7 +17773,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         ? liveCards
         : _resultCardsForContinuedReply(answer, text, liveCards);
     final process = streaming ? widget.agentStreamPresentation.value : null;
-    final visuals = _distinctTaskArtifacts([
+    final visuals = distinctTaskArtifacts([
       ...?process?.images,
       ...?answer?.outputArtifacts,
     ]).where(_galleryItem).toList();
@@ -18138,7 +18157,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   }
 
   Widget _assistantArtifactCards(AiConversationMessage message) {
-    final artifacts = _distinctTaskArtifacts(
+    final artifacts = distinctTaskArtifacts(
       message.outputArtifacts.where(
         (artifact) =>
             artifact['id']?.toString().trim().isNotEmpty == true &&
@@ -19760,7 +19779,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       child: message.outputArtifacts.isEmpty
           ? child
           : TaskArtifactLinks(
-              files: _distinctTaskArtifacts(message.outputArtifacts),
+              files: distinctTaskArtifacts(message.outputArtifacts),
               onOpen: (file) => unawaited(
                 _previewDocumentArtifact(file, sourceId: message.id),
               ),

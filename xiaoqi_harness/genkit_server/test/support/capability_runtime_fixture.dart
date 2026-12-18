@@ -269,7 +269,7 @@ print(json.dumps({'type':'result','ok':True,'stdout':'shell-routing-verified','s
           'message_id': 'correction-1',
           'sequence': 1,
           'status': 'received',
-          'content': scenario == 'scope-keep-unavailable'
+          'content': scenario.startsWith('scope-keep-')
               ? '继续用所选技能和不可用插件完成原来的两页图片任务'
               : scenario == 'scope-withdraw-code'
               ? '撤回扩展任务，不使用任何扩展，只执行普通代码 print(2+2) 并纯文字报告结果'
@@ -290,6 +290,7 @@ print(json.dumps({'type':'result','ok':True,'stdout':'shell-routing-verified','s
   void event(Map<String, Object?> value) {
     events.add(value);
     if (const {
+          'scope-keep-running',
           'scope-withdraw-followup',
           'scope-reprepare-code',
         }.contains(scenario) &&
@@ -304,7 +305,9 @@ print(json.dumps({'type':'result','ok':True,'stdout':'shell-routing-verified','s
             'message_id': 'correction-2',
             'sequence': 2,
             'status': 'received',
-            'content': scenario == 'scope-reprepare-code'
+            'content': scenario == 'scope-keep-running'
+                ? '继续用刚才的技能和插件做两页视觉笔记，标题再短一点'
+                : scenario == 'scope-reprepare-code'
                 ? '撤回扩展，只执行普通代码 print(2+2) 并报告结果，标记 LATE_ORDINARY_CODE'
                 : '再简短一点',
           },

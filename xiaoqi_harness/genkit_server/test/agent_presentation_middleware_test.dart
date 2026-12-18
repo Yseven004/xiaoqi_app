@@ -5,6 +5,39 @@ import 'package:xiaoqi_genkit_server/src/agent_presentation_middleware.dart';
 import 'package:xiaoqi_genkit_server/src/capability_display_names.dart';
 
 void main() {
+  test(
+    'declined, cancelled and unexecuted calls retain their outcome and ref',
+    () async {
+      final events = <Map<String, Object?>>[];
+      final middleware = AgentPresentationMiddleware(
+        preparing: false,
+        onEvent: events.add,
+      );
+      for (final (raw, expected) in [
+        ('declined', 'skipped'),
+        ('cancelled', 'stopped'),
+        ('not_executed', 'skipped'),
+        ('failed', 'failed'),
+        ('succeeded', 'completed'),
+      ]) {
+        final request = ToolRequestPart(
+          toolRequest: ToolRequest(
+            name: 'connect_capability_mcp',
+            ref: raw,
+            input: {},
+          ),
+        );
+        await middleware.tool(
+          request,
+          ActionFnArg<void, dynamic, void>(),
+          (_, _) async => ToolResult.response('{"status":"$raw"}'),
+        );
+        expect(events.last['status'], expected, reason: raw);
+        expect(events.last['tool_ref'], raw);
+      }
+    },
+  );
+
   test('stream and final prose agree without editing the model call', () async {
     final names = CapabilityDisplayNames([
       ('super-shioh', '超级画笔'),

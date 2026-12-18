@@ -20,6 +20,7 @@ import 'package:genkit/genkit.dart'
         ToolResponsePart;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/agent_evaluation.dart';
 import 'package:xiaoqi_genkit_server/src/agent_context_budget.dart';
 import 'package:xiaoqi_genkit_server/src/agent_turn_observation.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
@@ -56,6 +57,7 @@ class _StreamingRuntime
   Object? modelFailure;
   bool waitForCancellation = false;
   bool waitForUser = false;
+  bool missingEvidence = false;
   CloudStore? effectStore;
   int imageSubmissions = 0;
 
@@ -222,6 +224,7 @@ class _StreamingRuntime
     await pauseBeforeReturn?.future;
     beforeReturn?.call(tenantId, taskId);
     return XiaoqiAgentTurnResult(
+      extensionEvidenceMissing: missingEvidence,
       text: '你好',
       messages: [
         ...messages,
@@ -248,12 +251,17 @@ void main() {
   const ownerToken = 'streaming-owner-token';
   const otherTenantToken = 'streaming-other-tenant-token';
 
-  void addDevice(String token, String tenantId, String deviceId) {
+  void addDevice(
+    String token,
+    String tenantId,
+    String deviceId, {
+    String? account,
+  }) {
     store.put('device/${sha256.convert(utf8.encode(token))}', {
       'tenant_id': tenantId,
       'device_id': deviceId,
       'auth_method': 'email',
-      'account_email': '$deviceId@example.com',
+      'account_email': '${account ?? deviceId}@example.com',
       'revoked_at': null,
     }, null);
   }
@@ -1817,7 +1825,7 @@ void main() {
               'recovery': {'task_id': 'read', 'session_id': parent.sessionId, 'snapshot_id': parent.snapshotId},
             },
             'output': {
-              'recovery': {'task_id': read['task_id'], 'session_id': checkpoint.sessionId, 'parent_snapshot_id': checkpoint.parentId, 'status': read['status'], 'duplicate_effects': (read['scope_operations'] as Map? ?? {}).isNotEmpty},
+              'recovery': {'task_id': read['task_id'], 'session_id': checkpoint.sessionId, 'parent_snapshot_id': checkpoint.parentId, 'status': read['status'], 'duplicate_effects': duplicateEffectsFromOperations(const {}, read['scope_operations'] as Map? ?? const {})},
             },
           })}\n',
           mode: FileMode.append,
@@ -1942,6 +1950,179 @@ void main() {
     },
   );
 
+  Future<(int, Map)> readAgentPath(
+    String path, {
+    String token = ownerToken,
+  }) async {
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}/v1/agent/$path'),
+      );
+      request.headers.set('authorization', 'Bearer $token');
+      request.headers.set('x-xiaoqi-contract', apiContractVersion);
+      final response = await request.close();
+      return (
+        response.statusCode,
+        jsonDecode(await utf8.decoder.bind(response).join()) as Map,
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Message boundMessage(String id, {String text = '查一下目录'}) => Message(
+    role: Role.user,
+    content: [TextPart(text: text)],
+    metadata: {
+      'xiaoqi_agent_turn': {
+        'workflow_id': 'book-chat',
+        'task_id': id,
+        'attempt_id': id,
+        'user_message_id': 'catalog-message',
+      },
+    },
+  );
+
+  test('rejected attempts never create a second message lookup', () async {
+    await ownerAgent.chat().send(message: boundMessage('locked'));
+    final message = boundMessage('locked');
+    final metadata = message.metadata!['xiaoqi_agent_turn'] as Map;
+    metadata['user_message_id'] = 'wrong';
+    await expectLater(
+      ownerAgent.chat().send(message: message),
+      throwsA(anything),
+    );
+    expect((await readAgentPath('message-task/book-chat/wrong')).$1, 404);
+    metadata['user_message_id'] = 'catalog-message';
+    metadata['attempt_id'] = 'changed';
+    await expectLater(
+      ownerAgent.chat().send(message: message),
+      throwsA(anything),
+    );
+    expect(
+      store.get('message-operation/personal/book-chat/catalog-message/changed'),
+      isNull,
+    );
+    expect(runtime.turnCount, 1);
+  });
+
+  test(
+    'partial delivery stays incomplete on first response and replay',
+    () async {
+      runtime.missingEvidence = true;
+      final initial = await ownerAgent.chat().send(
+        message: boundMessage('partial'),
+      );
+      final restored = await ownerAgent
+          .chat(snapshotId: initial.snapshotId)
+          .send();
+      for (final turn in [initial, restored]) {
+        expect(turn.text, '你好');
+        expect(turn.state?['process_status'], 'incomplete');
+        expect(
+          turn.artifacts.any(
+            (a) =>
+                a.metadata?['task_id'] == 'partial' &&
+                a.metadata?['task_status'] == 'partially_completed',
+          ),
+          isTrue,
+        );
+      }
+      expect(runtime.turnCount, 1);
+    },
+  );
+
+  test(
+    'a repeated attempt and reconnect do not duplicate inference or history',
+    () async {
+      final first = await ownerAgent.chat().send(message: boundMessage('same'));
+      final replay = await ownerAgent.chat(snapshotId: first.snapshotId).send();
+      expect(replay.text, first.text);
+      final snapshots = CloudSessionStore(store);
+      Future<List> history(String id) async => (await snapshots.getSnapshot(
+        snapshotId: id,
+        context: {'tenant_id': 'personal'},
+      ))!.state!.messages!.map((m) => m.toJson()).toList();
+      expect(
+        await history(replay.snapshotId!),
+        await history(first.snapshotId!),
+      );
+      final duplicate = await ownerAgent.chat().send(
+        message: boundMessage('same'),
+      );
+      expect(duplicate.text, first.text);
+      expect(runtime.turnCount, 1);
+      expect((await readTask('same'))['agent_snapshot_id'], first.snapshotId);
+      await expectLater(
+        ownerAgent.chat().send(message: boundMessage('same', text: '换了问题')),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 1);
+      await ownerAgent.chat().send(message: boundMessage('new'));
+      expect(runtime.turnCount, 2);
+    },
+  );
+
+  test(
+    'message lookup resolves one visible attempt and refuses ambiguous retries',
+    () async {
+      const path = 'message-task/book-chat/catalog-message';
+      await ownerAgent.chat().send(message: boundMessage('first'));
+      final first = await readAgentPath(path);
+      expect(first.$1, 200);
+      expect(first.$2['task_id'], 'first');
+      await ownerAgent.chat().send(message: boundMessage('second'));
+      expect((await readAgentPath(path)).$1, 409);
+      store.put('message-operation/personal/old/chat', {
+        'task_id': 'first',
+      }, null);
+      expect(
+        (await readAgentPath('message-task/old/chat')).$2['task_id'],
+        'first',
+      );
+    },
+  );
+
+  test(
+    'same tenant ordinary chat protects task, binding and session from other accounts',
+    () async {
+      const foreign = 'same-tenant-other-user';
+      addDevice(foreign, 'personal', 'foreign-user');
+      final original = await ownerAgent.chat().send(
+        message: boundMessage('private.1'),
+      );
+      expect((await readAgentPath('tasks/private.1', token: foreign)).$1, 404);
+      expect(
+        (await readAgentPath(
+          'message-task/book-chat/catalog-message',
+          token: foreign,
+        )).$1,
+        404,
+      );
+      final other = remoteAgent<Map<String, dynamic>>(
+        url: 'http://127.0.0.1:${server.port}/v1/agent/chat',
+        headers: () async => {
+          'authorization': 'Bearer $foreign',
+          'x-xiaoqi-contract': apiContractVersion,
+        },
+      );
+      addTearDown(other.close);
+      final retry = await ownerAgent.chat().send(
+        message: boundMessage('private.1'),
+      );
+      expect(await other.getSnapshot(snapshotId: retry.snapshotId), isNull);
+      await expectLater(
+        other
+            .chat(snapshotId: original.snapshotId)
+            .send(message: userMessage('继续', 'alien')),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 1);
+      expect(store.get('task/personal/alien'), isNull);
+    },
+  );
+
   test('stop pauses and restores the same task from its checkpoint', () async {
     runtime.waitForCancellation = true;
     runtime.effectStore = store;
@@ -2041,6 +2222,23 @@ void main() {
     expect(stoppedSnapshot.finishReason, AgentFinishReason.aborted);
     runtime.waitForCancellation = false;
     runtime.turnStarted = null;
+    await expectLater(
+      ownerAgent
+          .chat(snapshotId: checkpoint)
+          .send(
+            message: Message(
+              role: Role.user,
+              content: const [],
+              metadata: {
+                'xiaoqi_agent_resume': const <String, dynamic>{},
+                'xiaoqi_agent_turn': {'task_id': 'different-task'},
+              },
+            ),
+          ),
+      throwsA(anything),
+    );
+    expect(store.get('task/personal/different-task'), isNull);
+    expect(runtime.turnCount, 1);
     final restored = ownerAgent
         .chat(snapshotId: checkpoint)
         .sendStream(
@@ -2137,6 +2335,8 @@ void main() {
       }
       final replayResponse = await replay.response;
       expect(replayResponse.text, '请确认是否继续处理这份材料。');
+      expect(replayResponse.finishReason, AgentFinishReason.stop);
+      expect(runtime.turnCount, 1);
       expect(
         replayArtifacts.any(
           (artifact) =>
@@ -2733,6 +2933,101 @@ void main() {
     },
   );
 
+  test(
+    'an explicitly reopened device action is still pending until answered',
+    () async {
+      const taskId = 'reopen-action';
+      runtime.pendingFirstMessage = Message(
+        role: Role.model,
+        content: [
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'manage_notes',
+              ref: 'pending-note',
+              input: {'action': 'append'},
+            ),
+            metadata: {
+              'interrupt': {
+                'type': 'note_device_operation',
+                'operation': {'action': 'append'},
+              },
+            },
+          ),
+        ],
+      );
+      final first = await ownerAgent.chat().send(
+        message: userMessage('记一下', taskId),
+      );
+      const key = 'task/personal/$taskId';
+      final stored = store.get(key)!;
+      store.put(key, {
+        ...stored.value,
+        'status': 'paused',
+        'cancel_requested': true,
+      }, stored.revision);
+      await expectLater(
+        ownerAgent.chat().send(message: userMessage('记一下', taskId)),
+        throwsA(anything),
+      );
+      final chat = ownerAgent.chat(snapshotId: first.snapshotId);
+      final pending = await chat.send(
+        message: Message(
+          role: Role.user,
+          content: const [],
+          metadata: {'xiaoqi_agent_resume': const <String, dynamic>{}},
+        ),
+      );
+      expect(pending.finishReason, AgentFinishReason.interrupted);
+      expect(store.get(key)!.value['status'], 'waiting_for_user');
+      expect(runtime.turnCount, 1);
+      final finished = await chat.resume(
+        respond: [
+          pending.interrupts.single.respond({'status': 'declined'}),
+        ],
+      );
+      expect(finished.text, '你好');
+      expect(runtime.turnCount, 2);
+      expect(runtime.lastRespond!.single.toolResponse.ref, 'pending-note');
+    },
+  );
+
+  test(
+    'reopening a pending permission does not execute it and stale approvals stay inert',
+    () async {
+      runtime.interruptFirstTurn = true;
+      final first = await ownerAgent.chat().send(
+        message: userMessage('查文档', 'perm-retry'),
+      );
+      final reopened = ownerAgent.chat(snapshotId: first.snapshotId);
+      final waiting = await reopened.send();
+      expect(waiting.finishReason, AgentFinishReason.interrupted);
+      expect(waiting.interrupts.single.input, first.interrupts.single.input);
+      expect(runtime.turnCount, 1);
+      final result = await reopened.resume(
+        restart: [
+          waiting.interrupts.single.restart({
+            'authorized_network_domains': ['example.com'],
+          }),
+        ],
+      );
+      expect(result.text, '你好');
+      expect(runtime.turnCount, 2);
+      await expectLater(
+        ownerAgent
+            .chat(snapshotId: first.snapshotId)
+            .resume(
+              restart: [
+                first.interrupts.single.restart({
+                  'authorized_network_domains': ['example.com'],
+                }),
+              ],
+            ),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 2);
+    },
+  );
+
   test('surfaces a permission interrupt and resumes through Genkit', () async {
     // The API keeps this same runtime instance from setUp.
     runtime.interruptFirstTurn = true;
@@ -2841,7 +3136,14 @@ void main() {
       expect(receipt['message_id'], messageId);
       expect(receipt['status'], 'received');
       expect(receipt['content'], '只整理标题和要点');
-      addDevice('reader-token', 'personal', 'reader-device');
+      // A second device of the same account can read the task but not
+      // the first device's private steering content.
+      addDevice(
+        'reader-token',
+        'personal',
+        'reader-device',
+        account: 'owner-device',
+      );
       final reader = await readTask(taskId, token: 'reader-token');
       expect(
         reader['steering_receipts'].single.containsKey('content'),

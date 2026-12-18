@@ -1540,11 +1540,25 @@ class XiaoqiApi {
         '/v1/agent/message-task/<workflow>/<message>',
         (request, workflow, message) => _authenticated(request, (device) async {
           try {
-            final binding = store.get(
-              'message-operation/${device.tenant}/${_safeId(workflow, '会话 ID')}/${_safeId(message, '消息 ID')}',
-            );
-            if (binding == null) return _error('原任务不存在，请重新发送消息', 404);
-            return _json({'task_id': binding.value['task_id']});
+            final key =
+                'message-operation/${device.tenant}/${_safeId(workflow, '会话 ID')}/${_safeId(message, '消息 ID')}';
+            final legacy = store.get(key);
+            final ids = <String>{};
+            final candidates = [
+              if (legacy != null) (key, legacy),
+            ].followedBy(_taskRecords('$key/'));
+            for (final (_, binding) in candidates) {
+              final id = binding.value['task_id'];
+              if (id is! String) continue;
+              final task = store.get('task/${device.tenant}/$id')?.value;
+              if (task == null || !_canAccessTask(device, task)) continue;
+              ids.add(id);
+              if (ids.length > 1) {
+                return _error('这条消息有多个回复版本，请从对应的回复继续。', 409);
+              }
+            }
+            if (ids.isEmpty) return _error('原任务不存在，请重新发送消息', 404);
+            return _json({'task_id': ids.single});
           } on FormatException catch (error) {
             return _error(error.message, 400);
           }
@@ -1927,6 +1941,18 @@ class XiaoqiApi {
       message: last?.role == Role.model ? last : null,
       finishReason: session.lastTurnFinishReason,
     );
+  }
+
+  bool _canAccessTask(_Device device, Map task) {
+    for (final field in ['annotation_account', '_request_account']) {
+      if (task[field] != null && task[field] != device.annotationAccount)
+        return false;
+    }
+    return task['remote_agent_turn'] != true ||
+        task['_request_account'] != null ||
+        task['annotation_account'] != null ||
+        task['device_id'] == null ||
+        task['device_id'] == device.value['device_id'];
   }
 
   bool _ownsObservation(_Device device, Map task) =>
@@ -2480,6 +2506,13 @@ class XiaoqiApi {
           _controllers.containsKey(key) ||
           _restarting.contains(key))
         continue;
+      final marker = input?.message?.metadata?[_remoteAgentTurnMetadataKey];
+      if (marker is Map && marker['task_id'] != value['task_id']) {
+        throw GenkitException(
+          '恢复任务与原消息不匹配。',
+          status: StatusCode.failedPrecondition,
+        );
+      }
       final original = _replayInput(key, value);
       final sessionId = value['agent_session_id'];
       if (original is! Map ||
@@ -2790,6 +2823,12 @@ class XiaoqiApi {
         currentUser = messages[currentUserIndex];
         final originalTurn = currentUser.metadata?[_remoteAgentTurnMetadataKey];
         if (originalTurn is Map) {
+          if (config['task_id'] != originalTurn['task_id']) {
+            throw GenkitException(
+              '恢复任务与原消息不匹配。',
+              status: StatusCode.failedPrecondition,
+            );
+          }
           // This is the same request, with provider-specific settings and
           // tool history tied to its original model.
           for (final key in ['model_id', 'reasoning_level']) {
@@ -3204,100 +3243,190 @@ class XiaoqiApi {
       }
       final executionKey = 'task/$tenantId/$taskId';
       final settled = store.get(executionKey)!.value;
-      final replayableStatuses = const {
-        'completed',
-        'waiting_for_user',
-        'partially_completed',
-      };
       final hasResumeAction =
           input.resume?.respond?.isNotEmpty == true ||
           input.resume?.restart?.isNotEmpty == true;
+      final pending = const {
+        'waiting_for_user',
+        'awaiting_network_permission',
+      }.contains(settled['status']);
+      final done = const {
+        'completed',
+        'partially_completed',
+      }.contains(settled['status']);
+      final checkpoint = settled['agent_snapshot_id'];
       final snapshotInterrupt = _interruptData(messages)?['type'];
       final reopenCapabilityInterrupt =
           _capabilityInterrupts.contains(snapshotInterrupt) &&
-          (input.message == null && settled['status'] == 'waiting_for_user' ||
-              resumeControl != null &&
-                  const {'paused', 'cancelled'}.contains(settled['status']));
-      final isDuplicateAnnotationSubmission =
-          isAnnotationBatch &&
-          resumeControl == null &&
-          cleanConfig['a2ui_action'] == null;
-      if (!hasResumeAction &&
+          resumeControl != null &&
+          const {'paused', 'cancelled'}.contains(settled['status']);
+      final recoveringInput =
+          context['_explicit_replay_task'] == taskId ||
+          context['_background_restart'] == true;
+      // A transport retry carries the original turn metadata. A new A2UI
+      // action can inherit metadata from the previous message.
+      final replay =
+          !hasResumeAction &&
+          !recoveringInput &&
           (reopenCapabilityInterrupt ||
-              (input.message == null || isDuplicateAnnotationSubmission) &&
-                  replayableStatuses.contains(settled['status']))) {
+              (done || pending) &&
+                  (input.message == null ||
+                      resumeControl != null ||
+                      (rawConfig != null &&
+                          cleanConfig['a2ui_action'] == null)));
+      if (!recoveringInput &&
+          !hasResumeAction &&
+          resumeControl == null &&
+          const {
+            'paused',
+            'pausing',
+            'cancelled',
+          }.contains(settled['status'])) {
+        throw GenkitException(
+          '任务已停止，请点击继续以恢复',
+          status: StatusCode.failedPrecondition,
+        );
+      }
+      if (hasResumeAction && !recoveringInput) {
+        // A reconnect can create a child snapshot with the same pending
+        // request. Accept that request only while its original is still live.
+        if (!pending ||
+            checkpoint is! String ||
+            settled['agent_session_id'] != sessionId) {
+          throw GenkitException(
+            '原操作已结束，请查看最新回复。',
+            status: StatusCode.failedPrecondition,
+          );
+        }
+        if (checkpoint != turnContext.parentSnapshotId) {
+          final saved = await sessionStore.getSnapshot(
+            snapshotId: checkpoint,
+            context: context,
+          );
+          final last = saved?.state?.messages?.lastOrNull;
+          if (saved?.sessionId != sessionId ||
+              last == null ||
+              last.role != Role.model ||
+              _canonical(last.toJson()) != _canonical(messages.last.toJson()) ||
+              store.get(executionKey)?.value['agent_snapshot_id'] !=
+                  checkpoint) {
+            throw GenkitException(
+              '这次操作已更新，请从最新回复继续。',
+              status: StatusCode.failedPrecondition,
+            );
+          }
+        }
+      }
+      if (replay) {
+        final saved = checkpoint is! String
+            ? null
+            : checkpoint == parentSnapshot?.snapshotId
+            ? parentSnapshot
+            : await sessionStore.getSnapshot(
+                snapshotId: checkpoint,
+                context: context,
+              );
+        final history = saved?.state?.messages;
+        final sameSession =
+            saved != null &&
+            saved.sessionId == sessionId &&
+            history != null &&
+            history.isNotEmpty;
+        if (reopenCapabilityInterrupt) {
+          if (!sameSession ||
+              checkpoint != turnContext.parentSnapshotId ||
+              _controllers.containsKey(executionKey)) {
+            throw GenkitException(
+              '恢复点已变化，请从最新回复继续。',
+              status: StatusCode.failedPrecondition,
+            );
+          }
+          // The user explicitly reopened a suspended approval. Only the
+          // original Genkit interrupt can be answered, no tool runs here.
+          _mutateTask(
+            executionKey,
+            (value) => {...value, 'cancel_requested': false},
+          );
+          _setRemoteAgentTaskStatus(
+            tenantId,
+            taskId,
+            'waiting_for_user',
+            interruptType: snapshotInterrupt?.toString(),
+          );
+        }
+        if (sameSession) {
+          // Restore the actual transcript, including tool refs, once. The
+          // task result is a presentation string, not another model message.
+          session.setMessages(history);
+        } else if (!done ||
+            _taskDelivery.isExpired(settled) ||
+            turnContext.parentSnapshotId != null) {
+          throw GenkitException(
+            '无法恢复原任务，请打开已保存的会话。',
+            status: StatusCode.failedPrecondition,
+          );
+        } else {
+          // A fresh chat retry has no rights to import another session's
+          // history. Keep the existing annotation retry semantics.
+          session.setMessages([
+            ...messages,
+            Message(
+              role: Role.model,
+              content: [TextPart(text: settled['result']?.toString() ?? '')],
+            ),
+          ]);
+        }
+        final savedCustom = sameSession ? saved.state?.custom : null;
         session.updateCustom(
           (current) => {
-            ...?current,
+            if (savedCustom is Map) ...Map<String, dynamic>.from(savedCustom),
             'task_id': taskId,
-            'answer_text': settled['result'] ?? '',
+            'answer_text':
+                settled['result'] ??
+                (savedCustom is Map ? savedCustom['answer_text'] : null) ??
+                '',
             'inline_questions': settled['inline_questions'] ?? const [],
             'steering_receipts': _steeringReceipts(
               settled,
               context['device_id'],
             ),
-          },
-        );
-        if (settled['material_evidence'] case final List references) {
-          session.updateCustom(
-            (current) => {...?current, 'material_evidence': references},
-          );
-        }
-        if (readingDiscussion && settled['reading_evidence'] is List) {
-          session.updateCustom(
-            (current) => {
-              ...?current,
+            if (settled['material_evidence'] case final List references)
+              'material_evidence': references,
+            if (readingDiscussion && settled['reading_evidence'] is List)
               'reading_evidence': readingBookEvidence({
                 'matches': settled['reading_evidence'],
               }),
-            },
-          );
-        }
+          },
+        );
         session.addArtifacts(_remoteAgentArtifacts(tenantId, taskId));
-        if (settled['status'] == 'waiting_for_user' ||
-            reopenCapabilityInterrupt) {
-          final statusArtifact = _remoteAgentStatusArtifact(
-            taskId,
-            settled,
-            interruptType: snapshotInterrupt?.toString(),
-          );
-          session.addArtifacts([statusArtifact]);
-          // Keep Genkit's interrupted model message in the session. Replacing
-          // it with the task result loses the ToolRequestPart, so the client
-          // cannot respond to the original ask_user interrupt.
-          return TurnResult(finishReason: AgentFinishReason.interrupted);
+        if (pending ||
+            reopenCapabilityInterrupt ||
+            settled['status'] == 'partially_completed') {
+          session.addArtifacts([
+            _remoteAgentStatusArtifact(
+              taskId,
+              reopenCapabilityInterrupt
+                  ? store.get(executionKey)!.value
+                  : settled,
+              interruptType: snapshotInterrupt?.toString(),
+            ),
+          ]);
         }
-        if (_taskDelivery.isExpired(settled)) {
-          final snapshotId = settled['agent_snapshot_id'] as String?;
-          final saved = snapshotId == null
-              ? null
-              : await sessionStore.getSnapshot(
-                  snapshotId: snapshotId,
-                  context: context,
-                );
-          final savedMessages = saved?.state?.messages;
-          if (saved?.sessionId == sessionId &&
-              saved?.status == SnapshotStatus.completed &&
-              savedMessages != null &&
-              savedMessages.isNotEmpty) {
-            session.setMessages(savedMessages);
-            return TurnResult(
-              finishReason: saved?.finishReason ?? AgentFinishReason.stop,
-            );
-          }
-          throw GenkitException(
-            '这次任务的临时回复已清理，请打开已保存的会话。',
-            status: StatusCode.failedPrecondition,
-          );
-        }
-        session.setMessages([
-          ...messages,
-          Message(
-            role: Role.model,
-            content: [TextPart(text: settled['result']?.toString() ?? '')],
-          ),
-        ]);
-        return TurnResult(finishReason: AgentFinishReason.stop);
+        return TurnResult(
+          finishReason: reopenCapabilityInterrupt
+              ? AgentFinishReason.interrupted
+              : saved?.finishReason ?? AgentFinishReason.stop,
+        );
+      }
+      if (!recoveringInput &&
+          resumeControl != null &&
+          (checkpoint != turnContext.parentSnapshotId ||
+              (settled['agent_session_id'] != null &&
+                  settled['agent_session_id'] != sessionId))) {
+        throw GenkitException(
+          '恢复点已变化，请从最新回复继续。',
+          status: StatusCode.failedPrecondition,
+        );
       }
       if (_controllers.containsKey(executionKey)) {
         throw GenkitException(
@@ -4084,25 +4213,6 @@ class XiaoqiApi {
         final resultText = partialImage
             ? '${result.text}\n\n图片未生成，文字内容已完成。你可以单独重试图片。'
             : result.text;
-        // Publish the terminal status and the full visible answer together.
-        // A reader stopping at 'completed' must never see the initial empty
-        // answer while waiting for a separate trailing patch.
-        finishProcess(
-          switch (result.finishReason) {
-            AgentFinishReason.aborted => 'stopped',
-            AgentFinishReason.interrupted => 'waiting',
-            AgentFinishReason.failed ||
-            AgentFinishReason.blocked ||
-            AgentFinishReason.length => 'incomplete',
-            _ => 'completed',
-          },
-          pendingQuestion: interruptType == 'user_questions',
-          answer:
-              result.finishReason == AgentFinishReason.interrupted ||
-                  result.finishReason == AgentFinishReason.aborted
-              ? null
-              : resultText,
-        );
         final pauseRequested = taskValue['cancel_requested'] == true;
         final problemLimitReached = taskValue['problem_attempt_limit'] is Map;
         final annotationVisionFailed =
@@ -4133,6 +4243,25 @@ class XiaoqiApi {
                   result.extensionEvidenceMissing
             ? 'partially_completed'
             : 'completed';
+        // Publish the terminal status and the full visible answer together.
+        // A reader stopping at 'completed' must never see the initial empty
+        // answer while waiting for a separate trailing patch.
+        finishProcess(
+          switch (finalTaskStatus) {
+            'completed' => 'completed',
+            'waiting_for_user' || 'awaiting_network_permission' => 'waiting',
+            _ when result.finishReason == AgentFinishReason.aborted =>
+              'stopped',
+            _ => 'incomplete',
+          },
+          pendingQuestion:
+              interruptType == 'user_questions' || result.waitingForUser,
+          answer:
+              result.finishReason == AgentFinishReason.interrupted ||
+                  result.finishReason == AgentFinishReason.aborted
+              ? null
+              : resultText,
+        );
         if (finalTaskStatus == 'completed' &&
             !hasReadingTaskContext &&
             readingSourceVersions.isNotEmpty) {
@@ -4186,7 +4315,8 @@ class XiaoqiApi {
             },
           );
         }
-        if (finalTaskStatus == 'waiting_for_user') {
+        if (finalTaskStatus == 'waiting_for_user' ||
+            finalTaskStatus == 'partially_completed') {
           final settledTaskValue =
               store.get('task/$tenantId/$taskId')?.value ?? taskValue;
           final statusArtifact = _remoteAgentStatusArtifact(
@@ -4303,6 +4433,14 @@ class XiaoqiApi {
     final key = 'message-operation/$tenantId/$workflowId/$messageId/$attemptId';
     final legacyKey = 'message-operation/$tenantId/$workflowId/$messageId';
     final legacy = store.get(legacyKey);
+    final existingBinding = store
+        .get('task/$tenantId/$taskId')
+        ?.value['user_message_binding'];
+    if (existingBinding != null &&
+        (existingBinding != messageId ||
+            (legacy?.value['task_id'] != taskId && store.get(key) == null))) {
+      throw const FormatException('不能把已有任务用于另一条消息或尝试');
+    }
     if (legacy != null && legacy.value['task_id'] == taskId) {
       if (legacy.value['fingerprint'] != fingerprint) {
         throw const FormatException('同一任务尝试的消息内容发生变化，请新建一轮对话');
@@ -4368,7 +4506,11 @@ class XiaoqiApi {
     if (current != null) {
       final owner = current.value['annotation_account'];
       final requestAccount = current.value['_request_account'];
-      if (requestAccount != null && requestAccount != annotationAccount) {
+      if (requestAccount != null && requestAccount != annotationAccount ||
+          requestAccount == null &&
+              owner == null &&
+              current.value['device_id'] != null &&
+              current.value['device_id'] != deviceId) {
         throw GenkitException('任务不存在', status: StatusCode.notFound);
       }
       final canClaim =
@@ -7002,10 +7144,8 @@ class XiaoqiApi {
         route[0] == 'v1' &&
         route[1] == 'agent' &&
         route[2] == 'tasks') {
-      final owner = store
-          .get('task/${device.tenant}/${route[3]}')
-          ?.value['annotation_account'];
-      if (owner != null && owner != device.annotationAccount) {
+      final task = store.get('task/${device.tenant}/${route[3]}')?.value;
+      if (task != null && !_canAccessTask(device, task)) {
         return _error('任务不存在', 404);
       }
     }

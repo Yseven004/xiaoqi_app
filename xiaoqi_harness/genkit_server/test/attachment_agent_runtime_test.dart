@@ -299,10 +299,13 @@ void main() {
           }
           if (scenario == 'overview' || scenario == 'image') {
             final request = requests.single;
-            expect(
-              jsonEncode(request['tools']),
-              contains('read_task_material'),
-            );
+            final descriptor = (request['tools'] as List)
+                .map((tool) => tool['function'] as Map)
+                .singleWhere((tool) => tool['name'] == 'read_task_material');
+            final modes =
+                descriptor['parameters']['properties']['mode']['enum'];
+            expect(modes, ['overview', 'query', 'pages']);
+            expect(descriptor['description'], isNot(contains('full')));
             expect(output['text'], '这份资料介绍光合作用。');
             final encoded = jsonEncode(request['messages']);
             expect(encoded, isNot(contains('请先概览')));

@@ -192,6 +192,7 @@ class PublicAgentProcess {
               'waiting',
               'failed',
               'skipped',
+              'stopped',
               'incomplete',
             }.contains(event['status'])
             ? event['status']!.toString()
@@ -295,6 +296,7 @@ class PublicAgentProcess {
         'completed' => 'tool_succeeded',
         'failed' => 'tool_failed',
         'skipped' => 'tool_skipped',
+        'stopped' => 'tool_cancelled',
         _ => 'tool_started',
       },
       'status': status,

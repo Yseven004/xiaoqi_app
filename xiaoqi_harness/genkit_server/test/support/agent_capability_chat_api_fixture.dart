@@ -950,6 +950,17 @@ Future<void> main(List<String> args) async {
       store.list('cap/alice/').length == 3,
       'declining a candidate must not add an installation',
     );
+    final declinedStep = (declineDone.state?['agent_process'] as List)
+        .whereType<Map>()
+        .where(
+          (row) => row['tool_ref'] == declineProposal.interrupts.single.ref,
+        )
+        .last;
+    expectThat(
+      declinedStep['status'] == 'skipped',
+      'a refusal is not a successful installation',
+      declinedStep['status'],
+    );
 
     final foreignTurn = await finish(
       bob.chat().sendStream(message: turn('foreign-task', foreign)),

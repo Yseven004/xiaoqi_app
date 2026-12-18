@@ -362,6 +362,14 @@ Future<void> main() async {
           'text': response.text,
           'finish_reason': response.finishReason?.value,
           'reading_evidence': response.state?['reading_evidence'] ?? [],
+          if (response.state?['agent_process'] case final List steps)
+            'material_read_statuses': [
+              for (final step in steps.whereType<Map>())
+                if (step['tool'] == 'read_task_material') step['status'],
+            ],
+          // Full-text material reads and excerpt lookups use different projections.
+          'material_source_count':
+              (response.state?['material_evidence'] as List?)?.length ?? 0,
           'snapshot_id': response.snapshotId,
           'fixture_ready_ms': watch.elapsedMilliseconds,
           if (delegation)
@@ -406,7 +414,7 @@ Future<void> main() async {
           'capability': {'type': 'object'},
           'cancel_after_ms': {
             'type': 'integer',
-            'minimum': 1000,
+            'minimum': 500,
             'maximum': 120000,
             'description': '仅本地调试：延迟取消当前任务，用于验证暂停和快照恢复。',
           },
@@ -592,11 +600,9 @@ Future<void> main() async {
             : null,
       );
       final priorOperations =
-          (store.get('task/$_devTenantId/$taskId')?.value['scope_operations']
-                      as Map? ??
-                  const {})
-              .keys
-              .toSet();
+          store.get('task/$_devTenantId/$taskId')?.value['scope_operations']
+              as Map? ??
+          const {};
       final turn = chat.sendStream(
         message: message,
         cancel: flowContext.cancel,
@@ -605,7 +611,7 @@ Future<void> main() async {
       final partialReasoning = StringBuffer();
       final rawCancelAfter = input['cancel_after_ms'];
       final cancelAfterMs = rawCancelAfter is num
-          ? rawCancelAfter.toInt().clamp(1000, 120000)
+          ? rawCancelAfter.toInt().clamp(500, 120000)
           : null;
       Future<int>? cancelRequest;
       Timer? cancelTimer;
@@ -662,20 +668,23 @@ Future<void> main() async {
         final index =
             fullHistory?.lastIndexWhere((m) => m.role == Role.user) ?? -1;
         final task = store.get('task/$_devTenantId/$taskId')?.value;
-        final operations = (task?['scope_operations'] as Map? ?? const {}).keys
-            .toSet();
-        result = <String, dynamic>{
-          'evaluation_evidence': {
-            if (index >= 0)
-              'tools': fullHistory!
+        final operations = task?['scope_operations'] as Map? ?? const {};
+        final calls = index < 0
+            ? null
+            : fullHistory!
                   .skip(index)
                   .expand((m) => m.content)
                   .map((p) => p.toJson()['toolRequest'])
                   .whereType<Map>()
                   .map((r) => r['name'])
                   .whereType<String>()
-                  .toSet()
-                  .toList(),
+                  .toList();
+        result = <String, dynamic>{
+          'evaluation_evidence': {
+            if (calls != null) ...{
+              'tools': calls.toSet().toList(),
+              'tool_calls': calls,
+            },
             'retrieved_ids': [
               for (final evidence
                   in (response.state?['material_evidence'] as List? ?? const [])
@@ -691,10 +700,10 @@ Future<void> main() async {
                 'session_id': snapshot.sessionId,
                 'parent_snapshot_id': snapshot.parentId,
                 'status': taskStatus,
-                // Read-only fixtures expect no new external submissions. For an
-                // effectful recovery a scenario must additionally verify receipts.
-                if (priorOperations.isEmpty)
-                  'duplicate_effects': operations.isNotEmpty,
+                'duplicate_effects': duplicateEffectsFromOperations(
+                  priorOperations,
+                  operations,
+                ),
               },
           },
           'operation': operation,

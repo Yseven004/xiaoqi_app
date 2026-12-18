@@ -55,6 +55,68 @@ AiConversationMessage? currentReplyTask(AiConversationRecord record) {
   return question;
 }
 
+/// A Genkit snapshot can also contain artifacts from older turns. Filter both
+/// the envelope and its files before merging the task's own delivery events.
+List<Map<String, Object?>> replyArtifacts(
+  String taskId,
+  Iterable<Map?> envelopes, {
+  Iterable<Map<String, Object?>> delivered = const [],
+  int? imageOffset,
+}) {
+  final files = <Map<String, Object?>>[];
+  for (final metadata in envelopes) {
+    if (metadata?['task_id'] != taskId) continue;
+    if (metadata?['artifacts'] case final List artifacts) {
+      files.addAll(artifacts.whereType<Map>().map(Map<String, Object?>.from));
+    }
+  }
+  return placeReplyImages(
+    distinctTaskArtifacts([
+      for (final item in files.followedBy(delivered))
+        if (item['task_id'] == null || item['task_id'] == taskId)
+          {...item, 'task_id': taskId},
+    ]),
+    imageOffset,
+  );
+}
+
+List<Map<String, Object?>> distinctTaskArtifacts(
+  Iterable<Map<String, Object?>> items,
+) {
+  final ids = <(Object?, String)>{};
+  return [
+    for (final item in items)
+      if (item['internal'] != true &&
+          (item['id'] is! String ||
+              ids.add((item['task_id'], item['id'] as String))))
+        item,
+  ];
+}
+
+List<Map<String, Object?>> placeReplyImages(
+  Iterable<Map<String, Object?>> items,
+  int? offset,
+) => [
+  for (final item in items)
+    if (item['media_type']?.toString().startsWith('image/') == true &&
+        offset != null)
+      {...item, 'image_offset': item['image_offset'] ?? offset}
+    else
+      item,
+];
+
+/// A partial result is final for this attempt. Keep it visible without
+/// turning it into a successful delivery or a resumable pause.
+String replyProcessStatus(String? status, {bool incomplete = false}) =>
+    switch (status) {
+      'waiting_for_user' ||
+      'awaiting_network_permission' ||
+      'blocked' ||
+      'failed' => status!,
+      'partially_completed' || 'incomplete' => 'incomplete',
+      _ => incomplete ? 'incomplete' : 'completed',
+    };
+
 bool hasReplyOutput(AiConversationMessage message) =>
     !message.isUser &&
     !message.isDeletedMarker &&
