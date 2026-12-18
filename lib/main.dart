@@ -16,6 +16,7 @@ import 'services/account_backup.dart';
 import 'services/account_storage.dart';
 import 'services/pi_profile_store.dart';
 import 'services/product_messages.dart';
+import 'widgets/pi_login_form.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -79,12 +80,11 @@ class _BetaEntry extends StatefulWidget {
 
 class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
   final _cloud = CapabilityCloudSync.instance;
-  String? _account;
+  AccountStorage? _workspace;
+  AccountStorage? _validating;
   bool _opening = true;
   bool _restoreError = false;
   bool _starting = false;
-  bool _validating = false;
-  bool _reopen = false;
   bool _restoreQueued = false;
 
   @override
@@ -103,20 +103,31 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
   }
 
   Future<void> _enter() async {
-    if (_starting || _reopen) return;
+    if (_starting || _restoreQueued || _workspace != null) return;
     _starting = true;
     try {
+      await AccountStorage.settled;
       final account = await _cloud.betaAccountId;
       if (!mounted) return;
       if (account == null) {
-        setState(() => _opening = false);
+        setState(() {
+          _opening = false;
+          _restoreError = false;
+        });
         return;
       }
       AccountStorage.select(account);
+      final workspace = AccountStorage.current;
       await AccountBackup.applyPendingRestore();
       if (!mounted) return;
+      if (account != await _cloud.betaAccountId) {
+        AccountStorage.select(null);
+        if (mounted) setState(() => _opening = false);
+        return;
+      }
+      if (!mounted) return;
       setState(() {
-        _account = account;
+        _workspace = workspace;
         _opening = false;
         _restoreError = false;
       });
@@ -127,6 +138,7 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
       unawaited(_validate());
     } catch (_) {
       if (mounted) {
+        AccountStorage.select(null);
         setState(() {
           _opening = false;
           _restoreError = true;
@@ -138,74 +150,84 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
   }
 
   Future<void> _validate() async {
-    if (_account == null || _validating || _reopen) return;
-    _validating = true;
+    final workspace = _workspace;
+    if (workspace == null || _validating == workspace) return;
+    _validating = workspace;
     try {
-      if (!await _cloud.validateEmailSession() && mounted && !_reopen) {
-        _closeWorkspace();
+      if (!await _cloud.validateEmailSession()) {
+        _closeWorkspace(workspace);
       }
     } catch (_) {
       // Keep the local workspace available while the network is unavailable.
     } finally {
-      _validating = false;
+      if (_validating == workspace) _validating = null;
     }
   }
 
   void _sessionChanged() {
-    if (_account != null) unawaited(_verifyLocalAccount());
+    final workspace = _workspace;
+    if (workspace != null) unawaited(_verifyLocalAccount(workspace));
   }
 
-  Future<void> _verifyLocalAccount() async {
-    final id = await _cloud.betaAccountId;
-    if (mounted && !_reopen && id != _account) _closeWorkspace();
+  Future<void> _verifyLocalAccount(AccountStorage workspace) async {
+    if (await _cloud.betaAccountId != workspace.accountId) {
+      _closeWorkspace(workspace);
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed || _account == null || _reopen) {
+    if (state != AppLifecycleState.resumed || _workspace == null) {
       return;
     }
     unawaited(_validate());
     unawaited(PiProfileStore.instance.refresh());
   }
 
-  void _closeWorkspace({bool restoreQueued = false}) {
-    if (_reopen) return;
+  void _closeWorkspace(AccountStorage workspace, {bool restoreQueued = false}) {
+    // The settings callback and session notification may arrive in either
+    // order. Never let a late callback close a subsequent login.
+    if (!mounted || _workspace != workspace) return;
+    _workspace = null;
+    FocusManager.instance.primaryFocus?.unfocus();
+    ScaffoldMessenger.of(context).clearSnackBars();
     Navigator.of(context).popUntil((route) => route.isFirst);
     unawaited(PiProfileStore.instance.clear());
     unawaited(ProductMessages.instance.selectAccount(null));
     AccountStorage.select(null);
     setState(() {
-      _account = null;
-      _reopen = true;
       _restoreQueued = restoreQueued;
     });
   }
 
   Future<void> _recover() async {
-    final authenticated = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        settings: const RouteSettings(name: '/pi/auth/email'),
-        builder: (context) =>
-            EmailLoginPage(onAuthenticated: () => Navigator.pop(context, true)),
+    final authenticated = await showPiLoginForm(
+      context,
+      name: '/pi/auth/email',
+      builder: (context) => EmailLoginPage(
+        asDialog: true,
+        onAuthenticated: () => Navigator.pop(context, true),
       ),
     );
-    if (authenticated == true && mounted) await _enter();
+    if (authenticated && mounted) await _enter();
   }
 
   Future<void> _openAccount() async {
+    final workspace = _workspace;
+    if (workspace == null) return;
     final account = await _cloud.betaAccountId;
-    if (!mounted || _reopen) return;
-    if (account == null || account != _account) {
-      _closeWorkspace();
+    if (!mounted || _workspace != workspace) return;
+    if (account != workspace.accountId) {
+      _closeWorkspace(workspace);
       return;
     }
     Navigator.of(context).push<void>(
       MaterialPageRoute(
         settings: const RouteSettings(name: PiSettingsPage.routeName),
         builder: (_) => PiSettingsPage(
-          onSignOut: _closeWorkspace,
-          onRestoreQueued: () => _closeWorkspace(restoreQueued: true),
+          onSignOut: () => _closeWorkspace(workspace),
+          onRestoreQueued: () =>
+              _closeWorkspace(workspace, restoreQueued: true),
         ),
       ),
     );
@@ -214,19 +236,13 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (_opening) return const Scaffold();
-    if (_reopen || _restoreError) {
+    if (_restoreQueued || _restoreError) {
       return Scaffold(
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                _restoreError
-                    ? '暂时无法打开本机资料'
-                    : _restoreQueued
-                    ? '备份已就绪。重新打开 π 后开始恢复。'
-                    : '重新打开 π 后可登录账号。',
-              ),
+              Text(_restoreError ? '暂时无法打开本机资料' : '备份已就绪。重新打开 π 后开始恢复。'),
               const SizedBox(height: 16),
               if (_restoreError)
                 FilledButton(onPressed: _enter, child: const Text('重试'))
@@ -240,11 +256,11 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
         ),
       );
     }
-    if (_account == null) {
+    if (_workspace == null) {
       return PiLoginPage(
         redeemInvite: _cloud.redeemInvitation,
         openEmailRecovery: _recover,
-        onAuthenticated: () => unawaited(_enter()),
+        onAuthenticated: _enter,
       );
     }
     return TweenAnimationBuilder<double>(
@@ -254,7 +270,7 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
           : const Duration(milliseconds: 240),
       builder: (_, value, child) => Opacity(opacity: value, child: child),
       child: HomePage(
-        key: ValueKey(_account),
+        key: ObjectKey(_workspace),
         onOpenAccount: () => unawaited(_openAccount()),
         accountProfile: PiProfileStore.instance,
       ),

@@ -25,7 +25,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   const links = MethodChannel('com.llfbandit.app_links/events');
-  final dbService = DatabaseService();
+  late DatabaseService dbService;
   late Database db;
   late Directory root;
   ScheduledTasks? pageStore;
@@ -40,6 +40,7 @@ void main() {
     messenger.setMockMethodCallHandler(paths, (_) async => root.path);
     messenger.setMockMethodCallHandler(links, (_) async => null);
     AccountStorage.select('0123456789abcdef0123456789abcdef');
+    dbService = DatabaseService();
     db = await databaseFactoryFfi.openDatabase(inMemoryDatabasePath);
     dbService.useDatabaseForTesting(db);
     await dbService.createForTesting(db);

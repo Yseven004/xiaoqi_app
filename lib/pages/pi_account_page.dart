@@ -58,7 +58,7 @@ class _PiAccountPageState extends State<PiAccountPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('已绑定找回邮箱'),
-        content: Text('$address\n\n换机或退出登录后，选择「用邮箱找回账号」，用这个邮箱接收验证码即可登录原账号。'),
+        content: Text('$address\n\n换机或退出登录后，选择「用邮箱登录」，用这个邮箱接收验证码即可登录原账号。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),

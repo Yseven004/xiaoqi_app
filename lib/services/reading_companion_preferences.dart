@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'account_preferences.dart';
+import 'account_storage.dart';
 
 class ReadingCompanionPreferences {
   ReadingCompanionPreferences._();
 
-  static final instance = ReadingCompanionPreferences._();
+  static ReadingCompanionPreferences get instance =>
+      AccountStorage.current.resource(ReadingCompanionPreferences._);
+  final _owner = AccountStorage.current;
   static const _key = 'reading-companion.enabled';
 
   final _enabled = ValueNotifier<bool>(true);
@@ -14,6 +17,7 @@ class ReadingCompanionPreferences {
   ValueListenable<bool> get enabled => _enabled;
 
   Future<void> load() async {
+    _owner.checkActive();
     if (_loaded) return;
     await (_loading ??= _load());
   }
@@ -33,6 +37,7 @@ class ReadingCompanionPreferences {
 
   Future<void> setEnabled(bool enabled) async {
     await load();
+    _owner.checkActive();
     final preferences = await SharedPreferences.getInstance();
     if (!await preferences.setBool(_key, enabled)) {
       throw StateError('伴读设置保存失败');

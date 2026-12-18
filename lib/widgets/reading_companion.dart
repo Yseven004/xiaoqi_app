@@ -394,6 +394,8 @@ class ReadingCompanionState extends State<ReadingCompanion>
     return true;
   }
 
+  final _annotationChanges = CompanionAnnotationSync.instance.changes;
+
   @override
   void initState() {
     super.initState();
@@ -402,7 +404,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     CapabilityCloudSync.instance.emailSessionRevision.addListener(
       _onAnnotationSessionChanged,
     );
-    CompanionAnnotationSync.instance.changes.addListener(_onAnnotationsSynced);
+    _annotationChanges.addListener(_onAnnotationsSynced);
     unawaited(_loadBookAnnotations());
   }
 
@@ -450,9 +452,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     CapabilityCloudSync.instance.emailSessionRevision.removeListener(
       _onAnnotationSessionChanged,
     );
-    CompanionAnnotationSync.instance.changes.removeListener(
-      _onAnnotationsSynced,
-    );
+    _annotationChanges.removeListener(_onAnnotationsSynced);
     _example.dispose();
     _clearExplanation();
     _releaseReadingTarget();

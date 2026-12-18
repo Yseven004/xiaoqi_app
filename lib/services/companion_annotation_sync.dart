@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'account_paths.dart';
+import 'account_storage.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -17,7 +18,10 @@ import 'database_service.dart';
 class CompanionAnnotationSync with WidgetsBindingObserver {
   CompanionAnnotationSync._();
 
-  static final instance = CompanionAnnotationSync._();
+  static CompanionAnnotationSync get instance => AccountStorage.current.resource(
+    CompanionAnnotationSync._,
+    onExit: (sync) => sync._stop(),
+  );
   static const guestScope = 'local';
   static const _store = CompanionAnnotationStore();
   static final _random = Random.secure();
@@ -42,6 +46,15 @@ class CompanionAnnotationSync with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _cloud.emailSessionRevision.addListener(_sessionChanged);
     _resume();
+  }
+
+  void _stop() {
+    _started = false;
+    _timer?.cancel();
+    _scheduled?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _cloud.emailSessionRevision.removeListener(_sessionChanged);
+    _client.close();
   }
 
   void _sessionChanged() {
@@ -82,7 +95,7 @@ class CompanionAnnotationSync with WidgetsBindingObserver {
       _runAgain = true;
       return active;
     }
-    return _running = _run().whenComplete(() {
+    return _running = AccountStorage.runScoped(_run).whenComplete(() {
       _running = null;
       if (_runAgain) {
         _runAgain = false;

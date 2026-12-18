@@ -84,6 +84,7 @@ flutter:
   uses-material-design: true
   shaders:
     - shaders/companion_pdf_night.frag
+    - shaders/pi_login_sky.frag
   assets:
     - xiaoqi_harness/genkit_server/pi_resources/fonts/OFL.txt
     - assets/
@@ -95,7 +96,11 @@ flutter:
     - assets/images/
     - assets/fonts/Tinos-OFL.txt
     - assets/pi/
-    - assets/login/
+    - assets/login/pi_login_icon.jpg
+    - assets/login/cloud_opening.webp
+    - assets/login/cloud_depth.webp
+    - assets/login/cloud_mist.webp
+    - assets/login/daylight.png
     - assets/icons/
     - assets/icons/capabilities/
     - assets/icons/extensions/

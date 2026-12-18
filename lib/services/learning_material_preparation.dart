@@ -5,13 +5,18 @@ import 'package:path/path.dart' as p;
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/home_chat_attachment.dart';
+import 'account_storage.dart';
 import 'home_chat_attachment_preparer.dart';
 import 'learning_space_store.dart';
 
 class LearningMaterialPreparation {
   LearningMaterialPreparation._();
 
-  static final instance = LearningMaterialPreparation._();
+  static LearningMaterialPreparation get instance =>
+      AccountStorage.current.resource(
+        LearningMaterialPreparation._,
+        onExit: (value) => value._preparer.dispose(),
+      );
   final _preparer = HomeChatAttachmentPreparer();
   final changes = ValueNotifier<int>(0);
   final _queued = <int>{};
@@ -35,10 +40,13 @@ class LearningMaterialPreparation {
         !_queued.add(item.id)) {
       return;
     }
-    _queue = _queue.then((_) => _prepare(store, item)).whenComplete(() {
-      _queued.remove(item.id);
-      changes.value++;
-    });
+    _queue =
+        AccountStorage.runScoped(
+          () => _queue.then((_) => _prepare(store, item)),
+        ).whenComplete(() {
+          _queued.remove(item.id);
+          changes.value++;
+        });
   }
 
   Future<void> _prepare(LearningSpaceStore store, LearningMaterial item) async {

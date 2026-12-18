@@ -7,6 +7,7 @@ import '../features/ai_study_annotation/data/ai_conversation_history.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_store.dart';
 import '../models/learning_note_delta.dart';
+import 'account_storage.dart';
 import 'database_service.dart';
 
 typedef LearningNotesStatus = ({
@@ -24,9 +25,17 @@ class LearningNotesService with WidgetsBindingObserver {
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   }
-  static final instance = LearningNotesService._();
+  static LearningNotesService get instance => AccountStorage.current.resource(
+    LearningNotesService._,
+    onExit: (service) {
+      service._closed = true;
+      service._foreground = false;
+      WidgetsBinding.instance.removeObserver(service);
+    },
+  );
   final status = ValueNotifier<LearningNotesStatus?>(null);
   bool _foreground = true;
+  bool _closed = false;
   Future<void>? _flushing;
   bool _catchingUp = false;
   LearningNotesStatus? _beforePause;
@@ -56,7 +65,9 @@ class LearningNotesService with WidgetsBindingObserver {
       final id = item['id']?.toString();
       if (id != null) {
         final record = await CapabilityStore.instance.findForOwner(
-          id, await CapabilityCloudSync.instance.capabilityOwnerEmail);
+          id,
+          await CapabilityCloudSync.instance.capabilityOwnerEmail,
+        );
         final selectedVersionId =
             item['version_id']?.toString() ?? record?.currentVersionId;
         final version = record?.versions
@@ -172,7 +183,9 @@ class LearningNotesService with WidgetsBindingObserver {
 
   Future<void> flush() {
     if (!_foreground) return Future.value();
-    return _flushing ??= _flush().whenComplete(() => _flushing = null);
+    return _flushing ??= AccountStorage.runScoped(
+      _flush,
+    ).whenComplete(() => _flushing = null);
   }
 
   Future<void> _flush() async {
@@ -235,16 +248,16 @@ class LearningNotesService with WidgetsBindingObserver {
   }
 
   Future<void> catchUp() async {
-    if (_catchingUp ||
-        !_foreground ||
-        !await CapabilityCloudSync.instance.hasEmailSession) {
-      return;
-    }
+    if (_catchingUp || !_foreground) return;
     _catchingUp = true;
     try {
+      if (!await CapabilityCloudSync.instance.hasEmailSession || !_foreground) {
+        return;
+      }
       final records = await AiConversationHistoryService.instance.list(
         allBooks: true,
       );
+      if (!_foreground) return;
       final scope = await accountScope();
       for (final record in records) {
         if (!_foreground) break;
@@ -253,11 +266,13 @@ class LearningNotesService with WidgetsBindingObserver {
           (m) => m.isUser && m.agentTaskId != null,
         )) {
           // Only existing private tasks are inspected; never start new model jobs.
+          if (!_foreground) return;
           if (!message.agentTaskPending) continue;
           try {
             final task = await CapabilityCloudSync.instance.getTask(
               message.agentTaskId!,
             );
+            if (!_foreground) return;
             if (task['status'] == 'completed') {
               await accept(
                 task['learning_notes'],
@@ -272,6 +287,8 @@ class LearningNotesService with WidgetsBindingObserver {
         }
       }
       await flush();
+    } on StateError {
+      if (!_closed) rethrow;
     } finally {
       _catchingUp = false;
     }

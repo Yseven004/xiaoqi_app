@@ -5,13 +5,18 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart' as platform;
 
-/// A Flutter engine opens at most one authenticated account's files.
+/// One login owns its file handles and caches, even when the same user returns.
 class AccountStorage {
   AccountStorage._(this.accountId);
 
   final String? accountId;
   static AccountStorage? _active;
-  static String? _openedId;
+  final _resources = <Type, Object>{};
+  final _onExit = <FutureOr<void> Function()>[];
+  static Future<void> _closing = Future.value();
+
+  /// Wait before re-opening a file that the previous login could still own.
+  static Future<void> get settled => _closing;
   static final Object _zoneKey = Object();
   static bool _testRoots = false;
   static bool _configured = false;
@@ -19,17 +24,47 @@ class AccountStorage {
   static void select(String? accountId) {
     _configured = true;
     if (accountId == null) {
+      final previous = _active;
       _active = null;
+      if (previous != null) {
+        _closing =
+            Future.wait([
+              _closing,
+              ...previous._onExit.reversed.map(
+                (release) => Future<void>.sync(release),
+              ),
+            ]).then<void>(
+              (_) {},
+              onError: (Object error) {
+                debugPrint('π 退出时未能释放本地资源 ${error.runtimeType}');
+              },
+            );
+        previous._onExit.clear();
+        previous._resources.clear();
+      }
       return;
     }
     if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(accountId)) {
       throw const FormatException('账号标识无效');
     }
-    if (_openedId != null && _openedId != accountId) {
-      throw StateError('请关闭并重新打开 π 后切换账号');
+    if (_active != null && _active!.accountId != accountId) {
+      throw StateError('请先退出当前账号');
     }
-    _openedId = accountId;
-    if (_active?.accountId != accountId) _active = AccountStorage._(accountId);
+    _active ??= AccountStorage._(accountId);
+  }
+
+  /// Session-owned services must not outlive their directory or subscriptions.
+  T resource<T extends Object>(
+    T Function() create, {
+    FutureOr<void> Function(T value)? onExit,
+  }) {
+    checkActive();
+    return _resources.putIfAbsent(T, () {
+          final value = create();
+          if (onExit != null) _onExit.add(() => onExit(value));
+          return value;
+        })
+        as T;
   }
 
   static AccountStorage get current {
@@ -67,7 +102,11 @@ class AccountStorage {
     }
     final base = await root();
     checkActive();
-    return Directory(p.join(base.path, name)).create(recursive: true);
+    final result = await Directory(
+      p.join(base.path, name),
+    ).create(recursive: true);
+    checkActive();
+    return result;
   }
 
   static final _fixture = AccountStorage._(null);
