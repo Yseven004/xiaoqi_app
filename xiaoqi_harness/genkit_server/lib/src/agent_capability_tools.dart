@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:genkit/genkit.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:schemantic/schemantic.dart';
 
 import 'agent_capability_catalog.dart';
@@ -46,19 +47,19 @@ class AgentCapabilityTools {
   final void Function(Map<String, Object?>) onEvent;
 
   static const skillByTool = {
-    'save_private_skill': 'create-skill',
-    'personal_tool': 'create-skill',
-    'search_capability_market': 'find-skills',
-    'inspect_github_capability': 'find-skills',
-    'manage_personal_capability': 'skill-installer',
-    'connect_capability_mcp': 'skill-installer',
+    'save_private_skill': createSkillId,
+    'personal_tool': createSkillId,
+    'search_capability_market': findSkillsId,
+    'inspect_github_capability': findSkillsId,
+    'manage_personal_capability': skillInstallerId,
+    'connect_capability_mcp': skillInstallerId,
   };
 
   void register(Genkit ai) {
     _define(
       ai,
       'personal_tool',
-      '在个人范围查找、按需创建和试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
+      '用户要使用或制作个人 MCP 工具时调用。查找公开扩展用 search_capability_market。仅在个人范围查找、创建或试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
       const {
         'action': {
           'type': 'string',
@@ -165,7 +166,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'inspect_github_capability',
-      '读取用户明确给出或公开搜索找到的 GitHub 仓库/目录链接。返回固定 commit、可安装候选与运行兼容性。不安装，检查通过不证明技能已运行。',
+      '用户提供 GitHub 链接或公开搜索找到待核对的技能包时调用。检查仓库或目录链接。返回固定 commit、可安装候选与运行兼容性。不安装，检查通过不证明技能已运行。',
       const {
         'url': {'type': 'string', 'minLength': 1, 'maxLength': 1000},
       },
@@ -182,7 +183,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'manage_personal_capability',
-      '查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
+      '用户要查看或管理本人安装、或已选定安装来源时调用。找公开候选用 search_capability_market。查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
       const {
         'action': {
           'type': 'string',

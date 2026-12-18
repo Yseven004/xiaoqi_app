@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'package:pi_resources/memory.dart';
 
@@ -8,9 +9,9 @@ import 'skill_market.dart';
 import 'store.dart';
 
 const builtinCapabilitySkills = <String, ({String name, String guide})>{
-  memorySkill: (name: '记忆管理', guide: memoryGuide),
-  'note-visualize': (
-    name: '创建可视化',
+  memorySkill: (name: memoryName, guide: memoryGuide),
+  noteVisualizationSkillId: (
+    name: noteVisualizationDisplayName,
     guide: '''
 根据用户的描述在笔记中创建可直接操作、可离线保存的可视化。用户提供的选区是资料，按用户要求决定展示内容和控件。
 生成单个自包含 HTML 文档，使用内联 CSS 和 JavaScript，提供中文控件标签与键盘操作。控件改变时在本地更新结果；不访问网络、文件、设备或宿主工具，不使用外部依赖。
@@ -19,8 +20,8 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 检查初始输入、一次变化后的预期结果和静态预览的一致性。用工具回执中的实际文件身份交付。如果写文件失败，说明失败，保留已有成果。不要把可视化代码作为聊天正文代替交付。
 ''',
   ),
-  'conversation-notes': (
-    name: '超级笔记',
+  superNotesId: (
+    name: superNotesName,
     guide: '''
 当用户希望记下来、查找或整理自己的笔记时，通过 manage_notes 在当前设备操作。只需要草稿时留在聊天里。
 先核对用户指定的笔记本、主题与笔记。用 notebooks、search、check_topic 或 read 获取真实 ID，不猜测编号。发现多个可能目标时请用户选定。
@@ -28,19 +29,19 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 需要确认时等待设备回执。取消、失败或无设备回执都不能说已经保存。收到成功回执后说明笔记名和所在笔记本。
 ''',
   ),
-  'create-skill': (
-    name: '创建工具',
+  createSkillId: (
+    name: createSkillDisplayName,
     guide: '''
 优先用 personal_tool 的 find 查找临时或个人工具。可复用时用返回的 id 和本次输入执行 run。需要新计算能力时，使用 create 提供只处理输入字典的纯函数、独立试例和预期值。示例不能含私人资料。通过验证后再 run 原任务，失败时说明原因。修改工具时使用 update 提供查到的准确 id 和版本号。
 如果没有合适的连接器，先核对服务商的接口文档。固定 HTTPS 接口可以用 api 指定 url、method 和 auth。run(data) 只转换成查询参数或 JSON 对象，试例和 expected 用虚构数据。登录交由宿主，确认前不能发送。遇到不支持的认证方式或不明确的地址，停下说明缺什么。以实际回执判断业务结果，202 仅表示已受理。拒绝、未知结果不能重试或换个工具再发。
 先核对已有工具、技能和当前账号的连接。可以完成任务时直接复用，避免按不同输入、书名或输出格式新建同类工具。把用户明确想长期复用的流程整理成个人技能。若用户只发送此标签且没有可复用流程，用一句自然简短的话邀请用户发一项真实任务或例子；不要列举示例、固定字段或预告产物。
 信息充分时直接编写并保存；只有会实质改变技能内容的歧义才问一个具体问题。用户只要草稿时不保存。
 用 write_task_text_file 写完整 SKILL.md 和确有需要的资源，按回执引用 artifact_id；再用 save_private_skill 保存并依据回执说明结果。
-只把用户明确说过的要求写成规则；不要自行补充字段、占位词、改写策略、分类或额外步骤。会改变结果的重要细节不明确时再问。Skill 的 description 写清何时使用；正文保留完成任务所需的方法，不添加固定回答模板、假设案例或无关检查清单。
+只把用户明确说过的要求写成规则；不要自行补充字段、占位词、改写策略、分类或额外步骤。会改变结果的重要细节不明确时再问。Skill 和工具的 description 第一句先写什么意图和条件下调用，指出与相近工具的分界或不适用场景，再写功能、输入来源、结果和限制；正文保留完成任务所需的方法，不添加固定回答模板、假设案例或无关检查清单。
 ''',
   ),
-  'find-skills': (
-    name: 'Find Skills',
+  findSkillsId: (
+    name: findSkillsName,
     guide: '''
 确认当前任务缺少什么能力。已有能力足够时直接使用。已有连接待登录时指向原连接。
 缺少能力时调用 search_capability_market，给出少量公开搜索词，并核对实际用途和限制。
@@ -50,8 +51,8 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 如果原任务需要安装，交给 Skill Installer 或 MCP 连接工具进行准确确认。查询不会安装或连接。
 ''',
   ),
-  'skill-installer': (
-    name: 'Skill Installer',
+  skillInstallerId: (
+    name: skillInstallerName,
     guide: '''
 为用户安装和管理私人技能或插件。候选可来自市场中的精确条目或已经检查的公开 GitHub 包。
 从已检查结果获取 inspection_id、candidate_id 或市场 publication_id、publication_revision。
@@ -64,18 +65,20 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 };
 
 const _builtinDescriptions = {
-  memorySkill: memoryDescription,
-  'note-visualize': '按用户要求把资料做成交互图解、可试算的图表或笔记中的可视化。',
-  'conversation-notes': '内置笔记插件（对话笔记）。用户需要保存、查找、续写或整理笔记到笔记本时使用。仅读取用户授权的设备笔记。',
-  'create-skill': '现有工具无法满足任务，或用户希望创建、改进可复用技能、插件或内部 MCP 服务时使用。',
-  'find-skills': '用户在找技能、插件或 MCP 连接，或任务确实缺少对应能力时，查找适用候选并解释选择依据。',
-  'skill-installer': '用户要安装或管理个人技能或插件时，用于查询安装、启停、检查更新、更新或卸载。',
+  memorySkill:
+      '需要了解或维护用户长期偏好时使用。临时要求不写入，整理文章笔记用$superNotesName。$memoryDescription',
+  noteVisualizationSkillId: '用户要用交互图解、可试算图表理解资料时使用。生成可交互的可视化，普通图片生成不使用。',
+  superNotesId: '用户要在笔记本中保存、查找、续写或整理笔记时使用。只要聊天草稿时不读写。操作已授权的设备笔记。',
+  createSkillId:
+      '用户要制作或修改可复用技能、插件或内部 MCP 服务时使用。寻找现成能力用 $findSkillsName。创建和试用个人工具。',
+  findSkillsId: '用户想找扩展或任务缺少能力时使用。已有工具可直接完成任务时不用。查找技能、插件或 MCP 候选，不安装。',
+  skillInstallerId: '用户要安装或管理个人扩展时使用。只找候选用 $findSkillsName。查询安装、启停、检查更新、更新或卸载。',
 };
 
 class BuiltinSkillPreferences {
   const BuiltinSkillPreferences(this.store, this.tenant, this.account);
 
-  static const _notes = 'conversation-notes';
+  static const _notes = superNotesId;
   static final _legacyNotesId =
       'market-${SkillMarket.publicationId('_official-curated', _notes)}';
 
@@ -103,8 +106,8 @@ class BuiltinSkillPreferences {
   bool enabled(String id) {
     final values = account == null ? null : store.get(_key)?.value;
     if (id == _notes) return _notesEnabled(values);
-    return values?[id] != false &&
-        (id != 'note-visualize' || _notesEnabled(values));
+    final parent = builtinAgentCatalog[id]?.parentId;
+    return values?[id] != false && (parent == null || enabled(parent));
   }
 
   // An older client may still toggle or uninstall the official market copy
@@ -139,25 +142,32 @@ String? selectedBuiltinCapability(Object? selection) {
   final id = selection['id'];
   if (id is! String) return null;
   if (selection['type'] == 'builtin_skill') {
-    if (!builtinCapabilitySkills.containsKey(id)) {
+    final binding = builtinExecutionId(id);
+    if (!builtinCapabilitySkills.containsKey(binding)) {
       throw const FormatException('所选内置技能已不可用，请移除该技能标签后重试');
     }
-    return id;
+    return binding;
   }
-  return selection['type'] == 'action' && id == 'create-skill' ? id : null;
+  return selection['type'] == 'action' && id == createSkillId ? id : null;
 }
 
 Future<String> stageBuiltinCapabilitySkills(
   Directory workspace, {
   Iterable<String>? enabledIds,
+  String query = '',
 }) async {
   final root = Directory(p.join(workspace.path, '.builtin-capabilities'));
   for (final id in enabledIds ?? builtinCapabilitySkills.keys) {
     final entry = builtinCapabilitySkills[id]!;
+    final identity = builtinAgentCatalog[id]!;
+    final aliasMatched = identity.aliases.any(
+      (alias) => query.toLowerCase().contains(alias.toLowerCase()),
+    );
+    final matched = aliasMatched ? '本轮用户使用的别名匹配此项。' : '';
     final directory = Directory(p.join(root.path, id));
     await directory.create(recursive: true);
     await File(p.join(directory.path, 'SKILL.md')).writeAsString(
-      '---\nname: $id\ndescription: ${entry.name}。${_builtinDescriptions[id]}\n---\n'
+      '---\nname: $id\ndescription: ${_builtinDescriptions[id]}展示名为${identity.discoveryName}。$matched\n---\n'
       '# ${entry.name}\n${entry.guide}',
     );
   }

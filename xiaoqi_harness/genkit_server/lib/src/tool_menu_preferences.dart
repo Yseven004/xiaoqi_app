@@ -1,13 +1,10 @@
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/context_compression.dart';
 
 import 'builtin_capability_skills.dart';
 import 'store.dart';
 
-const defaultMenuTools = {
-  'builtin:create-skill',
-  'builtin:note-visualize',
-  'builtin:conversation-notes',
-};
+export 'package:pi_resources/builtin_catalog.dart' show defaultMenuTools;
 
 /// Presentation preferences only. Never consulted during Agent discovery.
 class ToolMenuPreferences {

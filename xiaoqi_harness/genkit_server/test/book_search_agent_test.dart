@@ -92,7 +92,11 @@ void main() {
                 'choices': [
                   {
                     'index': 0,
-                    'delta': {'content': '来自测试模型的引导'},
+                    'delta': {
+                      'content': requests.length == 3
+                          ? '已经调用 memory-management'
+                          : '你想用「${['创建技能', '创建图像', '记忆管理', '不'][requests.length - 1]}」做什么？',
+                    },
                     'finish_reason': 'stop',
                   },
                 ],
@@ -106,6 +110,13 @@ void main() {
       final result = await runFixture(model.port, args: ['tag-submissions']);
       const labels = ['创建技能', '创建图像', '记忆管理', '不'];
       expect(requests, hasLength(labels.length));
+      expect(result['format'], '你想把什么内容做成表格？');
+      expect(
+        (result['format_events'] as List).whereType<Map>().any(
+          (e) => e['type'].toString().startsWith('tool_'),
+        ),
+        isFalse,
+      );
       final offline = result['records'].last as Map;
       expect(offline['id'], 'find-skills');
       expect(offline['text'], contains('Find Skills'));
@@ -125,7 +136,9 @@ void main() {
           {'type': 'text', 'text': label},
         ]);
         final record = result['records'][i] as Map;
-        expect(record['text'], '来自测试模型的引导');
+        expect(record['text'], contains(label));
+        expect(record['text'], isNot(contains('memory-management')));
+        expect(record['saved'], record['text']);
         expect(record['awaiting'], isFalse);
         expect(
           (record['events'] as List).whereType<Map>().where(
@@ -674,7 +687,10 @@ void main() {
 
       final output = await runFixture(model.port, args: ['reading-citations']);
       expect(requests.length, 7, reason: jsonEncode(output));
-      expect(jsonEncode(requests[5]['messages']),contains('本机语义候选 local_candidate 1–1'));
+      expect(
+        jsonEncode(requests[5]['messages']),
+        contains('本机语义候选 local_candidate 1–1'),
+      );
       expect(
         jsonEncode(requests.first['tools']),
         contains('read_task_material'),
@@ -743,8 +759,12 @@ void main() {
       final genericCitation = knowledgeEvents.singleWhere(
         (event) => event['type'] == 'material_evidence',
       );
-      final knowledgeSource = (genericCitation['references'] as List).single as Map;
-      expect(knowledgeSource['material_id'], 'learning-7-reading-book-reference-book');
+      final knowledgeSource =
+          (genericCitation['references'] as List).single as Map;
+      expect(
+        knowledgeSource['material_id'],
+        'learning-7-reading-book-reference-book',
+      );
       expect(knowledgeSource['source_version'], 'd' * 64);
       expect(knowledgeSource['page'], 21);
     },

@@ -2,7 +2,94 @@ import 'package:genkit/genkit.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_presentation_middleware.dart';
 
+import 'package:xiaoqi_genkit_server/src/capability_display_names.dart';
+
 void main() {
+  test('stream and final prose agree without editing the model call', () async {
+    final names = CapabilityDisplayNames([
+      ('super-shioh', '超级画笔'),
+      ('skill-aa10ae30', '超级画笔'),
+      ('manage_notes', '超级笔记'),
+    ]);
+    const answer = '好的，我会调用super-shioh。接着用 `manage_notes`。';
+    const expected = '好的，我会调用超级画笔。接着用 `超级笔记`。';
+    expect(names.render(answer), expected);
+    final chunks = <ModelResponseChunk>[];
+    final middleware = AgentPresentationMiddleware(
+      preparing: false,
+      onEvent: (_) {},
+      displayNames: names,
+    );
+    final response = await middleware.model(
+      ModelRequest(messages: []),
+      ActionFnArg<ModelResponseChunk, ModelRequest, void>(
+        sendChunk: chunks.add,
+      ),
+      (_, context) async {
+        for (final text in [
+          '好的，我会调用su',
+          'per-',
+          'shioh。接着用 `ma',
+          'nage_notes',
+          '`。',
+        ]) {
+          context.sendChunk(
+            ModelResponseChunk(content: [TextPart(text: text)]),
+          );
+        }
+        final call = ToolRequestPart(
+          toolRequest: ToolRequest(
+            name: 'use_skill',
+            input: {'skill_id': 'skill-aa10ae30'},
+          ),
+        );
+        context.sendChunk(ModelResponseChunk(content: [call]));
+        return ModelResponse(
+          finishReason: FinishReason.stop,
+          message: Message(
+            role: Role.model,
+            content: [
+              TextPart(text: answer),
+              call,
+            ],
+          ),
+        );
+      },
+    );
+    final parts = chunks.expand((c) => c.content);
+    expect(parts.where((p) => p.isText).map((p) => p.text).join(), expected);
+    expect(parts.first.text, '好的，我会调用');
+    expect(parts.last.toolRequestPart!.toolRequest.input, {
+      'skill_id': 'skill-aa10ae30',
+    });
+    expect(response.message!.content.first.text, answer);
+  });
+
+  test('only complete, unambiguous names in prose are projected', () {
+    final names = CapabilityDisplayNames([
+      ('super-shioh', '超级画笔'),
+      ('same-id', '甲'),
+      ('same-id', '乙'),
+      ('tool-link', '[click](url)'),
+      ('write', '撰写'),
+    ]);
+    const unchanged =
+        'same-id tool-link write super-shioh-2 a_super-shioh '
+        'https://example.com/super-shioh super-shioh.md\n'
+        '```\nsuper-shioh\n```\n';
+    const source = '${unchanged}用super-shioh';
+    const expected = '${unchanged}用超级画笔';
+    for (var i = 0; i < source.length; i++) {
+      final buffer = names.buffer();
+      expect(
+        buffer.add(source.substring(0, i)) +
+            buffer.add(source.substring(i)) +
+            buffer.finish(),
+        expected,
+        reason: 'split $i',
+      );
+    }
+  });
   test(
     'book search uses the business result after tools are disabled',
     () async {

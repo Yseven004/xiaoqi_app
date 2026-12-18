@@ -162,7 +162,44 @@ Future<void> main(List<String> args) async {
           'awaiting': result.waitingForUser,
         });
       }
-      stdout.writeln('RESULT:' + jsonEncode({'records': records}));
+      const question = '生成表格我看看';
+      const id = 'no-subject';
+      final events = <Map>[];
+      store.put('task/personal/$id', {'status': 'running'}, null);
+      final format = await runtime.runAgentTurn(
+        tenantId: 'personal',
+        taskId: id,
+        request: {
+          '_authenticated_device_key': owner,
+          'model_id': 'deepseek-flash',
+          'current_turn_text': question,
+          'device_file_lookup': true,
+          'materials': [
+            {
+              'id': 'reading-book-auto',
+              'name': '默认书籍',
+              'reading_book_id': 'auto',
+            },
+          ],
+        },
+        messages: [
+          Message(
+            role: Role.user,
+            content: [TextPart(text: question)],
+          ),
+        ],
+        onChunk: (_) {},
+        onProcessEvent: events.add,
+        cancellation: CancellationController().token,
+      );
+      stdout.writeln(
+        'RESULT:' +
+            jsonEncode({
+              'records': records,
+              'format': format.text,
+              'format_events': events,
+            }),
+      );
       return;
     }
     if (args.firstOrNull == 'reading-citations') {
@@ -171,7 +208,13 @@ Future<void> main(List<String> args) async {
       const referenceId = 'reference-book';
       final bookOwner = readingBookOwner('personal', account);
       _seedReadyBook(store, bookOwner, bookId);
-      _seedReadyBook(store, bookOwner, referenceId, bookKey: 'c' * 64, version: 'd' * 64);
+      _seedReadyBook(
+        store,
+        bookOwner,
+        referenceId,
+        bookKey: 'c' * 64,
+        version: 'd' * 64,
+      );
       final captured = <Map<String, Object?>>[];
       const questions = [
         '把“花园小径”翻成英文。',
@@ -205,9 +248,13 @@ Future<void> main(List<String> args) async {
                 'reading_book_id': usesReference ? referenceId : bookId,
                 'kind': 'document',
                 'name': usesReference ? '参考用书' : '测试用书',
-                if (usesReference) 'local_knowledge': {
-                  'version': 'd' * 64, 'candidates': [{'page':21}],
-                },
+                if (usesReference)
+                  'local_knowledge': {
+                    'version': 'd' * 64,
+                    'candidates': [
+                      {'page': 21},
+                    ],
+                  },
                 if (usesReference) 'knowledge_reference': true,
               },
             ],
@@ -530,7 +577,14 @@ void _seedReadyBook(
          generation, status, catalog, updated)
       VALUES (?, ?, ?, ?, 'pdf', ?, 'fixture.pdf', 'test', 'complete', ?, 0)
     ''',
-      [bookId, tenant, bookKey ?? 'a' * 64, sourceVersion, sourceVersion, catalog],
+      [
+        bookId,
+        tenant,
+        bookKey ?? 'a' * 64,
+        sourceVersion,
+        sourceVersion,
+        catalog,
+      ],
     );
     db.execute(
       '''

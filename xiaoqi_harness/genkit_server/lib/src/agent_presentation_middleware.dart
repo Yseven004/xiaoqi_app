@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:genkit/genkit.dart';
 import 'package:uuid/uuid.dart';
 
+import 'capability_display_names.dart';
 import 'public_agent_process.dart';
 import 'model_tool_protocol.dart';
 
@@ -41,12 +42,14 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     required this.preparing,
     required this.onEvent,
     this.allowToolCalls = true,
+    this.displayNames = const CapabilityDisplayNames.empty(),
     this.toolProtocolFallback,
   });
 
   final bool preparing;
   final void Function(Map<String, Object?> event) onEvent;
   final bool allowToolCalls;
+  final CapabilityDisplayNames displayNames;
   // Book search reads its durable result to recover from malformed model I/O.
   final String Function()? toolProtocolFallback;
   bool _repairedToolProtocol = false;
@@ -73,7 +76,8 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
         request.tools?.map((tool) => tool.name).toSet() ?? const <String>{};
     final canCallTools =
         allowToolCalls && request.toolChoice != ToolChoice.none;
-    ModelToolProtocolBuffer textBuffer = ModelToolProtocolBuffer();
+    late ModelToolProtocolBuffer textBuffer;
+    late CapabilityNameBuffer nameBuffer;
     final wrapped = context.copyWith(
       sendChunk: (chunk) {
         final forwarded = <Part>[];
@@ -84,7 +88,7 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
             continue;
           }
           if (part.isText) {
-            final visible = textBuffer.add(part.text ?? '');
+            final visible = nameBuffer.add(textBuffer.add(part.text ?? ''));
             if (preparing || guardToolProtocol) continue;
             final text = sanitizeAssistantText(visible);
             if (text.isEmpty) continue;
@@ -126,8 +130,9 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     late ModelResponse response;
     for (var attempt = 0; attempt < 2; attempt++) {
       textBuffer = ModelToolProtocolBuffer();
+      nameBuffer = displayNames.buffer();
       response = await next(modelRequest, wrapped);
-      final tail = textBuffer.finish();
+      final tail = nameBuffer.add(textBuffer.finish()) + nameBuffer.finish();
       final rawText =
           response.message?.content
               .where((part) => part.isText)
@@ -196,7 +201,7 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
         throw const FormatException('模型返回了无效的响应格式，请重试。');
       }
       final text = guardToolProtocol || (published.isEmpty && tail.isEmpty)
-          ? rawText
+          ? displayNames.render(rawText)
           : tail;
       publishText(text, response.message?.role);
       break;

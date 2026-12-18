@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:yaml/yaml.dart';
 
 import 'builtin_capability_skills.dart';
@@ -160,6 +161,8 @@ class SelectedSkills {
     if (componentId != null && !components.any((c) => c['id'] == componentId)) {
       throw StateError('插件组件不存在或暂不支持');
     }
+    final packageName = record['name'].toString();
+    final title = capabilityDisplayName(packageName, record['presentation']);
     for (final component in components) {
       if (componentId != null && component['id'] != componentId) continue;
       if (component['type'] != null && component['type'] != 'skill') continue;
@@ -171,7 +174,15 @@ class SelectedSkills {
         'version_id': versionId,
         'component_id': component['id'].toString(),
         'root': component['root'].toString(),
-        'name': component['name']?.toString() ?? record['name'].toString(),
+        'name': component['name']?.toString() ?? packageName,
+        'package_name': packageName,
+        'package_title': title,
+        'display_name': componentId == null
+            ? title
+            : componentDisplayName(component, title),
+        if (component['display_name'] case final String label
+            when label.trim().isNotEmpty)
+          'component_label': label,
         'description': component['description']?.toString() ?? '',
         'artifact_key': version['artifact_key'].toString(),
       };
@@ -248,7 +259,10 @@ class SelectedSkills {
       'id': id,
       if (versionId != null) 'version_id': versionId,
       if (componentId != null) 'component_id': componentId,
-      'name': record?['name']?.toString() ?? '所选扩展',
+      'name': capabilityDisplayName(
+        record?['name']?.toString() ?? '所选扩展',
+        record?['presentation'],
+      ),
       'message': '所选扩展版本、组件或文件不可用，请刷新后重新选择',
     });
   }
@@ -294,7 +308,17 @@ class SelectedSkills {
   String document(Map<String, String> entry, {required bool includeBody}) {
     final bound = resolve({'skill_id': entry['id']});
     final alias = bound['id']!;
-    final description = jsonEncode("${bound['description']}（${bound['name']}）");
+    // Match the package title shown by the composer as well as a component's
+    // own name. Never use a client-provided label to resolve a binding.
+    final names = {
+      bound['package_title']!,
+      bound['package_name']!,
+      if (bound['component_label'] case final label?) label,
+      bound['name']!,
+    };
+    final description = jsonEncode(
+      "${bound['description']}（展示名为${bound['display_name']}，匹配名含${names.join('、')}）",
+    );
     final catalog = '---\nname: $alias\ndescription: $description\n---\n';
     if (!includeBody) return catalog;
     final content = utf8.decode(resource(bound, 'SKILL.md') ?? const []);
@@ -365,7 +389,7 @@ class SelectedSkills {
       'id': entry['parent_id'],
       'version_id': entry['version_id'],
       'component_id': entry['component_id'],
-      'name': entry['name'],
+      'name': entry['display_name'],
       'type': _record(entry['parent_id']!)['kind'],
     };
   }

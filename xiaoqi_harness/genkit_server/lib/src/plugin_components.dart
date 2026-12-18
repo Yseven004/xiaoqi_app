@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 import 'capability_import_service.dart';
 import 'skill_market.dart';
 import 'store.dart';
@@ -88,6 +89,12 @@ class SelectedPluginComponents {
           'name': component['name'],
           'description': component['description'],
           'plugin_name': record['name'],
+          'display_name': selection['component_id'] == component['id']
+              ? componentDisplayName(component, record['name'].toString())
+              : capabilityDisplayName(
+                  record['name'].toString(),
+                  record['presentation'],
+                ),
           'user_only': component['user_only'] == true,
           'has_scripts': component['has_scripts'] == true,
           'explicit_component':

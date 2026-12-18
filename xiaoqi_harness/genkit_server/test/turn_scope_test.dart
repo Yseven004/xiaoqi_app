@@ -9,10 +9,33 @@ import 'package:xiaoqi_genkit_server/src/artifact_context.dart';
 import 'package:xiaoqi_genkit_server/src/intent_router.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/tool_execution.dart';
+import 'package:pi_resources/output_format_request.dart';
 import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 
 void main() {
+  test('bare formats require a subject, explicit requests stay actionable', () {
+    for (final prompt in [
+      '生成表格给我看看',
+      '生成表格我看看',
+      '帮我做一份表格吧',
+      '请生成一下 Markdown 表格。',
+      '列个清单',
+    ]) {
+      expect(missingFormatSubject(prompt), contains('什么内容'), reason: prompt);
+    }
+    for (final prompt in [
+      '给我一张空表格',
+      '生成表格示例',
+      '按上一条生成表格',
+      '用这本书生成表格',
+      '生成预算表格',
+      '生成表格给我看看，三列',
+      '把小麦和水稻列成表格',
+    ]) {
+      expect(missingFormatSubject(prompt), isNull, reason: prompt);
+    }
+  });
   late Directory directory;
   late CloudStore store;
   test(
