@@ -20,6 +20,7 @@ import 'app_toast.dart';
 import 'book_cover.dart';
 import 'book_file_cover_image.dart';
 import 'book_source_import.dart';
+import 'learning_controls.dart' show isLearningTablet;
 import 'learning_task_actions.dart';
 import 'login_input_focus.dart';
 import 'pi_press_theme.dart';
@@ -74,6 +75,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
     this.statusChanges,
     this.onStatusRecordsChanged,
     this.companionMode = false,
+    this.onExitCompanion,
     this.initiallyExpandedHistoryBookId,
     this.currentBookId,
     this.currentBookTitle = '',
@@ -108,6 +110,7 @@ class ReadingSpaceSidebar extends StatefulWidget {
   final Listenable? statusChanges;
   final void Function(Iterable<AiConversationRecord>)? onStatusRecordsChanged;
   final bool companionMode;
+  final VoidCallback? onExitCompanion;
   final int? initiallyExpandedHistoryBookId;
   final int? currentBookId;
   final String currentBookTitle;
@@ -119,12 +122,18 @@ class ReadingSpaceSidebar extends StatefulWidget {
   ReadingSpaceSidebarState createState() => ReadingSpaceSidebarState();
 }
 
+bool _useDenseRows(BuildContext context) =>
+    !MediaQuery.accessibleNavigationOf(context) &&
+    MediaQuery.textScalerOf(context).scale(16) <= 18;
+
 class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   static const _ink = Color(0xFF131312);
   static const _mutedInk = Color(0xFF686B6A);
   static const _line = Color(0xFFE9EBEE);
   static const _selected = Color(0xFFF1F3F5);
-  static const _accountBarHeight = 66.0;
+  bool get _phone => !isLearningTablet(context);
+  bool get _dense => _phone && _useDenseRows(context);
+  double get _accountBarHeight => _phone ? 56.0 : 66.0;
   static const _taskControlSize = 48.0;
   static const _taskFooterHeight = 38.0;
   static final _accountPressOverlay = WidgetStateProperty.resolveWith<Color?>(
@@ -741,26 +750,48 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildHeader() {
     return SizedBox(
-      height: 72,
+      height: _phone ? 52 : 72,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 10, 10, 6),
+        padding: _phone
+            ? const EdgeInsets.fromLTRB(20, 3, 10, 1)
+            : const EdgeInsets.fromLTRB(20, 10, 10, 6),
         child: Row(
           children: [
             Expanded(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _learningMode ? '学习空间' : '伴读',
-                  maxLines: 1,
-                  style: const TextStyle(
-                    color: _ink,
-                    fontFamily: 'NotoSerifCJKSC',
-                    fontSize: 30,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: .6,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        _learningMode ? '学习空间' : '伴读',
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: _ink,
+                          fontFamily: 'NotoSerifCJKSC',
+                          fontSize: _phone ? 24 : 30,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: .6,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (!_learningMode && widget.onExitCompanion != null)
+                    TextButton.icon(
+                      onPressed: widget.onExitCompanion,
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFF595C61),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        textStyle: TextStyle(
+                          fontFamily: 'NotoSansCJKSC',
+                          fontSize: _phone ? 15 : 16,
+                        ),
+                      ),
+                      icon: Icon(Icons.logout_rounded, size: _phone ? 19 : 21),
+                      label: const Text('退出伴读'),
+                    ),
+                ],
               ),
             ),
             Semantics(
@@ -775,8 +806,8 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                   child: Center(
                     child: SvgPicture.asset(
                       'assets/images/reading_sidebar_search.svg',
-                      width: 26,
-                      height: 26,
+                      width: _phone ? 22 : 26,
+                      height: _phone ? 22 : 26,
                     ),
                   ),
                 ),
@@ -832,6 +863,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     return Column(
       children: [
         _QuickAction(
+          phone: _phone,
           label: '新建会话',
           icon: SvgPicture.asset(
             'assets/images/home_new_conversation_icon.svg',
@@ -839,10 +871,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           onTap: widget.onNewConversation,
         ),
         _QuickAction(
+          phone: _phone,
           label: '市场',
-          icon: const Icon(
+          icon: Icon(
             PhosphorIconsRegular.puzzlePiece,
-            size: 24,
+            size: _phone ? 20 : 24,
             color: _ink,
           ),
           onTap: widget.onOpenExtensionMarket,
@@ -850,10 +883,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         if (widget.onOpenSchedules case final open?)
           PiPressTheme(
             child: _QuickAction(
+              phone: _phone,
               label: '定时任务',
-              icon: const Icon(
+              icon: Icon(
                 PhosphorIconsRegular.clock,
-                size: 24,
+                size: _phone ? 20 : 24,
                 color: _ink,
               ),
               onTap: open,
@@ -877,20 +911,26 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             ),
           ),
         _QuickAction(
+          phone: _phone,
           label: '知识库',
-          icon: const Icon(
+          icon: Icon(
             PhosphorIconsRegular.folderOpen,
-            size: 24,
+            size: _phone ? 20 : 24,
             color: _ink,
           ),
           onTap: widget.onOpenLibrary,
         ),
         _QuickAction(
+          phone: _phone,
           label: '社区',
-          icon: const Icon(PhosphorIconsRegular.users, size: 24, color: _ink),
+          icon: Icon(
+            PhosphorIconsRegular.users,
+            size: _phone ? 20 : 24,
+            color: _ink,
+          ),
           onTap: () => _showInfo('社区'),
         ),
-        const SizedBox(height: 6),
+        if (!_phone) const SizedBox(height: 6),
       ],
     );
   }
@@ -904,11 +944,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final reading = {for (final task in _learningTasks) ?task.bookId: task};
     return _buildSection(
       title: '学习任务',
-      headerHeight: _taskControlSize,
+      headerHeight: _dense && !_selectingTasks ? 40 : _taskControlSize,
       // Give short windows more room for the first independent conversation.
       bottomPadding: _selectingTasks
           ? 0
-          : (availableHeight - 620).clamp(0.0, 14.0),
+          : (availableHeight - 620).clamp(0.0, _phone ? 4.0 : 14.0),
       trailing: _selectingTasks
           ? TextButton(
               onPressed: _taskActionPending ? null : _exitTaskSelection,
@@ -962,7 +1002,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                       for (final task in topics) _buildExpandableTask(task),
                     ],
                     if (_books.isNotEmpty) ...[
-                      if (topics.isNotEmpty) const SizedBox(height: 5),
+                      if (topics.isNotEmpty) SizedBox(height: _phone ? 2 : 5),
                       _taskGroupLabel('阅读任务'),
                       for (final item in _books)
                         _buildExpandableTask(
@@ -987,8 +1027,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
   }
 
   Widget _taskGroupLabel(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(9, 2, 9, 2),
-    child: Text(title, style: const TextStyle(color: _mutedInk, fontSize: 14)),
+    padding: EdgeInsets.symmetric(horizontal: 9, vertical: _phone ? 1 : 2),
+    child: Text(
+      title,
+      style: TextStyle(color: _mutedInk, fontSize: _phone ? 12 : 14),
+    ),
   );
 
   Widget _taskIconButton({
@@ -1003,7 +1046,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       tooltip: tooltip,
       padding: EdgeInsets.zero,
       color: color,
-      icon: Icon(icon),
+      icon: Icon(icon, size: _phone ? 20 : null),
       style: isMenu
           ? ButtonStyle(
               splashFactory: NoSplash.splashFactory,
@@ -1122,6 +1165,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
     final title = item == null ? task.title : _bookTitle(item.book);
     return _SidebarTaskRow(
+      phone: _phone,
       key: ValueKey(task.id),
       title: title,
       cover: item == null
@@ -1309,6 +1353,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildCompanionHistory() => _buildSection(
     title: '伴读历史',
+    headerHeight: _phone ? 30 : 44,
     children: [
       for (final item in _books) _buildBookGroup(item),
       if (_books.isEmpty)
@@ -1333,7 +1378,8 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final selecting = _isSelectingConversationGroup(bookId);
     return _buildSection(
       title: title,
-      topGap: _learningMode ? 0 : 13,
+      headerHeight: _phone ? 30 : 44,
+      topGap: _learningMode || _phone ? 0 : 13,
       children: [
         if (selecting) _buildSelectionHeader(),
         if (records.isEmpty)
@@ -1393,7 +1439,10 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     double bottomPadding = 5,
   }) {
     return Padding(
-      padding: EdgeInsets.only(top: 9 + topGap, bottom: bottomPadding),
+      padding: EdgeInsets.only(
+        top: (_phone ? 4 : 9) + topGap,
+        bottom: bottomPadding,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1408,10 +1457,10 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _mutedInk,
                         fontFamily: 'NotoSansCJKSC',
-                        fontSize: 16,
+                        fontSize: _phone ? 14 : 16,
                         letterSpacing: .5,
                       ),
                     ),
@@ -1431,11 +1480,13 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final bookId = item.book.id;
     final expanded = bookId != null && _expandedBookId == bookId;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: EdgeInsets.only(bottom: _phone ? 0 : 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _SidebarTaskRow(
+            phone: _phone,
+            caretWidth: _phone ? _taskControlSize : 36,
             title: _bookTitle(item.book),
             cover: ReadingTaskCover.book(item),
             expanded: expanded,
@@ -1503,7 +1554,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         previousDate = date;
         children.add(
           Padding(
-            padding: const EdgeInsets.fromLTRB(9, 5, 8, 1),
+            padding: EdgeInsets.fromLTRB(9, _phone ? 2 : 5, 8, 1),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 22),
               child: Align(
@@ -1554,7 +1605,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     final selected = _selectedConversationIds.contains(record.id);
     final active = !_selectionMode && record.id == widget.activeConversationId;
     final excerpt = _singleLineExcerpt(record);
-    final fontSize = selecting || compact ? 14.0 : 16.0;
+    final fontSize = selecting || compact
+        ? 14.0
+        : _phone
+        ? 15.0
+        : 16.0;
     return Builder(
       builder: (anchorContext) => Semantics(
         button: true,
@@ -1580,7 +1635,9 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                   groupTitle: groupTitle,
                 ),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
+            constraints: BoxConstraints(
+              minHeight: _dense && !selecting ? 40 : 48,
+            ),
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: selecting && selected ? _selected : Colors.transparent,
@@ -1902,7 +1959,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
             builder: (_, constraints) => Row(
               children: [
                 if (constraints.maxWidth >= 64) ...[
-                  PiProfileAvatar(profile: profile, size: 43),
+                  PiProfileAvatar(profile: profile, size: _phone ? 36 : 43),
                   const SizedBox(width: 10),
                 ],
                 Expanded(
@@ -1910,10 +1967,10 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
                     profile.displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: _ink,
                       fontFamily: 'NotoSansCJKSC',
-                      fontSize: 18,
+                      fontSize: _phone ? 16 : 18,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -1950,7 +2007,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           ),
         ),
       ),
-      child: const Icon(PhosphorIconsRegular.bell, color: _ink),
+      child: Icon(
+        PhosphorIconsRegular.bell,
+        color: _ink,
+        size: _phone ? 20 : null,
+      ),
     ),
   );
 }
@@ -2450,7 +2511,9 @@ class _MenuLabel extends StatelessWidget {
 }
 
 class _QuickAction extends StatelessWidget {
+  final bool phone;
   const _QuickAction({
+    required this.phone,
     required this.label,
     required this.icon,
     required this.onTap,
@@ -2471,22 +2534,22 @@ class _QuickAction extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         onTap: onTap,
         child: SizedBox(
-          height: 50,
+          height: phone ? (_useDenseRows(context) ? 40 : 48) : 50,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 9),
             child: Row(
               children: [
-                SizedBox(width: 24, height: 24, child: icon),
-                const SizedBox(width: 17),
+                SizedBox.square(dimension: phone ? 20 : 24, child: icon),
+                SizedBox(width: phone ? 12 : 17),
                 Expanded(
                   child: Text(
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: ReadingSpaceSidebarState._ink,
                       fontFamily: 'NotoSansCJKSC',
-                      fontSize: 18,
+                      fontSize: phone ? 16 : 18,
                       height: 1.3,
                     ),
                   ),
@@ -2505,7 +2568,9 @@ String _bookTitle(BookRecord book) =>
     book.title.trim().isEmpty ? '未命名书籍' : book.title;
 
 class _SidebarTaskRow extends StatelessWidget {
+  final bool phone;
   const _SidebarTaskRow({
+    this.phone = false,
     super.key,
     required this.title,
     required this.cover,
@@ -2551,7 +2616,9 @@ class _SidebarTaskRow extends StatelessWidget {
               borderRadius: BorderRadius.circular(10),
             )
           : null,
-      height: 54,
+      height: phone
+          ? (_useDenseRows(context) && selected == null ? 44 : 48)
+          : 54,
       child: Row(
         children: [
           Expanded(
@@ -2570,17 +2637,24 @@ class _SidebarTaskRow extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      cover,
-                      const SizedBox(width: 10),
+                      if (phone)
+                        SizedBox(
+                          width: 30,
+                          height: 38,
+                          child: FittedBox(child: cover),
+                        )
+                      else
+                        cover,
+                      SizedBox(width: phone ? 8 : 10),
                       Expanded(
                         child: Text(
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: ReadingSpaceSidebarState._ink,
                             fontFamily: 'NotoSansCJKSC',
-                            fontSize: 16,
+                            fontSize: phone ? 15 : 16,
                             height: 1.35,
                           ),
                         ),

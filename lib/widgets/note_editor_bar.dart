@@ -23,17 +23,17 @@ class NoteEditorNavigation extends StatelessWidget {
     ),
     child: Padding(
       padding: EdgeInsets.symmetric(
-        horizontal: notePageInset(MediaQuery.sizeOf(context).width),
+        horizontal: notePageInset(context, MediaQuery.sizeOf(context).width),
         vertical: 3,
-      ),
+      ).copyWith(left: compactNoteEditor(context) ? 6 : null),
       child: Row(
         children: [
           NoteEditorPressable(
             label: '返回笔记列表',
             onTap: (_) => onBack(),
-            child: const Icon(
+            child: Icon(
               PhosphorIconsBold.arrowLeft,
-              size: 25,
+              size: compactNoteEditor(context) ? 21 : 25,
               color: noteEditorInk,
             ),
           ),
@@ -101,6 +101,7 @@ class NoteEditorTopBar extends StatelessWidget {
   final bool sideText;
 
   Widget _button(
+    BuildContext context,
     String label,
     IconData icon,
     Future<void> Function(BuildContext anchor) perform, {
@@ -111,6 +112,7 @@ class NoteEditorTopBar extends StatelessWidget {
   }) => NoteEditorPressable(
     key: key,
     label: label,
+    targetSize: compactNoteEditor(context) ? 42 : 48,
     persistent: popup,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
     onTap: !enabled || (sideText && insert)
@@ -121,7 +123,7 @@ class NoteEditorTopBar extends StatelessWidget {
           },
     child: Icon(
       icon,
-      size: 22,
+      size: compactNoteEditor(context) ? 19 : 22,
       color: sideText && insert ? noteEditorMuted : noteEditorInk,
     ),
   );
@@ -138,24 +140,28 @@ class NoteEditorTopBar extends StatelessWidget {
         _ToolGroup(
           children: [
             _button(
+              context,
               '文字格式',
               PhosphorIconsRegular.textT,
               _showFormatMenu,
               popup: true,
             ),
             _button(
+              context,
               '插入图片',
               PhosphorIconsRegular.imageSquare,
               (_) async => onImage(),
               insert: true,
             ),
             _button(
+              context,
               '插入表格',
               PhosphorIconsRegular.gridFour,
               (_) async => onInsert(NoteEditorInsertAction.table),
               insert: true,
             ),
             _button(
+              context,
               '插入',
               PhosphorIconsRegular.plus,
               _showInsertMenu,
@@ -168,12 +174,14 @@ class NoteEditorTopBar extends StatelessWidget {
         _ToolGroup(
           children: [
             _button(
+              context,
               '版本历史',
               PhosphorIconsRegular.clockCounterClockwise,
               onHistory,
               popup: true,
             ),
             _button(
+              context,
               '更多操作',
               PhosphorIconsRegular.dotsThree,
               _showMoreMenu,

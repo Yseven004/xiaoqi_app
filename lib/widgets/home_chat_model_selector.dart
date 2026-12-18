@@ -7,7 +7,6 @@ import '../services/home_chat_model_preferences.dart';
 
 const _ink = Color(0xFF202124);
 const _mutedInk = Color(0xFF686D73);
-const _modelMenuMaxWidth = 320.0;
 const _modelMenuGap = 11.0;
 const _menuBackgroundHeight = 240.0;
 const _modelMenuRadius = BorderRadius.all(Radius.circular(20));
@@ -25,12 +24,14 @@ class HomeChatReasoningSelector extends StatefulWidget {
     required this.selection,
     required this.onChanged,
     this.onOpen,
+    this.onVisibilityChanged,
     this.enabled = true,
   });
 
   final HomeChatModelSelection selection;
   final ValueChanged<HomeChatModelSelection> onChanged;
   final VoidCallback? onOpen;
+  final ValueChanged<bool>? onVisibilityChanged;
   final bool enabled;
 
   @override
@@ -91,6 +92,7 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
     widget.onOpen?.call();
     _entry = OverlayEntry(builder: _buildOverlay);
     Overlay.of(context, rootOverlay: true).insert(_entry!);
+    widget.onVisibilityChanged?.call(true);
     setState(() {});
   }
 
@@ -104,6 +106,7 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
 
   void _closeMenu() {
     _removeEntry();
+    widget.onVisibilityChanged?.call(false);
     if (mounted) setState(() {});
   }
 
@@ -123,16 +126,23 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
     final anchorRect = localOrigin & anchorObject.size;
     final media = MediaQuery.of(overlayContext);
     final viewport = media.size;
+    final phone = viewport.shortestSide < 600;
     final width = math.max(
       1.0,
-      math.min(_modelMenuMaxWidth, viewport.width - 24),
+      math.min(
+        HomeChatReasoningMenu.maxWidth(compact: phone),
+        viewport.width - 24,
+      ),
     );
     final safeTop = media.padding.top + 8;
     final availableHeight = math.max(
       0.0,
       anchorRect.top - safeTop - _modelMenuGap,
     );
-    final left = (anchorRect.center.dx - width / 2)
+    final centerX = phone
+        ? (viewport.width + media.padding.left - media.padding.right) / 2
+        : anchorRect.center.dx;
+    final left = (centerX - width / 2)
         .clamp(12.0, viewport.width - width - 12)
         .toDouble();
     final bottom = viewport.height - anchorRect.top + _modelMenuGap;
@@ -166,6 +176,7 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: availableHeight),
                 child: HomeChatReasoningMenu(
+                  compact: phone,
                   selection: widget.selection,
                   onChanged: (level) =>
                       widget.onChanged(widget.selection.withReasoning(level)),
@@ -180,6 +191,9 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
 
   @override
   Widget build(BuildContext context) {
+    final iconSize = MediaQuery.sizeOf(context).shortestSide < 600
+        ? 17.1
+        : 19.0;
     return PopScope<Object?>(
       canPop: !_isOpen,
       onPopInvokedWithResult: (didPop, _) {
@@ -218,8 +232,8 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
                       child: Center(
                         child: SvgPicture.asset(
                           homeChatThinkingIconAsset,
-                          width: 19,
-                          height: 19,
+                          width: iconSize,
+                          height: iconSize,
                           colorFilter: ColorFilter.mode(
                             Theme.of(context).colorScheme.onSurface,
                             BlendMode.srcIn,
@@ -240,14 +254,20 @@ class _HomeChatReasoningSelectorState extends State<HomeChatReasoningSelector>
 }
 
 class _HomeChatReasoningMenuSurface extends StatelessWidget {
-  const _HomeChatReasoningMenuSurface({required this.child});
+  const _HomeChatReasoningMenuSurface({
+    required this.child,
+    required this.compact,
+  });
+  final bool compact;
+  BorderRadius get radius =>
+      compact ? BorderRadius.circular(15) : _modelMenuRadius;
 
   final Widget child;
 
   @override
   Widget build(BuildContext context) => Container(
-    decoration: const BoxDecoration(
-      borderRadius: _modelMenuRadius,
+    decoration: BoxDecoration(
+      borderRadius: radius,
       boxShadow: [
         BoxShadow(
           color: Color(0x1A65717E),
@@ -256,12 +276,12 @@ class _HomeChatReasoningMenuSurface extends StatelessWidget {
         ),
       ],
     ),
-    foregroundDecoration: const BoxDecoration(
-      borderRadius: _modelMenuRadius,
+    foregroundDecoration: BoxDecoration(
+      borderRadius: radius,
       border: Border.fromBorderSide(BorderSide(color: Color(0xFFDCE2E8))),
     ),
     child: ClipRRect(
-      borderRadius: _modelMenuRadius,
+      borderRadius: radius,
       child: Stack(
         fit: StackFit.passthrough,
         children: [
@@ -285,27 +305,43 @@ class _HomeChatReasoningMenuSurface extends StatelessWidget {
 }
 
 class HomeChatReasoningMenu extends StatelessWidget {
+  static double maxWidth({required bool compact}) => compact ? 240 : 320;
+
   const HomeChatReasoningMenu({
     super.key,
     required this.selection,
     required this.onChanged,
+    this.compact = false,
   });
 
+  final bool compact;
   final HomeChatModelSelection selection;
   final ValueChanged<HomeChatReasoningLevel> onChanged;
 
   @override
   Widget build(BuildContext context) => _HomeChatReasoningMenuSurface(
+    compact: compact,
     child: SingleChildScrollView(
       primary: false,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: compact
+          ? const EdgeInsets.fromLTRB(13, 8, 13, 1)
+          : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('思考强度', style: _modelMenuHeading),
-          const SizedBox(height: 4),
-          _ReasoningLevelControl(selection: selection, onChanged: onChanged),
+          Text(
+            '思考强度',
+            style: compact
+                ? _modelMenuHeading.copyWith(fontSize: 14, height: 18 / 14)
+                : _modelMenuHeading,
+          ),
+          if (!compact) const SizedBox(height: 4),
+          _ReasoningLevelControl(
+            compact: compact,
+            selection: selection,
+            onChanged: onChanged,
+          ),
         ],
       ),
     ),
@@ -316,8 +352,10 @@ class _ReasoningLevelControl extends StatelessWidget {
   const _ReasoningLevelControl({
     required this.selection,
     required this.onChanged,
+    required this.compact,
   });
 
+  final bool compact;
   final HomeChatModelSelection selection;
   final ValueChanged<HomeChatReasoningLevel> onChanged;
 
@@ -377,7 +415,11 @@ class _ReasoningLevelControl extends StatelessWidget {
                     child: SizedBox.expand(
                       child: Center(
                         child: SizedBox(
-                          height: 41,
+                          height: compact
+                              ? (MediaQuery.textScalerOf(context).scale(13) *
+                                        1.4)
+                                    .clamp(31.0, 48.0)
+                              : 41,
                           child: Stack(
                             alignment: Alignment.center,
                             children: [
@@ -432,7 +474,7 @@ class _ReasoningLevelControl extends StatelessWidget {
                                             color: index == selectedIndex
                                                 ? _ink
                                                 : _mutedInk,
-                                            fontSize: 15,
+                                            fontSize: compact ? 13 : 15,
                                             fontWeight: index == selectedIndex
                                                 ? FontWeight.w500
                                                 : FontWeight.w400,

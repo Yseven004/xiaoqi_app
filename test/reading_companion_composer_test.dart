@@ -99,6 +99,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
+          appBar: AppBar(toolbarHeight: 76),
           body: ReadingCompanionComposer(
             controller: controller,
             focusNode: focus,
@@ -127,6 +128,13 @@ void main() {
     await tester.tap(find.text('工具'));
     await tester.pumpAndSettle();
     expect(find.text('快捷操作'), findsOneWidget);
+    final handle = find.byKey(const ValueKey('composer-menu-handle'));
+    final panel = find.byKey(const ValueKey('home-composer-capability-panel'));
+    final before = tester.getRect(panel);
+    await tester.drag(handle, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(panel).top, 76 + 8);
+    expect(tester.getRect(panel).bottom, before.bottom);
     expect(find.text('我的已同步技能'), findsOneWidget);
     expect(find.image(const AssetImage(importedIcon)), findsOneWidget);
     expect(find.text('我的新技能'), findsNothing);
@@ -138,10 +146,47 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('我的新技能'), findsOneWidget);
+    expect(tester.widget<Text>(find.text('我的新技能')).style?.fontSize, 15.5);
+    expect(tester.getSize(find.byKey(const ValueKey('pending'))).height, 48);
+    tester.view.physicalSize = const Size(360, 804);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('我的新技能'),
+      80,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('home-composer-capability-panel')),
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text('我的新技能')).style?.fontSize, 13);
+    expect(tester.getSize(find.byKey(const ValueKey('pending'))).height, 40);
+    expect(
+      tester.getSize(find.image(const AssetImage(importedIcon)).first),
+      const Size.square(24),
+    );
+    expect(
+      tester.getTopLeft(find.text('Read').first).dx,
+      greaterThan(tester.getTopLeft(find.text('我的新技能')).dx),
+    );
+    expect(tester.widget<Text>(find.text('添加工具')).style?.fontSize, 13.5);
     await tester.tap(find.byTooltip('返回上一级'));
     await tester.pumpAndSettle();
     expect(find.text('资料'), findsOneWidget);
     expect(find.text('其他账号技能'), findsNothing);
+    await tester.tap(find.text('资料'));
+    await tester.pumpAndSettle();
+    expect(handle, findsOneWidget);
+    final source = tester.getRect(panel);
+    await tester.drag(handle, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(panel).top, 76 + 8);
+    expect(tester.getRect(panel).bottom, source.bottom);
+    await tester.tap(find.byTooltip('返回上一级'));
+    await tester.pumpAndSettle();
+    expect(find.text('工具'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -256,6 +301,15 @@ void main() {
     expect(focusNode.hasFocus, isFalse);
     expect(controller.text, '继续读');
     expect(find.byType(HomeChatReasoningMenu), findsOneWidget);
+    final menu = find.byType(HomeChatReasoningMenu);
+    expect(tester.getSize(menu).width, 320);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 804);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(menu), const Size(240, 75));
+    expect(tester.getCenter(menu).dx, 180);
     expect(find.text('模型'), findsNothing);
     expect(find.text('中'), findsNothing);
 
@@ -369,6 +423,38 @@ void main() {
     expect(find.text('继续上一问'), findsOneWidget);
     expect(find.text('继续旧版任务'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('阅读模式切换器在手机和平板均按整栏居中，不受左右按钮数量影响', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    for (final width in [320.0, 360.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 1000);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReadingCompanionToolbar(
+              formats: const SizedBox(
+                width: 124,
+                height: 44,
+                child: Center(child: Text('PDF / 电子书')),
+              ),
+              leading: const [SizedBox.square(dimension: 48)],
+              trailing: const [
+                SizedBox.square(dimension: 48),
+                SizedBox.square(dimension: 48),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(
+        tester.getCenter(find.text('PDF / 电子书')).dx,
+        closeTo(width / 2, .1),
+      );
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('伴读问答保留历史定位，笔记在侧栏左侧，返回原文关闭问答', (tester) async {

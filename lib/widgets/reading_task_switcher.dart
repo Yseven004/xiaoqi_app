@@ -120,14 +120,22 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher> {
 
   ComposerMenuItem _task(LearningTask task, {BookLibraryItem? book}) {
     final title = book?.book.title ?? task.title;
+    final compact = widget.host.compact;
     return ComposerMenuItem(
       id: 'task-${task.id}',
       title: title,
       detail: book == null ? task.description : '',
       keywords: book?.book.authorLabel ?? '',
       art: book == null
-          ? SizedBox.square(dimension: 30, child: ReadingTaskCover.topic(task))
-          : SizedBox(width: 26, height: 34, child: ReadingTaskCover.book(book)),
+          ? SizedBox.square(
+              dimension: compact ? 24 : 30,
+              child: ReadingTaskCover.topic(task),
+            )
+          : SizedBox(
+              width: compact ? 23 : 26,
+              height: compact ? 30 : 34,
+              child: ReadingTaskCover.book(book),
+            ),
       selected: widget.selectedTask?.id == task.id,
       longPress: (anchor) => _showRemoveMenu(anchor, task),
       select: () {
@@ -161,11 +169,12 @@ class _ReadingTaskSwitcherState extends State<ReadingTaskSwitcher> {
         '新建学习任务',
         PhosphorIconsRegular.plus,
         widget.onCreateTask,
+        compact: widget.host.compact,
       ),
       ComposerMenuAction('直接聊天', PhosphorIconsRegular.chat, () {
         widget.host.close();
         widget.onStartIndependent();
-      }),
+      }, compact: widget.host.compact),
     ],
   );
 }

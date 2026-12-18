@@ -28,6 +28,13 @@ enum ComposerQuickAction {
     this.summary = '',
   ]);
 
+  String get compactSummary => switch (this) {
+    createSkill => '按需创建技能、插件或 MCP 工具',
+    visualize => '把复杂的文字转成直观的图解',
+    superNotes => '把对话整理成笔记，存入笔记本',
+    _ => summary,
+  };
+
   final String summary;
   final String id;
   final String label;

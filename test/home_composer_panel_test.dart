@@ -13,6 +13,9 @@ void main() {
     Size size = const Size(480, 1000),
     double scale = 1,
     bool dark = false,
+    String title = '资料',
+    String detail = '日常周报与项目复盘',
+    ComposerMenuStyle style = ComposerMenuStyle.standard,
     ValueChanged<String>? select,
     ValueChanged<bool>? focus,
   }) async {
@@ -59,22 +62,27 @@ void main() {
                         return ComposerMenuPanel(
                           host: ComposerMenuHost(
                             layout: layout,
+                            style: style,
                             close: portal.hide,
                             onSearchFocus: focus,
                           ),
-                          title: '资料',
+                          title: title,
                           groups: [
                             ComposerMenuGroup('笔记本', [
                               for (var i = 0; i < 8; i++)
                                 ComposerMenuItem(
                                   id: 'book-$i',
                                   title: '笔记本$i',
-                                  detail: '日常周报与项目复盘',
+                                  detail: detail,
                                   art: const Icon(Icons.menu_book),
                                   select: () => pick('book-$i'),
-                                  expand: () => rebuild(
-                                    () => expanded = expanded == i ? null : i,
-                                  ),
+                                  expand: title != '资料'
+                                      ? null
+                                      : () => rebuild(
+                                          () => expanded = expanded == i
+                                              ? null
+                                              : i,
+                                        ),
                                   children: expanded == i ? children(i) : null,
                                 ),
                             ]),
@@ -106,6 +114,96 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  final handle = find.byKey(const ValueKey('composer-menu-handle'));
+  for (final phone in [true, false]) {
+    for (final menu in ['学习任务', '快捷操作', '资料']) {
+      testWidgets('${phone ? '手机' : '平板'} $menu 仅拉手调高、说明横滑、列表竖滑', (
+        tester,
+      ) async {
+        String? selected;
+        final style = !phone
+            ? ComposerMenuStyle.standard
+            : switch (menu) {
+                '学习任务' => ComposerMenuStyle.phoneTasks,
+                '快捷操作' => ComposerMenuStyle.phoneTools,
+                _ => ComposerMenuStyle.standard,
+              };
+        await open(
+          tester,
+          size: phone ? const Size(360, 804) : const Size(800, 1280),
+          style: style,
+          title: menu,
+          select: (id) => selected = id,
+          detail: '这是需要在一行内左右滑动才能读完的说明。' * 5,
+        );
+        final initial = tester.getRect(panel);
+        final row = find.byKey(const ValueKey('book-0'));
+        final detail = find.descendant(
+          of: row,
+          matching: find.byType(SingleChildScrollView),
+        );
+        final name = tester.getRect(find.text('笔记本0'));
+        final second = tester.getRect(find.text('笔记本1'));
+        final other = find.descendant(
+          of: find.byKey(const ValueKey('book-1')),
+          matching: find.textContaining('这是'),
+        );
+        final content = find.descendant(
+          of: row,
+          matching: find.textContaining('这是'),
+        );
+        final original = tester.getRect(content);
+        final neighbor = tester.getRect(other);
+        final v = tester.widget<ListView>(list).controller!;
+        expect(
+          second.center.dy - name.center.dy,
+          phone && menu == '快捷操作' ? 40 : 48,
+        );
+        expect(tester.widget<Text>(content).maxLines, 1);
+        expect(original.center.dy, closeTo(name.center.dy, .1));
+        await tester.drag(detail, const Offset(-96, 2));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(content).left, lessThan(original.left));
+        expect(tester.getRect(other), neighbor);
+        expect(tester.getRect(find.text('笔记本0')), name);
+        expect(v.offset, 0);
+        expect(selected, isNull);
+        await tester.drag(detail, const Offset(180, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(content), original);
+        await tester.drag(detail, const Offset(2, -95));
+        await tester.pumpAndSettle();
+        expect(v.offset, greaterThan(0));
+        expect(tester.getRect(panel), initial);
+        await tester.drag(list, const Offset(0, -1800));
+        await tester.pumpAndSettle();
+        expect(v.offset, closeTo(v.position.maxScrollExtent, .01));
+        await tester.drag(list, const Offset(0, -150));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(panel), initial);
+        v.jumpTo(0);
+        await tester.pumpAndSettle();
+        await tester.drag(handle, const Offset(0, -130));
+        await tester.pumpAndSettle();
+        final expanded = tester.getRect(panel);
+        expect(expanded.height, greaterThan(initial.height + 80));
+        expect(expanded.bottom, initial.bottom);
+        expect(v.offset, 0);
+        await tester.drag(list, const Offset(0, 190));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(panel), expanded);
+        await tester.drag(handle, const Offset(0, 320));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(panel), initial);
+        expect(selected, isNull);
+        await tester.tap(detail);
+        await tester.pumpAndSettle();
+        expect(selected, 'book-0');
+        expect(tester.takeException(), isNull);
+      });
+    }
   }
 
   testWidgets('首屏最多五个，查看全部保留展开、返回位置、单点插入和半屏上限', (tester) async {

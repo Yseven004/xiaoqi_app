@@ -5,7 +5,7 @@ const _fileImage = 'assets/images/home_attachment_image.svg';
 const _line = Color(0xFFEBEBEB);
 
 extension _CompanionMenus on _ReadingCompanionComposerState {
-  Widget _buildMenu(_CompanionMenu menu) {
+  Widget _buildMenu(_CompanionMenu menu, {required bool compactReasoning}) {
     return switch (menu) {
       _CompanionMenu.root => _menuSurface(
         child: SingleChildScrollView(
@@ -39,6 +39,7 @@ extension _CompanionMenus on _ReadingCompanionComposerState {
       _CompanionMenu.files => _filesMenu(),
       _CompanionMenu.imageSource => _imageSourceMenu(),
       _CompanionMenu.reasoning => HomeChatReasoningMenu(
+        compact: compactReasoning,
         selection: widget.reasoningSelection,
         onChanged: widget.onReasoningChanged,
       ),

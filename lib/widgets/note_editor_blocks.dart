@@ -753,6 +753,7 @@ class _PillAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = surface && compactNoteEditor(context);
     final ink = onTap == null
         ? noteEditorInk.withValues(alpha: .38)
         : noteEditorInk;
@@ -773,12 +774,27 @@ class _PillAction extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: surface ? 16 : 17, color: ink),
+            Icon(
+              icon,
+              size: compact
+                  ? 14
+                  : surface
+                  ? 16
+                  : 17,
+              color: ink,
+            ),
             const SizedBox(width: 6),
             Flexible(
               child: Text(
                 label,
-                style: TextStyle(fontSize: surface ? 13 : 14, color: ink),
+                style: TextStyle(
+                  fontSize: compact
+                      ? 12
+                      : surface
+                      ? 13
+                      : 14,
+                  color: ink,
+                ),
               ),
             ),
           ],
@@ -794,8 +810,8 @@ class _PillAction extends StatelessWidget {
               alignment: Alignment.center,
               children: [
                 Positioned.fill(
-                  top: 7,
-                  bottom: 7,
+                  top: compact ? 8 : 7,
+                  bottom: compact ? 8 : 7,
                   child: DecoratedBox(decoration: _mediaControlDecoration),
                 ),
                 action,
@@ -933,15 +949,15 @@ class _BlockFieldState extends State<_BlockField> with WidgetsBindingObserver {
                       onChanged: (_) {
                         if (_error != null) setState(() => _error = null);
                       },
-                      style: const TextStyle(
-                        fontSize: 14,
+                      style: TextStyle(
+                        fontSize: compactNoteEditor(context) ? 13 : 14,
                         color: noteEditorInk,
                       ),
                       onSubmitted: (_) => _submit(),
                       decoration: InputDecoration(
                         hintText: widget.hint,
-                        hintStyle: const TextStyle(
-                          fontSize: 14,
+                        hintStyle: TextStyle(
+                          fontSize: compactNoteEditor(context) ? 13 : 14,
                           color: noteEditorMuted,
                         ),
                         isDense: true,
@@ -1035,11 +1051,11 @@ class _PlaceholderBlockState extends State<_PlaceholderBlock> {
   @override
   Widget build(BuildContext context) {
     final readOnly = widget.host.readOnly;
-    final wide = MediaQuery.sizeOf(context).width >= 600;
+    final wide = !compactNoteEditor(context);
     if (readOnly) {
       return _BlockCard(
-        height: wide ? 168 : 132,
-        icon: Icon(_icon, size: 26, color: noteEditorMuted),
+        height: wide ? 168 : 122,
+        icon: Icon(_icon, size: wide ? 26 : 22, color: noteEditorMuted),
         child: Text(
           '未添加${_kindLabel(widget.kind)}',
           style: const TextStyle(fontSize: 13, color: noteEditorMuted),
@@ -1099,8 +1115,8 @@ class _PlaceholderBlockState extends State<_PlaceholderBlock> {
       );
     }
     return _BlockCard(
-      height: wide ? 168 : 132,
-      icon: Icon(_icon, size: 26, color: noteEditorMuted),
+      height: wide ? 168 : 122,
+      icon: Icon(_icon, size: wide ? 26 : 22, color: noteEditorMuted),
       child: pill,
     );
   }

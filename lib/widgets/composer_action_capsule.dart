@@ -8,6 +8,7 @@ class ComposerActionCapsule extends StatelessWidget {
     required this.label,
     this.iconAsset,
     this.art,
+    this.compactHome = false,
     this.icon,
     required this.expanded,
     this.onTap,
@@ -16,6 +17,7 @@ class ComposerActionCapsule extends StatelessWidget {
 
   final String label;
   final Widget? art;
+  final bool compactHome;
   final String? iconAsset;
   final IconData? icon;
   final bool expanded;
@@ -26,7 +28,8 @@ class ComposerActionCapsule extends StatelessWidget {
     final ink = Theme.of(context).colorScheme.onSurface;
     final width = MediaQuery.sizeOf(context).width;
     final compact = width < 480;
-    final tight = width < 365;
+    final tight = compactHome || width < 365;
+    final scale = compactHome ? .9 : 1.0;
     return Semantics(
       button: true,
       enabled: onTap != null,
@@ -57,7 +60,7 @@ class ComposerActionCapsule extends StatelessWidget {
                         child: artwork,
                       )
                     else if (icon != null)
-                      Icon(icon, size: tight ? 16 : 19, color: ink)
+                      Icon(icon, size: tight ? 16 * scale : 19, color: ink)
                     else
                       SvgPicture.asset(
                         iconAsset!,
@@ -79,7 +82,7 @@ class ComposerActionCapsule extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: ink,
-                          fontSize: 14,
+                          fontSize: 14 * scale,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -93,7 +96,7 @@ class ComposerActionCapsule extends StatelessWidget {
                     ),
                     Icon(
                       PhosphorIconsRegular.caretDown,
-                      size: tight ? 11 : 13,
+                      size: tight ? 11 * scale : 13,
                       color: ink.withValues(alpha: .68),
                     ),
                   ],

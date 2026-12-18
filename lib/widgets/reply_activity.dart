@@ -499,14 +499,10 @@ class ReplyStatusHeader extends StatelessWidget {
     final activity = animated && !textOnly ? replyActivity(phase, text) : null;
     final style = TextStyle(color: ink, fontSize: 14, height: 1.4);
     return ConstrainedBox(
-      constraints: BoxConstraints(minHeight: expanded == null ? 34 : 44),
+      constraints: const BoxConstraints(minHeight: 32),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (activity != null) ...[
-            ReplyActivityIcon(activity, color: ink),
-            const SizedBox(width: 6),
-          ],
           Flexible(
             child: animated && !MediaQuery.disableAnimationsOf(context)
                 ? _ThinkingStatusText(text: text, style: style)
@@ -517,6 +513,10 @@ class ReplyStatusHeader extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
           ),
+          if (activity != null) ...[
+            const SizedBox(width: 5),
+            ReplyActivityIcon(activity, color: ink),
+          ],
           if (expanded != null)
             Icon(
               expanded! ? Icons.expand_more : Icons.chevron_right,

@@ -337,6 +337,74 @@ void main() {
         '飞书',
       ]);
       expect(find.text('笔记编辑器'), findsNothing);
+      // Verify the actual layout of each source, including rows below the fold.
+      for (final phone in [true, false]) {
+        tester.view.physicalSize = phone
+            ? const Size(360, 804)
+            : const Size(800, 1280);
+        await tester.pumpAndSettle();
+        final panel = find.byType(ComposerMenuPanel);
+        final scrollable = find.descendant(
+          of: panel,
+          matching: find.byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          ),
+        );
+        final items = tester
+            .widget<ComposerMenuPanel>(panel)
+            .groups
+            .expand((g) => g.items);
+        for (final item in items) {
+          await tester.scrollUntilVisible(
+            find.byWidget(item.art),
+            90,
+            scrollable: scrollable,
+          );
+          await tester.pumpAndSettle();
+          final art = tester.getSize(find.byWidget(item.art));
+          final title = tester.widget<Text>(find.text(item.title));
+          if (phone) {
+            expect(art, const Size.square(24), reason: item.title);
+            expect(title.style?.fontSize, 13, reason: item.title);
+            if (item.detail.isNotEmpty) {
+              final name = tester.getRect(find.text(item.title));
+              final detail = tester.getRect(
+                find.descendant(
+                  of: find.byKey(ValueKey(item.id)),
+                  matching: find.text(item.detail),
+                ),
+              );
+              expect(
+                detail.left - name.right,
+                closeTo(7, .1),
+                reason: item.title,
+              );
+            }
+            expect(
+              tester.getSize(find.byKey(ValueKey(item.id))).height,
+              40,
+              reason: item.title,
+            );
+            if (item.title == '上下文压缩') {
+              final ring = find.descendant(
+                of: find.byWidget(item.art),
+                matching: find.byType(CircularProgressIndicator),
+              );
+              expect(tester.getSize(ring), const Size.square(18));
+              expect(
+                tester.getCenter(ring),
+                tester.getCenter(find.byWidget(item.art)),
+              );
+            }
+          } else {
+            expect(title.style?.fontSize, 15.5);
+            if (item.title == '创建工具') expect(art, const Size.square(32));
+            if (item.title == 'Find Skills') expect(art, const Size.square(30));
+          }
+        }
+        await tester.drag(scrollable, const Offset(0, 1000));
+        await tester.pumpAndSettle();
+      }
       await tap(find.text('超级笔记'));
       expect(selected, {
         'type': 'builtin_skill',
@@ -509,7 +577,12 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('超级笔记'),
       80,
-      scrollable: find.descendant(of: panel, matching: find.byType(Scrollable)),
+      scrollable: find.descendant(
+        of: panel,
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      ),
     );
     await tester.ensureVisible(find.text('创建工具'));
     await tester.pumpAndSettle();
@@ -542,7 +615,9 @@ void main() {
     final initialCloseBounds = tester.getRect(close);
     final scroll = find.descendant(
       of: panel,
-      matching: find.byType(Scrollable),
+      matching: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ),
     );
     final position = tester.state<ScrollableState>(scroll).position;
     expect(position.maxScrollExtent, greaterThan(0));

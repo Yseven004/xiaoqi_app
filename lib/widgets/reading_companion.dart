@@ -49,6 +49,7 @@ import 'companion_annotation_sheet.dart';
 import 'companion_pdf_object_view.dart';
 import 'companion_pdf_annotation_overlay.dart';
 import 'epub_companion_object_preview.dart';
+import 'learning_controls.dart' show isLearningTablet;
 import 'message_selection_action_card.dart';
 import 'pdf_page_canvas.dart'
     show horizontalPdfPageTarget, verticalPdfPageTarget, viewportPdfPageLayout;
@@ -236,21 +237,69 @@ double readingCompanionToolbarHeight(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= 600 ? 72 : 56;
 
 typedef ReadingCompanionToolbarBuilder =
-    Widget Function(BuildContext context, Widget tools);
+    Widget Function(
+      BuildContext context,
+      Widget? formats,
+      Widget? extension,
+      Widget? actions,
+    );
+
+/// Equal side columns keep the format switch centred even when tools change.
+class ReadingCompanionToolbar extends StatelessWidget {
+  const ReadingCompanionToolbar({
+    super.key,
+    required this.formats,
+    required this.leading,
+    required this.trailing,
+  });
+
+  final Widget? formats;
+  final List<Widget> leading;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget side(List<Widget> children, Alignment alignment) => Expanded(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: alignment,
+        child: Row(mainAxisSize: MainAxisSize.min, children: children),
+      ),
+    );
+    return SizedBox(
+      height: readingCompanionToolbarHeight(context),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: MediaQuery.sizeOf(context).width >= 600 ? 20 : 4,
+        ),
+        child: Row(
+          children: [
+            side(leading, Alignment.centerLeft),
+            ?formats,
+            side(trailing, Alignment.centerRight),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class ReadingCompanionSidebarButton extends StatelessWidget {
   const ReadingCompanionSidebarButton({
     super.key,
     required this.onPressed,
     required this.color,
+    this.iconSize,
   });
 
   final VoidCallback onPressed;
   final Color color;
+  final double? iconSize;
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context).width >= 600 ? 25.5 : 22.0;
+    final size =
+        iconSize ?? (MediaQuery.sizeOf(context).width >= 600 ? 25.5 : 22.0);
     return Semantics(
       label: '打开侧边栏',
       button: true,
@@ -1225,7 +1274,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
     if (toolbar == null || widget.immersive) return content;
     return Column(
       children: [
-        toolbar(context, const SizedBox.shrink()),
+        toolbar(context, null, null, null),
         Expanded(child: content),
       ],
     );
@@ -1406,7 +1455,10 @@ class ReadingCompanionState extends State<ReadingCompanion>
                               ),
                               TextButton(
                                 onPressed: () => _example.value = null,
-                                child: Text('取消', style: TextStyle(color: scheme.onSurface)),
+                                child: Text(
+                                  '取消',
+                                  style: TextStyle(color: scheme.onSurface),
+                                ),
                               ),
                             ],
                           ),
@@ -1534,6 +1586,21 @@ class ReadingCompanionState extends State<ReadingCompanion>
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final actionStyle = _companionFlatActionStyle(scheme.onSurface);
+    final phone = !isLearningTablet(context);
+    final bookTitle = FutureBuilder(
+      future: _book,
+      builder: (_, snapshot) => Text(
+        snapshot.data?.title ?? '',
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: scheme.onSurfaceVariant,
+          fontSize: phone ? 12 : null,
+          height: phone ? 1.25 : null,
+        ),
+      ),
+    );
     return Material(
       key: const ValueKey('companion-discussion-page'),
       color: scheme.surface,
@@ -1561,13 +1628,23 @@ class ReadingCompanionState extends State<ReadingCompanion>
                     children: [
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 96),
-                        child: Text(
-                          '伴读问答',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '伴读问答',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontSize: phone ? 17 : 18,
+                                height: phone ? 1.25 : null,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (phone) ...[
+                              const SizedBox(height: 3),
+                              bookTitle,
+                            ],
+                          ],
                         ),
                       ),
                       Align(
@@ -1579,7 +1656,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                               EdgeInsets.symmetric(horizontal: 6),
                             ),
                           ),
-                          icon: const Icon(Icons.arrow_back, size: 18),
+                          icon: Icon(Icons.arrow_back, size: phone ? 16 : 18),
                           label: const Text('原文'),
                         ),
                       ),
@@ -1594,9 +1671,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                                 icon: CapabilityArtwork(
                                   catalogId: 'notes',
                                   kind: 'plugin',
-                                  size: MediaQuery.sizeOf(context).width >= 600
-                                      ? 25.5
-                                      : 22,
+                                  size: phone ? 20 : 25.5,
                                 ),
                                 onPressed: openNotes,
                               ),
@@ -1604,6 +1679,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                               ReadingCompanionSidebarButton(
                                 onPressed: openSidebar,
                                 color: scheme.onSurface,
+                                iconSize: phone ? 21 : null,
                               ),
                           ],
                         ),
@@ -1611,21 +1687,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                     ],
                   ),
                 ),
-                FutureBuilder(
-                  future: _book,
-                  builder: (_, snapshot) {
-                    final title = snapshot.data?.title ?? '';
-                    return Text(
-                      title,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    );
-                  },
-                ),
+                if (!phone) bookTitle,
                 if (quote.isNotEmpty) ...[
                   const SizedBox(height: 14),
                   Semantics(
@@ -8413,114 +8475,105 @@ class _CompanionDocumentState extends State<_CompanionDocument>
         .dependOnInheritedWidgetOfExactType<UiExtensionDirectory>();
     final hasExtensions =
         directory?.entries.any((e) => e.slot == 'reader.toolbar') ?? false;
-    final tools = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (!_inkEditing) ...[
-          if (hasExtensions)
-            IconButton(
-              tooltip: '阅读器扩展',
-              onPressed: () => showAnnotationSheet<void>(
-                context,
-                builder: (sheet) => SingleChildScrollView(
-                  child: UiExtensionSlot(
-                    slot: 'reader.toolbar',
-                    nativeBuilder: (_, entry, _) => ListTile(
-                      title: Text(entry.title),
-                      subtitle: const Text('选中原文后，在 AI 菜单中使用'),
-                      onTap: () => Navigator.pop(sheet),
-                    ),
+    final extension = !_inkEditing && hasExtensions
+        ? IconButton(
+            tooltip: '阅读器扩展',
+            onPressed: () => showAnnotationSheet<void>(
+              context,
+              builder: (sheet) => SingleChildScrollView(
+                child: UiExtensionSlot(
+                  slot: 'reader.toolbar',
+                  nativeBuilder: (_, entry, _) => ListTile(
+                    title: Text(entry.title),
+                    subtitle: const Text('选中原文后，在 AI 菜单中使用'),
+                    onTap: () => Navigator.pop(sheet),
                   ),
                 ),
               ),
-              icon: const Icon(Icons.extension_outlined, size: 20),
             ),
-          if (!sourceLoading)
-            Material(
-              type: MaterialType.transparency,
-              child: pdfLoad != null
-                  ? ListenableBuilder(
-                      listenable: pdfLoad,
-                      builder: (context, _) {
-                        final available =
-                            !sourceFailed && pdfLoad.error == null;
-                        return formats(
-                          pdfBusy:
-                              available &&
-                              !_restoringEbook &&
-                              (_returningToPdf || _pdfDocumentRef == null),
-                          ebookBusy:
-                              available &&
-                              _isPdfDocument &&
-                              _ebookError == null &&
-                              (!_ebookLayoutReady || _ebookSwitchPending),
-                          ebookAvailable: available,
-                        );
-                      },
-                    )
-                  : formats(ebookBusy: !sourceFailed && !_ebookLayoutReady),
-            ),
-          if (wide && !sourceLoading) ...[
-            const SizedBox(width: 16),
-            SizedBox(
-              height: 19,
-              child: VerticalDivider(
-                width: 1,
-                color: _ink.withValues(alpha: .22),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          TextButton(
-            onPressed: _restoringEbook || (!_inkLoaded && !_inkLoadFailed)
-                ? null
-                : _startInk,
-            style: TextButton.styleFrom(
-              foregroundColor: _ink,
-              minimumSize: const Size(44, 44),
-              padding: EdgeInsets.symmetric(horizontal: wide ? 8 : 4),
-            ),
-            child: Tooltip(
-              message: '涂鸦',
-              excludeFromSemantics: showDoodleLabel,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SvgPicture.asset(
-                    'assets/images/reading_companion_doodle.svg',
-                    width: wide ? 25 : 20,
-                    height: wide ? 25 : 20,
-                    colorFilter: ColorFilter.mode(
-                      _ink.withValues(alpha: .73),
-                      BlendMode.srcIn,
-                    ),
-                  ),
-                  if (showDoodleLabel) ...[
-                    const SizedBox(width: 6),
-                    Text('涂鸦', style: TextStyle(fontSize: wide ? 16 : 13)),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-    final boundedTools = hasExtensions
-        ? ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * .54,
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: tools,
-            ),
+            icon: const Icon(Icons.extension_outlined, size: 20),
           )
-        : tools;
-    return widget.toolbarBuilder?.call(context, boundedTools) ??
-        SizedBox(
-          height: readingCompanionToolbarHeight(context),
-          child: Align(alignment: Alignment.centerRight, child: boundedTools),
+        : null;
+    final switcher = !_inkEditing && !sourceLoading
+        ? Material(
+            type: MaterialType.transparency,
+            child: pdfLoad != null
+                ? ListenableBuilder(
+                    listenable: pdfLoad,
+                    builder: (context, _) {
+                      final available = !sourceFailed && pdfLoad.error == null;
+                      return formats(
+                        pdfBusy:
+                            available &&
+                            !_restoringEbook &&
+                            (_returningToPdf || _pdfDocumentRef == null),
+                        ebookBusy:
+                            available &&
+                            _isPdfDocument &&
+                            _ebookError == null &&
+                            (!_ebookLayoutReady || _ebookSwitchPending),
+                        ebookAvailable: available,
+                      );
+                    },
+                  )
+                : formats(ebookBusy: !sourceFailed && !_ebookLayoutReady),
+          )
+        : null;
+    final actions = _inkEditing
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (wide && !sourceLoading) ...[
+                const SizedBox(width: 16),
+                SizedBox(
+                  height: 19,
+                  child: VerticalDivider(
+                    width: 1,
+                    color: _ink.withValues(alpha: .22),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              TextButton(
+                onPressed: _restoringEbook || (!_inkLoaded && !_inkLoadFailed)
+                    ? null
+                    : _startInk,
+                style: TextButton.styleFrom(
+                  foregroundColor: _ink,
+                  minimumSize: const Size(44, 44),
+                  padding: EdgeInsets.symmetric(horizontal: wide ? 8 : 4),
+                ),
+                child: Tooltip(
+                  message: '涂鸦',
+                  excludeFromSemantics: showDoodleLabel,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SvgPicture.asset(
+                        'assets/images/reading_companion_doodle.svg',
+                        width: wide ? 25 : 20,
+                        height: wide ? 25 : 20,
+                        colorFilter: ColorFilter.mode(
+                          _ink.withValues(alpha: .73),
+                          BlendMode.srcIn,
+                        ),
+                      ),
+                      if (showDoodleLabel) ...[
+                        const SizedBox(width: 6),
+                        Text('涂鸦', style: TextStyle(fontSize: wide ? 16 : 13)),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          );
+    return widget.toolbarBuilder?.call(context, switcher, extension, actions) ??
+        ReadingCompanionToolbar(
+          formats: switcher,
+          leading: [?extension],
+          trailing: [?actions],
         );
   }
 
@@ -9057,7 +9110,8 @@ class _CompanionSelectionToolbarState
               primaryAsset: 'assets/icons/chat_note_editor/sparkle.svg',
               copyFirst: true,
               dark: dark,
-              onPrimaryAction: prompt == null && (widget.showExplanation || pluginChoices)
+              onPrimaryAction:
+                  prompt == null && (widget.showExplanation || pluginChoices)
                   ? () => setState(() => _ai = true)
                   : () => widget.onAsk(false),
               onCopy: widget.onCopy,

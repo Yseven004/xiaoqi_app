@@ -13,6 +13,7 @@ import 'package:xiaoqi_app/models/note.dart';
 import 'package:xiaoqi_app/models/book_recognition.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_controls.dart';
+import 'package:xiaoqi_app/widgets/home_chat_model_selector.dart';
 import 'package:xiaoqi_app/widgets/media_outline.dart';
 import 'package:xiaoqi_app/pages/home_page.dart';
 import 'package:xiaoqi_app/widgets/chat_message_scroll_view.dart';
@@ -408,6 +409,357 @@ void main() {
     }
   });
 
+  for (final width in [360.0, 800.0]) {
+    testWidgets('学习空间 ${width}dp 顶栏、输入、弹窗和侧栏采用对应尺寸', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, width == 360 ? 804 : 1280);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(const MaterialApp(home: HomePage()));
+      await _settle(tester);
+      final phone = width == 360;
+      final triggers = find.byType(ComposerActionCapsule);
+      expect(triggers.hitTestable(), findsNWidgets(3));
+      expect(tester.getSize(triggers.first).height, 48);
+      expect(
+        tester.widget<Text>(find.text('学习空间').first).style?.fontSize,
+        phone ? 17.1 : 19,
+      );
+      await tester.tap(find.text('学习空间').first);
+      await _settle(tester);
+      expect(
+        tester.widget<Text>(find.text('创作空间')).style?.fontSize,
+        closeTo(phone ? 15.2 : 19, .01),
+      );
+      final menu = find
+          .ancestor(
+            of: find.text('创作空间'),
+            matching: find.byType(SingleChildScrollView),
+          )
+          .first;
+      expect(tester.getSize(menu).width, phone ? 212 : 264);
+      expect(tester.getCenter(menu).dx, closeTo(width / 2, .1));
+      await tester.tapAt(Offset(width / 2, 390));
+      await _settle(tester);
+      final brain = find.byType(HomeChatReasoningSelector);
+      expect(tester.getSize(brain), const Size.square(48));
+      final input = find
+          .ancestor(of: brain, matching: find.byType(Container))
+          .first;
+      expect(tester.getSize(input).height, closeTo(phone ? 102 : 113.4, .1));
+      expect(tester.getSize(input).width, width - 40);
+      await tester.tap(brain);
+      await _settle(tester);
+      final panel = tester.getRect(find.byType(HomeChatReasoningMenu));
+      expect(panel.width, phone ? 240 : 320);
+      if (phone) {
+        expect(panel.height, closeTo(75, .1));
+        expect(panel.center.dx, width / 2);
+        expect(triggers.hitTestable(), findsNothing);
+      }
+      await tester.tapAt(const Offset(20, 300));
+      await _settle(tester);
+      expect(triggers.hitTestable(), findsNWidgets(3));
+      await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+      await _settle(tester);
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('reading-space-account-bar')))
+            .height,
+        phone ? 56 : 66,
+      );
+      expect(
+        tester.widget<Text>(find.text('新建会话').first).style?.fontSize,
+        phone ? 16 : 18,
+      );
+      final first = tester.getCenter(find.text("新建会话").first);
+      final next = tester.getCenter(find.text("市场").first);
+      expect(next.dy - first.dy, phone ? 40 : 50);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _settle(tester);
+    });
+  }
+
+  testWidgets('主界面顶栏按宽度放置新建会话，保留标题和伴读入口', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 804);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      final now = DateTime.now();
+      await AiConversationHistoryService.instance.save(
+        AiConversationRecord(
+          id: 'toolbar-spacing',
+          title: '检查顶栏',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            AiConversationMessage(text: '测试消息', isUser: true, createdAt: now),
+            AiConversationMessage(
+              text: '示例回答',
+              isUser: false,
+              createdAt: now,
+              agentProcessSummary: '已完成',
+              agentProcessStatus: 'completed',
+              agentProcessDurationMs: 4000,
+            ),
+          ],
+        ),
+      );
+    });
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    final create = find.byTooltip('新建会话');
+    expect(create, findsNothing);
+    await tester.tap(find.bySemanticsLabel('打开侧边栏').first);
+    await _settle(tester);
+    await tester.ensureVisible(find.text('检查顶栏').first);
+    await _settle(tester);
+    await tester.tap(find.text('检查顶栏').first);
+    await _settle(tester);
+    for (final w in [360.0, 320.0, 390.0, 412.0, 800.0]) {
+      tester.view.physicalSize = Size(w, 804);
+      await _settle(tester);
+      final title = find.text('学习空间').hitTestable().first;
+      final notes = find.bySemanticsLabel('笔记').hitTestable().first;
+      final read = find.byTooltip('超级阅读插件').hitTestable().first;
+      expect(
+        tester.getTopRight(title).dx,
+        lessThanOrEqualTo(tester.getTopLeft(read).dx),
+      );
+      expect(
+        tester.getTopRight(read).dx,
+        lessThanOrEqualTo(tester.getTopLeft(notes).dx),
+      );
+      if (w < 412) {
+        final sidebar = find.bySemanticsLabel('打开侧边栏').hitTestable().first;
+        expect(
+          tester.getCenter(create).dx,
+          greaterThan(tester.getCenter(sidebar).dx),
+        );
+        expect(
+          tester.getTopRight(create).dx,
+          lessThanOrEqualTo(tester.getTopLeft(title).dx),
+        );
+      } else {
+        expect(
+          tester.getTopRight(notes).dx,
+          lessThanOrEqualTo(tester.getTopLeft(create).dx),
+        );
+      }
+      expect(
+        tester.getCenter(notes).dy,
+        closeTo(tester.getCenter(create).dy, .1),
+      );
+      final copy = find
+          .descendant(
+            of: find.byTooltip('复制'),
+            matching: find.byType(SvgPicture),
+          )
+          .first;
+      final retry = find
+          .descendant(
+            of: find.byTooltip('重新生成回复'),
+            matching: find.byType(SvgPicture),
+          )
+          .first;
+      final status = find.text('用时 4 秒');
+      final text = find.text('示例回答', findRichText: true).last;
+      expect(
+        tester.getTopLeft(copy).dx,
+        closeTo(tester.getTopLeft(text).dx, .5),
+      );
+      expect(
+        tester.getTopLeft(status).dx,
+        closeTo(tester.getTopLeft(copy).dx, .5),
+      );
+      expect(
+        tester.getTopRight(retry).dx,
+        closeTo(w - tester.getTopLeft(copy).dx, .5),
+      );
+      expect(tester.getSize(copy).width, w < 600 ? 16 : 18);
+      expect(tester.getSize(retry), tester.getSize(copy));
+      final titleBox = tester.renderObject<RenderParagraph>(title);
+      expect(titleBox.didExceedMaxLines, isFalse);
+    }
+    await tester.tap(create);
+    await _settle(tester);
+    expect(create, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  testWidgets('手机菜单完整显示两组任务，工具名称说明并排且保留原文搜索', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 804);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      final store = await LearningSpaceStore.open();
+      final tasks = await store.tasks();
+      await store.removeTasks(
+        tasks.where((t) => t.title != '每周复盘').map((t) => t.id),
+      );
+      final id = await BookLibraryService().saveBook(
+        const BookRecord(title: '地理图册', coverType: 'template'),
+      );
+      await store.setReadingTask(id);
+    });
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    await tester.tap(find.text('学习任务'));
+    await _settle(tester);
+    final panel = find.byKey(const ValueKey('home-composer-capability-panel'));
+    final cover = find.descendant(
+      of: panel,
+      matching: find.byWidgetPredicate(
+        (w) => w is ReadingTaskCover && w.item != null,
+      ),
+    );
+    expect(tester.getSize(cover), const Size(23, 30));
+    final topic = tester.getRect(find.text('每周复盘'));
+    final summary = tester.getRect(find.text('整理进展和下周计划'));
+    expect(summary.left - topic.right, closeTo(7, .1));
+    expect(topic.center.dy, closeTo(summary.center.dy, .1));
+    expect(tester.widget<Text>(find.text('每周复盘')).style?.fontSize, 13);
+    final action = find.widgetWithText(TextButton, '新建学习任务');
+    expect(tester.getSize(action).height, 48);
+    expect(
+      tester.getBottomLeft(cover).dy,
+      lessThan(tester.getTopLeft(action).dy),
+    );
+    expect(tester.widget<Text>(find.text('直接聊天')).style?.fontSize, 13.5);
+    expect(tester.getSize(panel).height, closeTo(250, 1));
+    final handle = find.byKey(const ValueKey('composer-menu-handle'));
+    final sidebar = find.bySemanticsLabel('打开侧边栏').hitTestable().first;
+    final headerBottom = tester.getBottomLeft(sidebar).dy;
+    final taskBounds = tester.getRect(panel);
+    await tester.drag(handle, const Offset(0, -900));
+    await _settle(tester);
+    expect(tester.getRect(panel).top, closeTo(headerBottom + 8, .01));
+    expect(tester.getRect(panel).bottom, taskBounds.bottom);
+    await tester.drag(handle, const Offset(0, 900));
+    await _settle(tester);
+    expect(tester.getRect(panel), taskBounds);
+    await tester.tap(find.text('直接聊天'));
+    await _settle(tester);
+
+    await tester.tap(find.text('工具'));
+    await _settle(tester);
+    for (final (title, detail) in [
+      ('创建工具', '按需创建技能、插件或 MCP 工具'),
+      ('创建可视化', '把复杂的文字转成直观的图解'),
+      ('超级笔记', '把对话整理成笔记，存入笔记本'),
+    ]) {
+      final a = tester.getRect(find.text(title));
+      final b = tester.getRect(find.text(detail));
+      expect(tester.widget<Text>(find.text(title)).style?.fontSize, 13);
+      expect(b.left - a.right, closeTo(7, .1));
+      expect(a.center.dy, closeTo(b.center.dy, .1));
+      expect(
+        b.bottom,
+        lessThan(tester.getTopLeft(find.widgetWithText(TextButton, '添加工具')).dy),
+      );
+    }
+    await tester.tap(find.byTooltip('搜索工具'));
+    await _settle(tester);
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const ValueKey('composer-menu-search')),
+        matching: find.byType(TextField),
+      ),
+      '能重复使用',
+    );
+    await _settle(tester);
+    expect(find.text('创建工具'), findsOneWidget);
+    expect(find.text('超级笔记'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  testWidgets('伴读侧栏在手机跟随学习空间，平板保留原尺寸', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 804);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      final id = await BookLibraryService().saveBook(
+        const BookRecord(title: '地理图册', coverType: 'template'),
+      );
+      final now = DateTime.now();
+      await AiConversationHistoryService.instance.save(
+        AiConversationRecord(
+          id: 'sidebar-reading',
+          bookId: id,
+          bookName: '地理图册',
+          readingCompanion: true,
+          title: '地理问题',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            AiConversationMessage(text: '山脉', isUser: true, createdAt: now),
+          ],
+        ),
+      );
+    });
+    var exits = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingSpaceSidebar(
+          companionMode: true,
+          onExitCompanion: () => exits++,
+          onNewConversation: () {},
+          onOpenBook: (_) {},
+          onOpenConversation: (_) {},
+          onOpenLibrary: () {},
+          onOpenExtensionMarket: () {},
+        ),
+      ),
+    );
+    for (final phone in [true, false]) {
+      if (!phone) tester.view.physicalSize = const Size(800, 1280);
+      await _settle(tester);
+      final exit = find.text('退出伴读');
+      final title = find.text('伴读');
+      expect(
+        tester.widget<Icon>(find.byIcon(Icons.logout_rounded)).size,
+        phone ? 19 : 21,
+      );
+      expect(
+        DefaultTextStyle.of(tester.element(exit)).style.fontSize,
+        phone ? 15 : 16,
+      );
+      expect(tester.getCenter(exit).dy, closeTo(tester.getCenter(title).dy, 1));
+      expect(
+        tester.getTopLeft(exit).dx - tester.getTopRight(title).dx,
+        inInclusiveRange(0, 48),
+      );
+      await tester.tap(exit);
+      expect(exits, phone ? 1 : 2);
+      expect(
+        tester.widget<Text>(find.text('伴读')).style?.fontSize,
+        phone ? 24 : 30,
+      );
+      expect(
+        tester.getCenter(find.text('市场')).dy -
+            tester.getCenter(find.text('新建会话')).dy,
+        phone ? 40 : 50,
+      );
+      expect(
+        tester.widget<Text>(find.text('地理图册').last).style?.fontSize,
+        phone ? 15 : 16,
+      );
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('reading-space-account-bar')))
+            .height,
+        phone ? 56 : 66,
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
   testWidgets('主界面三菜单各自覆盖工具栏，搜索、展开和追加标签保留草稿', (tester) async {
     await tester.runAsync(() async {
       final id = await BookLibraryService().saveBook(
@@ -455,6 +807,17 @@ void main() {
       expect(panel, findsOneWidget);
       expect(triggers.hitTestable(), findsNothing);
       expect(tester.getTopLeft(panel).dy, greaterThanOrEqualTo(640));
+      final sidebar = find.bySemanticsLabel('打开侧边栏').hitTestable().first;
+      final barBottom = tester.getBottomLeft(sidebar).dy;
+      final bounds = tester.getRect(panel);
+      final handle = find.byKey(const ValueKey('composer-menu-handle'));
+      await tester.drag(handle, const Offset(0, -1500));
+      await _settle(tester);
+      expect(tester.getRect(panel).top, closeTo(barBottom + 8, .01));
+      expect(tester.getRect(panel).bottom, bounds.bottom);
+      await tester.drag(handle, const Offset(0, 1500));
+      await _settle(tester);
+      expect(tester.getRect(panel), bounds);
       expect(find.text(expected), findsOneWidget);
       if (label == '学习任务') {
         expect(find.text('整理进展和下周计划'), findsOneWidget);
@@ -787,6 +1150,13 @@ void main() {
     await _settle(tester);
     expect(find.text('这条草稿留在伴读'), findsOneWidget);
     expect(find.byType(CapabilityInlineTag), findsNothing);
+    await tester.tap(find.byTooltip('打开侧边栏').hitTestable());
+    await _settle(tester);
+    await tester.tap(find.text('退出伴读').hitTestable());
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.byType(ReadingCompanionComposer), findsNothing);
+    expect(find.text('学习空间').hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
     await tester.runAsync(() => history.delete({'主界面记录', '伴读记录', '未关联记录'}));

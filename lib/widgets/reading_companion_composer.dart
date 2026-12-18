@@ -13,7 +13,9 @@ import '../models/home_chat_attachment.dart';
 import '../services/home_chat_attachment_preparer.dart';
 import '../services/home_chat_model_preferences.dart';
 import 'home_composer_attachment_tray.dart';
+import 'home_composer_menu.dart' show ComposerMenuViewport;
 import 'home_chat_model_selector.dart';
+import 'learning_controls.dart' show isLearningTablet;
 import 'reading_sidebar_host.dart';
 
 part 'reading_companion_composer_menus.dart';
@@ -199,7 +201,9 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   @override
   Widget build(BuildContext context) {
     final menu = widget.covered ? null : _menu;
-    return PopScope<Object?>(
+    final compactReasoning =
+        menu == _CompanionMenu.reasoning && !isLearningTablet(context);
+    final chat = PopScope<Object?>(
       canPop: menu == null,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && menu != null) {
@@ -211,7 +215,10 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
         }
       },
       child: CustomMultiChildLayout(
-        delegate: _CompanionComposerLayout(menu),
+        delegate: _CompanionComposerLayout(
+          menu,
+          compactReasoning: compactReasoning,
+        ),
         children: [
           LayoutId(
             id: _ComposerSlot.conversation,
@@ -266,12 +273,13 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               child: TapRegion(
                 groupId: _menuTapGroup,
                 onTapOutside: (_) => _showMenu(null),
-                child: _buildMenu(menu),
+                child: _buildMenu(menu, compactReasoning: compactReasoning),
               ),
             ),
         ],
       ),
     );
+    return ComposerMenuViewport(child: chat);
   }
 
   Widget _composer() {
@@ -400,7 +408,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
                         child: _toolbarButton(
                           '思考强度 ${widget.reasoningSelection.reasoningLevel.label}',
                           homeChatThinkingIconAsset,
-                          size: 19,
+                          size: isLearningTablet(context) ? 19 : 17,
                           expanded: _menu == _CompanionMenu.reasoning,
                           onPressed: widget.reasoningEnabled
                               ? () => _showMenu(
@@ -478,7 +486,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
   Widget _toolbarButton(
     String label,
     String asset, {
-    double size = 28,
+    double? size,
     bool? expanded,
     VoidCallback? onPressed,
   }) => Semantics(
@@ -506,7 +514,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
       padding: EdgeInsets.zero,
       icon: _CompanionIcon(
         asset,
-        size: size,
+        size: size ?? (isLearningTablet(context) ? 28 : 25.2),
         tint: _toolbarIconTint(enabled: onPressed != null),
       ),
     ),
@@ -542,7 +550,7 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
             child: Center(
               child: _CompanionIcon(
                 'assets/images/home_composer_microphone.svg',
-                size: 28,
+                size: isLearningTablet(context) ? 28 : 25.2,
                 tint: _toolbarIconTint(),
               ),
             ),
@@ -597,7 +605,9 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
 enum _ComposerSlot { conversation, composer, menu, mascot }
 
 class _CompanionComposerLayout extends MultiChildLayoutDelegate {
-  _CompanionComposerLayout(this.menu);
+  _CompanionComposerLayout(this.menu, {required this.compactReasoning});
+
+  final bool compactReasoning;
 
   final _CompanionMenu? menu;
 
@@ -640,7 +650,10 @@ class _CompanionComposerLayout extends MultiChildLayoutDelegate {
     final bottom = composerTop - 8;
     final panelWidth = switch (menu) {
       _CompanionMenu.root => math.min(176.0, size.width),
-      _CompanionMenu.reasoning => math.min(320.0, size.width),
+      _CompanionMenu.reasoning => math.min(
+        HomeChatReasoningMenu.maxWidth(compact: compactReasoning),
+        size.width,
+      ),
       _ => size.width,
     };
     const panelLimit = 240.0;
@@ -655,7 +668,9 @@ class _CompanionComposerLayout extends MultiChildLayoutDelegate {
     positionChild(
       _ComposerSlot.menu,
       Offset(
-        menu == _CompanionMenu.reasoning ? size.width - panelWidth : 0.0,
+        menu == _CompanionMenu.reasoning
+            ? (size.width - panelWidth) * (compactReasoning ? .5 : 1)
+            : 0.0,
         math.max(0.0, bottom - panelSize.height),
       ),
     );
@@ -663,7 +678,8 @@ class _CompanionComposerLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_CompanionComposerLayout oldDelegate) =>
-      oldDelegate.menu != menu;
+      oldDelegate.menu != menu ||
+      oldDelegate.compactReasoning != compactReasoning;
 }
 
 class _CompanionIcon extends StatelessWidget {

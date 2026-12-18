@@ -1114,16 +1114,13 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       return null;
     }
 
+    final gutter = noteEditorGutter(context);
     final railLeft = viewport
-        .globalToLocal(
-          render.localToGlobal(const Offset(noteTableHandleGutter, 0)),
-        )
+        .globalToLocal(render.localToGlobal(Offset(gutter, 0)))
         .dx;
     final railRight = viewport
         .globalToLocal(
-          render.localToGlobal(
-            Offset(render.size.width - noteTableHandleGutter, 0),
-          ),
+          render.localToGlobal(Offset(render.size.width - gutter, 0)),
         )
         .dx;
     final railTop = viewport
@@ -2510,7 +2507,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               if (!_readOnly)
                 Padding(
                   padding: EdgeInsets.symmetric(
-                    horizontal: notePageInset(MediaQuery.sizeOf(context).width),
+                    horizontal: notePageInset(
+                      context,
+                      MediaQuery.sizeOf(context).width,
+                    ),
                     vertical: 4,
                   ),
                   child: TextFieldTapRegion(
@@ -2638,7 +2638,7 @@ class _HistoryPreviewState extends State<_HistoryPreview> {
     final controller = _controller;
     if (controller == null) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: noteTableHandleGutter),
+        padding: EdgeInsets.symmetric(horizontal: noteEditorGutter(context)),
         child: SelectableText(widget.note.content),
       );
     }
@@ -2648,7 +2648,7 @@ class _HistoryPreviewState extends State<_HistoryPreview> {
       scrollController: _scroll,
       config: noteEditorConfig(
         widget.host,
-        margin: noteTableHandleGutter,
+        margin: noteEditorGutter(context),
         defaults: quill.DefaultStyles.getInstance(context),
       ),
     );

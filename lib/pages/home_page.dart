@@ -128,6 +128,7 @@ import '../services/home_chat_model_preferences.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/offline_speech_plugin.dart';
 import '../widgets/book_source_import.dart';
+import '../widgets/learning_controls.dart' show isLearningTablet;
 import '../widgets/learning_task_dialog.dart';
 import '../widgets/media_outline.dart';
 import '../widgets/online_book_search_dialog.dart';
@@ -140,6 +141,7 @@ import '../widgets/reading_companion_sources.dart';
 import '../widgets/home_chat_attachment_action_panel.dart';
 import '../widgets/home_chat_attachment_controls.dart';
 import '../widgets/home_composer_attachment_tray.dart';
+import '../widgets/home_composer_menu.dart' show ComposerMenuViewport;
 import '../widgets/home_chat_model_selector.dart';
 import '../widgets/message_selection_action_card.dart';
 import '../widgets/app_toast.dart';
@@ -13785,6 +13787,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       onStatusRecordsChanged: (records) =>
           unawaited(_sidebarStatus.refresh(records)),
       companionMode: _readingCompanionOpen,
+      onExitCompanion: () => openAfterClose(_closeReadingCompanion),
       currentBookId: _readingCompanionOpen
           ? _companionTarget?.source.bookId ?? _selectedReadingTaskBookId
           : _selectedReadingTaskBookId ?? _conversation?.bookId,
@@ -14448,7 +14451,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         child: LayoutBuilder(
                           builder: (context, constraints) {
                             final expanded = _composerExpanded;
-                            return Column(
+                            final chat = Column(
                               children: [
                                 Expanded(
                                   child: _readingCompanionOpen
@@ -14694,6 +14697,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                 ),
                               ],
                             );
+                            return ComposerMenuViewport(child: chat);
                           },
                         ),
                       ),
@@ -14848,92 +14852,65 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     },
   );
 
-  static const _topBarIconSize = 25.5;
+  double get _topBarIconSize => isLearningTablet(context) ? 25.5 : 22.95;
 
-  Widget _spaceSwitcher({
-    bool companion = false,
-    Color? ink,
-    bool compact = false,
-  }) {
-    final expanded = _spaceMenuOpen && companion == _readingCompanionOpen;
+  Widget _spaceSwitcher() {
+    final phone = !isLearningTablet(context);
     final button = _SpaceSwitcher(
+      phone: phone,
       title: _spaceTitle,
-      expanded: expanded,
+      expanded: _spaceMenuOpen,
       onToggle: _toggleSpaceMenu,
-      foreground: ink,
-      compact: compact,
     );
-    if (!expanded) return button;
+    if (!_spaceMenuOpen) return button;
     return _AnchoredSpaceMenu(
+      phone: phone,
       button: button,
       menu: _SpaceMenu(
+        phone: phone,
         onClose: () => setState(() => _spaceMenuOpen = false),
-        dark: companion && _companionDark,
-        onExitCompanion: companion
-            ? () {
-                setState(() => _spaceMenuOpen = false);
-                _closeReadingCompanion();
-              }
-            : null,
       ),
     );
   }
 
-  Widget _buildCompanionTopBar(BuildContext context, Widget readerTools) {
+  Widget _buildCompanionTopBar(
+    BuildContext context,
+    Widget? formats,
+    Widget? extension,
+    Widget? actions,
+  ) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final ink = dark ? const Color(0xFFE6E3DC) : const Color(0xFF262626);
     final wide = MediaQuery.sizeOf(context).width >= 600;
-    final title = _spaceSwitcher(companion: true, ink: ink, compact: !wide);
 
     void openSidebar() {
       _readingCompanionKey.currentState?.closeReaderPanelForBack();
       _openReadingSidebar();
     }
 
-    final sidebar = ReadingCompanionSidebarButton(
-      onPressed: openSidebar,
-      color: ink,
-    );
-    final trailing = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        readerTools,
-        IconButton(
-          tooltip: '笔记',
-          icon: CapabilityArtwork(
-            catalogId: 'notes',
-            kind: 'plugin',
-            size: wide ? 25.5 : 22,
-          ),
-          onPressed: () {
-            _readingCompanionKey.currentState?.closeReaderPanelForBack();
-            unawaited(_openNotesPanel());
-          },
-        ),
-      ],
-    );
-
     return Material(
       color: dark ? const Color(0xFF191B1E) : const Color(0xFFFEFEFE),
-      child: SizedBox(
-        height: readingCompanionToolbarHeight(context),
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: wide ? 20 : 4),
-          child: Row(
-            children: [
-              sidebar,
-              Expanded(
-                child: Align(
-                  alignment: wide
-                      ? const Alignment(.47, 0)
-                      : Alignment.centerLeft,
-                  child: title,
-                ),
-              ),
-              trailing,
-            ],
+      child: ReadingCompanionToolbar(
+        formats: formats,
+        leading: [
+          ReadingCompanionSidebarButton(onPressed: openSidebar, color: ink),
+          ?extension,
+        ],
+        trailing: [
+          ?actions,
+          IconButton(
+            tooltip: '笔记',
+            icon: CapabilityArtwork(
+              catalogId: 'notes',
+              kind: 'plugin',
+              size: wide ? 25.5 : 22,
+            ),
+            onPressed: () {
+              _readingCompanionKey.currentState?.closeReaderPanelForBack();
+              unawaited(_openNotesPanel());
+            },
           ),
-        ),
+        ],
       ),
     );
   }
@@ -15000,7 +14977,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         unawaited(_openSelectedTaskCompanion());
                       },
                       padding: EdgeInsets.zero,
-                      icon: const CapabilityArtwork(
+                      icon: CapabilityArtwork(
                         catalogId: 'reading-companion',
                         kind: 'plugin',
                         size: _topBarIconSize,
@@ -15017,7 +14994,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       width: 44,
                       height: 44,
                       child: Center(
-                        child: const CapabilityArtwork(
+                        child: CapabilityArtwork(
                           catalogId: 'notes',
                           kind: 'plugin',
                           size: _topBarIconSize,
@@ -15152,18 +15129,16 @@ class _WelcomeCopy extends StatelessWidget {
 
 class _SpaceSwitcher extends StatelessWidget {
   const _SpaceSwitcher({
+    required this.phone,
     required this.title,
     required this.expanded,
     required this.onToggle,
-    this.foreground,
-    this.compact = false,
   });
 
   final String title;
   final bool expanded;
   final VoidCallback onToggle;
-  final Color? foreground;
-  final bool compact;
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -15175,10 +15150,7 @@ class _SpaceSwitcher extends StatelessWidget {
         onTap: onToggle,
         behavior: HitTestBehavior.opaque,
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 2 : 10,
-            vertical: 9,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -15188,40 +15160,25 @@ class _SpaceSwitcher extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color:
-                        foreground ??
-                        (expanded
-                            ? const Color(0xFF9B9DA0)
-                            : const Color(0xFF343639)),
-                    fontSize: compact ? 15 : 19,
+                    color: expanded
+                        ? const Color(0xFF9B9DA0)
+                        : const Color(0xFF343639),
+                    fontSize: phone ? 17.1 : 19,
                     height: 1,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
-              SizedBox(width: compact ? 3 : 8),
-              if (foreground case final tint?)
-                SvgPicture.asset(
-                  expanded
-                      ? 'assets/icons/extension_market/detail/caret-up.svg'
-                      : 'assets/icons/extension_market/detail/caret-down.svg',
-                  width: compact ? 11 : 14,
-                  height: compact ? 11 : 14,
-                  colorFilter: ColorFilter.mode(tint, BlendMode.srcIn),
-                  excludeFromSemantics: true,
-                )
-              else
-                Icon(
-                  expanded
-                      ? PhosphorIconsRegular.caretUp
-                      : PhosphorIconsRegular.caretDown,
-                  color:
-                      foreground ??
-                      (expanded
-                          ? const Color(0xFFB0B2B5)
-                          : const Color(0xFF65676A)),
-                  size: compact ? 13 : 16,
-                ),
+              SizedBox(width: phone ? 7.2 : 8),
+              Icon(
+                expanded
+                    ? PhosphorIconsRegular.caretUp
+                    : PhosphorIconsRegular.caretDown,
+                color: expanded
+                    ? const Color(0xFFB0B2B5)
+                    : const Color(0xFF65676A),
+                size: phone ? 14.4 : 16,
+              ),
             ],
           ),
         ),
@@ -15231,7 +15188,12 @@ class _SpaceSwitcher extends StatelessWidget {
 }
 
 class _AnchoredSpaceMenu extends StatefulWidget {
-  const _AnchoredSpaceMenu({required this.button, required this.menu});
+  final bool phone;
+  const _AnchoredSpaceMenu({
+    required this.phone,
+    required this.button,
+    required this.menu,
+  });
 
   final Widget button;
   final Widget menu;
@@ -15255,7 +15217,10 @@ class _AnchoredSpaceMenuState extends State<_AnchoredSpaceMenu> {
       final padding = MediaQuery.paddingOf(Overlay.of(context).context);
       final leftEdge = padding.left + 8;
       final rightEdge = info.overlaySize.width - padding.right - 8;
-      final width = min(264.0, max(0.0, rightEdge - leftEdge));
+      final width = min(
+        widget.phone ? 212.0 : 264.0,
+        max(0.0, rightEdge - leftEdge),
+      );
       final left = (button.center.dx - width / 2)
           .clamp(leftEdge, max(leftEdge, rightEdge - width))
           .toDouble();
@@ -15279,28 +15244,21 @@ class _AnchoredSpaceMenuState extends State<_AnchoredSpaceMenu> {
 }
 
 class _SpaceMenu extends StatelessWidget {
-  const _SpaceMenu({
-    required this.onClose,
-    required this.dark,
-    this.onExitCompanion,
-  });
+  final bool phone;
+  const _SpaceMenu({required this.phone, required this.onClose});
 
   final VoidCallback onClose;
-  final bool dark;
-  final VoidCallback? onExitCompanion;
 
   @override
   Widget build(BuildContext context) {
     return Material(
       color: Colors.transparent,
       child: Container(
-        padding: const EdgeInsets.all(6),
+        padding: EdgeInsets.all(phone ? 4 : 6),
         decoration: BoxDecoration(
-          color: dark ? const Color(0xFF242629) : Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: dark ? const Color(0xFF3B3D40) : const Color(0xFFF0F0F1),
-          ),
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(phone ? 14 : 18),
+          border: Border.all(color: const Color(0xFFF0F0F1)),
           boxShadow: const [
             BoxShadow(
               color: Color(0x18000000),
@@ -15313,26 +15271,19 @@ class _SpaceMenu extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             _SpaceMenuItem(
+              phone: phone,
               title: '学习空间',
               description: '阅读、研究、整理知识',
-              dark: dark,
               selected: true,
               onTap: onClose,
             ),
             _SpaceMenuItem(
+              phone: phone,
               title: '创作空间',
               description: '构思、写作、打磨作品',
               status: '暂未开放',
-              dark: dark,
               onTap: onClose,
             ),
-            if (onExitCompanion case final exit?)
-              _SpaceMenuItem(
-                title: '退出伴读',
-                dark: dark,
-                icon: Icons.exit_to_app,
-                onTap: exit,
-              ),
           ],
         ),
       ),
@@ -15341,13 +15292,13 @@ class _SpaceMenu extends StatelessWidget {
 }
 
 class _SpaceMenuItem extends StatelessWidget {
+  final bool phone;
   const _SpaceMenuItem({
+    required this.phone,
     required this.title,
     this.description,
     this.status,
     required this.onTap,
-    required this.dark,
-    this.icon,
     this.selected = false,
   });
 
@@ -15355,15 +15306,12 @@ class _SpaceMenuItem extends StatelessWidget {
   final String? description;
   final String? status;
   final VoidCallback onTap;
-  final bool dark;
-  final IconData? icon;
   final bool selected;
 
   @override
   Widget build(BuildContext context) {
-    final secondaryInk = dark
-        ? const Color(0xFFB4B5B7)
-        : const Color(0xFF626468);
+    final scale = phone ? .8 : 1.0;
+    const secondaryInk = Color(0xFF626468);
     return Semantics(
       button: true,
       selected: selected ? true : null,
@@ -15371,19 +15319,21 @@ class _SpaceMenuItem extends StatelessWidget {
       onTap: onTap,
       excludeSemantics: true,
       child: Material(
-        color: selected
-            ? (dark ? const Color(0xFF36383B) : const Color(0xFFF1F2F3))
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        color: selected ? const Color(0xFFF1F2F3) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12 * scale),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(12 * scale),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: description == null ? 48 : 72,
+              minHeight: description == null
+                  ? 48
+                  : phone
+                  ? 56
+                  : 72,
             ),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(15, 9, 12, 9),
+              padding: const EdgeInsets.fromLTRB(15, 9, 12, 9) * scale,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -15395,10 +15345,8 @@ class _SpaceMenuItem extends StatelessWidget {
                         Text(
                           title,
                           style: TextStyle(
-                            color: dark
-                                ? const Color(0xFFE6E3DC)
-                                : const Color(0xFF36383B),
-                            fontSize: description == null ? 16.5 : 19,
+                            color: const Color(0xFF36383B),
+                            fontSize: description == null ? 16.5 : 19 * scale,
                             height: 1.15,
                             fontWeight: description == null
                                 ? FontWeight.w500
@@ -15406,12 +15354,12 @@ class _SpaceMenuItem extends StatelessWidget {
                           ),
                         ),
                         if (description case final detail?) ...[
-                          const SizedBox(height: 3),
+                          SizedBox(height: phone ? 2 : 3),
                           Text(
                             detail,
                             style: TextStyle(
                               color: secondaryInk,
-                              fontSize: 14,
+                              fontSize: 14 * scale,
                               height: 1.2,
                             ),
                           ),
@@ -15420,39 +15368,37 @@ class _SpaceMenuItem extends StatelessWidget {
                     ),
                   ),
                   if (status case final availability?) ...[
-                    const SizedBox(width: 8),
+                    SizedBox(width: phone ? 6 : 8),
                     Container(
                       constraints: const BoxConstraints(maxWidth: 108),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
+                      padding:
+                          const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ) *
+                          scale,
                       decoration: BoxDecoration(
-                        color: dark
-                            ? const Color(0xFF36383B)
-                            : const Color(0xFFF1F2F3),
-                        borderRadius: BorderRadius.circular(7),
+                        color: const Color(0xFFF1F2F3),
+                        borderRadius: BorderRadius.circular(7 * scale),
                       ),
                       child: Text(
                         availability,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: secondaryInk,
-                          fontSize: 13,
+                          fontSize: 13 * scale,
                           height: 1.2,
                         ),
                       ),
                     ),
                   ],
-                  if (selected || icon != null)
+                  if (selected)
                     Padding(
                       padding: const EdgeInsets.only(left: 12),
                       child: Icon(
-                        icon ?? Icons.check,
-                        color: dark
-                            ? const Color(0xFFD3D2CF)
-                            : const Color(0xFF55575A),
-                        size: 19,
+                        Icons.check,
+                        color: const Color(0xFF55575A),
+                        size: 19 * scale,
                       ),
                     ),
                 ],
@@ -15642,6 +15588,7 @@ class _HomeComposerState extends State<_HomeComposer> {
   final _composerVoiceButtonKey = GlobalKey();
   final _composerSendButtonKey = GlobalKey();
   final _composerExpandButtonKey = GlobalKey();
+  bool _thinkingOpen = false;
   bool _hasScrollableDraft = false;
   bool? _pendingScrollableDraft;
   int _metricsRevision = 0;
@@ -15770,6 +15717,9 @@ class _HomeComposerState extends State<_HomeComposer> {
 
   @override
   Widget build(BuildContext context) {
+    final phone = !isLearningTablet(context) && !widget.expanded;
+    final radius = phone ? 21.6 : 24.0;
+    final hideControls = phone && _thinkingOpen;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final panelOpen = widget.attachmentPanelOpen && !widget.expanded;
     final panelPending = widget.attachmentPanelPending && !widget.expanded;
@@ -15792,12 +15742,16 @@ class _HomeComposerState extends State<_HomeComposer> {
               excluding: widget.voiceRecording,
               child: Container(
                 constraints: BoxConstraints(
-                  minHeight: widget.expanded ? 0 : 112,
+                  minHeight: widget.expanded
+                      ? 0
+                      : phone
+                      ? 102
+                      : 112,
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(widget.expanded ? 16 : 24),
-                    bottom: Radius.circular(widget.expanded ? 0 : 24),
+                    top: Radius.circular(widget.expanded ? 16 : radius),
+                    bottom: Radius.circular(widget.expanded ? 0 : radius),
                   ),
                   boxShadow: widget.expanded
                       ? null
@@ -15813,8 +15767,8 @@ class _HomeComposerState extends State<_HomeComposer> {
                 child: _ComposerGlassBackdrop(
                   expanded: widget.expanded,
                   borderRadius: BorderRadius.vertical(
-                    top: Radius.circular(widget.expanded ? 16 : 24),
-                    bottom: Radius.circular(widget.expanded ? 0 : 24),
+                    top: Radius.circular(widget.expanded ? 16 : radius),
+                    bottom: Radius.circular(widget.expanded ? 0 : radius),
                   ),
                   child: Container(
                     decoration: BoxDecoration(
@@ -15827,8 +15781,8 @@ class _HomeComposerState extends State<_HomeComposer> {
                               colors: [Color(0xEDFFFFFF), Color(0xCFFFFFFF)],
                             ),
                       borderRadius: BorderRadius.vertical(
-                        top: Radius.circular(widget.expanded ? 16 : 24),
-                        bottom: Radius.circular(widget.expanded ? 0 : 24),
+                        top: Radius.circular(widget.expanded ? 16 : radius),
+                        bottom: Radius.circular(widget.expanded ? 0 : radius),
                       ),
                       border: widget.expanded
                           ? null
@@ -15838,7 +15792,9 @@ class _HomeComposerState extends State<_HomeComposer> {
                             ),
                     ),
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+                      padding: phone
+                          ? const EdgeInsets.fromLTRB(6, 7, 6, 4)
+                          : const EdgeInsets.all(8),
                       child: Column(
                         mainAxisSize: widget.expanded
                             ? MainAxisSize.max
@@ -15890,7 +15846,11 @@ class _HomeComposerState extends State<_HomeComposer> {
                                 : FlexFit.loose,
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                minHeight: widget.expanded ? 0 : 48,
+                                minHeight: widget.expanded
+                                    ? 0
+                                    : phone
+                                    ? 41.6
+                                    : 48,
                               ),
                               child: Stack(
                                 children: [
@@ -15972,13 +15932,16 @@ class _HomeComposerState extends State<_HomeComposer> {
                                                 decoration: InputDecoration(
                                                   isCollapsed: true,
                                                   border: InputBorder.none,
-                                                  hintText:
-                                                      widget.focusNode.hasFocus
+                                                  hintText: hideControls
+                                                      ? null
+                                                      : widget
+                                                            .focusNode
+                                                            .hasFocus
                                                       ? '随心输入...'
                                                       : '发消息或按住说话',
-                                                  hintStyle: const TextStyle(
+                                                  hintStyle: TextStyle(
                                                     color: Color(0xFF777777),
-                                                    fontSize: 16,
+                                                    fontSize: phone ? 14.4 : 16,
                                                     height: 1.1,
                                                     fontWeight: FontWeight.w400,
                                                   ),
@@ -16069,10 +16032,12 @@ class _HomeComposerState extends State<_HomeComposer> {
                                     selection: widget.modelSelection,
                                     enabled: widget.modelSelectionEnabled,
                                     onOpen: widget.focusNode.unfocus,
+                                    onVisibilityChanged: (open) =>
+                                        setState(() => _thinkingOpen = open),
                                     onChanged: widget.onModelSelectionChanged,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
+                                SizedBox(width: phone ? 0 : 4),
                                 if (!widget.isEditingMessage)
                                   KeyedSubtree(
                                     key: _composerVoiceButtonKey,
@@ -16082,7 +16047,7 @@ class _HomeComposerState extends State<_HomeComposer> {
                                           'assets/images/home_composer_microphone.svg',
                                     ),
                                   ),
-                                const SizedBox(width: 4),
+                                SizedBox(width: phone ? 0 : 4),
                                 KeyedSubtree(
                                   key: _composerSendButtonKey,
                                   child:
@@ -16222,6 +16187,8 @@ class _HomeComposerState extends State<_HomeComposer> {
         if (!widget.expanded)
           SkillsPluginsComposerControls(
             isReadingSpace: true,
+            compactHome: phone,
+            hideToolbar: hideControls,
             contextSnapshot: widget.contextSnapshot,
             contextBusy: widget.contextBusy,
             onCompressContext: widget.onCompressContext,
@@ -16684,7 +16651,7 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
       expanded: rows.isEmpty ? null : _expanded,
     );
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 1),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -17312,7 +17279,7 @@ Widget? savedAgentProcessSummary(
   if (compressing || compressed) {
     return Padding(
       key: ValueKey('process:${message.id}'),
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 1),
       child: Semantics(
         liveRegion: true,
         child: ReplyStatusHeader(
@@ -19410,11 +19377,11 @@ class _ConversationMessagesState extends State<_ConversationMessages>
                               );
                               return KeyedSubtree(
                                 key: itemKeys[index],
-                                child: Padding(
+                                // The question already supplies the gap before both live and saved replies.
+                                child: KeyedSubtree(
                                   key: _messageAnchorKey(
                                     'stream:$activeQuestionId',
                                   ),
-                                  padding: const EdgeInsets.only(top: 20),
                                   child: child,
                                 ),
                               );
@@ -20672,8 +20639,9 @@ class _ReplyActionBar extends StatelessWidget {
               excludeFromSemantics: true,
             ),
           );
-    return SizedBox.square(
-      dimension: touchSize,
+    return SizedBox(
+      width: touchSize,
+      height: 48,
       child: Semantics(
         button: true,
         label: label,
@@ -20682,10 +20650,7 @@ class _ReplyActionBar extends StatelessWidget {
           tooltip: label,
           onPressed: onPressed,
           padding: EdgeInsets.zero,
-          constraints: BoxConstraints.tightFor(
-            width: touchSize,
-            height: touchSize,
-          ),
+          constraints: BoxConstraints.tightFor(width: touchSize, height: 48),
           splashRadius: touchSize / 2,
           icon: icon,
         ),
@@ -20696,8 +20661,11 @@ class _ReplyActionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      const touchSize = 48.0;
-      const iconSize = 18.0;
+      final phone = !isLearningTablet(context);
+      final touchSize = phone ? 42.0 : 48.0;
+      final iconSize = phone ? 16.0 : 18.0;
+      // Align the glyph edges, not the outer bounds of the tap targets.
+      final inset = (touchSize - iconSize) / 2;
       final actions = <Widget>[
         if (versionCount > 1)
           _MessageVersionSwitcher(
@@ -20745,12 +20713,13 @@ class _ReplyActionBar extends StatelessWidget {
         ),
       ];
       return SizedBox(
-        height: touchSize,
+        height: 48,
         child: Stack(
+          clipBehavior: Clip.none,
           children: [
             Positioned(
-              left: 0,
-              right: 56,
+              left: -inset,
+              right: touchSize + 8 - inset,
               top: 0,
               bottom: 0,
               child: SingleChildScrollView(
@@ -20759,7 +20728,7 @@ class _ReplyActionBar extends StatelessWidget {
               ),
             ),
             Positioned(
-              right: 0,
+              right: -inset,
               top: 0,
               bottom: 0,
               child: _button(
@@ -20797,12 +20766,15 @@ class _MessageVersionSwitcher extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compact = !alignVisibleTrailingEdge && !isLearningTablet(context);
     final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
     final digits = count.toString().length;
     final numberWidth = (36 + (digits - 1) * 20) * scale;
-    final width = numberWidth + 60;
+    final arrowWidth = compact ? 42.0 : 48.0;
+    final side = compact ? 24.0 : 30.0;
+    final width = numberWidth + 2 * side;
     Widget arrow(bool previous, VoidCallback? onPressed) => SizedBox(
-      width: 48,
+      width: arrowWidth,
       height: 48,
       child: IconButton(
         alignment: alignVisibleTrailingEdge
@@ -20821,8 +20793,8 @@ class _MessageVersionSwitcher extends StatelessWidget {
           previous
               ? 'assets/images/home_version_previous.svg'
               : 'assets/images/home_version_next.svg',
-          width: 10,
-          height: 20,
+          width: compact ? 8 : 10,
+          height: compact ? 16 : 20,
           excludeFromSemantics: true,
           colorFilter: ColorFilter.mode(
             onPressed == null
@@ -20841,7 +20813,7 @@ class _MessageVersionSwitcher extends StatelessWidget {
           Positioned(left: 0, top: 0, child: arrow(true, onPrevious)),
           Positioned(right: 0, top: 0, child: arrow(false, onNext)),
           Positioned(
-            left: alignVisibleTrailingEdge ? 47 : 30,
+            left: alignVisibleTrailingEdge ? 47 : side,
             top: 0,
             width: numberWidth,
             height: 48,
@@ -20853,10 +20825,10 @@ class _MessageVersionSwitcher extends StatelessWidget {
                     child: Text(
                       '${index + 1} / $count',
                       maxLines: 1,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        color: Color(0xFF73777F),
-                        fontFeatures: [FontFeature.tabularFigures()],
+                      style: TextStyle(
+                        fontSize: compact ? 13 : 16,
+                        color: const Color(0xFF73777F),
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ),
@@ -21016,15 +20988,16 @@ class _ComposerGlassControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scale = isLearningTablet(context) ? 1.0 : .9;
     return Container(
-      width: 36,
-      height: 36,
+      width: 36 * scale,
+      height: 36 * scale,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: const Color(0xA6F5F5F6),
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(11 * scale),
       ),
-      child: child,
+      child: scale == 1 ? child : Transform.scale(scale: scale, child: child),
     );
   }
 }

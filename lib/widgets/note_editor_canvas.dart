@@ -11,7 +11,7 @@ import 'note_editor_grid.dart';
 import 'note_editor_host.dart';
 import 'note_editor_selection.dart';
 
-double _paragraphGap(bool wide) => wide ? 9 : 12;
+const _paragraphGap = 9.0;
 
 const _bodyCaretSlop = 8.0;
 
@@ -129,8 +129,9 @@ class NoteEditorCanvas extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final wide = width >= 600;
-        final inset = notePageInset(width);
-        final editorInset = inset - noteTableHandleGutter;
+        final inset = notePageInset(context, width);
+        final gutter = noteEditorGutter(context);
+        final editorInset = inset - gutter;
         final mediaCaret = host.mediaCaret;
         final textStyles = quill.DefaultStyles.getInstance(context);
         quill.QuillRawEditorState? rawEditor() {
@@ -147,7 +148,7 @@ class NoteEditorCanvas extends StatelessWidget {
             host,
             onLaunchUrl: onLaunchUrl,
             wide: wide,
-            margin: noteTableHandleGutter,
+            margin: gutter,
             defaults: textStyles,
             showCursor: showCursor,
             contextMenuBuilder: contextMenuBuilder,
@@ -167,8 +168,7 @@ class NoteEditorCanvas extends StatelessWidget {
                 return true;
               }
               final x = details.localPosition.dx;
-              if (x < noteTableHandleGutter ||
-                  x > width - 2 * editorInset - noteTableHandleGutter) {
+              if (x < gutter || x > width - 2 * editorInset - gutter) {
                 final render = rawEditor()?.renderEditor;
                 if (render == null ||
                     !noteHitsBodyText(
@@ -198,7 +198,7 @@ class NoteEditorCanvas extends StatelessWidget {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: onBlank,
-                child: _heading(wide, inset),
+                child: _heading(wide, inset, compactNoteEditor(context)),
               ),
             ),
             SliverToBoxAdapter(
@@ -215,7 +215,6 @@ class NoteEditorCanvas extends StatelessWidget {
                           )
                         : _bodyLead(
                             context,
-                            wide: wide,
                             child: mediaCaret == null
                                 ? editor(showCursor: true)
                                 : ValueListenableBuilder<NoteMediaCaret?>(
@@ -266,71 +265,79 @@ class NoteEditorCanvas extends StatelessWidget {
     child: const SizedBox(height: 105, width: double.infinity),
   );
 
-  Widget _bodyLead(
-    BuildContext context, {
-    required bool wide,
-    required Widget child,
-  }) => ListenableBuilder(
-    listenable: controller,
-    child: child,
-    builder: (context, editor) {
-      final document = controller.document;
-      final legacyBlockFirst =
-          onLeadingBody != null && noteStartsWithPageBlock(document);
-      final firstLine = document.querySegmentLeafNode(0).line;
-      final emptyBodyLead =
-          firstLine != null &&
-          firstLine.length == 1 &&
-          firstLine.style.isEmpty &&
-          noteIsPageBlockLine(firstLine.nextLine);
-      final lineHeight =
-          MediaQuery.textScalerOf(context).scale(noteBodySize) * 1.55;
-      final bodyRow = Padding(
-        padding: const EdgeInsets.symmetric(horizontal: noteTableHandleGutter),
-        child: SizedBox(
-          height: lineHeight,
-          child: const Align(
-            alignment: AlignmentDirectional.topStart,
-            child: Text(
-              '正文',
-              style: TextStyle(
-                color: noteEditorMuted,
-                fontFamily: 'NotoSansCJKSC',
-                fontSize: noteBodySize,
-                height: 1.55,
+  Widget _bodyLead(BuildContext context, {required Widget child}) =>
+      ListenableBuilder(
+        listenable: controller,
+        child: child,
+        builder: (context, editor) {
+          final document = controller.document;
+          final legacyBlockFirst =
+              onLeadingBody != null && noteStartsWithPageBlock(document);
+          final firstLine = document.querySegmentLeafNode(0).line;
+          final emptyBodyLead =
+              firstLine != null &&
+              firstLine.length == 1 &&
+              firstLine.style.isEmpty &&
+              noteIsPageBlockLine(firstLine.nextLine);
+          final lineHeight =
+              MediaQuery.textScalerOf(context).scale(noteBodySize) * 1.55;
+          final bodyRow = Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: noteEditorGutter(context),
+            ),
+            child: SizedBox(
+              height: lineHeight,
+              child: const Align(
+                alignment: AlignmentDirectional.topStart,
+                child: Text(
+                  '正文',
+                  style: TextStyle(
+                    color: noteEditorMuted,
+                    fontFamily: 'NotoSansCJKSC',
+                    fontSize: noteBodySize,
+                    height: 1.55,
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
+          );
+          return Stack(
+            children: [
+              Padding(
+                padding: EdgeInsets.only(
+                  top: legacyBlockFirst ? lineHeight + _paragraphGap : 0,
+                ),
+                child: editor,
+              ),
+              if (legacyBlockFirst || emptyBodyLead)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: legacyBlockFirst
+                      ? GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onLeadingBody,
+                          child: bodyRow,
+                        )
+                      : IgnorePointer(child: bodyRow),
+                ),
+            ],
+          );
+        },
       );
-      return Stack(
-        children: [
-          Padding(
-            padding: EdgeInsets.only(
-              top: legacyBlockFirst ? lineHeight + _paragraphGap(wide) : 0,
-            ),
-            child: editor,
-          ),
-          if (legacyBlockFirst || emptyBodyLead)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: legacyBlockFirst
-                  ? GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onLeadingBody,
-                      child: bodyRow,
-                    )
-                  : IgnorePointer(child: bodyRow),
-            ),
-        ],
-      );
-    },
-  );
 
-  Widget _heading(bool wide, double inset) => Padding(
-    padding: EdgeInsets.fromLTRB(inset, wide ? 24 : 16, inset, 12),
+  Widget _heading(bool wide, double inset, bool compact) => Padding(
+    padding: EdgeInsets.fromLTRB(
+      inset,
+      compact
+          ? 12
+          : wide
+          ? 24
+          : 16,
+      inset,
+      compact ? 9 : 12,
+    ),
     child: TextField(
       controller: titleController,
       focusNode: titleFocusNode,
@@ -340,9 +347,9 @@ class NoteEditorCanvas extends StatelessWidget {
       contextMenuBuilder: (context, editor) =>
           noteEditorFieldMenu(context, editor, keepBelowPageChrome: true),
       maxLines: null,
-      style: const TextStyle(
+      style: TextStyle(
         fontFamily: 'NotoSansCJKSC',
-        fontSize: noteTitleSize,
+        fontSize: compact ? 23 : noteTitleSize,
         fontWeight: FontWeight.w700,
         color: noteEditorInk,
         height: 1.4,
@@ -394,7 +401,7 @@ quill.QuillEditorConfig noteEditorConfig(
     const quill.VerticalSpacing(0, 0),
     null,
   );
-  final paragraph = style(noteBodySize, FontWeight.w400, _paragraphGap(wide));
+  final paragraph = style(noteBodySize, FontWeight.w400, _paragraphGap);
   bool isEmbedded(Offset position, {bool includeLinks = true}) =>
       gestureContext != null &&
       noteEditorOwnsEmbeddedTap(
@@ -609,7 +616,7 @@ quill.HorizontalSpacing _noteListIndent(
       block.style.attributes[quill.Attribute.indent.key]?.value as int? ?? 0;
   final width = MediaQuery.sizeOf(context).width;
   final columnWidth = _noteMarkerColumnWidth(context);
-  final available = (width - 2 * notePageInset(width) - 48).clamp(
+  final available = (width - 2 * notePageInset(context, width) - 48).clamp(
     columnWidth,
     double.infinity,
   );

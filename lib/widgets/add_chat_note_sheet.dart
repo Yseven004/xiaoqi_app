@@ -843,7 +843,7 @@ class _SheetState extends State<AddChatNoteSheet>
           child: Padding(
             padding: EdgeInsets.symmetric(vertical: _tablet ? 16 : 8),
             child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 if (selecting)
                   Checkbox(
@@ -947,8 +947,8 @@ class _SheetState extends State<AddChatNoteSheet>
                 if (!selecting)
                   IconButton(
                     tooltip: '笔记操作',
-                    alignment: Alignment.topRight,
-                    padding: const EdgeInsets.only(top: 2, right: 1),
+                    alignment: Alignment.centerRight,
+                    padding: const EdgeInsets.only(right: 1),
                     style: IconButton.styleFrom(
                       minimumSize: _tablet
                           ? const Size(52, 48)

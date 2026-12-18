@@ -346,19 +346,23 @@ class _HistoryVersionPageState extends State<_HistoryVersionPage> {
                         )
                       : LayoutBuilder(
                           builder: (context, constraints) {
-                            final inset = notePageInset(constraints.maxWidth);
+                            final inset = notePageInset(
+                              context,
+                              constraints.maxWidth,
+                            );
+                            final gutter = noteEditorGutter(context);
                             return ListView(
                               padding: EdgeInsets.fromLTRB(
-                                inset - noteTableHandleGutter,
+                                inset - gutter,
                                 22,
-                                inset - noteTableHandleGutter,
+                                inset - gutter,
                                 24,
                               ),
                               children: [
                                 if (note.title.isNotEmpty) ...[
                                   Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: noteTableHandleGutter,
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: gutter,
                                     ),
                                     child: Text(
                                       note.title,

@@ -438,7 +438,9 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
         automatic ? room : preferredWidth,
         (!automatic && storedAspect != null
                 ? storedWidth / storedAspect
-                : noteMediaPlaceholderHeight)
+                : compactNoteEditor(context)
+                ? 122.0
+                : 152.0)
             .clamp(minHeight, math.max(720.0, minHeight)),
       );
     }
@@ -729,7 +731,7 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
         },
         child: LayoutBuilder(
           builder: (context, constraints) {
-            const gutter = noteTableHandleGutter;
+            final gutter = noteEditorGutter(context);
             final room = constraints.maxWidth - 2 * gutter;
             if (!room.isFinite || room < 1) return const SizedBox.shrink();
             final minWidth = math.min(
@@ -740,7 +742,9 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                   ? 96.0
                   : 96.0 * math.min(_mediaContent?.aspect ?? 1.0, 1.0),
             );
-            final minHeight = 124.0 + math.max(0.0, textScale - 1.0) * 96;
+            final minHeight =
+                (compactNoteEditor(context) ? 122.0 : 124.0) +
+                math.max(0.0, textScale - 1.0) * 96;
             final pending = _dragGeometry;
             final geometry = pending == null
                 ? _geometry(room, minWidth, minHeight)
@@ -1017,7 +1021,12 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                 child: Stack(
                   children: [
                     Padding(
-                      padding: EdgeInsets.fromLTRB(gutter, top, gutter, 22),
+                      padding: EdgeInsets.fromLTRB(
+                        gutter,
+                        top,
+                        gutter,
+                        noteBlockBottom(context),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [

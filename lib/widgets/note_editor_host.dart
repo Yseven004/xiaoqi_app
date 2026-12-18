@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../services/note_editor_visual_artifact.dart';
+import 'learning_controls.dart' show isLearningTablet;
 
 export 'note_editor_typography.dart';
 
@@ -21,9 +22,15 @@ const noteEditorSelection = Color(0xFF1A73E8);
 const noteEditorDanger = Color(0xFFD93025);
 const noteEditorMenuHighlight = Color(0xFFF1F2F4);
 
-const noteTableHandleGutter = 24.0;
-const noteMediaPlaceholderHeight = 152.0;
-double notePageInset(double width) => (width * .055).clamp(24.0, 56.0);
+bool compactNoteEditor(BuildContext context) => !isLearningTablet(context);
+
+// Text, table handles, media grips and drag coordinates share the same rail.
+double noteEditorGutter(BuildContext context) =>
+    compactNoteEditor(context) ? 18 : 24;
+double notePageInset(BuildContext context, double width) =>
+    compactNoteEditor(context) ? 18 : (width * .055).clamp(24.0, 56.0);
+double noteBlockBottom(BuildContext context) =>
+    compactNoteEditor(context) ? 15 : 22;
 
 enum NoteGenerationPhase { idle, running, failed, cancelled }
 
@@ -483,6 +490,7 @@ class NoteEditorPressable extends StatefulWidget {
     required this.onTap,
     this.onTapWhenOpen,
     this.label,
+    this.targetSize = 48,
     this.persistent = false,
     this.shape = const StadiumBorder(),
     this.pressedColor = noteEditorMenuHighlight,
@@ -492,6 +500,7 @@ class NoteEditorPressable extends StatefulWidget {
   final FutureOr<void> Function(BuildContext)? onTap;
   final VoidCallback? onTapWhenOpen;
   final String? label;
+  final double targetSize;
   final bool persistent;
   final ShapeBorder shape;
   final Color pressedColor;
@@ -538,8 +547,8 @@ class _NoteEditorPressableState extends State<NoteEditorPressable> {
         child: widget.label == null
             ? widget.child
             : SizedBox(
-                width: 48,
-                height: 48,
+                width: widget.targetSize,
+                height: widget.targetSize,
                 child: Center(child: widget.child),
               ),
       ),

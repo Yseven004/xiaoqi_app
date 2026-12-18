@@ -10,6 +10,7 @@ import 'package:xiaoqi_app/pages/note_editor_page.dart';
 import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/note_editor_backend.dart';
+import 'package:xiaoqi_app/widgets/learning_glyph.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -274,6 +275,64 @@ void main() {
       });
     },
   );
+
+  for (final width in [320.0, 360.0, 800.0]) {
+    testWidgets('笔记操作垂直居中，工具栏和空白媒体适配 $width dp', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final phone = width < 600;
+      await tester.runAsync(() => seed(title: '示例笔记', body: '第一段'));
+      await tester.pumpWidget(
+        const MaterialApp(
+          localizationsDelegates: [FlutterQuillLocalizations.delegate],
+          home: NoteManagementPage(),
+        ),
+      );
+      await waitFor(tester, find.text('示例笔记'));
+      final more = find.descendant(
+        of: find.byTooltip('笔记操作'),
+        matching: find.byType(LearningGlyph),
+      );
+      final entry = find
+          .ancestor(of: find.text('示例笔记'), matching: find.byType(InkWell))
+          .first;
+      expect(
+        tester.getCenter(more).dy,
+        closeTo(tester.getCenter(entry).dy, .5),
+      );
+      await tap(tester, find.text('示例笔记'));
+      final title = find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.hintText == '标题',
+      );
+      await waitFor(tester, title);
+      final titleField = tester.widget<TextField>(title);
+      expect(titleField.style?.fontSize, phone ? 23 : 26);
+      expect(titleField.controller?.text, '示例笔记');
+      expect(tester.getTopLeft(title).dx, closeTo(phone ? 18 : 44, .5));
+      final back = find.byTooltip('返回笔记列表');
+      expect(tester.getCenter(back).dx, closeTo(phone ? 30 : 68, .5));
+      expect(tester.getSize(back), const Size.square(48));
+      final insert = find.byTooltip('插入图片');
+      expect(tester.getSize(insert).width, phone ? 42 : 48);
+      expect(
+        tester.getCenter(insert).dy,
+        tester.getCenter(find.byTooltip('更多操作')).dy,
+      );
+      await tap(tester, insert);
+      final media = find.byKey(const ValueKey('media-surface'));
+      await waitFor(tester, media);
+      expect(tester.getSize(media).height, phone ? 122 : 152);
+      expect(
+        tester.getTopLeft(media).dx,
+        closeTo(tester.getTopLeft(title).dx, .5),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('tapping a text note still opens the editor', (tester) async {
     await tester.runAsync(() => seed(title: '可以编辑'));

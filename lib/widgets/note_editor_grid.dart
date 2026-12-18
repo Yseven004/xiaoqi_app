@@ -447,8 +447,8 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
         : '第 ${index + 1} 列操作';
     final isRow = axis == _GridAxis.row;
     return SizedBox(
-      width: isRow ? noteTableHandleGutter : _handleTarget,
-      height: isRow ? _handleTarget : noteTableHandleGutter,
+      width: isRow ? noteEditorGutter(context) : _handleTarget,
+      height: isRow ? _handleTarget : noteEditorGutter(context),
       child: _GridMenuHandle(
         label: label,
         menuOpen: _menuOpen && _axis == (axis: axis, index: index),
@@ -583,7 +583,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
       null => cell?.row,
     };
     final resizeColumn = _readOnly ? null : _resizeColumn;
-    const gutter = noteTableHandleGutter;
+    final gutter = noteEditorGutter(context);
     final table = Semantics(
       container: true,
       label: '表格',
@@ -592,7 +592,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
         groupId: this,
         onTapOutside: (_) => _leaveTable(),
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 22),
+          padding: EdgeInsets.only(bottom: noteBlockBottom(context)),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final available = constraints.hasBoundedWidth

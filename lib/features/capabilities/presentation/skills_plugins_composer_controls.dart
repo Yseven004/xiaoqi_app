@@ -11,6 +11,7 @@ import '../../../widgets/app_toast.dart';
 import '../../../widgets/composer_action_capsule.dart';
 import '../../../widgets/home_composer_menu.dart';
 import '../../../widgets/home_composer_sources.dart';
+import '../../../widgets/learning_controls.dart' show isLearningTablet;
 import '../../../widgets/pi_press_theme.dart';
 import '../data/capability_models.dart';
 import '../data/capability_cloud_sync.dart';
@@ -29,6 +30,8 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   const SkillsPluginsComposerControls({
     required this.isReadingSpace,
     this.isReadingDiscussion = false,
+    this.compactHome = false,
+    this.hideToolbar = false,
     this.contextSnapshot,
     this.contextBusy = false,
     this.onCompressContext,
@@ -60,6 +63,8 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final bool isReadingSpace;
   // Home and the reading companion both enable the shared workspace menu.
   final bool isReadingDiscussion;
+  final bool compactHome;
+  final bool hideToolbar;
   final bool contextBusy;
   final String? contextSnapshot;
   final VoidCallback? onCompressContext;
@@ -446,7 +451,7 @@ class _SkillsPluginsComposerControlsState
     }
   }
 
-  ComposerMenuItem _compressionAction() {
+  ComposerMenuItem _compressionAction({required bool compact}) {
     final id = widget.contextBusy ? null : widget.contextSnapshot;
     if (_usage == null || id != _usageId) {
       _usageId = id;
@@ -468,16 +473,17 @@ class _SkillsPluginsComposerControlsState
     Widget usage(bool icon) {
       final ink = Theme.of(context).colorScheme.onSurface;
       if (icon) {
-        return SizedBox.square(
-          dimension: 22,
+        final ring = SizedBox.square(
+          dimension: compact ? 18 : 22,
           child: CircularProgressIndicator(
             value: (percent ?? 0) / 100,
             color: ink.withValues(alpha: .82),
             backgroundColor: ink.withValues(alpha: .16),
-            strokeWidth: 3.4,
+            strokeWidth: compact ? 2.6 : 3.4,
             strokeCap: StrokeCap.round,
           ),
         );
+        return compact ? Center(child: ring) : ring;
       }
       final value = percent == null
           ? '—'
@@ -508,16 +514,6 @@ class _SkillsPluginsComposerControlsState
       },
     );
   }
-
-  ComposerMenuItem _quick(ComposerQuickAction action, [VoidCallback? select]) =>
-      ComposerMenuItem(
-        id: action.id,
-        title: action.label,
-        detail: action.summary,
-        showFullDetail: true,
-        art: SizedBox.square(dimension: 32, child: action.buildIcon()),
-        select: select ?? () => _selectBuiltin(action.id, action.label),
-      );
 
   ComposerMenuItem _builtinSkill(String id, String name, String intro) =>
       ComposerMenuItem(
@@ -562,6 +558,13 @@ class _SkillsPluginsComposerControlsState
   Widget _buildMenuOverlay(BuildContext context, OverlayChildLayoutInfo info) {
     final host = ComposerMenuHost(
       layout: info,
+      style: isLearningTablet(context)
+          ? ComposerMenuStyle.standard
+          : switch (_menu) {
+              _ComposerMenu.task => ComposerMenuStyle.phoneTasks,
+              _ComposerMenu.tools => ComposerMenuStyle.phoneTools,
+              _ => ComposerMenuStyle.standard,
+            },
       close: _closeMenu,
       onSearchFocus: _searchFocus,
       editorGroup: widget.editorTapRegionGroup,
@@ -589,6 +592,18 @@ class _SkillsPluginsComposerControlsState
           reopen: () => _openMenu(_ComposerMenu.sources),
         );
       case _ComposerMenu.tools:
+        ComposerMenuItem quick(
+          ComposerQuickAction action, [
+          VoidCallback? select,
+        ]) => ComposerMenuItem(
+          id: action.id,
+          title: action.label,
+          detail: host.compact ? action.compactSummary : action.summary,
+          keywords: host.compact ? action.summary : '',
+          art: SizedBox.square(dimension: 32, child: action.buildIcon()),
+          select: select ?? () => _selectBuiltin(action.id, action.label),
+        );
+
         return ListenableBuilder(
           listenable: Listenable.merge([
             _cloud.builtinSkillSettings,
@@ -620,18 +635,18 @@ class _SkillsPluginsComposerControlsState
               groups: [
                 ComposerMenuGroup('快捷操作', [
                   if (builtin('create-skill'))
-                    _quick(ComposerQuickAction.createSkill),
+                    quick(ComposerQuickAction.createSkill),
                   if (builtin(noteVisualizationSkillId) &&
                       settings?[superNotesId] != false)
-                    _quick(ComposerQuickAction.visualize, _selectVisualization),
+                    quick(ComposerQuickAction.visualize, _selectVisualization),
                   if (builtin(superNotesId))
-                    _quick(ComposerQuickAction.superNotes),
+                    quick(ComposerQuickAction.superNotes),
                   if (widget.onCompressContext != null &&
                       !widget.isReadingDiscussion &&
                       settings?[compressionSkill] == true &&
                       builtin(compressionSkill))
-                    _compressionAction(),
-                  _quick(ComposerQuickAction.drawing, () {
+                    _compressionAction(compact: host.compact),
+                  quick(ComposerQuickAction.drawing, () {
                     _closeMenu();
                     widget.onDrawingSelected();
                   }),
@@ -689,10 +704,16 @@ class _SkillsPluginsComposerControlsState
                   ),
               ],
               footer: [
-                ComposerMenuAction('添加工具', PhosphorIconsRegular.plus, () {
-                  _closeMenu();
-                  widget.onOpenMarket();
-                }, more: true),
+                ComposerMenuAction(
+                  '添加工具',
+                  PhosphorIconsRegular.plus,
+                  () {
+                    _closeMenu();
+                    widget.onOpenMarket();
+                  },
+                  more: true,
+                  compact: host.compact,
+                ),
               ],
             );
           },
@@ -834,6 +855,7 @@ class _SkillsPluginsComposerControlsState
 
   Widget _trigger(_ComposerMenu menu, String label, IconData icon) =>
       ComposerActionCapsule(
+        compactHome: widget.compactHome,
         label: label,
         icon: icon,
         art: menu == _ComposerMenu.task ? widget.taskArt : null,
@@ -864,8 +886,8 @@ class _SkillsPluginsComposerControlsState
     }
     final split = Container(
       width: 1,
-      height: 16,
-      margin: const EdgeInsets.symmetric(horizontal: 3),
+      height: widget.compactHome ? 14.4 : 16,
+      margin: EdgeInsets.symmetric(horizontal: widget.compactHome ? 2.7 : 3),
       color: Theme.of(context).dividerColor.withValues(alpha: .23),
     );
     return Column(
@@ -875,7 +897,7 @@ class _SkillsPluginsComposerControlsState
         if (widget.isReadingSpace && widget.reviewDraft != null)
           _draftReviewPanel(widget.reviewDraft!),
         Visibility(
-          visible: _menu == null,
+          visible: _menu == null && !widget.hideToolbar,
           maintainState: true,
           maintainAnimation: true,
           maintainSize: true,
@@ -924,7 +946,9 @@ class _SkillsPluginsComposerControlsState
                 children: [
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: EdgeInsets.only(
+                        bottom: widget.compactHome ? 0 : 8,
+                      ),
                       child: SingleChildScrollView(
                         primary: false,
                         scrollDirection: Axis.horizontal,

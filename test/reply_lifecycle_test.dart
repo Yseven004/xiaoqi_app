@@ -113,6 +113,7 @@ void main() {
         String text,
         String phase, {
         bool reduce = false,
+        bool finished = false,
       }) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -122,8 +123,8 @@ void main() {
                 child: ReplyStatusHeader(
                   text: text,
                   phase: phase,
-                  animated: true,
-                  expanded: false,
+                  animated: !finished,
+                  expanded: finished ? false : null,
                 ),
               ),
             ),
@@ -133,7 +134,11 @@ void main() {
 
       await render('我在运行代码', 'executing');
       final top = tester.getTopLeft(find.text('我在运行代码'));
-      expect(top.dx, 22);
+      expect(top.dx, 0);
+      expect(
+        tester.getTopLeft(find.byType(ReplyActivityIcon)).dx,
+        greaterThan(tester.getTopRight(find.text('我在运行代码')).dx),
+      );
       await tester.pump(const Duration(milliseconds: 550));
       expect(tester.getTopLeft(find.text('我在运行代码')), top);
       expect(find.byType(ShaderMask), findsOneWidget);
@@ -143,6 +148,9 @@ void main() {
       await render('我在搜索资料', 'searching', reduce: true);
       expect(find.byType(ShaderMask), findsNothing);
       expect(tester.binding.transientCallbackCount, 0);
+      expect(tester.getTopLeft(find.text('我在搜索资料')), top);
+      await render('用时 4 秒', '', finished: true);
+      expect(tester.getTopLeft(find.text('用时 4 秒')), top);
     },
   );
 

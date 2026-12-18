@@ -1,6 +1,34 @@
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
+
+enum ComposerMenuStyle { standard, phoneTasks, phoneTools }
+
+/// Marks the chat area below the actual header, including any safe-area inset.
+/// The overlay layout builder runs after the anchored subtree has been laid out.
+class ComposerMenuViewport extends InheritedWidget {
+  const ComposerMenuViewport({super.key, required super.child});
+
+  static double topOf(BuildContext context) {
+    final viewport = context
+        .getElementForInheritedWidgetOfExactType<ComposerMenuViewport>()
+        ?.findRenderObject();
+    if (viewport is RenderBox && viewport.hasSize) {
+      return viewport
+          .localToGlobal(
+            Offset.zero,
+            ancestor: Overlay.of(context).context.findRenderObject(),
+          )
+          .dy;
+    }
+    final view = View.of(context);
+    return view.padding.top / view.devicePixelRatio;
+  }
+
+  @override
+  bool updateShouldNotify(ComposerMenuViewport oldWidget) => false;
+}
 
 /// Every menu is placed from the editor's actual paint bounds, including when
 /// the editor grows to multiple lines. Its contents never resize the chat.
@@ -10,12 +38,15 @@ class ComposerMenuHost {
     required this.close,
     this.onSearchFocus,
     this.editorGroup,
+    this.style = ComposerMenuStyle.standard,
     this.back,
   });
   final OverlayChildLayoutInfo layout;
   final VoidCallback close;
   final ValueChanged<bool>? onSearchFocus;
   final Object? editorGroup;
+  final ComposerMenuStyle style;
+  bool get compact => style != ComposerMenuStyle.standard;
   final VoidCallback? back;
 }
 
@@ -53,7 +84,6 @@ class ComposerMenuItem {
     this.enabled = true,
     this.detail = '',
     this.trailing,
-    this.showFullDetail = false,
     this.keywords = '',
     this.contextLabel = '',
     this.selected = false,
@@ -64,7 +94,6 @@ class ComposerMenuItem {
   });
   final String id, title, detail, keywords;
   final Widget? trailing;
-  final bool showFullDetail;
   final String contextLabel;
   final Widget art;
   final VoidCallback select;
@@ -85,19 +114,21 @@ class ComposerMenuAction extends StatelessWidget {
     this.icon,
     this.onTap, {
     this.more = false,
+    this.compact = false,
     super.key,
   });
   final String label;
   final IconData icon;
   final VoidCallback onTap;
   final bool more;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => TextButton(
     onPressed: onTap,
     style: TextButton.styleFrom(
       foregroundColor: Theme.of(context).colorScheme.onSurface,
-      minimumSize: const Size(48, 52),
+      minimumSize: Size(48, compact ? 48 : 52),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
@@ -106,15 +137,18 @@ class ComposerMenuAction extends StatelessWidget {
           ? MainAxisAlignment.start
           : MainAxisAlignment.center,
       children: [
-        Icon(icon, size: 20),
-        const SizedBox(width: 8),
+        Icon(icon, size: compact ? 18 : 20),
+        SizedBox(width: compact ? 7.2 : 8),
         Flexible(
           fit: more ? FlexFit.tight : FlexFit.loose,
           child: Text(
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+            style: TextStyle(
+              fontSize: compact ? 13.5 : 15,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
         if (more) const Icon(PhosphorIconsRegular.caretRight, size: 16),
@@ -147,12 +181,16 @@ class ComposerMenuPanel extends StatefulWidget {
 class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     with WidgetsBindingObserver {
   static const _limit = 5;
+  bool get _phone => widget.host.compact;
   final _search = TextEditingController();
   final _focus = FocusNode();
   final _scroll = ScrollController();
   final _pages = <({String title, String? owner, double offset})>[];
   bool _searching = false, _hadKeyboard = false;
   double _beforeSearch = 0;
+  // Only a deliberate handle drag overrides the natural, content-sized height.
+  ({Size screen, double initial, double height})? _resize;
+
   String get _query => _search.text.trim().toLowerCase();
   String? get _group => _pages.firstOrNull?.title;
 
@@ -259,12 +297,21 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
         if ((_group == null || _searching) &&
             (group.title != widget.title || _searching)) {
           rows.add(
-            _Heading(group.title, limited ? () => _all(group.title) : null),
+            _Heading(
+              group.title,
+              limited ? () => _all(group.title) : null,
+              style: widget.host.style,
+            ),
           );
         }
         for (final item in limited ? items.take(_limit) : items) {
           rows.add(
-            _ItemRow(item, key: ValueKey(item.id), showContext: _searching),
+            _ItemRow(
+              item,
+              key: ValueKey(item.id),
+              showContext: _searching,
+              style: widget.host.style,
+            ),
           );
           if (item.status != null) rows.add(item.status!);
           final children = item.children;
@@ -330,8 +377,8 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 17,
-                fontWeight: widget.title == '快捷操作' && _group == null
+                fontSize: _phone ? 15.3 : 17,
+                fontWeight: !_phone && widget.title == '快捷操作' && _group == null
                     ? FontWeight.w500
                     : FontWeight.w600,
               ),
@@ -342,12 +389,15 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
           tooltip:
               '搜索${_group ?? (widget.title == "快捷操作" ? "工具" : widget.title)}',
           onPressed: _startSearch,
-          icon: const Icon(PhosphorIconsRegular.magnifyingGlass, size: 22),
+          icon: Icon(
+            PhosphorIconsRegular.magnifyingGlass,
+            size: _phone ? 20 : 22,
+          ),
         ),
         IconButton(
           tooltip: '关闭菜单',
           onPressed: widget.host.close,
-          icon: const Icon(PhosphorIconsRegular.x, size: 21),
+          icon: Icon(PhosphorIconsRegular.x, size: _phone ? 19 : 21),
         ),
         const SizedBox(width: 3),
       ],
@@ -399,7 +449,8 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     ],
   );
 
-  Widget _body(BuildContext context, double height) {
+  Widget _body(BuildContext context, double height, {required bool expanded}) {
+    final phoneTools = widget.host.style == ComposerMenuStyle.phoneTools;
     final hasFooter = widget.footer.isNotEmpty && _pages.isEmpty && !_searching;
     final compact =
         height < (hasFooter ? 145 : 95) ||
@@ -412,8 +463,9 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     );
     final header = [
       if (!_searching) ...[
+        if (phoneTools) const SizedBox(height: 2),
         _header(context),
-        if (widget.title != '快捷操作' || _pages.isNotEmpty) divider,
+        if (_phone || widget.title != '快捷操作' || _pages.isNotEmpty) divider,
       ],
     ];
     final footer = [
@@ -425,10 +477,10 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
             children: [
               for (final (i, action) in widget.footer.indexed) ...[
                 if (i > 0)
-                  const SizedBox(
-                    height: 20,
+                  SizedBox(
+                    height: _phone ? 18 : 20,
                     width: 1,
-                    child: VerticalDivider(width: 1),
+                    child: const VerticalDivider(width: 1),
                   ),
                 Expanded(child: action),
               ],
@@ -440,11 +492,16 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     final items = [if (compact) ...header, ..._rows(), if (compact) ...footer];
     final list = Scrollbar(
       controller: _scroll,
+      thumbVisibility: _phone ? true : null,
       child: ListView.builder(
         controller: _scroll,
         shrinkWrap: true,
         primary: false,
-        padding: const EdgeInsets.fromLTRB(8, 3, 8, 7),
+        padding: phoneTools
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 1)
+            : _phone
+            ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
+            : const EdgeInsets.fromLTRB(8, 3, 8, 7),
         itemCount: items.length,
         itemBuilder: (context, i) => items[i],
       ),
@@ -454,7 +511,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (!compact) ...header,
-        Flexible(child: list),
+        Flexible(fit: expanded ? FlexFit.tight : FlexFit.loose, child: list),
         if (!compact) ...footer,
       ],
     );
@@ -473,7 +530,8 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     final view = View.of(context);
     final inset = view.viewInsets.bottom / view.devicePixelRatio;
     final keyboard = _searching && inset > 0;
-    final bottom = keyboard ? inset + 12 : h - anchor.top + 8;
+    const gap = 8.0;
+    final bottom = keyboard ? inset + 12 : h - anchor.top + gap;
     final safe = h - bottom - media.viewPadding.top - 4;
     // Allow a fourth shortcut while keeping the composer in the lower half.
     final maxHeight = widget.title == '快捷操作' && !_searching
@@ -481,8 +539,51 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
         : h * .35;
     final cap = math.min(maxHeight, math.max(0.0, h * .5 - bottom));
     final available = math.max(0.0, safe - (_searching ? 58 : 0));
-    final height = math.min(available, keyboard || cap < 100 ? h * .35 : cap);
     if (anchor.isEmpty || safe < 1) return const SizedBox.shrink();
+    final initial = math.min(available, keyboard || cap < 100 ? h * .35 : cap);
+    final limit = _searching
+        ? available
+        : (h - bottom - ComposerMenuViewport.topOf(context) - gap).clamp(
+            0.0,
+            available,
+          );
+    final resize = !_searching && _resize?.screen == info.overlaySize
+        ? _resize
+        : null;
+    final height = math.min(resize?.height ?? initial, limit);
+
+    void adjust(double delta) {
+      // Read the actual panel height on first drag, including short lists.
+      final active = _resize?.screen == info.overlaySize ? _resize : null;
+      final current = math.min(active?.height ?? context.size!.height, limit);
+      final floor = math.min(initial, active?.initial ?? current);
+      final next = (current + delta).clamp(floor, limit);
+      setState(() {
+        _resize = next <= floor
+            ? null
+            : (screen: info.overlaySize, initial: floor, height: next);
+      });
+    }
+
+    Widget menu() {
+      final body = _body(context, height, expanded: resize != null);
+      if (_searching || height < 44) return body;
+      // The list never owns the resize gesture, even at its scroll limits.
+      return Stack(
+        alignment: Alignment.topCenter,
+        children: [
+          body,
+          Positioned(
+            top: 0,
+            child: _MenuHandle(
+              width: (anchor.width - 202).clamp(32.0, 88.0),
+              adjust: adjust,
+            ),
+          ),
+        ],
+      );
+    }
+
     final dark = Theme.of(context).brightness == Brightness.dark;
     Widget surface(Widget child, {Key? key}) => Material(
       key: key,
@@ -492,7 +593,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
       elevation: 4,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(_phone ? 16 : 18),
         side: BorderSide(
           color: dark ? const Color(0xff434549) : const Color(0xffe3e5e9),
           width: .8,
@@ -522,7 +623,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
                 ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: height),
                   child: surface(
-                    _body(context, height),
+                    menu(),
                     key: const ValueKey('home-composer-capability-panel'),
                   ),
                 ),
@@ -541,15 +642,63 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
   }
 }
 
+class _MenuHandle extends StatelessWidget {
+  const _MenuHandle({required this.width, required this.adjust});
+
+  final double width;
+  final ValueChanged<double> adjust;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: '调整菜单高度',
+    onIncrease: () => adjust(48),
+    onDecrease: () => adjust(-48),
+    child: GestureDetector(
+      key: const ValueKey('composer-menu-handle'),
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      dragStartBehavior: DragStartBehavior.down,
+      onVerticalDragUpdate: (details) => adjust(-details.delta.dy),
+      child: SizedBox(
+        width: width,
+        height: 32,
+        child: Align(
+          alignment: const Alignment(0, -.5),
+          child: Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: Theme.of(
+                context,
+              ).colorScheme.onSurface.withValues(alpha: .23),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _Heading extends StatelessWidget {
-  const _Heading(this.title, this.all);
+  const _Heading(this.title, this.all, {required this.style});
+  final ComposerMenuStyle style;
+  bool get compact => style != ComposerMenuStyle.standard;
   final String title;
   final VoidCallback? all;
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(left: 9, top: 5),
+    padding: compact
+        ? const EdgeInsets.only(left: 8)
+        : const EdgeInsets.only(left: 9, top: 5),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 36),
+      constraints: BoxConstraints(
+        minHeight: switch (style) {
+          ComposerMenuStyle.phoneTools => 20,
+          ComposerMenuStyle.phoneTasks => 24,
+          ComposerMenuStyle.standard => 36,
+        },
+      ),
       child: Row(
         children: [
           Expanded(
@@ -558,7 +707,7 @@ class _Heading extends StatelessWidget {
               child: Text(
                 title,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: compact ? 12.5 : 14,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
@@ -595,16 +744,40 @@ class _ItemRow extends StatelessWidget {
   const _ItemRow(
     this.item, {
     this.nested = false,
+    this.style = ComposerMenuStyle.standard,
     this.showContext = false,
     super.key,
   });
   final ComposerMenuItem item;
   final bool nested;
+  final ComposerMenuStyle style;
   final bool showContext;
   @override
   Widget build(BuildContext context) {
     final color = Theme.of(context).colorScheme;
     final open = item.children != null || item.status != null;
+    final compact = style != ComposerMenuStyle.standard;
+    final phoneTool = style == ComposerMenuStyle.phoneTools;
+    final description = showContext && item.contextLabel.isNotEmpty
+        ? item.contextLabel
+        : item.detail;
+    final titleSize = compact
+        ? 13.0
+        : nested
+        ? 14.0
+        : 15.5;
+    // Keep the icon column aligned, regardless of where a tool was installed.
+    final artSlot = switch (style) {
+      ComposerMenuStyle.phoneTools => const Size.square(24),
+      ComposerMenuStyle.phoneTasks => const Size(24, 30),
+      ComposerMenuStyle.standard =>
+        nested ? const Size.square(22) : const Size(40, 36),
+    };
+    final gap = compact
+        ? 8.0
+        : nested
+        ? 10.0
+        : 12.0;
     return Container(
       margin: nested ? const EdgeInsets.only(left: 32) : EdgeInsets.zero,
       decoration: nested
@@ -633,19 +806,27 @@ class _ItemRow extends StatelessWidget {
                         : () => item.longPress!(context),
                     borderRadius: BorderRadius.circular(10),
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 48),
+                      constraints: BoxConstraints(
+                        minHeight: phoneTool ? 40 : 48,
+                      ),
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(nested ? 15 : 9, 5, 8, 5),
+                        padding: compact
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 3,
+                              )
+                            : EdgeInsets.fromLTRB(nested ? 15 : 9, 5, 8, 5),
                         child: Row(
                           children: [
                             ExcludeSemantics(
-                              child: SizedBox(
-                                width: nested ? 22 : 40,
-                                height: nested ? 22 : 36,
-                                child: Center(child: item.art),
+                              child: SizedBox.fromSize(
+                                size: artSlot,
+                                child: phoneTool
+                                    ? item.art
+                                    : Center(child: item.art),
                               ),
                             ),
-                            SizedBox(width: nested ? 10 : 12),
+                            SizedBox(width: gap),
                             Expanded(
                               child: LayoutBuilder(
                                 builder: (context, box) {
@@ -654,58 +835,34 @@ class _ItemRow extends StatelessWidget {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: nested ? 14 : 15.5,
+                                      fontSize: titleSize,
+                                      letterSpacing: compact ? 0 : null,
+                                      height: compact ? 1.38 : null,
                                       fontWeight: nested
                                           ? FontWeight.w400
                                           : FontWeight.w500,
                                       color: color.onSurface,
                                     ),
                                   );
-                                  final description =
-                                      showContext &&
-                                          item.contextLabel.isNotEmpty
-                                      ? item.contextLabel
-                                      : item.detail;
                                   if (description.isEmpty) return title;
-                                  final detail = Text(
-                                    description,
-                                    maxLines: item.showFullDetail
-                                        ? null
-                                        : box.maxWidth < 420
-                                        ? 2
-                                        : 1,
-                                    overflow: item.showFullDetail
-                                        ? TextOverflow.visible
-                                        : TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      height: 1.3,
-                                      color: color.onSurface.withValues(
-                                        alpha: .69,
-                                      ),
-                                    ),
-                                  );
-                                  if (box.maxWidth <
-                                      MediaQuery.textScalerOf(
-                                        context,
-                                      ).scale(202)) {
-                                    return Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [title, detail],
-                                    );
-                                  }
                                   return Row(
                                     children: [
                                       ConstrainedBox(
                                         constraints: BoxConstraints(
-                                          maxWidth: box.maxWidth * .57,
+                                          maxWidth:
+                                              box.maxWidth *
+                                              (compact ? .48 : .57),
                                         ),
                                         child: title,
                                       ),
-                                      const SizedBox(width: 12),
-                                      Expanded(child: detail),
+                                      SizedBox(width: compact ? 7 : 12),
+                                      Expanded(
+                                        child: _MenuDescription(
+                                          key: ValueKey(description),
+                                          text: description,
+                                          compact: compact,
+                                        ),
+                                      ),
                                     ],
                                   );
                                 },
@@ -780,6 +937,72 @@ class _EmptyMenu extends StatelessWidget {
           ),
         ),
       ],
+    ),
+  );
+}
+
+class _MenuDescription extends StatefulWidget {
+  const _MenuDescription({
+    super.key,
+    required this.text,
+    required this.compact,
+  });
+
+  final String text;
+  final bool compact;
+
+  @override
+  State<_MenuDescription> createState() => _MenuDescriptionState();
+}
+
+class _MenuDescriptionState extends State<_MenuDescription> {
+  final _controller = ScrollController(keepScrollOffset: false);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  // Read extents at paint time so the first frame and width changes fade
+  // only the side(s) that actually have more text.
+  Shader _fade(Rect bounds) {
+    final position = _controller.position;
+    final edge = math.min(.25, 14 / bounds.width);
+    return LinearGradient(
+      colors: [
+        if (position.extentBefore > .5) Colors.transparent else Colors.white,
+        Colors.white,
+        Colors.white,
+        if (position.extentAfter > .5) Colors.transparent else Colors.white,
+      ],
+      stops: [0, edge, 1 - edge, 1],
+    ).createShader(bounds);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _controller,
+    builder: (context, child) => ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: _fade,
+      child: child,
+    ),
+    child: SingleChildScrollView(
+      controller: _controller,
+      scrollDirection: Axis.horizontal,
+      physics: const ClampingScrollPhysics(),
+      child: Text(
+        widget.text.replaceAll(RegExp(r'[\r\n]+'), ' '),
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          fontSize: widget.compact ? 12.5 : 14,
+          letterSpacing: widget.compact ? 0 : null,
+          height: 1.3,
+          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: .69),
+        ),
+      ),
     ),
   );
 }
