@@ -66,7 +66,7 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
 const _builtinDescriptions = {
   memorySkill: memoryDescription,
   'note-visualize': '按用户要求把资料做成交互图解、可试算的图表或笔记中的可视化。',
-  'conversation-notes': '用户需要保存、查找、续写或整理笔记到笔记本时使用。仅读取用户授权的设备笔记。',
+  'conversation-notes': '内置笔记插件（对话笔记）。用户需要保存、查找、续写或整理笔记到笔记本时使用。仅读取用户授权的设备笔记。',
   'create-skill': '现有工具无法满足任务，或用户希望创建、改进可复用技能、插件或内部 MCP 服务时使用。',
   'find-skills': '用户在找技能、插件或 MCP 连接，或任务确实缺少对应能力时，查找适用候选并解释选择依据。',
   'skill-installer': '用户要安装或管理个人技能或插件时，用于查询安装、启停、检查更新、更新或卸载。',
@@ -157,7 +157,7 @@ Future<String> stageBuiltinCapabilitySkills(
     final directory = Directory(p.join(root.path, id));
     await directory.create(recursive: true);
     await File(p.join(directory.path, 'SKILL.md')).writeAsString(
-      '---\nname: $id\ndescription: ${_builtinDescriptions[id]}\n---\n'
+      '---\nname: $id\ndescription: ${entry.name}。${_builtinDescriptions[id]}\n---\n'
       '# ${entry.name}\n${entry.guide}',
     );
   }

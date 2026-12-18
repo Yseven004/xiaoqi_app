@@ -46,6 +46,19 @@ void main() {
     );
   });
 
+  test(
+    'discovery keeps stable IDs and includes client display names',
+    () async {
+      final staged = await stageBuiltinCapabilitySkills(root);
+      for (final entry in builtinCapabilitySkills.entries) {
+        final file = File('$staged/${entry.key}/SKILL.md');
+        final header = (await file.readAsString()).split('---')[1];
+        expect(header, contains('name: ${entry.key}\n'));
+        expect(header, contains('description: ${entry.value.name}'));
+      }
+    },
+  );
+
   test('disabled built-ins are not staged for Genkit discovery', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
     settings.setEnabled('find-skills', false);
