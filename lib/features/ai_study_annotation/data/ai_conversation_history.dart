@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import '../../../services/account_preferences.dart';
+import '../../../services/account_storage.dart';
 import '../../capabilities/data/capability_models.dart';
 
 import '../domain/ai_web_source.dart';
@@ -1285,11 +1286,20 @@ Map<String, String> _initialSelections(List<AiConversationMessage> nodes) {
 /// message. Empty sessions never appear in history, which prevents design
 /// placeholder data from looking like a user's past conversation.
 class AiConversationHistoryService {
-  AiConversationHistoryService({platform.SharedPreferences? preferences})
-    : _preferences = preferences;
+  AiConversationHistoryService({this._preferences}) : _owner = null;
 
-  static final AiConversationHistoryService instance =
-      AiConversationHistoryService();
+  AiConversationHistoryService._forLogin(this._owner);
+  final AccountStorage? _owner;
+
+  static AiConversationHistoryService get instance {
+    final owner = AccountStorage.current;
+    return owner.resource(() => AiConversationHistoryService._forLogin(owner));
+  }
+
+  Future<platform.SharedPreferences> _openPreferences() {
+    _owner?.checkActive();
+    return SharedPreferences.getInstance();
+  }
 
   static const _storageKey = 'ai_study_annotation.conversations.v1';
   static const _versionSelectionStorageKey =
@@ -1324,6 +1334,7 @@ class AiConversationHistoryService {
       // A drawer reopened immediately after a visit must see its committed order.
       await _writeQueue?.catchError((Object _) {});
     }
+    _owner?.checkActive();
     final result = _records.values
         .map(_applyVersionSelection)
         .where(
@@ -1351,6 +1362,7 @@ class AiConversationHistoryService {
     await _ensureLoaded();
     final pendingWrite = _writeQueue;
     if (pendingWrite != null) await pendingWrite;
+    _owner?.checkActive();
     final record = _records[id];
     return record == null ? null : _applyVersionSelection(record);
   }
@@ -1358,7 +1370,7 @@ class AiConversationHistoryService {
   /// Material selection is local conversation metadata. Keeping it out of
   /// the chat tree prevents in-flight replies from overwriting a newer choice.
   Future<int?> readingSourceId(String conversationId, int bookId) async {
-    final prefs = _preferences ??= await SharedPreferences.getInstance();
+    final prefs = _preferences ??= await _openPreferences();
     return prefs.getInt('$_readingSourceKeyPrefix$conversationId.$bookId');
   }
 
@@ -1407,7 +1419,7 @@ class AiConversationHistoryService {
     int value,
     String errorMessage,
   ) async {
-    final prefs = _preferences ??= await SharedPreferences.getInstance();
+    final prefs = _preferences ??= await _openPreferences();
     final previous = prefs.getInt(key);
     if (previous == value) return;
     try {
@@ -1755,7 +1767,7 @@ class AiConversationHistoryService {
   }
 
   Future<void> _writeVersionSelections() async {
-    _preferences ??= await SharedPreferences.getInstance();
+    _preferences ??= await _openPreferences();
     final snapshot = Map<String, _VersionSelectionSnapshot>.of(
       _versionSelections,
     );
@@ -1997,7 +2009,7 @@ class AiConversationHistoryService {
   }
 
   Future<void> _writeRecords() async {
-    _preferences ??= await SharedPreferences.getInstance();
+    _preferences ??= await _openPreferences();
     final currentRecords = _records.values
         .where((record) => record._hasHistoryContent)
         .toList(growable: false);
@@ -2078,6 +2090,7 @@ class AiConversationHistoryService {
   }
 
   Future<void> _ensureLoaded() async {
+    _owner?.checkActive();
     final activeLoad = _loading;
     if (activeLoad != null) return activeLoad;
     if (_loaded) return;
@@ -2092,7 +2105,7 @@ class AiConversationHistoryService {
 
   Future<void> _load() async {
     try {
-      _preferences ??= await SharedPreferences.getInstance();
+      _preferences ??= await _openPreferences();
       final selectionsRaw = _preferences!.getString(
         _versionSelectionStorageKey,
       );

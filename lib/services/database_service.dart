@@ -36,13 +36,19 @@ class NoteBodyVersion {
 }
 
 class DatabaseService {
-  DatabaseService._internal();
+  DatabaseService._internal(this._scope);
 
-  static final DatabaseService _instance = DatabaseService._internal();
+  factory DatabaseService() {
+    final scope = AccountStorage.current;
+    return scope.resource(
+      () => DatabaseService._internal(scope),
+      onExit: (service) => service._close(),
+    );
+  }
 
-  factory DatabaseService() => _instance;
-
-  static Database? _database;
+  final AccountStorage _scope;
+  Database? _database;
+  Future<Database>? _opening;
   static const String _dbName = 'xiaoqi.db';
   static const int _dbVersion = 45;
   static const int homeNotebookLimit = 7;
@@ -50,25 +56,37 @@ class DatabaseService {
   static const Duration deletedNotebookRetention = Duration(days: 30);
 
   Future<Database> get database async {
-    final scope = AccountStorage.current;
+    _scope.checkActive();
     if (_database != null) return _database!;
-    final opened = await _initDatabase();
-    scope.checkActive();
-    _database = opened;
-    return _database!;
+    final opening = _opening ??= _initDatabase();
+    try {
+      final db = await opening;
+      _scope.checkActive();
+      return _database = db;
+    } finally {
+      if (identical(opening, _opening)) _opening = null;
+    }
+  }
+
+  Future<void> _close() async {
+    final current = _database;
+    _database = null;
+    final opening = _opening;
+    _opening = null;
+    Database? db;
+    try {
+      db = current ?? await opening;
+    } catch (_) {
+      // A cancelled open has no handle to close. The caller gets the error.
+      return;
+    }
+    if (db != null && db.isOpen) await db.close();
   }
 
   Future<Database> _initDatabase() async {
-    try {
-      final dbDir = await getApplicationDocumentsDirectory();
-      final dbPath = p.join(dbDir.path, _dbName);
-      debugPrint('[XiaoQi] DB: 数据库路径: $dbPath');
-
-      return await openAccountDatabase(dbPath);
-    } catch (e) {
-      debugPrint('[XiaoQi] DB: 数据库初始化失败: $e');
-      rethrow;
-    }
+    final dbDir = await _scope.directory('documents');
+    _scope.checkActive();
+    return openAccountDatabase(p.join(dbDir.path, _dbName));
   }
 
   Future<Database> openAccountDatabase(String path) => openDatabase(

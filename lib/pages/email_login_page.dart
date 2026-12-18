@@ -4,17 +4,20 @@ import 'package:flutter/material.dart';
 import '../config/colors.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../widgets/login_input_focus.dart';
+import '../widgets/pi_login_form.dart';
 
 class EmailLoginPage extends StatefulWidget {
   const EmailLoginPage({
     required this.onAuthenticated,
     this.binding = false,
+    this.asDialog = false,
     this.cloud,
     super.key,
   });
 
   final VoidCallback onAuthenticated;
   final bool binding;
+  final bool asDialog;
   final CapabilityCloudSync? cloud;
 
   @override
@@ -166,6 +169,89 @@ class _EmailLoginPageState extends State<EmailLoginPage>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final sendLabel = _sendingCode
+        ? '正在发送…'
+        : _cooldownSeconds > 0
+        ? '重新发送 ${_cooldownSeconds}s'
+        : '获取验证码';
+    final fields = <Widget>[
+      TextField(
+        controller: _emailController,
+        focusNode: _emailFocus,
+        readOnly: _busy,
+        onTapOutside: (_) => _emailFocus.unfocus(),
+        keyboardType: TextInputType.emailAddress,
+        textInputAction: widget.asDialog && _requestedEmail == null
+            ? TextInputAction.done
+            : TextInputAction.next,
+        onSubmitted: widget.asDialog && _requestedEmail == null
+            ? (_) => _sendCode()
+            : null,
+        autofillHints: const [AutofillHints.email],
+        decoration: InputDecoration(
+          labelText: '邮箱',
+          hintText: '输入邮箱地址',
+          border: widget.asDialog ? null : const OutlineInputBorder(),
+        ),
+        onChanged: _onEmailChanged,
+      ),
+      if (!widget.asDialog || _requestedEmail != null) ...[
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: OutlinedButton(
+            onPressed: _busy || _cooldownSeconds > 0 ? null : _sendCode,
+            child: Text(sendLabel),
+          ),
+        ),
+      ],
+      if (_requestedEmail != null) ...[
+        const SizedBox(height: 14),
+        TextField(
+          controller: _codeController,
+          focusNode: _codeFocus,
+          readOnly: _busy,
+          onTapOutside: (_) => _codeFocus.unfocus(),
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          maxLength: 6,
+          onSubmitted: (_) => _signIn(),
+          decoration: InputDecoration(
+            labelText: '邮箱验证码',
+            counterText: '',
+            border: widget.asDialog ? null : const OutlineInputBorder(),
+          ),
+        ),
+      ],
+      if (_message != null) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            _message!,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: _messageIsError ? colors.error : colors.onSurfaceVariant,
+              fontSize: 13,
+            ),
+          ),
+        ),
+      ],
+    ];
+    if (widget.asDialog) {
+      final requested = _requestedEmail != null;
+      return PiLoginForm(
+        title: '用邮箱登录',
+        detail: '用已绑定的邮箱验证身份，登录原来的 π 账号。',
+        busy: _busy,
+        action: requested ? (_loggingIn ? '正在验证…' : '登录原账号') : sendLabel,
+        onSubmit: _busy || (!requested && _cooldownSeconds > 0)
+            ? null
+            : (requested ? _signIn : _sendCode),
+        fields: fields,
+      );
+    }
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
@@ -184,7 +270,7 @@ class _EmailLoginPageState extends State<EmailLoginPage>
                     children: [
                       const SizedBox(height: 32),
                       Text(
-                        widget.binding ? '绑定邮箱' : '用邮箱找回账号',
+                        widget.binding ? '绑定邮箱' : '用邮箱登录',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           color: AppColors.textPrimary,
@@ -201,72 +287,7 @@ class _EmailLoginPageState extends State<EmailLoginPage>
                         style: const TextStyle(color: AppColors.textSecondary),
                       ),
                       const SizedBox(height: 38),
-                      TextField(
-                        controller: _emailController,
-                        focusNode: _emailFocus,
-                        readOnly: _busy,
-                        onTapOutside: (_) => _emailFocus.unfocus(),
-                        keyboardType: TextInputType.emailAddress,
-                        textInputAction: TextInputAction.next,
-                        autofillHints: const [AutofillHints.email],
-                        decoration: const InputDecoration(
-                          labelText: '邮箱',
-                          hintText: '输入邮箱地址',
-                          border: OutlineInputBorder(),
-                        ),
-                        onChanged: _onEmailChanged,
-                      ),
-                      const SizedBox(height: 10),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: OutlinedButton(
-                          onPressed: _busy || _cooldownSeconds > 0
-                              ? null
-                              : _sendCode,
-                          child: Text(
-                            _sendingCode
-                                ? '正在发送…'
-                                : _cooldownSeconds > 0
-                                ? '重新发送 ${_cooldownSeconds}s'
-                                : '获取验证码',
-                          ),
-                        ),
-                      ),
-                      if (_requestedEmail != null) ...[
-                        const SizedBox(height: 14),
-                        TextField(
-                          controller: _codeController,
-                          focusNode: _codeFocus,
-                          readOnly: _busy,
-                          onTapOutside: (_) => _codeFocus.unfocus(),
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.done,
-                          autofillHints: const [AutofillHints.oneTimeCode],
-                          maxLength: 6,
-                          onSubmitted: (_) => _signIn(),
-                          decoration: const InputDecoration(
-                            labelText: '邮箱验证码',
-                            counterText: '',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ],
-                      if (_message != null) ...[
-                        const SizedBox(height: 12),
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            _message!,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: _messageIsError
-                                  ? colors.error
-                                  : colors.onSurfaceVariant,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ...fields,
                       if (_requestedEmail != null) ...[
                         const SizedBox(height: 22),
                         FilledButton(

@@ -11,6 +11,7 @@ import '../features/capabilities/data/note_visualization_selection.dart';
 import '../models/note.dart';
 import '../models/note_attachment.dart';
 import '../models/note_editor_document.dart';
+import 'account_storage.dart';
 import 'database_service.dart';
 import 'home_chat_model_preferences.dart';
 import 'note_editor_backend.dart'
@@ -45,7 +46,14 @@ class _FinishedWithoutArtifact extends StateError {
 
 class NoteGenerationService {
   NoteGenerationService._();
-  static final instance = NoteGenerationService._();
+  static NoteGenerationService get instance => AccountStorage.current.resource(
+    NoteGenerationService._,
+    onExit: (service) {
+      for (final controller in service._cancels.values.toList()) {
+        controller.cancel();
+      }
+    },
+  );
   final _db = DatabaseService();
   final _cloud = CapabilityCloudSync.instance;
   final _launches = <String, Future<void>>{};

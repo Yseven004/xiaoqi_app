@@ -10,34 +10,33 @@ import 'account_storage.dart';
 /// Stores each preference in its account directory, including offline drafts.
 /// The small files participate in the same directory swap as the database.
 class SharedPreferences implements native.SharedPreferences {
-  SharedPreferences._(this.scope, this.directory);
+  SharedPreferences._(this.scope);
   final AccountStorage scope;
-  final Directory directory;
+  late Directory _directory;
   final _values = <String, Object>{};
   Future<void> _writes = Future.value();
-  static AccountStorage? _owner;
-  static Future<SharedPreferences>? _loading;
+  Future<void>? _loading;
 
   static Future<native.SharedPreferences> getInstance() async {
     final scope = AccountStorage.current;
     if (scope.accountId == null) return native.SharedPreferences.getInstance();
-    if (!identical(_owner, scope)) {
-      _owner = scope;
-      _loading = null;
-    }
-    return _loading ??= _open(scope).onError((Object e, StackTrace st) {
-      if (identical(scope, _owner)) _loading = null;
-      Error.throwWithStackTrace(e, st);
-    });
+    final prefs = scope.resource(
+      () => SharedPreferences._(scope),
+      onExit: (current) => current._writes,
+    );
+    await (prefs._loading ??= prefs._open());
+    scope.checkActive();
+    return prefs;
   }
 
-  static Future<SharedPreferences> _open(AccountStorage scope) async {
-    final prefs = SharedPreferences._(
-      scope,
-      await scope.directory('preferences'),
-    );
-    await prefs.reload();
-    return prefs;
+  Future<void> _open() async {
+    try {
+      _directory = await scope.directory('preferences');
+      await reload();
+    } catch (_) {
+      _loading = null;
+      rethrow;
+    }
   }
 
   static String filename(String key) =>
@@ -47,7 +46,7 @@ class SharedPreferences implements native.SharedPreferences {
   Future<void> reload() async {
     await _writes;
     final values = <String, Object>{};
-    await for (final entry in directory.list(followLinks: false)) {
+    await for (final entry in _directory.list(followLinks: false)) {
       if (entry is! File || p.extension(entry.path) != '.json') continue;
       final item = jsonDecode(await entry.readAsString()) as Map;
       final key = item['key'] as String;
@@ -94,7 +93,7 @@ class SharedPreferences implements native.SharedPreferences {
   Future<bool> _set(String key, Object? value) async {
     final result = _writes.then((_) async {
       scope.checkActive();
-      final target = File(p.join(directory.path, filename(key)));
+      final target = File(p.join(_directory.path, filename(key)));
       if (value == null) {
         if (await target.exists()) await target.delete();
         _values.remove(key);

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'account_preferences.dart';
+import 'account_storage.dart';
 
 const deepSeekChatModelId = 'deepseek-flash';
 
@@ -37,7 +38,9 @@ class HomeChatModelSelection {
 class HomeChatModelPreferences {
   HomeChatModelPreferences._();
 
-  static final instance = HomeChatModelPreferences._();
+  static HomeChatModelPreferences get instance =>
+      AccountStorage.current.resource(HomeChatModelPreferences._);
+  final _owner = AccountStorage.current;
   static const _reasoningKey = 'home_chat.default_reasoning.v1';
 
   final ValueNotifier<HomeChatModelSelection> defaultSelection = ValueNotifier(
@@ -47,6 +50,7 @@ class HomeChatModelPreferences {
   bool _loaded = false;
 
   Future<void> load() {
+    _owner.checkActive();
     if (_loaded) return Future<void>.value();
     return _loading ??= _load().whenComplete(() => _loading = null);
   }
@@ -64,6 +68,7 @@ class HomeChatModelPreferences {
 
   Future<void> saveDefault(HomeChatModelSelection selection) async {
     await load();
+    _owner.checkActive();
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(_reasoningKey, selection.reasoningLevel.name);
     defaultSelection.value = selection;

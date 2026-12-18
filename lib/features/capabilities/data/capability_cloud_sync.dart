@@ -1346,15 +1346,19 @@ class CapabilityCloudSync {
   }
 
   Future<void> signOut() async {
+    final revision = _emailSessionRevision.value;
     final token = await _readDeviceToken();
+    _checkCapabilitySession(revision);
     if (token != null && token.isNotEmpty) {
       final response = await _client
           .delete(Uri.parse('$_baseUrl/auth/session'), headers: _headers(token))
           .timeout(const Duration(seconds: 8));
+      _checkCapabilitySession(revision);
       if (response.statusCode == 401) {
         if (_betaOnly && !await _serverSupportsBetaSessions()) {
           throw StateError('内测账号服务暂不可用，请稍后退出');
         }
+        _checkCapabilitySession(revision);
         await _clearLocalSession();
         return;
       }

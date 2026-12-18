@@ -312,6 +312,7 @@ class _AnnotationAudio extends StatefulWidget {
 }
 
 class _AnnotationAudioState extends State<_AnnotationAudio> {
+  final _mediaChanges = CompanionAnnotationSync.instance.changes;
   final _player = AudioPlayer();
   StreamSubscription<Duration>? _durationSubscription;
   Future<void>? _preparingDuration;
@@ -325,7 +326,7 @@ class _AnnotationAudioState extends State<_AnnotationAudio> {
     _durationSubscription = _player.onDurationChanged.listen((duration) {
       if (mounted) setState(() => _duration = duration);
     });
-    CompanionAnnotationSync.instance.changes.addListener(_mediaChanged);
+    _mediaChanges.addListener(_mediaChanged);
     _mediaChanged();
   }
 
@@ -382,7 +383,7 @@ class _AnnotationAudioState extends State<_AnnotationAudio> {
 
   @override
   void dispose() {
-    CompanionAnnotationSync.instance.changes.removeListener(_mediaChanged);
+    _mediaChanges.removeListener(_mediaChanged);
     unawaited(_durationSubscription?.cancel());
     unawaited(_player.dispose());
     super.dispose();
@@ -391,7 +392,7 @@ class _AnnotationAudioState extends State<_AnnotationAudio> {
   @override
   Widget build(BuildContext context) => TextFieldTapRegion(
     child: ListenableBuilder(
-      listenable: CompanionAnnotationSync.instance.changes,
+      listenable: _mediaChanges,
       builder: (context, _) => _buildPlayer(context),
     ),
   );

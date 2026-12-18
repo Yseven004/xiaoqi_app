@@ -9,6 +9,7 @@ import '../config/api_config.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/ai_analysis_result.dart';
 import '../models/note.dart';
+import 'account_storage.dart';
 import 'database_service.dart';
 import 'home_chat_model_preferences.dart';
 
@@ -21,8 +22,10 @@ class AiException implements Exception {
 
 class AiService {
   AiService._internal();
-  static final AiService _instance = AiService._internal();
-  factory AiService() => _instance;
+  factory AiService() => AccountStorage.current.resource(
+    AiService._internal,
+    onExit: (service) => service._client.close(),
+  );
 
   final http.Client _client = http.Client();
   final DatabaseService _db = DatabaseService();

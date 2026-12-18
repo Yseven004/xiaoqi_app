@@ -65,7 +65,11 @@ class _PiSettingsPageState extends State<PiSettingsPage>
     _cloud.emailSessionRevision.addListener(_sessionChanged);
   }
 
-  void _sessionChanged() => setState(() => _owner = _cloud.isBetaOwner);
+  void _sessionChanged() {
+    setState(() {
+      _owner = _cloud.isBetaOwner;
+    });
+  }
   @override
   void dispose() {
     _cloud.emailSessionRevision.removeListener(_sessionChanged);

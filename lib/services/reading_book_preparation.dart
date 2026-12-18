@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'account_preferences.dart';
+import 'account_storage.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/book_source.dart';
@@ -16,7 +17,15 @@ typedef ReadingBookIdentity = ({String book, String version});
 class ReadingBookPreparation {
   ReadingBookPreparation._();
 
-  static final instance = ReadingBookPreparation._();
+  static ReadingBookPreparation get instance => AccountStorage.current.resource(
+    ReadingBookPreparation._,
+    onExit: (service) {
+      for (final abort in service._uploads.values.toList()) {
+        if (!abort.isCompleted) abort.complete();
+      }
+    },
+  );
+  final _owner = AccountStorage.current;
   static const _prefix = 'reading-book.preparation.';
   static const _importedVersion = 'reading-book.imported-version.';
   static const _installationKey = 'reading-book.installation';
@@ -36,10 +45,19 @@ class ReadingBookPreparation {
   int _sequence = 0;
   final _instanceId = CapabilityCloudSync.newTaskId();
 
-  Future<String?> chosenAccount() => _cloud.signedInAccountId;
+  Future<String?> chosenAccount() {
+    _owner.checkActive();
+    return _cloud.signedInAccountId;
+  }
+
+  Future<platform.SharedPreferences> _preferences() {
+    _owner.checkActive();
+    return SharedPreferences.getInstance();
+  }
 
   Future<String?> authorization() async {
     try {
+      _owner.checkActive();
       return (await _cloud.authenticatedHeaders())['Authorization'];
     } on Object {
       return null;
@@ -47,7 +65,7 @@ class ReadingBookPreparation {
   }
 
   Future<String> _installationId() => _installation ??= () async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     final existing = prefs.getString(_installationKey);
     if (existing != null) return existing;
     final id = CapabilityCloudSync.newTaskId();
@@ -86,7 +104,7 @@ class ReadingBookPreparation {
   }) async {
     final id = await identity(source);
     if (id == null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     if (canCommit?.call() == false) return;
     if (!await prefs.setBool(_key(id), true)) {
       throw StateError('云端资料选项保存失败');
@@ -119,7 +137,7 @@ class ReadingBookPreparation {
   }) async {
     final id = await identity(source);
     if (id == null) return null;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     if (!prefs.containsKey(_key(id))) {
       return prefs.containsKey('$_importedVersion${id.version}') ? false : null;
     }
@@ -138,7 +156,7 @@ class ReadingBookPreparation {
   }) async {
     try {
       final removal = removedBookIds.isNotEmpty || removedSourceIds.isNotEmpty;
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _preferences();
       if (removal) {
         for (final key in prefs.getKeys().where(
           (key) => key.startsWith(_prefix),
@@ -223,7 +241,7 @@ class ReadingBookPreparation {
   }
 
   Future<void> deleteDiscussion(int bookId, String workflow) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     final account =
         prefs.getString('$_discussionOwners$workflow') ??
         await _currentAccountHash();
@@ -243,7 +261,7 @@ class ReadingBookPreparation {
     String workflow, {
     String? expectedAuthorization,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     final key = '$_discussionOwners$workflow';
     if (prefs.getString(key) != null) return;
     final email = expectedAuthorization == null
@@ -259,7 +277,7 @@ class ReadingBookPreparation {
     String workflow,
     String? snapshotId,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     final account = prefs.getString('$_discussionOwners$workflow');
     if (account == null) return;
     final book = await bookKey(bookId);
@@ -506,7 +524,7 @@ class ReadingBookPreparation {
   Future<Map<String, dynamic>?> cloudStatus(BookSourceRecord source) async {
     final id = await identity(source);
     if (id == null) return null;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _preferences();
     if (!prefs.containsKey(_key(id))) {
       return prefs.containsKey('$_importedVersion${id.version}')
           ? {'status': 'local_only'}
