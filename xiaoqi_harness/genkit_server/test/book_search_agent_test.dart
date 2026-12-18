@@ -71,7 +71,7 @@ void main() {
   );
 
   test(
-    'label-only messages reach the model once and keep actual preload activity',
+    'label-only messages ask once without prior tasks, device access or tools',
     () async {
       final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => model.close(force: true));
@@ -100,46 +100,39 @@ void main() {
               '\n\ndata: [DONE]\n\n',
         );
         await request.response.close();
+        // The final selection reaches a closed port, before any model chunk.
+        if (requests.length == 4) await model.close();
       });
       final result = await runFixture(model.port, args: ['tag-submissions']);
-      expect(requests, hasLength(2));
-      for (final (i, label) in ['创建技能', '创建图像'].indexed) {
+      const labels = ['创建技能', '创建图像', '记忆管理', '不'];
+      expect(requests, hasLength(labels.length));
+      final offline = result['records'].last as Map;
+      expect(offline['id'], 'find-skills');
+      expect(offline['text'], contains('Find Skills'));
+      expect(offline['text'], contains('做什么'));
+      expect(offline['saved'], offline['text']);
+      expect(offline['awaiting'], isFalse);
+      for (final (i, label) in labels.indexed) {
         final messages = (requests[i]['messages'] as List).whereType<Map>();
         final user = messages.where((m) => m['role'] == 'user').single;
         final systemText = jsonEncode(
           messages.where((m) => m['role'] == 'system').toList(),
         );
-        expect(RegExp('<skills>').allMatches(systemText), hasLength(1));
-        expect(systemText, isNot(contains('Rendering UI with A2UI')));
-        if (i == 1) {
-          expect(user['content'], [
-            {'type': 'text', 'text': '创建图像'},
-          ]);
-          expect(systemText, isNot(contains('用户仅选择创建图像')));
-        }
-        expect(
-          (requests[i]['tools'] as List).whereType<Map>().map(
-            (tool) => tool['function']['name'],
-          ),
-          isNot(contains('ask_user')),
-        );
+        expect(systemText, isNot(contains('<skills>')));
+        expect(requests[i]['tools'], anyOf(isNull, isEmpty));
+        expect(messages.where((m) => m['role'] == 'assistant'), isEmpty);
         expect(user['content'], [
           {'type': 'text', 'text': label},
         ]);
         final record = result['records'][i] as Map;
         expect(record['text'], '来自测试模型的引导');
         expect(record['awaiting'], isFalse);
-        final preloads = (record['events'] as List).whereType<Map>().where(
-          (e) => e['source'] == 'host_preload' && e['type'] == 'tool_succeeded',
+        expect(
+          (record['events'] as List).whereType<Map>().where(
+            (e) => e['type'].toString().startsWith('tool_'),
+          ),
+          isEmpty,
         );
-        expect(preloads.length, i == 0 ? 1 : 0);
-        if (i == 0) {
-          expect(preloads.single['capability_id'], 'create-skill');
-          expect(
-            jsonEncode(messages.where((m) => m['role'] == 'system').toList()),
-            contains('当前已载入技能'),
-          );
-        }
       }
     },
     timeout: Timeout(Duration(minutes: 2)),

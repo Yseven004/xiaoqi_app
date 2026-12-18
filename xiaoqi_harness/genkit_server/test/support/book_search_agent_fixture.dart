@@ -116,6 +116,9 @@ Future<void> main(List<String> args) async {
       for (final (id, label) in [
         ('create-skill', '创建技能'),
         ('create-image', '创建图像'),
+        ('memory-management', '记忆管理'),
+        ('source', '不'),
+        ('find-skills', 'Find Skills'),
       ]) {
         final events = <Map>[];
         store.put('task/personal/$id', {'status': 'running'}, null);
@@ -127,9 +130,21 @@ Future<void> main(List<String> args) async {
             'model_id': 'deepseek-flash',
             'intent_mode': 'capability_only',
             'current_turn_text': '',
-            'capability': {'type': 'action', 'id': id},
+            if (id != 'source')
+              'capability': {
+                'type': id.startsWith('create-') ? 'action' : 'builtin_skill',
+                'id': id,
+              },
           },
           messages: [
+            Message(
+              role: Role.user,
+              content: [TextPart(text: '继续查上一份资料')],
+            ),
+            Message(
+              role: Role.model,
+              content: [TextPart(text: '好的')],
+            ),
             Message(
               role: Role.user,
               content: [TextPart(text: label)],
@@ -140,6 +155,7 @@ Future<void> main(List<String> args) async {
           cancellation: CancellationController().token,
         );
         records.add({
+          'saved': result.messages.last.content.single.text,
           'id': id,
           'text': result.text,
           'events': events,
