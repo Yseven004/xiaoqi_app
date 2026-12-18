@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:genkit/genkit.dart' show Genkit, ToolResult;
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/agent_capability_tools.dart';
 import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
 import 'package:xiaoqi_genkit_server/src/note_device_tools.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
@@ -13,6 +15,41 @@ import 'package:xiaoqi_genkit_server/src/tool_menu_preferences.dart';
 void main() {
   late Directory root;
   late CloudStore store;
+
+  test('shared chat catalog matches execution, menu and tool owners', () {
+    expect(
+      builtinCapabilitySkills.keys,
+      unorderedEquals(builtinAgentCatalog.keys),
+    );
+    expect(builtinAgentCatalog, isNot(contains(compressionSkill)));
+    for (final binding in builtinAgentCatalog.entries) {
+      final id = binding.key;
+      final identity = binding.value;
+      expect(builtinCapabilitySkills[id]?.name, identity.name, reason: id);
+      expect(
+        selectedBuiltinCapability({'type': 'builtin_skill', 'id': id}),
+        id,
+      );
+      if (identity.parentId case final parent?) {
+        expect(builtinAgentCatalog[parent]?.plugin, isTrue, reason: id);
+        expect(builtinAgentCatalog[parent]?.parentId, isNull);
+      }
+    }
+    for (final key in defaultMenuTools) {
+      expect(builtinAgentCatalog, contains(key.substring('builtin:'.length)));
+    }
+    for (final tool in AgentCapabilityTools.skillByTool.entries) {
+      expect(builtinAgentCatalog, contains(tool.value), reason: tool.key);
+    }
+    expect(
+      selectedBuiltinCapability({'type': 'builtin_skill', 'id': notesDetailId}),
+      superNotesId,
+    );
+    expect(
+      selectedBuiltinCapability({'type': 'plugin', 'id': notesDetailId}),
+      isNull,
+    );
+  });
 
   test('disabling notes after registration prevents cover requests', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
@@ -54,7 +91,24 @@ void main() {
         final file = File('$staged/${entry.key}/SKILL.md');
         final header = (await file.readAsString()).split('---')[1];
         expect(header, contains('name: ${entry.key}\n'));
-        expect(header, contains('description: ${entry.value.name}'));
+        final description = header.split('description: ').last;
+        expect(description, contains('展示名为${entry.value.name}'));
+        final trigger = description.split('。').first;
+        expect(trigger, contains('时使用'), reason: entry.key);
+        if (entry.key == findSkillsId) {
+          expect(trigger, contains('找扩展'));
+          expect(description, contains('不安装'));
+        }
+        if (entry.key == skillInstallerId) {
+          expect(trigger, contains('安装或管理'));
+          expect(description, contains('只找候选用 $findSkillsName'));
+        }
+        if (entry.key == superNotesId) {
+          expect(trigger, contains('笔记本'));
+          expect(description, isNot(contains(notesDetailName)));
+          expect(description, isNot(contains('也称')));
+          expect(description, contains('只要聊天草稿时不读写'));
+        }
       }
     },
   );
@@ -124,6 +178,7 @@ void main() {
     store.put('cap/tenant-a/example-skill', {
       'id': 'example-skill',
       'name': 'Example skill',
+      'presentation': {'title': '研读助手'},
       'enabled': true,
       'origin': 'github',
       'current_version_id': 'v-current',
@@ -182,6 +237,21 @@ void main() {
         },
       ]);
       final alias = selected.entries.keys.single;
+      final catalog = selected.document(
+        selected.entries[alias]!,
+        includeBody: false,
+      );
+      expect(catalog, contains('name: $alias'));
+      expect(catalog, contains('研读助手'));
+      expect(selected.reference(alias)['name'], 'Example component');
+      final wholePackage = SelectedSkills(store, 'tenant-a', [
+        {'id': 'example-skill', 'version_id': 'v-old'},
+      ]);
+      expect(wholePackage.reference(alias)['name'], '研读助手');
+      expect(wholePackage.entries[alias]!['name'], 'Example component');
+      expect(catalog, contains('Example skill'));
+      expect(catalog, contains('Example component'));
+      expect(catalog, isNot(contains('older exact version')));
       final binding = selected.resolve({
         'skill_id': alias,
         'version_id': 'v-old',
