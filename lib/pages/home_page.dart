@@ -15,6 +15,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart'
     show LongPressGestureRecognizer, PointerDownEvent;
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/rendering.dart';
 
 import '../widgets/chat_message_scroll_view.dart';
@@ -1816,6 +1818,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openDrawingBoard({HomeChatAttachment? editing}) async {
+    if (!OfficialToolScope.canUse(context, drawingBoardId)) return;
     final conversation = _conversation;
     if (conversation == null) return;
     if (editing == null && _attachments.length >= 9) {
@@ -5756,8 +5759,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : await _skillRevisionDraft(question);
     final notesService = LearningNotesService.instance;
     final notesScope = selectionOnly ? null : await notesService.accountScope();
+    final allowNoteTools = cloud.toolAvailable(noteEditorId);
     final nativeNotesEnabled =
-        !selectionOnly && await notesService.selected(capability);
+        allowNoteTools &&
+        !selectionOnly &&
+        await notesService.selected(capability);
     if (nativeNotesEnabled) notesService.processing(conversationId);
     final turnMetadata = <String, dynamic>{
       'inline_questions': true,
@@ -5766,7 +5772,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         'text_continuation_of': textContinuationOf,
       if (notesScope != null) 'device_file_lookup': true,
       'visual_preview': 'image_gallery',
-      if (notesScope != null) 'device_note_tools': true,
+      if (allowNoteTools && notesScope != null) 'device_note_tools': true,
       if (nativeNotesEnabled)
         'learning_note_topics': await notesService.topics(),
       'task_id': taskId,
@@ -5853,7 +5859,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     Future<List<String>> Function()? deviceMemory;
     MemoryDeviceChannel? memoryChannel;
-    if (!readingDiscussion &&
+    if (cloud.toolAvailable(memorySkill) &&
+        !readingDiscussion &&
         !hasAnnotationBatch &&
         !isImageGeneration &&
         question.isUser &&
@@ -6719,7 +6726,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             operationId: '$taskId/${interrupt.ref}',
             learningTaskId: learningTaskId,
             userText: question.isQuestionAnswer ? '' : currentTurnText,
-            isCurrent: sameActionContext,
+            isCurrent: () =>
+                sameActionContext() &&
+                cloud.toolAvailable(noteEditorId) &&
+                cloud.toolAvailable(superNotesId),
             chatAttachments: history
                 .where((message) => message.isUser && !message.isDeletedMarker)
                 .expand((message) => message.attachments)
@@ -11880,6 +11890,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final plugin = OfflineSpeechPlugin.instance;
     await plugin.load();
     if (!mounted || closedSession != _voiceSession) return;
+    if (!plugin.available) {
+      _showReplyError('系统语音识别暂不可用');
+      return;
+    }
     if (plugin.enabled) {
       _showReplyError('系统识别不可用，请再次按住说话以使用离线语音插件');
       return;
@@ -11973,6 +11987,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _openCurrentCompanionChat() async {
+    if (!OfficialToolScope.canUse(context, readingPluginId)) return;
     final target = _companionTarget;
     if (!_readingCompanionOpen || target == null) return;
     final generation = ++_readingTaskGeneration;
@@ -12279,6 +12294,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           _showReplyError('这本书的正文暂不可用，阅读位置已保留');
           return;
         }
+        if (!mounted) return;
+        if (!OfficialToolScope.canUse(context, readingPluginId)) {
+          _showReplyError('这本书暂无正文，阅读器已停用');
+          return;
+        }
         final dialogContext = importContext ?? context;
         if (!dialogContext.mounted) return;
         final imported = await showExistingBookSourceImport(
@@ -12444,6 +12464,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _openReadingPassage(ReadingCompanionPassage passage) {
+    if (!OfficialToolScope.canUse(context, readingPluginId)) return;
     final target = _companionTarget;
     if (!_readingCompanionOpen ||
         target == null ||
@@ -12612,6 +12633,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _applyMarketRequest(ExtensionChatRequest request) async {
     switch (request.nativeAction) {
       case ExtensionNativeAction.readingExample:
+        if (!OfficialToolScope.canUse(context, readingPluginId)) return;
         final prompt = request.prompt.trim();
         if (prompt.isEmpty) return;
         final reader = _readingCompanionKey.currentState;
@@ -12629,6 +12651,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         return;
       case ExtensionNativeAction.drawing:
+        if (!OfficialToolScope.canUse(context, drawingBoardId)) return;
         if (_conversation == null) await _startNewConversation();
         if (mounted) await _openDrawingBoard();
         return;
@@ -19893,7 +19916,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
 
   Widget _bookSearchResults(String id) => Padding(
     padding: const EdgeInsets.only(top: 12),
-    child: OnlineBookSearchResults(key: ValueKey(id), searchId: id),
+    child: OfficialToolScope.allows(context, onlineBookSearchId)
+        ? OnlineBookSearchResults(key: ValueKey(id), searchId: id)
+        : const Text('网上找书已停用'),
   );
 
   Uri? _resultWebUri(String url) {

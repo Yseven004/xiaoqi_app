@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -735,7 +737,11 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
   }
 
   Future<void> _save() async {
-    if (_busy || _recording != null) return;
+    if (!OfficialToolScope.canUse(context, readingPluginId) ||
+        _busy ||
+        _recording != null) {
+      return;
+    }
     setState(() {
       _busy = true;
       _committing = true;
@@ -794,7 +800,9 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
     if (!mounted || _busy || _recording != null) return;
     _photoImportRevision++;
     final text = _controller.text;
-    if (_committed == null || !_hasChanges(text)) {
+    if (!OfficialToolScope.canUse(context, readingPluginId) ||
+        _committed == null ||
+        !_hasChanges(text)) {
       _closeEditor();
     } else if (_hasContent(text)) {
       await _save();
@@ -925,13 +933,16 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
           children: [
             SizedBox(
               width: textWidth,
-              child: _textField(style: style),
+              child: OfficialToolScope.allows(context, readingPluginId)
+                  ? _textField(style: style)
+                  : SelectableText(value.text, style: style),
             ),
             for (final path in _audio)
               _AnnotationAudio(
                 key: ValueKey(path),
                 path: path,
-                onRemove: _busy
+                onRemove:
+                    !OfficialToolScope.allows(context, readingPluginId) || _busy
                     ? null
                     : () => setState(() => _audio.remove(path)),
               ),
@@ -1156,7 +1167,7 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_compactNew)
+        if (_compactNew && OfficialToolScope.allows(context, readingPluginId))
           _compactComposer()
         else ...[
           Padding(
@@ -1178,12 +1189,24 @@ class _CompanionAnnotationEditorState extends State<_CompanionAnnotationEditor>
                 mediaChanges: CompanionAnnotationSync.instance.changes,
                 onMissing: (path) =>
                     unawaited(_fetchMissingAnnotationMedia(context, path)),
-                onRemove: _actionsBusy
+                onRemove:
+                    !OfficialToolScope.allows(context, readingPluginId) ||
+                        _actionsBusy
                     ? null
                     : (index) => setState(() => _images.removeAt(index)),
               ),
             ),
-          _editorActions(),
+          if (OfficialToolScope.allows(context, readingPluginId) ||
+              _recording != null)
+            _editorActions()
+          else
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: _exitEditor,
+                child: const Text('关闭'),
+              ),
+            ),
         ],
         Padding(
           padding: const EdgeInsetsDirectional.only(

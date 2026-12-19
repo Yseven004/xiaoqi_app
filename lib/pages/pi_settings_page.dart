@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
@@ -13,7 +15,8 @@ import '../services/pi_profile_store.dart';
 import '../widgets/pi_settings_ui.dart';
 import 'agent_memory_page.dart';
 import 'agent_usage_page.dart';
-import 'extension_market_page.dart' show MarketReviewPage;
+import 'extension_market_page.dart'
+    show MarketReviewPage, OfficialToolManagementPage;
 import 'pi_account_page.dart';
 
 class PiSettingsPage extends StatefulWidget {
@@ -70,6 +73,7 @@ class _PiSettingsPageState extends State<PiSettingsPage>
       _owner = _cloud.isBetaOwner;
     });
   }
+
   @override
   void dispose() {
     _cloud.emailSessionRevision.removeListener(_sessionChanged);
@@ -208,16 +212,17 @@ class _PiSettingsPageState extends State<PiSettingsPage>
             SettingsGroup(
               title: '应用',
               children: [
-                SettingsRow(
-                  leading: SvgPicture.asset(
-                    '${marketAssets}detail/database.svg',
-                    width: 22,
-                    height: 22,
+                if (OfficialToolScope.allows(context, 'memory-management'))
+                  SettingsRow(
+                    leading: SvgPicture.asset(
+                      '${marketAssets}detail/database.svg',
+                      width: 22,
+                      height: 22,
+                    ),
+                    title: '记忆系统',
+                    onTap: () =>
+                        _open(const AgentMemoryPage(), '/pi/settings/memory'),
                   ),
-                  title: '记忆系统',
-                  onTap: () =>
-                      _open(const AgentMemoryPage(), '/pi/settings/memory'),
-                ),
                 SettingsRow(
                   icon: PhosphorIconsRegular.chartBar,
                   title: '使用统计',
@@ -243,6 +248,14 @@ class _PiSettingsPageState extends State<PiSettingsPage>
                           icon: PhosphorIconsRegular.clipboardText,
                           title: '市场作品复核',
                           onTap: _openReviews,
+                        ),
+                        SettingsRow(
+                          icon: PhosphorIconsRegular.squaresFour,
+                          title: '工具管理',
+                          onTap: () => _open(
+                            OfficialToolManagementPage(cloud: _cloud),
+                            '/pi/settings/official-tools',
+                          ),
                         ),
                       ],
                     )

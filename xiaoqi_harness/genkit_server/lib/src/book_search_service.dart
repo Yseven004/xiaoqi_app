@@ -351,8 +351,11 @@ class BookSearchService {
     return _snapshot(_change(key, entry, {'status': 'stopped'}));
   }
 
-  void stopOwner(String owner) {
-    final prefix = _ownerPrefix(owner);
+  void stopAll() => _stopMatching('');
+
+  void stopOwner(String owner) => _stopMatching(_ownerPrefix(owner));
+
+  void _stopMatching(String prefix) {
     for (final key in _active.keys.toList()) {
       if (key.startsWith(prefix)) _finish(key, _active[key]!, 'stopped');
     }

@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path/path.dart' as p;
@@ -36,8 +38,16 @@ import '../services/account_backup.dart';
 import 'book_sources_page.dart';
 part 'library_controls.dart';
 
-Future<int?> showNewKnowledgeBase(BuildContext context, LearningSpaceStore store) =>
-    _showEditor<int>(context, title: '新建知识库', action: '创建', knowledge: true, store: store);
+Future<int?> showNewKnowledgeBase(
+  BuildContext context,
+  LearningSpaceStore store,
+) => _showEditor<int>(
+  context,
+  title: '新建知识库',
+  action: '创建',
+  knowledge: true,
+  store: store,
+);
 
 Future<T?> _showEditor<T>(
   BuildContext context, {
@@ -997,7 +1007,9 @@ class _LearningMaterialLibraryPageState
             toolbarHeight: tablet ? 80 : LearningPhone.toolbar,
             actionsPadding: EdgeInsets.only(right: inset),
             automaticallyImplyLeading: false,
-            leadingWidth: _searching ? 0 : (tablet ? 70 : LearningPhone.leading),
+            leadingWidth: _searching
+                ? 0
+                : (tablet ? 70 : LearningPhone.leading),
             leading: _searching
                 ? null
                 : Padding(
@@ -1781,6 +1793,7 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
   }
 
   Future<void> _addBook(KnowledgeBase base) async {
+    if (!OfficialToolScope.canUse(context, readingPluginId)) return;
     if (_busy || !_canUseScope) return;
     setState(() => _importing = true);
     int? savedBookId;
@@ -1949,14 +1962,18 @@ class _KnowledgeDetailState extends State<_KnowledgeDetail> {
           }
         },
         itemBuilder: (_) => [
-          if (item.bookId != null && !item.unavailable)
+          if (item.bookId != null &&
+              !item.unavailable &&
+              OfficialToolScope.allows(context, readingPluginId))
             PopupMenuItem(
               value: _MaterialAction.readingTask,
               child: Text('设为阅读任务'),
             ),
           if (_retryableMaterial(item))
             PopupMenuItem(value: _MaterialAction.retry, child: Text('重试正文读取')),
-          if ((item.bookId != null && !item.unavailable) ||
+          if ((item.bookId != null &&
+                  !item.unavailable &&
+                  OfficialToolScope.allows(context, readingPluginId)) ||
               _retryableMaterial(item))
             const PopupMenuDivider(height: 1),
           PopupMenuItem(value: _MaterialAction.remove, child: Text('从知识库移除')),

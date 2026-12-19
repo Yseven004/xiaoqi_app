@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../../widgets/learning_controls.dart';
+import '../../../widgets/pi_page.dart';
 import '../../../widgets/pi_press_theme.dart';
 
 const marketInk = Color(0xFF191919);
@@ -173,6 +174,33 @@ class MarketCatalogGrid extends StatelessWidget {
   );
 }
 
+const marketDisabledLabel = Text(
+  '停用',
+  style: TextStyle(
+    color: piPageRed,
+    fontWeight: FontWeight.w500,
+    fontSize: 12.5,
+  ),
+);
+
+Widget marketToolName(String name, TextStyle style, {required bool disabled}) {
+  final title = Text(
+    name,
+    maxLines: 1,
+    softWrap: false,
+    overflow: TextOverflow.ellipsis,
+    style: style,
+  );
+  if (!disabled) return title;
+  return Row(
+    children: [
+      Flexible(child: title),
+      const SizedBox(width: 7),
+      marketDisabledLabel,
+    ],
+  );
+}
+
 class MarketCatalogRow extends StatelessWidget {
   const MarketCatalogRow({
     required this.name,
@@ -183,12 +211,14 @@ class MarketCatalogRow extends StatelessWidget {
     this.onLongPress,
     this.actionFeedback,
     this.footer,
+    this.disabled = false,
     super.key,
   });
 
   static const divider = Border(bottom: BorderSide(color: Color(0xFFF0F0F0)));
 
   final String name, description;
+  final bool disabled;
   final Widget icon, action;
   final Widget? actionFeedback, footer;
   final VoidCallback? onTap, onLongPress;
@@ -207,15 +237,13 @@ class MarketCatalogRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  marketToolName(
                     name,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+                    TextStyle(
                       fontSize: layout.titleSize,
                       fontWeight: FontWeight.w600,
                     ),
+                    disabled: disabled,
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -347,16 +375,22 @@ class MarketRowSwitch extends StatelessWidget {
     required this.onChanged,
     this.menuOnly = false,
     super.key,
-  }) : _alwaysOn = false;
+  }) : _locked = false;
 
   const MarketRowSwitch.alwaysOn({required this.name, super.key})
     : value = true,
       onChanged = null,
       menuOnly = false,
-      _alwaysOn = true;
+      _locked = true;
+
+  const MarketRowSwitch.disabled({required this.name, super.key})
+    : value = false,
+      onChanged = null,
+      menuOnly = false,
+      _locked = true;
 
   final String name;
-  final bool value, _alwaysOn, menuOnly;
+  final bool value, _locked, menuOnly;
   final ValueChanged<bool>? onChanged;
 
   @override
@@ -374,7 +408,7 @@ class MarketRowSwitch extends StatelessWidget {
         onChanged: onChanged,
         thumbColor: const WidgetStatePropertyAll(Colors.white),
         trackColor: WidgetStatePropertyAll(
-          _alwaysOn
+          _locked && value
               ? const Color(0xFF839BC0)
               : value
               ? const Color(0xFF217AFF)
@@ -396,11 +430,11 @@ class MarketRowSwitch extends StatelessWidget {
               child: scaled,
             ),
           );
-    return _alwaysOn
+    return _locked
         ? Semantics(
-            label: '$name，已开启，不可关闭',
+            label: value ? '$name，已开启，不可关闭' : '$name，已停用',
             enabled: false,
-            toggled: true,
+            toggled: value,
             excludeSemantics: true,
             child: toggle,
           )

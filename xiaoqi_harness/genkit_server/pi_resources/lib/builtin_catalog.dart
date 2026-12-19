@@ -1,3 +1,4 @@
+import 'context_compression.dart';
 import 'memory.dart';
 
 /// Stable wire IDs. User-visible names and aliases never authorize a call.
@@ -14,6 +15,42 @@ const findSkillsName = 'Find Skills';
 const skillInstallerId = 'skill-installer';
 const skillInstallerName = 'Skill Installer';
 const memoryName = '记忆管理';
+const readingPluginId = 'reading-companion';
+const noteEditorId = 'notes';
+const onlineBookSearchId = 'online-book-search';
+const bookWorkflowId = 'online-book-search-workflow';
+const isbnScannerId = 'isbn-scanner';
+const drawingBoardId = 'drawing-board';
+const markdownPluginId = 'markitdown';
+const offlineSpeechId = 'offline-speech-input';
+
+/// Only official entries, never IDs supplied by an installed extension.
+const officialToolDefaults = <String, bool>{
+  superNotesId: true,
+  readingPluginId: true,
+  createSkillId: true,
+  noteEditorId: true,
+  onlineBookSearchId: false,
+  isbnScannerId: false,
+  drawingBoardId: true,
+  markdownPluginId: true,
+  offlineSpeechId: true,
+  findSkillsId: true,
+  skillInstallerId: true,
+  memorySkill: true,
+  compressionSkill: true,
+  noteVisualizationSkillId: true,
+};
+
+/// Keep the configured child preference intact while its parent is unavailable.
+bool officialToolEnabled(Map<String, dynamic> values, String id) {
+  final key = id == bookWorkflowId
+      ? onlineBookSearchId
+      : builtinExecutionId(id);
+  if ((values[key] ?? officialToolDefaults[key]) != true) return false;
+  final parent = builtinAgentCatalog[key]?.parentId;
+  return parent == null || officialToolEnabled(values, parent);
+}
 
 class BuiltinIdentity {
   const BuiltinIdentity(

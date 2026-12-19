@@ -379,8 +379,11 @@ Future<ExtensionChatRequest?> _pushBuiltinDetail(
   Future<void> Function(_MarketEntry)? onCopyLink,
 }) => Navigator.of(context).push(
   MaterialPageRoute<ExtensionChatRequest>(
-    builder: (_) =>
-        _BuiltinDetailPage(item: item, cloud: cloud, onCopyLink: onCopyLink),
+    builder: (_) => ValueListenableBuilder(
+      valueListenable: cloud.officialTools,
+      builder: (_, _, _) =>
+          _BuiltinDetailPage(item: item, cloud: cloud, onCopyLink: onCopyLink),
+    ),
   ),
 );
 
@@ -390,7 +393,7 @@ Future<void> _startBuiltinChat(
   CapabilityCloudSync cloud, [
   String prompt = '',
 ]) async {
-  if (item.id == compressionSkill) return;
+  if (item.id == compressionSkill || !cloud.toolAvailable(item.id)) return;
   final skill = item.action != _BuiltinAction.chat
       ? null
       : _builtinById[item.switchId];
@@ -427,7 +430,10 @@ class _BuiltinDetailPage extends StatelessWidget {
   final Future<void> Function(_MarketEntry)? onCopyLink;
 
   void _native(BuildContext context, ExtensionNativeAction action) {
-    if (ModalRoute.isCurrentOf(context) != true) return;
+    if (!cloud.toolAvailable(item.id) ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
     Navigator.pop(
       context,
       ExtensionChatRequest(const {}, nativeAction: action),
@@ -435,7 +441,10 @@ class _BuiltinDetailPage extends StatelessWidget {
   }
 
   Future<void> _use(BuildContext context, [String prompt = '']) async {
-    if (ModalRoute.isCurrentOf(context) != true) return;
+    if (!cloud.toolAvailable(item.id) ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     switch (item.action) {
       case _BuiltinAction.chat:
@@ -468,6 +477,7 @@ class _BuiltinDetailPage extends StatelessWidget {
         try {
           final bookSearch = OnlineBookSearch.instance;
           if (await cloud.hasEmailSession && !await bookSearch.loadEnabled()) {
+            if (!cloud.toolAvailable(item.id)) return;
             await bookSearch.setEnabled(true);
           }
         } catch (_) {
@@ -506,6 +516,13 @@ class _BuiltinDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final entry = item.entry;
+    if (!cloud.toolAvailable(item.id)) {
+      return _UnifiedDetailPage(
+        entry: entry,
+        disabled: true,
+        version: item.version ?? '随应用',
+      );
+    }
     final share = onCopyLink;
     final unavailable = item.unavailableLabel(cloud.builtinSkillSettings.value);
     final definitions = switch (item.id) {
@@ -548,9 +565,12 @@ class _BuiltinDetailPage extends StatelessWidget {
           : null,
       skills: [
         for (final id in item.skills)
-          if (_builtinById[id] case final skill?)
+          if (_builtinById[id] case final skill?
+              when cloud.toolAvailable(id) ||
+                  officialToolDefaults.containsKey(id))
             _DetailRow(
               name: skill.name,
+              disabled: !cloud.toolAvailable(id),
               icon: 'skill',
               description: skill.description,
               presentation: skill.entry.presentation,
@@ -616,14 +636,20 @@ class _BuiltinAuthorPage extends StatelessWidget {
           ..._builtinSkills,
           ..._builtinPluginSkills,
         ])
-          if (item.developer == marketOfficialDeveloper)
+          if (item.developer == marketOfficialDeveloper &&
+              (cloud.toolAvailable(item.id) ||
+                  officialToolDefaults.containsKey(item.id)))
             ListTile(
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 10,
                 vertical: 4,
               ),
               leading: SkillPresentationIcon(item.entry.presentation, size: 40),
-              title: Text(item.name),
+              title: marketToolName(
+                item.name,
+                const TextStyle(fontSize: 16),
+                disabled: !cloud.toolAvailable(item.id),
+              ),
               subtitle: Text(
                 item.description,
                 style: const TextStyle(color: marketMuted),

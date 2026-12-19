@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -22,7 +24,15 @@ void main() {
         'xiaoqi.auth.method.v1': 'email',
         'xiaoqi.auth.email.v1': 'a@example.com',
       });
-      const page = MaterialApp(home: Scaffold(body: OnlineBookSearchSetting()));
+      final page = OfficialToolScope(
+        notifier: ValueNotifier({
+          ...officialToolDefaults,
+          onlineBookSearchId: true,
+        }),
+        child: const MaterialApp(
+          home: Scaffold(body: OnlineBookSearchSetting()),
+        ),
+      );
       final oldRead = Completer<http.Response>();
       final newRead = Completer<http.Response>();
       var firstReads = 0;
@@ -44,7 +54,8 @@ void main() {
               'access_token': secondToken,
               'account_id': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
               'role': 'tester',
-              'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+              'expires_at':
+                  DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
               'email': 'b@example.com',
             }, 201);
           case 'me':

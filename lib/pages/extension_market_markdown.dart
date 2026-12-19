@@ -16,8 +16,10 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
 
   static const _mimes = {
     'pdf': 'application/pdf',
-    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'docx':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'pptx':
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   };
 
@@ -25,6 +27,7 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
   void initState() {
     super.initState();
     widget.cloud.emailSessionRevision.addListener(_accountChanged);
+    widget.cloud.officialTools.addListener(_checkPolicy);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_pick());
     });
@@ -33,8 +36,18 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
   @override
   void dispose() {
     widget.cloud.emailSessionRevision.removeListener(_accountChanged);
+    widget.cloud.officialTools.removeListener(_checkPolicy);
     _abort.complete();
     super.dispose();
+  }
+
+  void _checkPolicy() {
+    if (!mounted || widget.cloud.toolAvailable(markdownPluginId)) return;
+    _accountChanged();
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    }
   }
 
   void _accountChanged() {
@@ -47,6 +60,7 @@ class _MarkdownConversionPageState extends State<_MarkdownConversionPage> {
   }
 
   Future<void> _pick() async {
+    if (!widget.cloud.toolAvailable(markdownPluginId)) return;
     if (_working) return;
     final abort = _abort;
     setState(() => _working = true);

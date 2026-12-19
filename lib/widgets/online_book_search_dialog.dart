@@ -6,6 +6,8 @@ import 'package:a2ui_core/a2ui_core.dart' as a2ui;
 import 'package:a2ui_flutter/a2ui_flutter.dart' as ui;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:genkit/client.dart' as genkit;
 import 'package:genkit/experimental_client.dart' as agent;
@@ -57,7 +59,12 @@ Future<BookSourceImportResult?> showOnlineBookSearch(
 }) async {
   final session = CapabilityCloudSync.instance.emailSessionRevision;
   final revision = session.value;
-  bool sameAccount() => session.value == revision && canCommit?.call() != false;
+  final policy = OfficialToolScope.policy(context);
+  bool sameAccount() =>
+      session.value == revision &&
+      canCommit?.call() != false &&
+      officialToolEnabled(policy.value, onlineBookSearchId) &&
+      officialToolEnabled(policy.value, readingPluginId);
   if (!sameAccount()) return null;
   FocusManager.instance.primaryFocus?.unfocus();
   final navigator = Navigator.of(context, rootNavigator: true);
@@ -84,12 +91,14 @@ Future<BookSourceImportResult?> showOnlineBookSearch(
   }
 
   session.addListener(closeOldAccountRoute);
+  policy.addListener(closeOldAccountRoute);
   _openBookSearchDialogs.value++;
   try {
     final result = await navigator.push(route);
     return sameAccount() ? result : null;
   } finally {
     session.removeListener(closeOldAccountRoute);
+    policy.removeListener(closeOldAccountRoute);
     _openBookSearchDialogs.value--;
   }
 }

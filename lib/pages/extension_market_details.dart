@@ -793,6 +793,7 @@ class _DetailRow {
     this.presentation = const {},
     this.onTap,
     this.monospace = false,
+    this.disabled = false,
   });
 
   factory _DetailRow.tool(
@@ -812,7 +813,7 @@ class _DetailRow {
   final String name, description, icon;
   final Map<String, dynamic> presentation;
   final VoidCallback? onTap;
-  final bool monospace;
+  final bool monospace, disabled;
 }
 
 const _detailGroupColor = Color(0xFFF1F2F4);
@@ -975,16 +976,15 @@ class _DetailListState extends State<_DetailList> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                marketToolName(
                   row.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: _name,
                     height: 1.3,
                     fontFamily: row.monospace ? 'monospace' : null,
                   ),
+                  disabled: row.disabled,
                 ),
                 if (row.description.isNotEmpty)
                   Text(
@@ -1291,6 +1291,7 @@ class _PackageRequirementsState extends State<_PackageRequirements> {
 class _UnifiedDetailPage extends StatefulWidget {
   const _UnifiedDetailPage({
     required this.entry,
+    this.disabled = false,
     this.uiPermissions,
     this.editableCloud,
     this.onSaved,
@@ -1319,6 +1320,7 @@ class _UnifiedDetailPage extends StatefulWidget {
   });
 
   final _MarketEntry entry;
+  final bool disabled;
   final Widget? packageRequirements;
   final CapabilityCloudSync? editableCloud;
   final ValueChanged<_MarketEntry>? onSaved;
@@ -1498,6 +1500,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (widget.disabled) marketDisabledLabel,
                   if (widget.status case final status?)
                     DecoratedBox(
                       decoration: BoxDecoration(
@@ -1560,8 +1563,10 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
   Widget build(BuildContext context) {
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkExamples());
     final phone = !isLearningTablet(context);
-    final prompts = _examples;
-    final introduction = _entry.detailIntroduction;
+    final prompts = widget.disabled ? const <String>[] : _examples;
+    final introduction = widget.disabled
+        ? '该工具已由管理员停用，重新启用后即可使用。'
+        : _entry.detailIntroduction;
     return Theme(
       data: PiPressTheme.data(marketTheme(context)),
       child: Scaffold(

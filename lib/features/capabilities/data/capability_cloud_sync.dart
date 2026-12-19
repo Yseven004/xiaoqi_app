@@ -332,6 +332,33 @@ class CapabilityCloudSync {
       );
 
   final _builtinSkillSettings = ValueNotifier<Map<String, bool>?>(null);
+  final _officialTools = ValueNotifier<Map<String, bool>>(officialToolDefaults);
+  ValueListenable<Map<String, bool>> get officialTools => _officialTools;
+  int? _officialRevision;
+  int? get officialRevision => _officialRevision;
+
+  bool toolAvailable(String id) =>
+      officialToolEnabled(_officialTools.value, id);
+
+  Future<void> setOfficialToolEnabled(String id, bool enabled) async {
+    final session = _emailSessionRevision.value;
+    final revision = _officialRevision;
+    if (revision == null ||
+        !officialToolDefaults.containsKey(id) ||
+        !await isBetaOwner) {
+      throw StateError('无法管理该工具，请重新读取');
+    }
+    _checkCapabilitySession(session);
+    await _queueBuiltinSkillSettings(
+      official: true,
+      change: {'id': id, 'enabled': enabled, 'revision': revision},
+    );
+    _checkCapabilitySession(session);
+    if (_officialRevision == null || _officialTools.value[id] != enabled) {
+      throw StateError('未能确认工具状态，请重新读取');
+    }
+  }
+
   ValueListenable<Map<String, bool>?> get builtinSkillSettings =>
       _builtinSkillSettings;
   (int, Future<void>)? _builtinSkillSettingsRead;
@@ -372,6 +399,7 @@ class CapabilityCloudSync {
     if (session != _emailSessionRevision.value) {
       throw StateError('账号已切换，请重新选择。');
     }
+    if (!toolAvailable(id)) throw StateError('「$name」已停用');
     final settings = _builtinSkillSettings.value;
     final parentId = builtinAgentCatalog[id]?.parentId;
     if (settings?[id] == null ||
@@ -391,7 +419,10 @@ class CapabilityCloudSync {
   Future<void> setBuiltinSkillEnabled(String id, bool enabled) =>
       _queueBuiltinSkillSettings(change: {'id': id, 'enabled': enabled});
 
-  Future<void> _queueBuiltinSkillSettings({Map<String, Object>? change}) {
+  Future<void> _queueBuiltinSkillSettings({
+    Map<String, Object>? change,
+    bool official = false,
+  }) {
     final session = _emailSessionRevision.value;
     final queued = _builtinSkillSettingsQueue;
     final previous = queued != null && queued.$1 == session
@@ -399,7 +430,7 @@ class CapabilityCloudSync {
         : Future<void>.value();
     final operation = previous.then((_) async {
       try {
-        await _readBuiltinSkillSettings(session, change);
+        await _readBuiltinSkillSettings(session, change, official: official);
       } catch (error) {
         // A transient read can be retried once. Never replay a visibility
         // change or fall back to a cached permission.
@@ -420,8 +451,9 @@ class CapabilityCloudSync {
 
   Future<void> _readBuiltinSkillSettings(
     int session,
-    Map<String, Object>? change,
-  ) async {
+    Map<String, Object>? change, {
+    bool official = false,
+  }) async {
     if (session != _emailSessionRevision.value) {
       throw StateError('账号已切换，请重新打开详情');
     }
@@ -431,6 +463,14 @@ class CapabilityCloudSync {
     _checkCapabilitySession(session);
     if (owner == null) throw StateError('请先登录个人账号');
     if (_menuOverrides.value == null) {
+      final saved = await store.cachedOfficialTools().onError((_, _) => null);
+      _checkCapabilitySession(session);
+      if (saved != null) {
+        _officialTools.value = Map.unmodifiable({
+          ...officialToolDefaults,
+          ...saved,
+        });
+      }
       final cached = await store
           .menuOverrides(owner)
           .onError((_, _) => <String>{});
@@ -452,7 +492,11 @@ class CapabilityCloudSync {
     }
     final token = await _requireToken();
     _checkCapabilitySession(session);
-    final uri = Uri.parse('$_baseUrl/builtin-skill-settings');
+    final uri = Uri.parse(
+      official
+          ? '$_baseUrl/official-tools'
+          : '$_baseUrl/builtin-skill-settings',
+    );
     final result = _checked(
       await (change == null
               ? _client.get(uri, headers: _headers(token))
@@ -470,6 +514,16 @@ class CapabilityCloudSync {
     if (raw is! Map ||
         raw.entries.any((e) => e.key is! String || e.value is! bool)) {
       throw const FormatException('内置技能设置回复无效');
+    }
+    final policy = result['official_tools'];
+    final revision = result['official_revision'];
+    if (policy != null || revision != null) {
+      if (policy is! Map ||
+          revision is! int ||
+          revision < 0 ||
+          officialToolDefaults.keys.any((id) => policy[id] is! bool)) {
+        throw const FormatException('官方工具设置回复无效');
+      }
     }
     final overrides = result['menu_overrides'];
     if (overrides != null &&
@@ -491,6 +545,17 @@ class CapabilityCloudSync {
         await store.cacheMenuOverrides(owner, next).catchError((Object _) {});
         _checkCapabilitySession(session);
       }
+    }
+    final values = Map<String, bool>.unmodifiable({
+      for (final id in officialToolDefaults.keys)
+        id: policy == null ? officialToolDefaults[id]! : policy[id] as bool,
+    });
+    if (_officialRevision != revision ||
+        values.keys.any((key) => _officialTools.value[key] != values[key])) {
+      _officialRevision = revision as int?;
+      _officialTools.value = values;
+      await store.cacheOfficialTools(values).catchError((Object _) {});
+      _checkCapabilitySession(session);
     }
     _builtinSkillSettings.value = Map<String, bool>.unmodifiable(
       Map<String, bool>.from(raw),
@@ -1316,6 +1381,8 @@ class CapabilityCloudSync {
       _syncsToolMenu = null;
       _menuOverrides.value = null;
       _builtinSkillSettings.value = null;
+      _officialRevision = null;
+      _officialTools.value = officialToolDefaults;
     } finally {
       _changingEmailSession = false;
     }
@@ -1386,6 +1453,8 @@ class CapabilityCloudSync {
       _syncsToolMenu = null;
       _menuOverrides.value = null;
       _builtinSkillSettings.value = null;
+      _officialRevision = null;
+      _officialTools.value = officialToolDefaults;
       _emailSessionRevision.value++;
       _uiExtensionsRevision.value++;
     }
@@ -1755,13 +1824,16 @@ class CapabilityCloudSync {
                   _client,
                   Uri.parse('$_baseUrl/agent/chat'),
                   deviceMemory.messageId,
-                  () async => _supportsDeviceMemory
+                  () async =>
+                      _supportsDeviceMemory &&
+                          toolAvailable('memory-management')
                       ? await deviceMemory.recall()
                       : const <String>[],
                   () => _checkCapabilitySession(revision),
                   channel: memoryChannel,
                   supportsTools: () =>
                       _supportsMemoryTools &&
+                      toolAvailable('memory-management') &&
                       _builtinSkillSettings.value?['memory-management'] !=
                           false,
                 ),

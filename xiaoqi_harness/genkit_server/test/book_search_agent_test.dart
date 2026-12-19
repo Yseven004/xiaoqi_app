@@ -592,6 +592,13 @@ void main() {
         expect(request['model'], deepseek);
         expect(request['thinking'], {'type': 'enabled'});
         expect(request['reasoning_effort'], wireEffort);
+        for (final name in [
+          'find_book_material',
+          'inspect_book_source',
+          'online-book-search',
+        ]) {
+          expect(jsonEncode(request), isNot(contains(name)));
+        }
         expect(request['enable_thinking'], isNull);
         expect(request['max_tokens'], 393216);
         expect(request.containsKey('max_completion_tokens'), isFalse);

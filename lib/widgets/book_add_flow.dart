@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -31,10 +33,17 @@ Future<int?> runBookAddFlow(
   BookEditorRoutePresenter presentRoute = openBookEditorRoute,
   PlatformFile? selectedFile,
 }) async {
+  final policy = OfficialToolScope.policy(context);
   final session = CapabilityCloudSync.instance.emailSessionRevision;
   final revision = session.value;
   bool sameScope() =>
-      session.value == revision && scopeIsCurrent?.call() != false;
+      session.value == revision &&
+      scopeIsCurrent?.call() != false &&
+      officialToolEnabled(policy.value, readingPluginId) &&
+      (action != BookAddAction.scan ||
+          officialToolEnabled(policy.value, isbnScannerId)) &&
+      (action != BookAddAction.findOnline ||
+          officialToolEnabled(policy.value, onlineBookSearchId));
   bool canCommit() => context.mounted && sameScope();
   if (!canCommit()) return null;
   try {

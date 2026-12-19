@@ -384,7 +384,11 @@ Widget _linkInput(
   ),
 );
 
-Widget _addMenu(BuildContext context, {required bool canCreate}) {
+Widget _addMenu(
+  BuildContext context, {
+  required bool canCreate,
+  required bool showCreate,
+}) {
   // Match the shared composer-create.svg outline across all three actions.
   const outline = Color(0xFF554D73);
   final phone = !isLearningTablet(context);
@@ -395,54 +399,55 @@ Widget _addMenu(BuildContext context, {required bool canCreate}) {
     compact: phone,
     children: [
       for (final option in _AddTool.values)
-        ListTile(
-          enabled: option != _AddTool.create || canCreate,
-          subtitle: option == _AddTool.create && !canCreate
-              ? const Text('请先在「我的 → 官方内置」中启用创建工具')
-              : null,
-          onTap: () => Navigator.pop(context, option),
-          contentPadding: EdgeInsets.zero,
-          minTileHeight: phone ? 54 : 92,
-          horizontalTitleGap: phone ? 12 : 24,
-          minLeadingWidth: iconSize,
-          leading: SvgPicture.asset(
-            switch (option) {
-              _AddTool.connect =>
-                'assets/icons/extension_market/detail/add-mcp.svg',
-              _AddTool.importTool =>
-                'assets/icons/extension_market/detail/import-tool.svg',
-              _AddTool.create => 'assets/icons/composer-create.svg',
-            },
-            theme: const SvgTheme(currentColor: outline),
-            width: iconSize,
-            height: iconSize,
-            errorBuilder: (_, _, _) => Icon(
+        if (showCreate || option != _AddTool.create)
+          ListTile(
+            enabled: option != _AddTool.create || canCreate,
+            subtitle: option == _AddTool.create && !canCreate
+                ? const Text('请先在「我的 → 官方内置」中启用创建工具')
+                : null,
+            onTap: () => Navigator.pop(context, option),
+            contentPadding: EdgeInsets.zero,
+            minTileHeight: phone ? 54 : 92,
+            horizontalTitleGap: phone ? 12 : 24,
+            minLeadingWidth: iconSize,
+            leading: SvgPicture.asset(
               switch (option) {
-                _AddTool.connect => Icons.hub_outlined,
-                _AddTool.importTool => Icons.upload_file_rounded,
-                _AddTool.create => Icons.extension_outlined,
+                _AddTool.connect =>
+                  'assets/icons/extension_market/detail/add-mcp.svg',
+                _AddTool.importTool =>
+                  'assets/icons/extension_market/detail/import-tool.svg',
+                _AddTool.create => 'assets/icons/composer-create.svg',
               },
-              color: outline,
-              size: iconSize,
+              theme: const SvgTheme(currentColor: outline),
+              width: iconSize,
+              height: iconSize,
+              errorBuilder: (_, _, _) => Icon(
+                switch (option) {
+                  _AddTool.connect => Icons.hub_outlined,
+                  _AddTool.importTool => Icons.upload_file_rounded,
+                  _AddTool.create => Icons.extension_outlined,
+                },
+                color: outline,
+                size: iconSize,
+              ),
+            ),
+            title: Text(
+              switch (option) {
+                _AddTool.connect => '接入 MCP 连接器',
+                _AddTool.importTool => '导入插件或技能',
+                _AddTool.create => '让 π 帮我创建',
+              },
+              style: TextStyle(
+                fontSize: phone ? LearningPhone.section : 18,
+                fontWeight: phone ? FontWeight.w500 : FontWeight.w600,
+              ),
+            ),
+            trailing: Icon(
+              Icons.chevron_right,
+              size: phone ? 18 : 22,
+              color: marketMuted,
             ),
           ),
-          title: Text(
-            switch (option) {
-              _AddTool.connect => '接入 MCP 连接器',
-              _AddTool.importTool => '导入插件或技能',
-              _AddTool.create => '让 π 帮我创建',
-            },
-            style: TextStyle(
-              fontSize: phone ? LearningPhone.section : 18,
-              fontWeight: phone ? FontWeight.w500 : FontWeight.w600,
-            ),
-          ),
-          trailing: Icon(
-            Icons.chevron_right,
-            size: phone ? 18 : 22,
-            color: marketMuted,
-          ),
-        ),
     ],
   );
 }

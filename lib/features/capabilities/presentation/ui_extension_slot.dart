@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../data/capability_cloud_sync.dart';
+import '../data/capability_models.dart' show toolMenuVisible;
+import 'official_tool_scope.dart';
 import 'ui_extension_web_view.dart';
 
 class UiExtensionEntry {
@@ -142,6 +144,11 @@ class _UiExtensionHostState extends State<UiExtensionHost>
 
   Future<void> _reload() async {
     final request = ++generation;
+    unawaited(
+      cloud.loadBuiltinSkillSettings().catchError((Object _) {
+        // Retain the last known policy during temporary network failures.
+      }),
+    );
     List<UiExtensionEntry> next;
     try {
       final rows = await cloud.listUiExtensions();
@@ -159,8 +166,19 @@ class _UiExtensionHostState extends State<UiExtensionHost>
     }
   }
 
+  bool _visible(UiExtensionEntry entry) {
+    final overrides = cloud.menuOverrides.value;
+    if (entry.slot.startsWith('reader.') &&
+        !cloud.toolAvailable(readingPluginId)) {
+      return false;
+    }
+    return overrides != null &&
+        toolMenuVisible('cap:${entry.capabilityId}', overrides);
+  }
+
   Future<bool> authorize(UiExtensionEntry entry) async {
-    if (entry.action == null ||
+    if (!_visible(entry) ||
+        entry.action == null ||
         !entries.any((e) => e.identity == entry.identity)) {
       return false;
     }
@@ -176,6 +194,7 @@ class _UiExtensionHostState extends State<UiExtensionHost>
       return mounted &&
           session == cloud.emailSessionRevision.value &&
           revision == cloud.uiExtensionsRevision.value &&
+          _visible(entry) &&
           entries.any((e) => e.identity == entry.identity);
     } catch (_) {
       if (mounted) _invalidate();
@@ -207,13 +226,22 @@ class _UiExtensionHostState extends State<UiExtensionHost>
   @override
   Widget build(BuildContext context) {
     final session = cloud.emailSessionRevision.value;
-    return UiExtensionDirectory(
-      session: session,
-      entries: entries,
-      authorize: (entry) => cloud.emailSessionRevision.value == session
-          ? authorize(entry)
-          : Future.value(false),
-      child: widget.child,
+    return OfficialToolScope(
+      notifier: cloud.officialTools,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([
+          cloud.officialTools,
+          cloud.menuOverrides,
+        ]),
+        builder: (context, _) => UiExtensionDirectory(
+          session: session,
+          entries: entries.where(_visible).toList(growable: false),
+          authorize: (entry) => cloud.emailSessionRevision.value == session
+              ? authorize(entry)
+              : Future.value(false),
+          child: widget.child,
+        ),
+      ),
     );
   }
 }

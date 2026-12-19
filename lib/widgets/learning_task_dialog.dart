@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../features/capabilities/presentation/official_tool_scope.dart';
+
 import '../config/book_flow_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/presentation/market_ui.dart';
@@ -53,7 +55,9 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
   late final int _revision;
   Future<_ExistingBooks>? _books;
   _TaskPage _page = _TaskPage.editor;
-  bool _reading = false;
+  bool _selectedReading = false;
+  bool get _reading =>
+      _selectedReading && OfficialToolScope.canUse(context, readingPluginId);
   bool _busy = false;
   bool _choosingReplacement = false;
   String? _error;
@@ -254,7 +258,9 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
       if (!popped && !_busy && _page != _TaskPage.editor) _close();
     },
     child: MarketInputFocusScope(
-      child: switch (_page) {
+      child: switch (OfficialToolScope.allows(context, readingPluginId)
+          ? _page
+          : _TaskPage.editor) {
         _TaskPage.editor => _editor(context),
         _TaskPage.existingBooks => _bookPicker(),
         _TaskPage.addBook => Center(
@@ -308,22 +314,23 @@ class _LearningTaskDialogState extends State<_LearningTaskDialog>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 8),
-        marketSegmentedSwitch(
-          context,
-          labels: const ['主题任务', '阅读任务'],
-          selectedIndex: _reading ? 1 : 0,
-          width: 324,
-          height: 38,
-          onSelected: _busy
-              ? null
-              : (index) {
-                  FocusManager.instance.primaryFocus?.unfocus();
-                  setState(() {
-                    _reading = index == 1;
-                    _error = null;
-                  });
-                },
-        ),
+        if (OfficialToolScope.allows(context, readingPluginId))
+          marketSegmentedSwitch(
+            context,
+            labels: const ['主题任务', '阅读任务'],
+            selectedIndex: _reading ? 1 : 0,
+            width: 324,
+            height: 38,
+            onSelected: _busy
+                ? null
+                : (index) {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    setState(() {
+                      _selectedReading = index == 1;
+                      _error = null;
+                    });
+                  },
+          ),
         SizedBox(height: _reading ? 8 : 12),
         if (_reading)
           _readingFields()

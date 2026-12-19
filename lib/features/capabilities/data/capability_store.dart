@@ -220,6 +220,26 @@ class CapabilityStore {
         if (!saved) throw StateError('未能保存工具显示设置');
       });
 
+  static const _officialToolsKey = 'pi.official-tools.v1';
+
+  Future<Map<String, bool>?> cachedOfficialTools() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_officialToolsKey);
+    if (raw == null) return null;
+    final saved = jsonDecode(raw);
+    if (saved is! Map) return null;
+    return {
+      for (final id in officialToolDefaults.keys)
+        if (saved[id] case final bool enabled) id: enabled,
+    };
+  }
+
+  Future<void> cacheOfficialTools(Map<String, bool> values) =>
+      _writeStore(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_officialToolsKey, jsonEncode(values));
+      });
+
   Future<Map<String, Map<String, dynamic>>> marketAppearance(
     String? owner,
   ) async {

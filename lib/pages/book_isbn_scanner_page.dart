@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -23,7 +25,11 @@ Future<int?> scanAndSaveBook(
   bool Function()? canCommit,
   BookEditorRoutePresenter presentRoute = openBookEditorRoute,
 }) async {
-  bool active() => context.mounted && canCommit?.call() != false;
+  bool active() =>
+      OfficialToolScope.canUse(context, isbnScannerId) &&
+      OfficialToolScope.canUse(context, readingPluginId) &&
+      canCommit?.call() != false;
+  if (!active()) return null;
   final candidate = await presentRoute(
     context,
     () => Navigator.of(context).push<BookCandidate>(
@@ -38,7 +44,7 @@ Future<int?> scanAndSaveBook(
       ),
     ),
   );
-  if (!context.mounted || canCommit?.call() == false || candidate == null) {
+  if (!context.mounted || !active() || candidate == null) {
     return null;
   }
   final coverReady = await showBookMetadataForm(
@@ -46,7 +52,7 @@ Future<int?> scanAndSaveBook(
     initial: candidate.book,
     presentRoute: presentRoute,
   );
-  if (!context.mounted || canCommit?.call() == false || coverReady == null) {
+  if (!context.mounted || !active() || coverReady == null) {
     return null;
   }
   var book = coverReady.book;
@@ -117,8 +123,27 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
     });
   }
 
+  bool _available = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _available =
+        OfficialToolScope.allows(context, isbnScannerId) &&
+        OfficialToolScope.allows(context, readingPluginId);
+    if (!_available) {
+      unawaited(_stopScanner());
+      final route = ModalRoute.of(context);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_available && route != null && route.isActive) {
+          route.navigator?.removeRoute(route);
+        }
+      });
+    }
+  }
+
   bool get _canScan =>
       mounted &&
+      _available &&
       _appInForeground &&
       !_manualInputOpen &&
       !_lookingUp &&
@@ -214,6 +239,7 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
   }
 
   Future<void> _lookup(String raw) async {
+    if (!_available) return;
     final isbn = Isbn.normalize(raw);
     if (isbn == null || _lookingUp) {
       if (mounted && isbn == null) {
@@ -233,7 +259,7 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
     await _stopScanner();
     try {
       final local = await _bookLibrary.findByIsbn(isbn);
-      if (!mounted) return;
+      if (!mounted || !_available) return;
       if (local != null) {
         setState(() {
           _candidate = BookCandidate(
@@ -319,7 +345,7 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
   }
 
   Future<void> _enterManually() async {
-    if (!mounted || _manualInputOpen || _lookingUp) return;
+    if (!mounted || !_available || _manualInputOpen || _lookingUp) return;
     setState(() => _manualInputOpen = true);
     await _stopScanner();
     if (!mounted) return;
@@ -333,7 +359,19 @@ class _BookIsbnScannerPageState extends State<BookIsbnScannerPage>
           backgroundColor: Colors.transparent,
           barrierColor: Colors.transparent,
           constraints: const BoxConstraints(maxWidth: double.infinity),
-          builder: (_) => _ManualIsbnSheet(initialValue: _isbn ?? ''),
+          builder: (sheet) {
+            if (!OfficialToolScope.allows(sheet, isbnScannerId) ||
+                !OfficialToolScope.allows(sheet, readingPluginId)) {
+              final route = ModalRoute.of(sheet);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (route != null && route.isActive) {
+                  route.navigator?.removeRoute(route);
+                }
+              });
+              return const SizedBox.shrink();
+            }
+            return _ManualIsbnSheet(initialValue: _isbn ?? '');
+          },
         ),
       );
     } finally {

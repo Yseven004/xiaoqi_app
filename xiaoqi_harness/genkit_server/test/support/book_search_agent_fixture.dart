@@ -14,12 +14,16 @@ import 'package:xiaoqi_genkit_server/src/attachment_service.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_plugin.dart';
 import 'package:xiaoqi_genkit_server/src/book_search_service.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
+import 'package:xiaoqi_genkit_server/src/official_tools.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
 Future<void> main(List<String> args) async {
   final temp = await Directory.systemTemp.createTemp('xiaoqi-book-agent-');
   final store = CloudStore(root: temp.path);
+  if (args.firstOrNull != 'reasoning') {
+    OfficialTools(store).setEnabled('online-book-search', true, 0);
+  }
   const owner = 'device/personal/book-search-test';
   const search = 'test-book-search-turn';
   const task = 'book-search-agent-turn';

@@ -828,10 +828,50 @@ void main() {
       }
     },
   );
-  testWidgets('details respect system scaling and keep the tablet layout', (
+  testWidgets('paused plugins keep their listings but expose no action', (
     tester,
   ) async {
     await _open(tester);
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    for (final name in ['网上找书', 'ISBN 扫描器']) {
+      final row = find
+          .ancestor(
+            of: find.text(name),
+            matching: find.byType(MarketCatalogRow),
+          )
+          .first;
+      final toggle = tester.widget<MarketRowSwitch>(
+        find.descendant(of: row, matching: find.byType(MarketRowSwitch)),
+      );
+      expect(toggle.onChanged, isNull);
+      expect(toggle.value, isFalse);
+      expect(
+        find.descendant(of: row, matching: find.text('停用')),
+        findsOneWidget,
+      );
+      await _tap(tester, find.text(name));
+      expect(find.text('停用'), findsOneWidget);
+      expect(find.text('操作示例'), findsNothing);
+      expect(find.text('去知识库扫描'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('details respect system scaling and keep the tablet layout', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+          ? {
+              'settings': {'create-skill': true},
+              'official_tools': {...officialToolDefaults, isbnScannerId: true},
+              'official_revision': 1,
+            }
+          : null,
+    );
     await _tap(tester, find.text('我的'));
     await _tap(tester, find.text('官方内置'));
     await _tap(tester, find.text('ISBN 扫描器'));

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_quill/quill_delta.dart';
@@ -93,7 +95,22 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   bool _loading = true;
   NoteSideEditor? _sideEditor;
   String? _loadError;
-  bool _readOnly = false;
+  bool _legacyReadOnly = false;
+  bool _editorEnabled = true;
+  bool get _readOnly => _legacyReadOnly || !_editorEnabled;
+
+  void _syncEditability() {
+    final enabled = OfficialToolScope.allows(context, noteEditorId);
+    if (enabled == _editorEnabled) return;
+    if (!enabled && _controller != null) {
+      _unfocusInputs();
+      _commits.flush();
+      unawaited(_submitAndFlush());
+    }
+    _editorEnabled = enabled;
+    _controller?.readOnly = _readOnly;
+  }
+
   bool _allowPop = false;
   bool _finishing = false;
   bool _didChange = false;
@@ -181,6 +198,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _keyboardInset = View.of(context).viewInsets.bottom;
+    _syncEditability();
   }
 
   @override
@@ -301,7 +319,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           : await NoteEditorSession.openEditor(noteId: noteId);
       if (!mounted) return;
       _session = session;
-      _readOnly = session.readOnly;
+      _legacyReadOnly = session.readOnly;
       _nextSeq = session.ackSeq + 1;
       _latestSeq = 0;
       _submittedSeq = 0;
@@ -311,7 +329,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       _titleController.text = session.note.title;
       _suppressEdits = false;
       _attachDocument(
-        _readOnly ? quill.Document() : noteDocumentFromOps(session.delta),
+        _legacyReadOnly ? quill.Document() : noteDocumentFromOps(session.delta),
       );
       await _loadPlaceName(session);
       if (!mounted || !identical(session, _session)) return;
@@ -334,6 +352,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       selection: const TextSelection.collapsed(offset: 0),
       onReplaceText: _allowReplacement,
     );
+    controller.readOnly = _readOnly;
     _controller = controller;
     controller.addListener(_onSelectionChanged);
     _documentChanges = document.changes
@@ -510,7 +529,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final session = _session;
     final controller = _controller;
     if (session == null || controller == null) return false;
-    if (_readOnly) return true;
+    if (_legacyReadOnly) return true;
     _saveTimer?.cancel();
     final previouslySaved = _submittedSeq;
     while (mounted &&
@@ -2043,7 +2062,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   Future<void> _share() async {
     final session = _session;
-    if (session == null || _readOnly) return;
+    if (session == null) return;
     if (!await _submitAndFlush()) return;
     final note = session.note;
     if (!mounted) return;
@@ -2412,9 +2431,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       titleController: _titleController,
       titleFocusNode: _titleFocus,
       readOnly: _readOnly,
+      richReadOnly: !_legacyReadOnly && !_editorEnabled,
       readOnlyText: _session?.note.content ?? '',
       onLaunchUrl: _onLaunchUrl,
-      contextMenuBuilder: _selectionMenu,
+      contextMenuBuilder: _readOnly ? null : _selectionMenu,
       onAnnotatedTap: (position) =>
           _annotationsKey.currentState?.openMarkedTextAt(position) ?? false,
       onContentTap: _contentTap,
@@ -2504,6 +2524,16 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           child: Column(
             children: [
               NoteEditorNavigation(placeName: _placeName, onBack: _finish),
+              if (!_editorEnabled && _session != null)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    key: _shareAnchor,
+                    onPressed: _busy ? null : _share,
+                    icon: const Icon(Icons.ios_share, size: 18),
+                    label: const Text('导出 PDF'),
+                  ),
+                ),
               if (!_readOnly)
                 Padding(
                   padding: EdgeInsets.symmetric(

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart'
     show FlutterSecureStorage;
 import 'package:flutter_test/flutter_test.dart';
@@ -150,12 +152,21 @@ Widget _bookImportHost(_Library library) {
   );
 }
 
+Widget _withSearch(Widget child) => OfficialToolScope(
+  notifier: ValueNotifier({...officialToolDefaults, onlineBookSearchId: true}),
+  child: child,
+);
+
 Future<void> _openChooser(WidgetTester tester) async {
   await tester.tap(find.text('导入资料'));
   await tester.pumpAndSettle();
   expect(find.text('本机导入'), findsOneWidget);
   expect(find.text('微信导入'), findsOneWidget);
-  expect(find.text('网上找书'), findsOneWidget);
+  final active = OfficialToolScope.canUse(
+    tester.element(find.text('本机导入')),
+    onlineBookSearchId,
+  );
+  expect(find.text('网上找书'), active ? findsOneWidget : findsNothing);
   expect(find.text('扫描/输入 ISBN'), findsNothing);
   expect(find.text('导入中'), findsNothing);
 }
@@ -274,7 +285,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('新建学习任务'), findsNothing);
       expect(find.text('添加图书'), findsOneWidget);
-      for (final label in ['扫描/输入 ISBN', '本机导入', '微信导入', '网上找书']) {
+      expect(find.text('扫描/输入 ISBN'), findsNothing);
+      expect(find.text('网上找书'), findsNothing);
+      for (final label in ['本机导入', '微信导入']) {
         expect(find.text(label), findsOneWidget);
       }
       await tester.tap(find.text('本机导入'));
@@ -290,10 +303,7 @@ void main() {
       expect(await tester.runAsync(store.tasks), isEmpty);
       await tester.tap(find.text('主题任务'));
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(nameField).controller!.text,
-        '主题名称草稿',
-      );
+      expect(tester.widget<TextField>(nameField).controller!.text, '主题名称草稿');
       await tester.tap(find.text('阅读任务'));
       await tester.pumpAndSettle();
       expect(find.text('本机资料.epub'), findsOneWidget);
@@ -361,14 +371,16 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final library = _Library();
     await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: const TextScaler.linear(1.6)),
-          child: child!,
+      _withSearch(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.6)),
+            child: child!,
+          ),
+          home: _bookImportHost(library),
         ),
-        home: _bookImportHost(library),
       ),
     );
     await tester.pumpAndSettle();
@@ -452,7 +464,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     final library = _Library();
-    await tester.pumpWidget(MaterialApp(home: _bookImportHost(library)));
+    await tester.pumpWidget(
+      _withSearch(MaterialApp(home: _bookImportHost(library))),
+    );
     await _openChooser(tester);
     await tester.tap(find.text('网上找书'));
     await tester.pumpAndSettle();

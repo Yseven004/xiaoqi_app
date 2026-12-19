@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart'
     show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/rendering.dart' show RenderEditable;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
@@ -994,7 +996,12 @@ class ReadingCompanionState extends State<ReadingCompanion>
     CompanionAnnotation? initial,
   }) async {
     final generation = CapabilityCloudSync.instance.emailSessionRevision.value;
-    if (!await _canOpenAnnotations() || !mounted) return null;
+    if ((initial == null &&
+            !OfficialToolScope.canUse(context, readingPluginId)) ||
+        !await _canOpenAnnotations() ||
+        !mounted) {
+      return null;
+    }
     if (generation != CapabilityCloudSync.instance.emailSessionRevision.value ||
         (initial != null &&
             !_bookAnnotations.any(
@@ -1210,14 +1217,18 @@ class ReadingCompanionState extends State<ReadingCompanion>
 
       return Semantics(
         customSemanticsActions: {
-          const CustomSemanticsAction(label: '删除注释'): () => unawaited(remove()),
+          if (OfficialToolScope.allows(context, readingPluginId))
+            const CustomSemanticsAction(label: '删除注释'): () =>
+                unawaited(remove()),
         },
         child: ListTile(
           contentPadding: EdgeInsets.zero,
           onTap: onSelect == null
               ? () => unawaited(_openAnnotation(entry))
               : () => onSelect(entry),
-          onLongPress: () => unawaited(remove()),
+          onLongPress: OfficialToolScope.allows(context, readingPluginId)
+              ? () => unawaited(remove())
+              : null,
           title: Text(
             entry.text.isNotEmpty
                 ? entry.text
@@ -3316,6 +3327,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
   }
 
   void _startInk() {
+    if (!OfficialToolScope.canUse(context, readingPluginId) ||
+        !OfficialToolScope.canUse(context, drawingBoardId)) {
+      return;
+    }
     if (_inkLoadFailed) {
       unawaited(_loadInk());
       return;
@@ -3692,7 +3707,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     _translationDelay?.cancel();
     final revision = ++_translationRevision;
     _applyDeferredTranslation = null;
-    if (!_translationEnabled) {
+    if (!_translationEnabled ||
+        !OfficialToolScope.canUse(context, readingPluginId)) {
       if (_translationPending || _translationError != null) {
         setState(() {
           _translationPending = false;
@@ -8549,7 +8565,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                 : formats(ebookBusy: !sourceFailed && !_ebookLayoutReady),
           )
         : null;
-    final actions = _inkEditing
+    final actions =
+        _inkEditing ||
+            !OfficialToolScope.allows(context, readingPluginId) ||
+            !OfficialToolScope.allows(context, drawingBoardId)
         ? null
         : Row(
             mainAxisSize: MainAxisSize.min,
@@ -8655,7 +8674,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                     ),
                   ),
                 ),
-              if (data != null &&
+              if (OfficialToolScope.allows(context, readingPluginId) &&
+                  data != null &&
                   !_restoringEbook &&
                   !widget.immersive &&
                   !_readerPanelOpen &&
@@ -9074,7 +9094,15 @@ class _CompanionSelectionToolbarState
       anchorBelow: widget.below ?? widget.above,
       toolbarBuilder: (context, child) => child,
       children: [
-        if (_ai)
+        if (!OfficialToolScope.allows(context, readingPluginId))
+          Material(
+            color: scheme.surface,
+            child: TextButton(
+              onPressed: widget.onCopy,
+              child: const Text('复制'),
+            ),
+          )
+        else if (_ai)
           Material(
             key: const ValueKey('companion-ai-selection-menu'),
             color: scheme.surface,

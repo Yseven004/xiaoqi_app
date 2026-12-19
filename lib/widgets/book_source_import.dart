@@ -5,6 +5,8 @@ import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -30,7 +32,11 @@ Future<BookSourceImportResult?> showExistingBookSourceImport(
 }) async {
   final session = CapabilityCloudSync.instance.emailSessionRevision;
   final revision = session.value;
-  bool sameAccount() => session.value == revision;
+  final policy = OfficialToolScope.policy(context);
+  bool sameAccount() =>
+      session.value == revision &&
+      officialToolEnabled(policy.value, readingPluginId);
+  if (!sameAccount()) return null;
   bool canCommit() => context.mounted && sameAccount();
   try {
     if (await library.hasBookBody(bookId)) {

@@ -69,6 +69,7 @@ import 'app_homepage.dart';
 import 'agent_documents.dart';
 import 'agent_runtime.dart';
 import 'device_memory_context.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/memory.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
@@ -100,6 +101,7 @@ import 'tool_execution.dart';
 import 'store.dart';
 import 'task_delivery_artifacts.dart';
 import 'official_catalog.dart';
+import 'official_tools.dart';
 import 'capability_share.dart';
 
 const _remoteAgentTurnMetadataKey = 'xiaoqi_agent_turn';
@@ -467,7 +469,16 @@ class XiaoqiApi {
     _agentRouter.addAction(
       cancellableAction,
       path: '/v1/agent/reading-discussion',
-      contextProvider: discussionContext,
+      contextProvider: (request) {
+        final context = discussionContext(request);
+        if (!_officialTools.enabled(readingPluginId)) {
+          throw GenkitException(
+            '超级阅读插件已停用',
+            status: StatusCode.permissionDenied,
+          );
+        }
+        return context;
+      },
     );
     _agentRouter.addAction(
       _remoteAgent.getSnapshotDataAction,
@@ -500,6 +511,7 @@ class XiaoqiApi {
   }
 
   final CloudStore store;
+  late final _officialTools = OfficialTools(store);
   late final _uiExtensions = UiExtensionService(store);
   late final _betaAuth = BetaAuth(store);
   late final _taskDelivery = TaskDeliveryRetention(store);
@@ -597,6 +609,7 @@ class XiaoqiApi {
           'beta_invite_login': true,
           'capability_market_v2': true,
           'ui_extensions_v1': true,
+          'official_tools_v1': true,
           'agent_observability_v1': true,
           'agent_usage_v2': true,
           'agent_device_memory_v1': true,
@@ -692,10 +705,19 @@ class XiaoqiApi {
       )
       ..post(
         '/v1/attachments',
-        (Request request) => _authenticated(
-          request,
-          (device) => attachments.upload(request, device.tenant),
-        ),
+        (Request request) => _authenticated(request, (device) async {
+          final profile = request.headers['x-xiaoqi-attachment-profile'];
+          if (profile == AttachmentService.readingBookMarkItDownProfile &&
+              !_officialTools.enabled(readingPluginId)) {
+            return _error('超级阅读插件已停用', 403);
+          }
+          if ((profile == AttachmentService.documentMarkItDownProfile ||
+                  profile == AttachmentService.readingBookMarkItDownProfile) &&
+              !_officialTools.enabled(markdownPluginId)) {
+            return _error('MarkItDown 已停用', 403);
+          }
+          return attachments.upload(request, device.tenant);
+        }),
       )
       ..post(
         '/v1/reading-books/<book>/<version>',
@@ -1389,9 +1411,19 @@ class XiaoqiApi {
           (device) => _builtinSkillSettings(request, device),
         ),
       )
+      ..put(
+        '/v1/official-tools',
+        (Request request) => _authenticated(
+          request,
+          (device) => _setOfficialTool(request, device),
+        ),
+      )
       ..get(
         '/v1/book-metadata/isbn',
         (Request request) => _authenticated(request, (_) async {
+          if (!_officialTools.enabled(isbnScannerId)) {
+            return _error('ISBN 扫描器已停用', 403);
+          }
           try {
             final book = await _bookMetadata.lookup(
               request.url.queryParameters['isbn'] ?? '',
@@ -1749,6 +1781,10 @@ class XiaoqiApi {
         books.sourceBinding(owner, book, version, binding);
 
     if (request.method == 'POST' || registerBinding) {
+      if (!_officialTools.enabled(readingPluginId) ||
+          !_officialTools.enabled(markdownPluginId)) {
+        return _error('书籍解析已停用', 403);
+      }
       if (authorization == null ||
           authorization != currentBinding().generation) {
         return _json({
@@ -1899,6 +1935,9 @@ class XiaoqiApi {
     if (tenant == null || account == null) {
       throw GenkitException('请先登录个人账号', status: StatusCode.permissionDenied);
     }
+    if (!_officialTools.enabled(readingPluginId)) {
+      throw GenkitException('超级阅读插件已停用', status: StatusCode.permissionDenied);
+    }
     if (native is! GenkitXiaoqiAgentRuntime) {
       throw GenkitException('伴读暂时不可用', status: StatusCode.unavailable);
     }
@@ -1908,6 +1947,12 @@ class XiaoqiApi {
         throw const FormatException('缺少阅读选段');
       }
       void checkReadingDevice() {
+        if (!_officialTools.enabled(readingPluginId)) {
+          throw GenkitException(
+            '超级阅读插件已停用',
+            status: StatusCode.permissionDenied,
+          );
+        }
         final key = options.context?['_authenticated_device_key'];
         final device = key is String ? _deviceForKey(key) : null;
         if (device?.tenant != tenant || device?.annotationAccount != account) {
@@ -2330,17 +2375,21 @@ class XiaoqiApi {
         status: StatusCode.unauthenticated,
       );
     }
+    final memoryAvailable = _officialTools.enabled(memorySkill);
     return {
       'tenant_id': device.tenant,
       'device_id': device.value['device_id'],
       '_authenticated_device_key': device.key,
-      if (device.annotationAccount != null &&
+      if (memoryAvailable &&
+          device.annotationAccount != null &&
           request.headers['x-pi-memory-tools'] == memoryVersion)
         '_memory_tools': memoryVersion,
-      if (device.annotationAccount != null &&
+      if (memoryAvailable &&
+          device.annotationAccount != null &&
           request.headers['x-pi-memory-match'] == '1')
         '_memory_match': true,
-      if (device.annotationAccount != null &&
+      if (memoryAvailable &&
+          device.annotationAccount != null &&
           request.headers.containsKey('x-pi-memory'))
         '_device_memory': readDeviceMemory(request.headers['x-pi-memory']),
       if (device.annotationAccount case final account?)
@@ -2804,6 +2853,13 @@ class XiaoqiApi {
       }
       if (config == null) {
         throw const FormatException('Genkit Agent 回合参数缺失');
+      }
+      if (config['book_search_id'] != null && !_bookSearch.available) {
+        throw GenkitException('网上找书已停用', status: StatusCode.permissionDenied);
+      }
+      if (context['_reading_discussion'] == true &&
+          !_officialTools.enabled(readingPluginId)) {
+        throw GenkitException('超级阅读插件已停用', status: StatusCode.permissionDenied);
       }
       if (resumeControl != null) {
         // This is a transport marker for an aborted turn, not a user message.
@@ -5980,6 +6036,9 @@ class XiaoqiApi {
       final body = await _body(request, _maxJsonBytes);
       final taskId = _safeId(body['task_id'] ?? 'task-${_uuid.v4()}', '任务 ID');
       if (body['messages'] is! List) return _error('messages 必须是列表', 400);
+      if (body['book_search_id'] != null && !_bookSearch.available) {
+        return _error('网上找书已停用', 403);
+      }
       final key = 'task/${device.tenant}/$taskId';
       final requestHash = sha256
           .convert(utf8.encode(_canonical(body)))
@@ -7178,6 +7237,47 @@ class XiaoqiApi {
     return _Device(key, record);
   }
 
+  Future<Response> _setOfficialTool(Request request, _Device device) async {
+    if (device.betaAccount?['role'] != 'owner') {
+      return _error('仅管理账号可更改官方工具', 403);
+    }
+    try {
+      final body = await _body(request, 1024);
+      final id = body['id'];
+      final enabled = body['enabled'];
+      final revision = body['revision'];
+      if (body.length != 3 ||
+          id is! String ||
+          enabled is! bool ||
+          revision is! int) {
+        return _error('官方工具设置无效', 400);
+      }
+      if (_deviceForKey(device.key)?.betaAccount?['role'] != 'owner') {
+        return _error('管理权限已失效', 403);
+      }
+      _officialTools.setEnabled(id, enabled, revision);
+      if (id == onlineBookSearchId && !enabled) _bookSearch.searches.stopAll();
+      return _builtinSettingsResponse(device);
+    } on RevisionConflict {
+      return _error('工具状态已变化，请刷新后重试', 409);
+    } on FormatException catch (error) {
+      return _error(error.message, 400);
+    }
+  }
+
+  Response _builtinSettingsResponse(_Device device) {
+    final account = device.annotationAccount!;
+    return _json({
+      'settings': BuiltinSkillPreferences(store, device.tenant, account).read(),
+      'menu_overrides': ToolMenuPreferences(
+        store,
+        device.tenant,
+        account,
+      ).overrides,
+      ..._officialTools.read(),
+    });
+  }
+
   Future<Response> _builtinSkillSettings(
     Request request,
     _Device device,
@@ -7195,6 +7295,12 @@ class XiaoqiApi {
           if (body.length != 2 || item is! String || visible is! bool) {
             throw const FormatException('工具显示设置无效');
           }
+          if (visible &&
+              item.startsWith('builtin:') &&
+              officialToolDefaults.containsKey(item.substring(8)) &&
+              !_officialTools.enabled(item.substring(8))) {
+            return _error('该工具已停用', 403);
+          }
           menu.setVisible(item, visible);
         } else {
           // Older clients still send runtime enablement changes.
@@ -7203,13 +7309,14 @@ class XiaoqiApi {
           if (id is! String || enabled is! bool) {
             throw const FormatException('缺少内置技能标识或状态');
           }
+          if (officialToolDefaults.containsKey(id) &&
+              !_officialTools.enabled(id)) {
+            return _error('该工具已停用', 403);
+          }
           settings.setEnabled(id, enabled);
         }
       }
-      return _json({
-        'settings': settings.read(),
-        'menu_overrides': menu.overrides,
-      });
+      return _builtinSettingsResponse(device);
     } on FormatException catch (error) {
       return _error(error.message, 400);
     } on RevisionConflict {
@@ -7222,6 +7329,7 @@ class XiaoqiApi {
     Future<Map<String, dynamic>> Function() action, {
     bool requireEnabled = true,
   }) async {
+    if (!_bookSearch.available) return _error('网上找书已停用', 403);
     if (requireEnabled && !_bookSearch.enabled(device.key)) {
       return _error('网上找书已关闭', 403);
     }

@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../models/notebook.dart';
@@ -306,11 +308,12 @@ class _HomeComposerSourcesState extends State<HomeComposerSources> {
                 PhosphorIconsRegular.plus,
                 () => _create(true),
               ),
-              ComposerMenuAction(
-                '新建笔记本',
-                PhosphorIconsRegular.plus,
-                () => _create(false),
-              ),
+              if (OfficialToolScope.allows(context, noteEditorId))
+                ComposerMenuAction(
+                  '新建笔记本',
+                  PhosphorIconsRegular.plus,
+                  () => _create(false),
+                ),
             ]
           : const [],
     );

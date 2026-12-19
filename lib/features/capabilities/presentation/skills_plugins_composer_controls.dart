@@ -608,6 +608,7 @@ class _SkillsPluginsComposerControlsState
           listenable: Listenable.merge([
             _cloud.builtinSkillSettings,
             _cloud.menuOverrides,
+            _cloud.officialTools,
           ]),
           builder: (context, _) {
             final settings = _cloud.builtinSkillSettings.value;
@@ -616,6 +617,7 @@ class _SkillsPluginsComposerControlsState
                 ? overrides != null && toolMenuVisible(key, overrides)
                 : defaultMenuTools.contains(key);
             bool builtin(String id) =>
+                _cloud.toolAvailable(id) &&
                 shown('builtin:$id') &&
                 (settings == null || settings[id] == true);
             final available = _records.where(
@@ -646,10 +648,11 @@ class _SkillsPluginsComposerControlsState
                       settings?[compressionSkill] == true &&
                       builtin(compressionSkill))
                     _compressionAction(compact: host.compact),
-                  quick(ComposerQuickAction.drawing, () {
-                    _closeMenu();
-                    widget.onDrawingSelected();
-                  }),
+                  if (_cloud.toolAvailable(drawingBoardId))
+                    quick(ComposerQuickAction.drawing, () {
+                      _closeMenu();
+                      widget.onDrawingSelected();
+                    }),
                 ]),
                 for (final kind in CapabilityKind.values)
                   ComposerMenuGroup(

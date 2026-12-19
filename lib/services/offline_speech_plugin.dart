@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+import '../features/capabilities/data/capability_cloud_sync.dart';
+import 'package:pi_resources/builtin_catalog.dart';
 import 'account_preferences.dart';
 
 import 'offline_speech_recognizer.dart' show OfflineSpeechModel;
@@ -48,7 +50,9 @@ class OfflineSpeechPlugin extends ChangeNotifier {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
   bool get installed => _model != null;
-  bool get enabled => installed && _enabled;
+  bool get available =>
+      CapabilityCloudSync.instance.toolAvailable(offlineSpeechId);
+  bool get enabled => available && installed && _enabled;
   bool get installing => _install != null;
   bool get changing => _changing;
   bool get cancelling => _install?.isCompleted ?? false;
@@ -94,6 +98,7 @@ class OfflineSpeechPlugin extends ChangeNotifier {
   }
 
   Future<void> setEnabled(bool value) async {
+    if (value && !available) return;
     if (!installed || _changing || installing || _enabled == value) return;
     _changing = true;
     _error = null;
@@ -113,6 +118,7 @@ class OfflineSpeechPlugin extends ChangeNotifier {
   }
 
   Future<void> install() async {
+    if (!available) return;
     if (!supported || installing || installed || _changing) return;
     final cancel = Completer<void>();
     _install = cancel;

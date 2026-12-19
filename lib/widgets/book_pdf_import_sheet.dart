@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -133,9 +135,18 @@ Future<BookAddAction?> showBookAddSourceSheet(
       child: child,
     ),
   );
-  return forExistingBook
+  final policy = OfficialToolScope.policy(context);
+  bool enabled() => officialToolEnabled(policy.value, readingPluginId);
+  if (!enabled()) return Future.value();
+  void closeDisabled() {
+    if (!enabled() && route.isActive) navigator.removeRoute(route);
+  }
+
+  policy.addListener(closeDisabled);
+  final result = forExistingBook
       ? pushAccountBookImportRoute(navigator, route)
       : navigator.push(route);
+  return result.whenComplete(() => policy.removeListener(closeDisabled));
 }
 
 Future<BookPdfImportSelection?> showBookPdfImportSheet({
@@ -266,7 +277,8 @@ class _BookAddSourceCardState extends State<BookAddSourceCard> {
           const SizedBox(height: 16),
           const Divider(height: 1, color: Color(0xFFEBEBEB)),
           const SizedBox(height: 7),
-          if (!widget.forExistingBook)
+          if (!widget.forExistingBook &&
+              OfficialToolScope.allows(context, isbnScannerId))
             _SourceActionCard(
               icon: const CapabilityArtwork(
                 catalogId: 'isbn-scanner',
@@ -289,14 +301,15 @@ class _BookAddSourceCardState extends State<BookAddSourceCard> {
             title: '微信导入',
             onTap: () => _finish(BookAddAction.importFromWechat),
           ),
-          _SourceActionCard(
-            icon: const CapabilityArtwork(
-              catalogId: 'online-book-search',
-              kind: 'plugin',
+          if (OfficialToolScope.allows(context, onlineBookSearchId))
+            _SourceActionCard(
+              icon: const CapabilityArtwork(
+                catalogId: onlineBookSearchId,
+                kind: 'plugin',
+              ),
+              title: '网上找书',
+              onTap: () => _finish(BookAddAction.findOnline),
             ),
-            title: '网上找书',
-            onTap: () => _finish(BookAddAction.findOnline),
-          ),
         ],
       ),
     ),

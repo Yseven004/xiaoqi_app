@@ -87,6 +87,7 @@ class NoteEditorCanvas extends StatelessWidget {
     required this.titleController,
     required this.titleFocusNode,
     this.readOnly = false,
+    this.richReadOnly = false,
     this.readOnlyText = '',
     this.onLaunchUrl,
     this.contextMenuBuilder,
@@ -107,6 +108,7 @@ class NoteEditorCanvas extends StatelessWidget {
   final TextEditingController titleController;
   final FocusNode titleFocusNode;
   final bool readOnly;
+  final bool richReadOnly;
   final String readOnlyText;
   final ValueChanged<String>? onLaunchUrl;
   final quill.QuillEditorContextMenuBuilder? contextMenuBuilder;
@@ -150,7 +152,7 @@ class NoteEditorCanvas extends StatelessWidget {
             wide: wide,
             margin: gutter,
             defaults: textStyles,
-            showCursor: showCursor,
+            showCursor: showCursor && !readOnly,
             contextMenuBuilder: contextMenuBuilder,
             gestureContext: context,
             gestureController: controller,
@@ -208,7 +210,7 @@ class NoteEditorCanvas extends StatelessWidget {
                     padding: EdgeInsets.symmetric(
                       horizontal: readOnly ? inset : editorInset,
                     ),
-                    child: readOnly
+                    child: readOnly && !richReadOnly
                         ? SelectableText(
                             readOnlyText,
                             style: const TextStyle(fontSize: noteBodySize),

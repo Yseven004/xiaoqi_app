@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart' as svg;
 
@@ -781,24 +783,26 @@ class _ChatImageGalleryState extends State<ChatImageGallery> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Flexible(
-                      child: TextButton(
-                        onPressed: _saving || _current == null ? null : _draw,
-                        style: TextButton.styleFrom(
-                          foregroundColor: _drawing
-                              ? const Color(0xFF252525)
-                              : Colors.white,
-                          backgroundColor: _drawing
-                              ? Colors.white
-                              : Colors.transparent,
-                          shape: const StadiumBorder(),
-                          minimumSize: toolSize,
-                          textStyle: toolLabel,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    if (_drawing ||
+                        OfficialToolScope.allows(context, drawingBoardId))
+                      Flexible(
+                        child: TextButton(
+                          onPressed: _saving || _current == null ? null : _draw,
+                          style: TextButton.styleFrom(
+                            foregroundColor: _drawing
+                                ? const Color(0xFF252525)
+                                : Colors.white,
+                            backgroundColor: _drawing
+                                ? Colors.white
+                                : Colors.transparent,
+                            shape: const StadiumBorder(),
+                            minimumSize: toolSize,
+                            textStyle: toolLabel,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: const Text('标注'),
                         ),
-                        child: const Text('标注'),
                       ),
-                    ),
                     Flexible(
                       child: TextButton(
                         onPressed: _saving || _current == null

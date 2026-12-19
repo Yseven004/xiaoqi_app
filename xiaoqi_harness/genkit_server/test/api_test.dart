@@ -13,6 +13,7 @@ import 'package:xiaoqi_genkit_server/src/book_search_service.dart';
 import 'package:xiaoqi_genkit_server/src/code_execution_service.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
+import 'package:xiaoqi_genkit_server/src/official_tools.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
@@ -249,6 +250,7 @@ void main() {
   test(
     'book search HTTP routes authenticate, stop early and honor the switch',
     () async {
+      OfficialTools(store).setEnabled('online-book-search', true, 0);
       const id = 'book-search-early-stop';
       const settings = '/v1/book-search-settings';
       const searches = '/v1/book-searches';
@@ -323,6 +325,7 @@ void main() {
   test(
     'only the owner can accept and download the verified alternate file',
     () async {
+      OfficialTools(store).setEnabled('online-book-search', true, 0);
       const id = 'book-search-accept-0001';
       const candidate = 'alternate-edition';
       const path = '/v1/book-searches/$id/candidates/$candidate';

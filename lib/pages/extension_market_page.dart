@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:yaml/yaml.dart';
 
 import '../widgets/pi_settings_ui.dart';
+import '../widgets/pi_page.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_store.dart';
@@ -48,6 +49,7 @@ part 'extension_market_ui_permissions.dart';
 part 'extension_market_skill_document.dart';
 part 'extension_market_forms.dart';
 part 'extension_market_builtins.dart';
+part 'official_tool_management.dart';
 part 'extension_market_markdown.dart';
 part 'extension_market_offline_speech.dart';
 
@@ -693,6 +695,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _cloud.emailSessionRevision.addListener(_marketAccountChanged);
     _cloud.menuOverrides.addListener(_preferencesChanged);
     _cloud.builtinSkillSettings.addListener(_preferencesChanged);
+    _cloud.officialTools.addListener(_preferencesChanged);
     if (_offlineSpeech.supported) {
       _offlineSpeech.addListener(_preferencesChanged);
       unawaited(_offlineSpeech.load());
@@ -757,6 +760,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     _cloud.emailSessionRevision.removeListener(_marketAccountChanged);
     _cloud.menuOverrides.removeListener(_preferencesChanged);
     _cloud.builtinSkillSettings.removeListener(_preferencesChanged);
+    _cloud.officialTools.removeListener(_preferencesChanged);
     _offlineSpeech.removeListener(_preferencesChanged);
     _draftChanges?.cancel();
     _links?.cancel();
@@ -1150,8 +1154,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       context,
       (_) => ValueListenableBuilder(
         valueListenable: _cloud.builtinSkillSettings,
-        builder: (context, settings, _) =>
-            _addMenu(context, canCreate: settings?['create-skill'] != false),
+        builder: (context, settings, _) => _addMenu(
+          context,
+          canCreate: settings?[createSkillId] != false,
+          showCreate: _cloud.toolAvailable(createSkillId),
+        ),
       ),
     );
     if (!mounted || choice == null) return;
@@ -1529,6 +1536,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final session = _cloud.emailSessionRevision.value;
     bool active() => mounted && session == _cloud.emailSessionRevision.value;
     if (_isOffline(entry)) {
+      if (!_cloud.toolAvailable(offlineSpeechId)) return;
       await _offlineSpeech.install();
       return;
     }
@@ -1752,8 +1760,14 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final request = await Navigator.of(context).push<ExtensionChatRequest>(
       MaterialPageRoute(
         builder: (_) => ListenableBuilder(
-          listenable: _offlineSpeech,
+          listenable: Listenable.merge([_offlineSpeech, _cloud.officialTools]),
           builder: (context, _) {
+            if (!_cloud.toolAvailable(offlineSpeechId)) {
+              return _UnifiedDetailPage(
+                entry: _offlineSpeechEntry,
+                disabled: true,
+              );
+            }
             final installed = _offlineSpeech.installed;
             final enabled = _offlineSpeech.enabled;
             final busy = _offlineSpeech.installing || _offlineSpeech.changing;
@@ -2268,6 +2282,8 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Widget _row(_MarketEntry entry, {required bool inMarket}) {
     final offline = _isOffline(entry);
+    final disabled =
+        (entry.builtIn || offline) && !_cloud.toolAvailable(entry.id);
     final busy =
         _busyIds.contains(_installKey(entry)) ||
         (offline && _offlineSpeech.installing);
@@ -2288,7 +2304,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     final editPending = pending && entry.hasNewerDraft;
     final canRetry = issue?.canRetry != false;
     final Widget action;
-    if (draftOnly || editPending) {
+    if (disabled) {
+      action = MarketRowSwitch.disabled(name: entry.name);
+    } else if (draftOnly || editPending) {
       action = marketRowButton(
         '编辑',
         busy ? null : () => _edit(draft: draft, record: record),
@@ -2331,6 +2349,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
               (draftOnly ? _draftIssue(draft)?.message : null);
     return MarketCatalogRow(
       name: entry.name,
+      disabled: disabled,
       description: entry.description,
       icon: Builder(
         builder: (context) => SkillPresentationIcon(
@@ -2342,13 +2361,17 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       action: action,
       onTap: draftOnly ? () => _edit(draft: draft) : () => _open(entry),
       onLongPress: draftOnly && !busy ? () => _showDraftActions(draft) : null,
-      actionFeedback: !inMarket && problem != null
+      actionFeedback: !disabled && !inMarket && problem != null
           ? Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _rowError(problem, inline: true),
             )
           : null,
-      footer: inMarket && error != null && entry.kind != ExtensionKind.mcp
+      footer:
+          !disabled &&
+              inMarket &&
+              error != null &&
+              entry.kind != ExtensionKind.mcp
           ? _rowError(error)
           : null,
     );
@@ -2929,7 +2952,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                 : null,
             triggerMode: TooltipTriggerMode.tap,
             showDuration: const Duration(seconds: 4),
-            message: '关闭显示开关后，工具会从弹窗和搜索中隐藏。\nπ 仍可使用已授权的工具。',
+            message: '关闭显示开关后，工具会从快捷菜单、工具搜索和相关扩展界面隐藏。\nπ 仍可使用已授权的工具。',
             child: SizedBox(
               height: 48,
               child: Row(

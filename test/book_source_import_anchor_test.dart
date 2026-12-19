@@ -82,31 +82,14 @@ void main() {
       if (topRight) expect(menu.right, closeTo(anchor.right, .01));
       expect(find.text('本机导入'), findsOneWidget);
       expect(find.text('微信导入'), findsOneWidget);
-      expect(find.text('网上找书'), findsOneWidget);
+      expect(find.text('网上找书'), findsNothing);
       expect(find.text('扫描/输入 ISBN'), findsNothing);
       expect(find.byTooltip('关闭'), findsNothing);
       if (scale > 1) {
-        final online = find.text('网上找书').hitTestable();
-        if (!online.tryEvaluate()) {
-          final scrollView = find.descendant(
-            of: card,
-            matching: find.byType(SingleChildScrollView),
-          );
-          await tester.drag(scrollView, const Offset(0, -320));
-          await tester.pumpAndSettle();
-        }
-        expect(online, findsOneWidget);
+        await tester.ensureVisible(find.text('微信导入'));
+        await tester.pumpAndSettle();
+        expect(find.text('微信导入').hitTestable(), findsOneWidget);
         expect(tester.getRect(card), menu);
-        await tester.tap(online);
-        await tester.pumpAndSettle();
-        expect(find.text('想找哪本书？'), findsOneWidget);
-        expect(find.byTooltip('发送'), findsOneWidget);
-        expect(pointer, findsNothing);
-        await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
-        expect(find.text('想找哪本书？'), findsNothing);
-        expect(tester.takeException(), isNull);
-        return;
       }
 
       await tester.tapAt(Offset(size.width / 2, 12));

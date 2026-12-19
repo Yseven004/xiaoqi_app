@@ -16,7 +16,8 @@ Future<Map<String, dynamic>> runMemoryAction({
   required bool Function() active,
 }) async {
   const denied = {'status': 'denied'};
-  if (channel == null ||
+  if (!cloud.toolAvailable(memorySkill) ||
+      channel == null ||
       !memoryTools.containsKey(name) ||
       interrupt['version'] != memoryVersion ||
       interrupt['operation'] is! Map ||
@@ -26,11 +27,13 @@ Future<Map<String, dynamic>> runMemoryAction({
   final input = interrupt['operation'] as Map;
   final store = channel.store;
   try {
-    if (!active() || await cloud.signedInAccountId != store.owner) {
+    if (!active() ||
+        !cloud.toolAvailable(memorySkill) ||
+        await cloud.signedInAccountId != store.owner) {
       return denied;
     }
     await cloud.requireBuiltinSkillEnabled(memorySkill, '记忆管理');
-    if (!active()) return denied;
+    if (!active() || !cloud.toolAvailable(memorySkill)) return denied;
     if (name != 'recall_memory') {
       final done = await store.memoryReceipt(
         channel.scope.chat,
@@ -38,7 +41,7 @@ Future<Map<String, dynamic>> runMemoryAction({
         '$task/$ref',
         name,
       );
-      if (!active()) return denied;
+      if (!active() || !cloud.toolAvailable(memorySkill)) return denied;
       if (done != null) return done;
     }
     final settings = await store.settings();
@@ -74,7 +77,9 @@ Future<Map<String, dynamic>> runMemoryAction({
           (line == null || doc.revision != input['revision'])) {
         return {'status': 'changed'};
       }
-      if (!context.mounted || !active()) return denied;
+      if (!context.mounted || !active() || !cloud.toolAvailable(memorySkill)) {
+        return denied;
+      }
       final preview = forget ? line!['content'] : input['quote'];
       if (preview is! String || !forget && !channel.text.contains(preview)) {
         return denied;
@@ -96,10 +101,14 @@ Future<Map<String, dynamic>> runMemoryAction({
           ],
         ),
       );
-      if (ok != true || !active()) return {'status': 'cancelled'};
+      if (ok != true || !active() || !cloud.toolAvailable(memorySkill)) {
+        return {'status': 'cancelled'};
+      }
       await cloud.requireBuiltinSkillEnabled(memorySkill, '记忆管理');
     }
-    if (!active() || !context.mounted) return denied;
+    if (!active() || !cloud.toolAvailable(memorySkill) || !context.mounted) {
+      return denied;
+    }
     final result = await store.memoryOperation(
       tool: name,
       input: input,

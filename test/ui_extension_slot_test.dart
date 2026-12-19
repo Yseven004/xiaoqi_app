@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
@@ -247,6 +248,7 @@ void main() {
   testWidgets(
     'version changes discard the old view and late authorization cannot open it',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({
         'xiaoqi.capabilities.device_token.v1': 'test-token',
         'xiaoqi.auth.method.v1': 'email',
@@ -254,6 +256,7 @@ void main() {
       });
       var version = 'v1';
       var allowed = true;
+      var shown = true;
       final pending = Completer<http.Response>();
       final calls = <Map>[];
       var requests = 0;
@@ -268,6 +271,14 @@ void main() {
             return reply({
               'api_contract_version': apiContractVersion,
               'ui_extensions_v1': true,
+            });
+          case '/v1/builtin-skill-settings':
+            if (request.method == 'PUT') {
+              shown = jsonDecode(request.body)['visible'] as bool;
+            }
+            return reply({
+              'settings': {},
+              'menu_overrides': [if (shown) 'cap:paper-notes'],
             });
           case '/v1/ui-extensions':
             requests++;
@@ -297,6 +308,13 @@ void main() {
           home: const Scaffold(body: UiExtensionSlot(slot: 'chat.action')),
         ),
       );
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace v1'), findsOneWidget);
+      await cloud.setToolVisible('cap:paper-notes', false);
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace v1'), findsNothing);
+      expect(allowed, isTrue);
+      await cloud.setToolVisible('cap:paper-notes', true);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Workspace v1'));
       await tester.pump();
@@ -328,6 +346,7 @@ void main() {
   testWidgets(
     'revoking a running workspace disposes its WebView before a new version is authorized',
     (tester) async {
+      SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({
         'xiaoqi.capabilities.device_token.v1': 'test-token',
         'xiaoqi.auth.method.v1': 'email',
@@ -342,6 +361,11 @@ void main() {
             body = {
               'api_contract_version': apiContractVersion,
               'ui_extensions_v1': true,
+            };
+          case '/v1/builtin-skill-settings':
+            body = {
+              'settings': {},
+              'menu_overrides': ['cap:paper-notes'],
             };
           case '/v1/ui-extensions':
             body = {

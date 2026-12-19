@@ -1,5 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+
+import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/models/book_library_item.dart';
@@ -96,7 +98,7 @@ void main() {
     },
   );
 
-  testWidgets('add source actions grow at 200 percent text size', (
+  testWidgets('re-enabled source actions grow at 200 percent text size', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(320, 640));
@@ -104,11 +106,18 @@ void main() {
     BookAddAction? result;
     await tester.pumpWidget(
       MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: const TextScaler.linear(2)),
-          child: child!,
+        builder: (context, child) => OfficialToolScope(
+          notifier: ValueNotifier({
+            ...officialToolDefaults,
+            onlineBookSearchId: true,
+            isbnScannerId: true,
+          }),
+          child: MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
         ),
         home: Scaffold(
           body: Builder(

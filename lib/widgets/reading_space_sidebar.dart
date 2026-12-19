@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:path/path.dart' as p;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
@@ -1219,7 +1221,9 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       if (!await store.ownsTask(task.id) || !anchor.mounted) return;
       if (bookId == null && widget.onOpenTaskKnowledge != null) {
         materialAction = task.knowledgeBaseId == null ? '关联知识库' : '切换知识库';
-      } else if (bookId != null && !await _library.hasBookBody(bookId)) {
+      } else if (bookId != null &&
+          OfficialToolScope.canUse(anchor, readingPluginId) &&
+          !await _library.hasBookBody(bookId)) {
         materialAction = '导入书籍';
       }
       await store.checkAccount();

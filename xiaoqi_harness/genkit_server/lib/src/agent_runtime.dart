@@ -26,6 +26,7 @@ import 'agent_presentation_middleware.dart';
 import 'capability_display_names.dart';
 import 'store.dart';
 import 'book_search_plugin.dart';
+import 'official_tools.dart';
 import 'book_search_query.dart';
 import 'book_search_service.dart';
 import 'reading_discussion_summaries.dart';
@@ -2140,6 +2141,14 @@ class GenkitXiaoqiAgentRuntime
     _McpAppInvocation? appInvocation,
   }) async {
     cancellation.throwIfCancelled();
+    final official = OfficialTools(store);
+    if (request['book_search_id'] != null && !bookSearch.available) {
+      throw StateError('网上找书已停用');
+    }
+    if (request['_reading_discussion'] == true &&
+        !official.enabled(readingPluginId)) {
+      throw StateError('超级阅读插件已停用');
+    }
     final preference = request['intent_mode'] == 'question_answer';
     final rawCapability = request['capability'];
     final selectedBuiltin = selectedBuiltinCapability(rawCapability);
@@ -2323,6 +2332,7 @@ class GenkitXiaoqiAgentRuntime
       deviceId: fileTask?['device_id'],
     );
     final deviceSupportsMemory =
+        official.enabled(memorySkill) &&
         request['_memory_tools'] == memoryVersion &&
         annotationAccount != null &&
         !readingDiscussion;
@@ -7345,6 +7355,7 @@ class GenkitXiaoqiAgentRuntime
           .length,
     });
     final nativeNotesEnabled =
+        official.enabled(noteEditorId) &&
         selectedSkills.hasCapabilityClaim(
           'learning_notes.append',
           selectedSkills.explicitIds,
@@ -7375,6 +7386,7 @@ class GenkitXiaoqiAgentRuntime
       superNotesId,
     );
     bool canManageNotes({bool loaded = false}) =>
+        official.enabled(noteEditorId) &&
         annotationAccount != null &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode) &&
         builtinPreferences.enabled(superNotesId) &&
@@ -7394,6 +7406,7 @@ class GenkitXiaoqiAgentRuntime
     final visibleNoteArtifacts =
         (request['_visible_artifacts'] as List? ?? const []).whereType<Map>();
     bool canSetNoteCover() =>
+        official.enabled(noteEditorId) &&
         annotationAccount != null &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode) &&
         builtinPreferences.enabled(superNotesId) &&
@@ -7436,7 +7449,8 @@ class GenkitXiaoqiAgentRuntime
           sourceText: latestUserText,
           catalog: nativeTopics,
           input: input,
-          explicitlyEnabled: nativeNotesEnabled,
+          explicitlyEnabled:
+              nativeNotesEnabled && official.enabled(noteEditorId),
         );
         onProcessEvent({'type': 'learning_notes_ready', 'updates': updates});
         onProcessEvent({
@@ -7775,7 +7789,7 @@ class GenkitXiaoqiAgentRuntime
       system.write(
         '\n需要参考长期偏好、本人明确要求记住、更正或遗忘，或本人表达稳定可复用偏好时，按需读取 memory-management 技能。只按设备回执报告，未成功时不要声称已记住或已删除。',
       );
-      if (request['_memory_match'] == true)
+      if (official.enabled(memorySkill) && request['_memory_match'] == true)
         system.write(
           '\n本次问题在当前设备有匹配记忆。需要时再用 recall_memory 查阅，只有引用编号而无内容时不得猜测。',
         );
@@ -8024,6 +8038,8 @@ class GenkitXiaoqiAgentRuntime
               ),
         beforeLoad: (id) {
           if (bookSearchAllowed && id == bookSearchSkillName) {
+            if (!bookSearch.enabled(bookSearchOwner))
+              throw StateError('网上找书已停用');
             execution.check('read');
             return {'capability_name': '网上找书', 'capability_id': id};
           }
@@ -9050,7 +9066,7 @@ class GenkitXiaoqiAgentRuntime
             name: 'xiaoqi_material_sources_$taskId',
             create: (_, _) => materialSources,
           )(),
-        if (deviceMemory.isNotEmpty)
+        if (deviceMemory.isNotEmpty && official.enabled(memorySkill))
           ai.defineGenerateMiddleware<void>(
             name: 'pi_device_memory_$taskId',
             create: (_, _) => DeviceMemoryContext(deviceMemory),

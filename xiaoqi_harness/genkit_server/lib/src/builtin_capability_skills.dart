@@ -5,6 +5,7 @@ import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'package:pi_resources/memory.dart';
 
+import 'official_tools.dart';
 import 'skill_market.dart';
 import 'store.dart';
 
@@ -104,6 +105,7 @@ class BuiltinSkillPreferences {
   }
 
   bool enabled(String id) {
+    if (!OfficialTools(store).enabled(id)) return false;
     final values = account == null ? null : store.get(_key)?.value;
     if (id == _notes) return _notesEnabled(values);
     final parent = builtinAgentCatalog[id]?.parentId;

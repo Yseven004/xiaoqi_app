@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+
+import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_quill/flutter_quill.dart'
     show FlutterQuillLocalizations;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -11,6 +13,7 @@ import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/note_editor_backend.dart';
 import 'package:xiaoqi_app/widgets/learning_glyph.dart';
+import 'package:xiaoqi_app/widgets/note_editor_canvas.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -333,6 +336,69 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets(
+    'disabled editor preserves rich viewing and export without a new note',
+    (tester) async {
+      final id = await tester.runAsync(
+        () => seed(
+          title: '保留的笔记',
+          body: '原有内容',
+          delta: jsonEncode([
+            {'insert': '原有内容\n'},
+          ]),
+        ),
+      );
+      final policy = ValueNotifier({
+        ...officialToolDefaults,
+        noteEditorId: false,
+      });
+      await tester.pumpWidget(
+        OfficialToolScope(
+          notifier: policy,
+          child: const MaterialApp(
+            localizationsDelegates: [FlutterQuillLocalizations.delegate],
+            home: NoteManagementPage(),
+          ),
+        ),
+      );
+      await waitFor(tester, find.text('保留的笔记'));
+      expect(find.byTooltip('写笔记'), findsNothing);
+      expect(find.byTooltip('笔记操作'), findsNothing);
+      await tap(tester, find.text('保留的笔记'));
+      await waitFor(tester, find.text('导出 PDF'));
+      final title = find.descendant(
+        of: find.byType(NoteEditorPage),
+        matching: find.byType(TextField),
+      );
+      expect(tester.widget<TextField>(title.first).readOnly, isTrue);
+      final canvas = find.byType(NoteEditorCanvas);
+      expect(
+        tester.widget<NoteEditorCanvas>(canvas).controller.readOnly,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<NoteEditorCanvas>(canvas)
+            .controller
+            .document
+            .toPlainText(),
+        contains('原有内容'),
+      );
+      policy.value = officialToolDefaults;
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<NoteEditorCanvas>(canvas).controller.readOnly,
+        isFalse,
+      );
+      policy.value = {...officialToolDefaults, noteEditorId: false};
+      await tester.pumpAndSettle();
+      expect(find.text('导出 PDF'), findsOneWidget);
+      final rows = await tester.runAsync(() => db.query('notes'));
+      expect(rows!.single['id'], id);
+      expect(rows.single['content'], '原有内容');
+    },
+  );
 
   testWidgets('tapping a text note still opens the editor', (tester) async {
     await tester.runAsync(() => seed(title: '可以编辑'));

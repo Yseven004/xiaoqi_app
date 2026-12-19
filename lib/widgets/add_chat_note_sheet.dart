@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+
+import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'learning_glyph.dart';
 import 'learning_controls.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
@@ -360,7 +362,15 @@ class _SheetState extends State<AddChatNoteSheet>
                         () => setState(_endSelection),
                         [
                           TextButton(
-                            onPressed: error || selected.isEmpty ? null : _move,
+                            onPressed:
+                                !OfficialToolScope.allows(
+                                      context,
+                                      noteEditorId,
+                                    ) ||
+                                    error ||
+                                    selected.isEmpty
+                                ? null
+                                : _move,
                             child: const Text('移动'),
                           ),
                         ],
@@ -406,39 +416,44 @@ class _SheetState extends State<AddChatNoteSheet>
                                           )
                                         else
                                           Expanded(child: _filter()),
-                                        TextButton(
-                                          style: TextButton.styleFrom(
-                                            padding: EdgeInsets.zero,
-                                            minimumSize: _tablet
-                                                ? const Size(48, 48)
-                                                : const Size(0, 38),
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
-                                          ),
-                                          onPressed: _manager,
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              if (!shelf)
-                                                const LearningGlyph(
-                                                  Mark.notebook,
+                                        if (OfficialToolScope.allows(
+                                          context,
+                                          noteEditorId,
+                                        ))
+                                          TextButton(
+                                            style: TextButton.styleFrom(
+                                              padding: EdgeInsets.zero,
+                                              minimumSize: _tablet
+                                                  ? const Size(48, 48)
+                                                  : const Size(0, 38),
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                            ),
+                                            onPressed: _manager,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (!shelf)
+                                                  const LearningGlyph(
+                                                    Mark.notebook,
+                                                  ),
+                                                Text(
+                                                  shelf ? '全部' : ' 笔记本',
+                                                  style: TextStyle(
+                                                    fontSize: _tablet ? 16 : 13,
+                                                  ),
                                                 ),
-                                              Text(
-                                                shelf ? '全部' : ' 笔记本',
-                                                style: TextStyle(
-                                                  fontSize: _tablet ? 16 : 13,
-                                                ),
-                                              ),
-                                              if (shelf) ...[
-                                                const SizedBox(width: 4),
-                                                LearningGlyph(
-                                                  Mark.right,
-                                                  size: _tablet ? 14 : 10,
-                                                ),
+                                                if (shelf) ...[
+                                                  const SizedBox(width: 4),
+                                                  LearningGlyph(
+                                                    Mark.right,
+                                                    size: _tablet ? 14 : 10,
+                                                  ),
+                                                ],
                                               ],
-                                            ],
+                                            ),
                                           ),
-                                        ),
                                       ],
                                     ),
                                   ),
@@ -527,7 +542,12 @@ class _SheetState extends State<AddChatNoteSheet>
                         ],
                       ),
                     ),
-                  if (!selecting && !loading && !error && !busy && !searching)
+                  if (OfficialToolScope.allows(context, noteEditorId) &&
+                      !selecting &&
+                      !loading &&
+                      !error &&
+                      !busy &&
+                      !searching)
                     Positioned(
                       bottom: _tablet ? 32 : 18,
                       right: 18 + learningInset(context),
@@ -688,11 +708,15 @@ class _SheetState extends State<AddChatNoteSheet>
             selected: active,
             label: b.name,
             onTap: () => _select(active ? null : b.id),
-            onLongPress: () => _bookMenu(b),
+            onLongPress: OfficialToolScope.allows(context, noteEditorId)
+                ? () => _bookMenu(b)
+                : null,
             excludeSemantics: true,
             child: InkWell(
               onTap: () => _select(active ? null : b.id),
-              onLongPress: () => _bookMenu(b),
+              onLongPress: OfficialToolScope.allows(context, noteEditorId)
+                  ? () => _bookMenu(b)
+                  : null,
               child: SizedBox(
                 width: width,
                 child: Column(
@@ -839,7 +863,11 @@ class _SheetState extends State<AddChatNoteSheet>
           onTap: selecting
               ? toggle
               : () => _perform(() => widget.onOpenNote(n)),
-          onLongPress: selecting ? toggle : () => _act(n),
+          onLongPress: !OfficialToolScope.allows(context, noteEditorId)
+              ? null
+              : selecting
+              ? toggle
+              : () => _act(n),
           child: Padding(
             padding: EdgeInsets.symmetric(vertical: _tablet ? 16 : 8),
             child: Row(
@@ -944,7 +972,8 @@ class _SheetState extends State<AddChatNoteSheet>
                         ? const SizedBox.shrink()
                         : _preview(snapshot.data!),
                   ),
-                if (!selecting)
+                if (!selecting &&
+                    OfficialToolScope.allows(context, noteEditorId))
                   IconButton(
                     tooltip: '笔记操作',
                     alignment: Alignment.centerRight,

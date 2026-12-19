@@ -101,6 +101,157 @@ void main() {
     int revision = 0,
   }) => {'nickname': nickname, 'avatar_base64': avatar, 'revision': revision};
 
+  test(
+    'owner policy spans accounts and preserves hidden shortcuts and child choices',
+    () async {
+      const path = '/v1/builtin-skill-settings';
+      Future<Response> configure(
+        String id,
+        bool enabled,
+        int revision, {
+        String token = 'device-a',
+      }) => call(
+        'PUT',
+        path: '/v1/official-tools',
+        token: token,
+        body: {'id': id, 'enabled': enabled, 'revision': revision},
+      );
+      Future<Map> read([String token = 'other-device']) async =>
+          jsonDecode(
+                await (await call(
+                  'GET',
+                  path: path,
+                  token: token,
+                )).readAsString(),
+              )
+              as Map;
+      final initial = await read();
+      final tools = initial['official_tools'] as Map;
+      expect(tools.length, 14);
+      expect(
+        tools.keys.where((k) => tools[k] == false),
+        unorderedEquals(['online-book-search', 'isbn-scanner']),
+      );
+      expect(initial['official_revision'], 0);
+      for (final token in ['legacy', 'device-b', 'other-device']) {
+        expect(
+          (await configure('isbn-scanner', true, 0, token: token)).statusCode,
+          403,
+        );
+      }
+      final key = 'auth-beta/account/$account';
+      store.put(key, {
+        'account_id': account,
+        'role': 'owner',
+      }, store.get(key)!.revision);
+      expect((await configure('agent-core', false, 0)).statusCode, 400);
+      expect(
+        (await configure('conversation-notes-skill', false, 0)).statusCode,
+        400,
+      );
+      const menu = 'builtin:conversation-notes';
+      expect(
+        (await call(
+          'PUT',
+          path: path,
+          token: 'other-device',
+          body: {'menu_item': menu, 'visible': false},
+        )).statusCode,
+        200,
+      );
+      expect((await read())['settings']['conversation-notes'], true);
+      expect((await configure('conversation-notes', false, 0)).statusCode, 200);
+      final off = await read();
+      expect(off['settings']['conversation-notes'], false);
+      expect(off['settings']['note-visualize'], false);
+      expect(off['official_tools']['note-visualize'], true);
+      expect((await configure('isbn-scanner', true, 0)).statusCode, 409);
+      for (final body in [
+        {'menu_item': menu, 'visible': true},
+        {'id': 'conversation-notes', 'enabled': true},
+      ]) {
+        expect(
+          (await call(
+            'PUT',
+            path: path,
+            token: 'other-device',
+            body: body,
+          )).statusCode,
+          403,
+        );
+      }
+      expect(
+        (await configure(
+          'conversation-notes',
+          true,
+          off['official_revision'] as int,
+          token: 'device-b',
+        )).statusCode,
+        200,
+      );
+      final restored = await read();
+      expect(restored['settings']['note-visualize'], true);
+      expect(restored['menu_overrides'], contains(menu));
+      expect((await read('device-a'))['menu_overrides'], isNot(contains(menu)));
+      expect(restored['official_tools']['isbn-scanner'], false);
+      final revision = restored['official_revision'] as int;
+      expect(
+        (await configure('online-book-search', true, revision)).statusCode,
+        200,
+      );
+      expect(
+        (await call(
+          'PUT',
+          path: '/v1/book-search-settings',
+          body: {'enabled': true},
+        )).statusCode,
+        200,
+      );
+      expect(
+        (await configure(
+          'online-book-search',
+          false,
+          (await read())['official_revision'] as int,
+        )).statusCode,
+        200,
+      );
+      expect(
+        (await call(
+          'PUT',
+          path: '/v1/book-search-settings',
+          body: {'enabled': true},
+        )).statusCode,
+        403,
+      );
+    },
+  );
+
+  test(
+    'paused book endpoints reject old clients before invoking providers',
+    () async {
+      for (final (method, path) in [
+        ('GET', '/v1/book-metadata/isbn?isbn=9787300000000'),
+        ('PUT', '/v1/book-search-settings'),
+        ('POST', '/v1/book-searches'),
+        ('GET', '/v1/book-searches/test'),
+        ('POST', '/v1/book-searches/test/stop'),
+        ('POST', '/v1/book-searches/test/candidates/abc/resolve'),
+        ('GET', '/v1/book-searches/test/candidates/abc/file'),
+      ]) {
+        expect((await call(method, path: path)).statusCode, 403, reason: path);
+      }
+      expect(
+        jsonDecode(
+          await (await call(
+            'GET',
+            path: '/v1/book-search-settings',
+          )).readAsString(),
+        ),
+        {'enabled': false},
+      );
+    },
+  );
+
   test('requires a π account and preserves legacy account access', () async {
     expect((await call('GET', token: null)).statusCode, 401);
     expect((await call('GET', token: 'legacy')).statusCode, 403);

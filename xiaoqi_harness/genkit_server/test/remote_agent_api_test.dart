@@ -25,6 +25,7 @@ import 'package:xiaoqi_genkit_server/src/agent_context_budget.dart';
 import 'package:xiaoqi_genkit_server/src/agent_turn_observation.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
+import 'package:xiaoqi_genkit_server/src/official_tools.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 import 'package:xiaoqi_genkit_server/src/tool_execution.dart';
@@ -297,6 +298,27 @@ void main() {
     await api.close();
     store.close();
     directory.deleteSync(recursive: true);
+  });
+
+  test('paused search cannot start a Genkit turn or create a task', () async {
+    await expectLater(
+      ownerAgent.chat().send(
+        message: Message(
+          role: Role.user,
+          content: [TextPart(text: '找书')],
+          metadata: {
+            'xiaoqi_agent_turn': {
+              'task_id': 'paused-search',
+              'book_search_id': 'legacy-search',
+              'model': 'test-model',
+            },
+          },
+        ),
+      ),
+      throwsA(predicate((e) => e.toString().contains('网上找书已停用'))),
+    );
+    expect(runtime.lastRequest, isNull);
+    expect(store.get('task/personal/paused-search'), isNull);
   });
 
   test(
@@ -649,6 +671,19 @@ void main() {
       },
     );
 
+    final policy = OfficialTools(store);
+    policy.setEnabled('reading-companion', false, 0);
+    await expectLater(
+      reader.chat().send(message: request('read-paused', book)),
+      throwsA(predicate((e) => e.toString().contains('超级阅读插件已停用'))),
+    );
+    expect(runtime.lastRequest, isNull);
+    expect(store.get('task/personal/read-paused'), isNull);
+    policy.setEnabled(
+      'reading-companion',
+      true,
+      policy.read()['official_revision'] as int,
+    );
     final started = reader.chat().sendStream(
       message: request('read-first', book),
     );

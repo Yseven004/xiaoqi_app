@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../features/capabilities/presentation/official_tool_scope.dart';
+
 import '../features/capabilities/presentation/skill_presentation.dart';
 import '../services/online_book_search.dart';
 import 'app_toast.dart';
@@ -11,11 +13,14 @@ class OnlineBookSearchSetting extends StatelessWidget {
   const OnlineBookSearchSetting({super.key});
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: OnlineBookSearch.instance.sessionRevision,
-    builder: (context, revision, _) =>
-        _OnlineBookSearchSetting(key: ValueKey(revision)),
-  );
+  Widget build(BuildContext context) =>
+      !OfficialToolScope.allows(context, onlineBookSearchId)
+      ? const SizedBox.shrink()
+      : ValueListenableBuilder<int>(
+          valueListenable: OnlineBookSearch.instance.sessionRevision,
+          builder: (context, revision, _) =>
+              _OnlineBookSearchSetting(key: ValueKey(revision)),
+        );
 }
 
 class _OnlineBookSearchSetting extends StatefulWidget {

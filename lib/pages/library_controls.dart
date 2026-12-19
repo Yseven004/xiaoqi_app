@@ -619,49 +619,51 @@ Future<int?> _pickMaterialSource(BuildContext context) => showDialog<int>(
                       ),
                     ],
                   ),
-                  for (var i = 0; i < labels.length; i++) ...[
-                    InkWell(
-                      onTap: () => Navigator.pop(c, i),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: tablet ? 78 : 53.5,
-                        ),
-                        child: Row(
-                          children: [
-                            SizedBox(
-                              width: tablet ? 76 : 51,
-                              height: tablet ? 65 : 44,
-                              child: ArtTile(
-                                'library_illustrations',
-                                Rect.fromLTWH(0, i * 92.0, 106, 92),
-                                fit: BoxFit.contain,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                labels[i],
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: tablet ? 19 : 14,
+                  for (var i = 0; i < labels.length; i++)
+                    if (i != 0 ||
+                        OfficialToolScope.allows(c, readingPluginId)) ...[
+                      InkWell(
+                        onTap: () => Navigator.pop(c, i),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: tablet ? 78 : 53.5,
+                          ),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: tablet ? 76 : 51,
+                                height: tablet ? 65 : 44,
+                                child: ArtTile(
+                                  'library_illustrations',
+                                  Rect.fromLTWH(0, i * 92.0, 106, 92),
+                                  fit: BoxFit.contain,
                                 ),
                               ),
-                            ),
-                            LearningGlyph(Mark.right, size: tablet ? 15 : 12),
-                            const SizedBox(width: 9),
-                          ],
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  labels[i],
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: tablet ? 19 : 14,
+                                  ),
+                                ),
+                              ),
+                              LearningGlyph(Mark.right, size: tablet ? 15 : 12),
+                              const SizedBox(width: 9),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    if (i < 4)
-                      Divider(
-                        indent: tablet ? 88 : 63,
-                        endIndent: 10,
-                        height: .5,
-                        thickness: .5,
-                        color: _libraryDivider,
-                      ),
-                  ],
+                      if (i < 4)
+                        Divider(
+                          indent: tablet ? 88 : 63,
+                          endIndent: 10,
+                          height: .5,
+                          thickness: .5,
+                          color: _libraryDivider,
+                        ),
+                    ],
                 ],
               ),
             ),
