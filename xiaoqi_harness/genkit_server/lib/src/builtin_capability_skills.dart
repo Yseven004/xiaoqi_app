@@ -33,12 +33,20 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
   createSkillId: (
     name: createSkillDisplayName,
     guide: '''
-优先用 personal_tool 的 find 查找临时或个人工具。可复用时用返回的 id 和本次输入执行 run。需要新计算能力时，使用 create 提供只处理输入字典的纯函数、独立试例和预期值。示例不能含私人资料。通过验证后再 run 原任务，失败时说明原因。修改工具时使用 update 提供查到的准确 id 和版本号。
+先区分一次处理和反复使用。一次处理直接交付。长期重复的理解、提问、写作流程优先做成个人技能，规则固定的计算或接口做成个人插件。查过已有同类条目再决定新建，用户要求修改时更新原条目。按回执说清保存位置、是否启用、下次怎么用。对用户讲实际操作，省去字段名和实现细节。
+用 personal_tool 的 find 查找临时或个人工具。可复用时用返回的 id 和本次输入执行 run。需要新计算能力时，使用 create 提供只处理输入字典的纯函数、独立试例和预期值。示例不能含私人资料。通过验证后再 run 原任务，失败时说明原因。修改工具时使用 update 提供查到的准确 id 和版本号。
 如果没有合适的连接器，先核对服务商的接口文档。固定 HTTPS 接口可以用 api 指定 url、method 和 auth。run(data) 只转换成查询参数或 JSON 对象，试例和 expected 用虚构数据。登录交由宿主，确认前不能发送。遇到不支持的认证方式或不明确的地址，停下说明缺什么。以实际回执判断业务结果，202 仅表示已受理。拒绝、未知结果不能重试或换个工具再发。
 先核对已有工具、技能和当前账号的连接。可以完成任务时直接复用，避免按不同输入、书名或输出格式新建同类工具。把用户明确想长期复用的流程整理成个人技能。若用户只发送此标签且没有可复用流程，用一句自然简短的话邀请用户发一项真实任务或例子；不要列举示例、固定字段或预告产物。
 信息充分时直接编写并保存；只有会实质改变技能内容的歧义才问一个具体问题。用户只要草稿时不保存。
 用 write_task_text_file 写完整 SKILL.md 和确有需要的资源，按回执引用 artifact_id；再用 save_private_skill 保存并依据回执说明结果。
 只把用户明确说过的要求写成规则；不要自行补充字段、占位词、改写策略、分类或额外步骤。会改变结果的重要细节不明确时再问。Skill 和工具的 description 第一句先写什么意图和条件下调用，指出与相近工具的分界或不适用场景，再写功能、输入来源、结果和限制；正文保留完成任务所需的方法，不添加固定回答模板、假设案例或无关检查清单。
+''',
+  ),
+  webScreenshotId: (
+    name: webScreenshotName,
+    guide: '''
+用户要看某个网页的实际画面时，使用 capture_webpage。目标给了网址就用原网址，只有主题时先用 web_search 找对应公开页面。缺目标时简短问要截哪个页面。看用户发的截图用识图，读文字用 web_fetch，不用生图替代真实截图。
+默认截首屏，明确要全页时选 full，要某一处时用页面上的可见文字定位。只在授权范围访问公开页面，不带账号、凭据或私人数据，不绕过登录或验证。核对返回状态，交付实际截图并注明来源。页面受限、空白或超时要说清是哪一步，没拿到图片就不能说已截图。
 ''',
   ),
   findSkillsId: (
@@ -65,6 +73,8 @@ const builtinCapabilitySkills = <String, ({String name, String guide})>{
   ),
 };
 
+String? builtinSkillPurpose(String? id) => _builtinDescriptions[id];
+
 const _builtinDescriptions = {
   memorySkill:
       '需要了解或维护用户长期偏好时使用。临时要求不写入，整理文章笔记用$superNotesName。$memoryDescription',
@@ -72,6 +82,7 @@ const _builtinDescriptions = {
   superNotesId: '用户要在笔记本中保存、查找、续写或整理笔记时使用。只要聊天草稿时不读写。操作已授权的设备笔记。',
   createSkillId:
       '用户要制作或修改可复用技能、插件或内部 MCP 服务时使用。寻找现成能力用 $findSkillsName。创建和试用个人工具。',
+  webScreenshotId: '用户要看、截取或发回公开网页画面时使用。返回真实截图和来源。读文字、解读上传的图和创作新图不用。',
   findSkillsId: '用户想找扩展或任务缺少能力时使用。已有工具可直接完成任务时不用。查找技能、插件或 MCP 候选，不安装。',
   skillInstallerId: '用户要安装或管理个人扩展时使用。只找候选用 $findSkillsName。查询安装、启停、检查更新、更新或卸载。',
 };

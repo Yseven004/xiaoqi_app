@@ -549,8 +549,16 @@ def _decode_logs(container: Any, stream: str) -> str:
 
 def _execution_run_seconds(request: dict[str, Any], stdio: StdioChannel | None = None) -> int:
     profile = request.get('execution_profile', 'code')
-    if not isinstance(profile, str) or profile not in {'code', 'dependency_build', 'plugin_hook', 'plugin_hook_read_only', 'plugin_command_context', 'plugin_command_context_read_only'}:
+    if not isinstance(profile, str) or profile not in {'code', 'web_screenshot', 'dependency_build', 'plugin_hook', 'plugin_hook_read_only', 'plugin_command_context', 'plugin_command_context_read_only'}:
         raise RequestError('Invalid sandbox execution profile')
+    if profile == 'web_screenshot':
+        if (stdio is not None or request.get('language') != 'javascript'
+                or request.get('code') != 'web_screenshot' or request.get('materials')
+                or request.get('skill_files') or 'script_path' in request or 'command' in request
+                or not _normalize_domains(request.get('authorized_domains'))
+                or len(request.get('arguments', [])) != 1):
+            raise RequestError('Screenshots require the fixed browser and no task files')
+        return 45
     if profile == 'dependency_build':
         if stdio is not None or request.get('language') != 'python' or 'script_path' in request or 'command' in request:
             raise RequestError('Dependency build profile requires the trusted Python installer')
@@ -655,6 +663,7 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
         if stdio is not None or checkpoint is not None:
             raise RequestError('Scheduled computations cannot be journaled')
     run_seconds = _execution_run_seconds(request, stdio)
+    screenshot = request.get('execution_profile') == 'web_screenshot'
     if stdio is not None and checkpoint is None:
         checkpoint = stdio.checkpoint
     if cancellation is not None and cancellation.is_set():
@@ -784,6 +793,8 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
                 "no_proxy": "localhost,127.0.0.1",
             })
 
+        if screenshot:
+            command = ['node', '/opt/pi/capture.cjs', arguments[0], json.dumps(domains)]
         container = client.containers.create(
             image=SANDBOX_IMAGE,
             name=f"xq-code-{suffix}",
@@ -801,9 +812,9 @@ def _run_sandbox(request: dict[str, Any], send: Any, stdio: StdioChannel | None 
             tmpfs={} if scheduled else {"/tmp": "rw,nosuid,nodev,size=128m"},
             cap_drop=["ALL"],
             security_opt=["no-new-privileges:true"],
-            pids_limit=32 if stdio is not None else 64,
-            mem_limit="256m" if stdio is not None else "384m",
-            memswap_limit="256m" if stdio is not None else "384m",
+            pids_limit=160 if screenshot else (32 if stdio is not None else 64),
+            mem_limit="640m" if screenshot else ("256m" if stdio is not None else "384m"),
+            memswap_limit="640m" if screenshot else ("256m" if stdio is not None else "384m"),
             nano_cpus=250_000_000 if stdio is not None else 500_000_000,
             labels={**labels, **({'com.xiaoqi.role': 'mcp-server'} if stdio is not None else {})},
             **({

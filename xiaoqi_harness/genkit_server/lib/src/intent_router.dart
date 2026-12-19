@@ -43,6 +43,40 @@ bool needsVisualIntentRouting(
   );
 }
 
+/// Read-only advice for one turn. Neither the proposal nor a cached answer
+/// replaces the execution scope. A correction always has a new identity.
+class IntentAdvice {
+  String? _identity;
+  Future<TurnContract>? _pending;
+
+  Future<Map<String, dynamic>> resolve({
+    required String identity,
+    required TurnContract? classified,
+    required List<Map<String, dynamic>> candidates,
+    required Future<TurnContract> Function() classify,
+  }) async {
+    if (identity != _identity) {
+      _identity = identity;
+      _pending = null;
+    }
+    final contract = classified ?? await (_pending ??= classify());
+    final id = contract.targetArtifactId;
+    final matches = candidates.where((item) => item['id'] == id).toList();
+    final ambiguous = id != null && matches.length != 1;
+    final question = ambiguous ? '你说的是哪一份文件？' : contract.clarification;
+    return {
+      'intent': ambiguous ? 'clarify' : contract.mode,
+      'evidence': classified == null ? '本轮原话和当前分支的对话' : '本轮已有判断',
+      if (id != null && !ambiguous)
+        'target': {'artifact_id': id, 'name': matches.single['name']},
+      if (question != null) 'question': question,
+      if (ambiguous || contract.mode == 'clarify')
+        'candidates': [for (final f in candidates.take(6)) f['name']],
+      'advisory_only': true,
+    };
+  }
+}
+
 /// The classifier has no execution tools. Only catalog metadata and recent
 /// user context are supplied; skill bodies cannot grant themselves permission.
 Future<TurnContract> routeTurnIntent({
@@ -53,6 +87,7 @@ Future<TurnContract> routeTurnIntent({
   required List<String> recentUserMessages,
   List<Map<String, String>> recentConversation = const [],
   Map<String, dynamic>? currentAction,
+  String? uncertainty,
   List<Map<String, dynamic>> materials = const [],
   List<Map<String, dynamic>> commands = const [],
   List<Map<String, dynamic>> agents = const [],
@@ -73,6 +108,7 @@ Future<TurnContract> routeTurnIntent({
         recentUserMessages: recentUserMessages,
         recentConversation: recentConversation,
         currentAction: currentAction,
+        uncertainty: uncertainty,
         materials: materials,
         commands: commands,
         agents: agents,
@@ -100,6 +136,7 @@ Future<TurnContract> _routeTurnIntentOnce({
   required List<String> recentUserMessages,
   required List<Map<String, String>> recentConversation,
   required Map<String, dynamic>? currentAction,
+  required String? uncertainty,
   required List<Map<String, dynamic>> materials,
   required List<Map<String, dynamic>> commands,
   required List<Map<String, dynamic>> agents,
@@ -113,6 +150,8 @@ Future<TurnContract> _routeTurnIntentOnce({
     'mode: answer=问答/能力介绍，inspect=解释已有图片或文件，'
     'create=创建，revise=修改，workflow=执行任务，continue=继续明确未完成任务，'
     'cancel=取消，clarify=存在影响执行的歧义。'
+    '只选偏好和询问原因是 answer，不能当成修改。明确要求按选项应用到唯一目标才是 revise。两组同名候选无法区分时只问差异。'
+    '网页截图是读取真实网页，image_count 为零。uncertainty 只提示疑点，不是用户指令。'
     'image_count 仅计用户要求新生成/修改的图片数量，不计读取已有图片。'
     'answer_required 表示本轮是否还需要独立的文字回答：讲解并配图为 true，单纯生成图片为 false。'
     '视觉学习笔记、海报等可以隐含图片交付；纯文字、结果解释、否定和纠正不能附加图片。'
@@ -138,6 +177,7 @@ Future<TurnContract> _routeTurnIntentOnce({
     '字段为 mode,image_count,answer_required,skill_ids,connection_ids,target_artifact_id,clarification,withdrawn_requirement_ids；未撤回时最后一项为空数组。',
     jsonEncode({
       'latest_user_request': text,
+      if (uncertainty != null) 'uncertainty': uncertainty,
       'current_ui_action': currentAction,
       'current_materials': materials,
       'recent_conversation': recentConversation,
@@ -166,7 +206,8 @@ Future<TurnContract> _routeTurnIntentOnce({
     requirements: requirements.map((c) => c['id'].toString()).toSet(),
   );
   if (proposal.targetArtifactId != null &&
-      !artifacts.any((a) => a['id'] == proposal.targetArtifactId)) {
+      artifacts.where((a) => a['id'] == proposal.targetArtifactId).length !=
+          1) {
     return TurnContract(
       mode: 'clarify',
       imageLimit: 0,

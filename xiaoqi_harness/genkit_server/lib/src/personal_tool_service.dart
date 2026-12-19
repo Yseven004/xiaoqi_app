@@ -675,7 +675,12 @@ final class PersonalToolService {
             .add(const Duration(days: 30))
             .toIso8601String(),
       }, initial?.revision);
-      return {'status': 'temporary', 'id': id, 'value': usageValue};
+      return {
+        'status': 'temporary',
+        'id': id,
+        'value': usageValue,
+        'message': '仅本次试用，尚未加入我的插件。',
+      };
     }
     final previous = old?['temporary'] == true ? null : initial;
     final now = DateTime.now().toUtc().toIso8601String();
@@ -708,6 +713,7 @@ final class PersonalToolService {
       'introduction': description,
       'examples': definition['examples'],
       'icon_asset': 'plugs',
+      'icon_data': (previous?.value['presentation'] as Map?)?['icon_data'],
     });
     if (!versions.any((v) => v['id'] == versionId)) {
       store.putImmutable(path, files);
@@ -759,6 +765,10 @@ final class PersonalToolService {
           : 'promoted',
       'id': id,
       'version_id': versionId,
+      'display_name': title,
+      'kind': 'personal_plugin',
+      'location': '市场 → 插件 → 我的',
+      'usage': '下次把材料发来，说「用$title处理」。',
       if (previous != null)
         'previous_version_id': previous.value['current_version_id'],
       'value': usageValue,

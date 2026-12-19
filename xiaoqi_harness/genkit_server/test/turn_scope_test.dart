@@ -507,6 +507,30 @@ void main() {
       expect(
         contract.validatePlan({
           'tools': [
+            {'name': 'capture_webpage'},
+          ],
+          'artifacts': [
+            {'media_type': 'image/png', 'count': 1},
+          ],
+        }),
+        isNull,
+      );
+      expect(() => execution(contract).check('image'), throwsStateError);
+      expect(
+        contract.validatePlan({
+          'tools': [
+            {'name': 'capture_webpage'},
+            {'name': 'generate_image'},
+          ],
+          'artifacts': [
+            {'media_type': 'image/png', 'count': 1},
+          ],
+        }),
+        isNotNull,
+      );
+      expect(
+        contract.validatePlan({
+          'tools': [
             {'name': 'execute_skill_script', 'count': 1},
           ],
           'artifacts': [

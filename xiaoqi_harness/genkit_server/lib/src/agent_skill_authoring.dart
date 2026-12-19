@@ -406,9 +406,57 @@ final class AgentSkillAuthoring {
             true;
   }
 
+  // Older clients ignore plugin_enabled. Bind the receipt to the successful
+  // host operation and immutable version, never to model-supplied prose.
+  Map<String, dynamic>? _pluginReceipt(
+    String tenantId,
+    String taskId,
+    Map? task,
+  ) {
+    final records = (task?['scope_operations'] as Map? ?? const {}).values
+        .whereType<Map>()
+        .where(
+          (op) => op['effect'] == 'capability' && op['status'] == 'succeeded',
+        )
+        .map((op) => op['result'])
+        .whereType<Map>()
+        .where(
+          (r) =>
+              r['kind'] == 'personal_plugin' &&
+              {'created', 'updated'}.contains(r['status']),
+        )
+        .toList();
+    if (records.length != 1) return null;
+    final row = records.single;
+    final cap = store.get('cap/$tenantId/${row['id']}')?.value;
+    if (cap == null ||
+        cap['owner_tenant'] != tenantId ||
+        cap['origin'] != 'local' ||
+        cap['kind'] != 'plugin' ||
+        cap['internal_mcp'] != true ||
+        cap['deleted_at'] != null ||
+        cap['enabled'] != true ||
+        cap['current_version_id'] != row['version_id'])
+      return null;
+    final name = cap['name'];
+    return {
+      'task_id': taskId,
+      'id': cap['id'],
+      'version_id': row['version_id'],
+      if (row['previous_version_id'] != null)
+        'previous_version_id': row['previous_version_id'],
+      'display_name': name,
+      'description': cap['description'],
+      'prompt_example': '用$name处理下面的内容。',
+      'artifact_ids': <String>[],
+      'status': 'plugin_enabled',
+    };
+  }
+
   Map<String, dynamic>? receiptForTask(String tenantId, String taskId) {
     final task = store.get('task/$tenantId/$taskId')?.value;
     final receipt = task?['created_skill'];
+    if (receipt == null) return _pluginReceipt(tenantId, taskId, task);
     final binding = task?['_created_skill_binding'];
     if (receipt is! Map || receipt['task_id'] != taskId || binding is! String) {
       return null;

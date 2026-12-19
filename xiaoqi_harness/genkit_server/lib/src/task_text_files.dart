@@ -422,7 +422,12 @@ class TaskTextFiles {
       'id': id,
       'name': name.split('/').last,
       'workspace_path': name,
-      'media_type': name.endsWith('.md')
+      'media_type': name.toLowerCase().endsWith('.svg')
+          ? 'image/svg+xml'
+          : name.toLowerCase().endsWith('.html') ||
+                name.toLowerCase().endsWith('.htm')
+          ? 'text/html'
+          : name.endsWith('.md')
           ? 'text/markdown'
           : name.endsWith('.json')
           ? 'application/json'

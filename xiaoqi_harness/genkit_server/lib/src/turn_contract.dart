@@ -213,9 +213,22 @@ class TurnContract {
   );
 
   String? validatePlan(Map<String, dynamic> plan) {
+    final tools = (plan['tools'] as List? ?? const [])
+        .whereType<Map>()
+        .map((t) => t['name'])
+        .toSet();
+    // A screenshot captures a public page. It cannot grant generate_image.
+    final captures =
+        tools.contains('capture_webpage') && !tools.contains('generate_image');
     final images = (plan['artifacts'] as List? ?? const [])
         .whereType<Map>()
-        .where((a) => a['media_type']?.toString().startsWith('image/') == true)
+        .where(
+          (a) =>
+              a['media_type']?.toString().startsWith('image/') == true &&
+              !(captures && a['media_type'] == 'image/png') &&
+              !(tools.contains('write_task_text_file') &&
+                  a['media_type'] == 'image/svg+xml'),
+        )
         .fold<int>(0, (sum, a) => sum + (a['count'] as num).toInt());
     if (images > imageLimit) return '图片交付超出本轮用户要求，不能通过计划扩大范围';
     if (!permitsWorkspace &&

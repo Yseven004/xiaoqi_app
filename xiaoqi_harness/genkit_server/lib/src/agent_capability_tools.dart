@@ -9,12 +9,14 @@ import 'agent_capability_operations.dart';
 import 'agent_skill_authoring.dart';
 import 'personal_tool_service.dart';
 import 'personal_api.dart';
+import 'personal_icon.dart';
 import 'code_execution_service.dart';
 import 'capability_installation_state.dart';
 import 'execution_limits.dart';
 import 'mcp_connection_service.dart';
 import 'store.dart';
 import 'tool_execution.dart';
+import 'web_screenshot.dart';
 
 typedef AuthorizeCapabilityIntent =
     Future<bool> Function(String action, String? target, String description);
@@ -31,9 +33,13 @@ class AgentCapabilityTools {
     required this.codeExecutor,
     required this.pinnedVersions,
     required this.onEvent,
+    this.validateWebUrl,
+    this.recentFiles = const [],
     this.sendPersonal = PersonalRequest.send,
   });
 
+  final Future<Uri> Function(String)? validateWebUrl;
+  final List<Map<String, dynamic>> recentFiles;
   final AgentCapabilityOperations operations;
   final PersonalSend sendPersonal;
   final ToolExecution Function() execution;
@@ -47,6 +53,7 @@ class AgentCapabilityTools {
   final void Function(Map<String, Object?>) onEvent;
 
   static const skillByTool = {
+    'capture_webpage': webScreenshotId,
     'save_private_skill': createSkillId,
     'personal_tool': createSkillId,
     'search_capability_market': findSkillsId,
@@ -58,8 +65,24 @@ class AgentCapabilityTools {
   void register(Genkit ai) {
     _define(
       ai,
+      'capture_webpage',
+      '用户要求截取或发回真实公开网页画面时用。仅阅读文字用 web_fetch，看用户的截图用识图。url 来自用户或公开搜索，不能含凭据。默认截首屏，full 截整页，section 需填唯一可见文字。返回实际 PNG 和来源，独立于生图。受限或缺图时说明原因，不能伪造。',
+      const {
+        'url': {'type': 'string', 'maxLength': 2048},
+        'mode': {
+          'type': 'string',
+          'enum': ['viewport', 'section', 'full'],
+        },
+        'section': {'type': 'string', 'maxLength': 120},
+      },
+      const ['url'],
+      _capture,
+    );
+
+    _define(
+      ai,
       'personal_tool',
-      '仅用于用户自制的个人 MCP 工具。查看已安装插件或技能只用 manage_personal_capability。查找公开扩展用 search_capability_market。仅在个人范围查找、创建或试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
+      '仅用于查找、创建、修改或运行用户自制的个人 MCP 工具。只想听懂上句话或用法时直接拿对话中的内容解释，不查找、不运行。需要理解文本的复用流程优先创建个人技能。查看已安装插件或技能只用 manage_personal_capability。查找公开扩展用 search_capability_market。仅在个人范围查找、创建或试用内部 MCP 插件。先 find 输入 query（空串列出近期项目），已有就 run(id,input)。create 或 update 提供稳定英文 key、name、description、examples、Python 源码 source（纯函数 def run(data): 接收字典返回 JSON 值），用不含私人信息的 input 和 expected 试跑。Python 断网，无附件。若现有连接器不支持且有明确接口文档，可附 api 指定固定 HTTPS 端点、方法和授权。函数只生成查询参数或 JSON 请求体，expected 为模拟请求，试跑不会发送。通过后 run 由宿主登录、展示请求并等待确认。只有实际响应能证明结果，不能猜测地址、传递密钥或重发未知操作。临时工具默认不加入列表。用户明确要长期保留时，创建或再次运行临时工具时传 save=true。更新传 id 和 version_id，不会自动发布。用户要求断开本人创建工具的网页登录时，用 disconnect(id)，不删除工具。',
       const {
         'action': {
           'type': 'string',
@@ -114,8 +137,16 @@ class AgentCapabilityTools {
           'description': '与 target_id 同时填写，原技能当前的 version_id。',
         },
         'display_name': {'type': 'string', 'maxLength': 128},
-        'description': {'type': 'string', 'maxLength': 280},
-        'prompt_example': {'type': 'string', 'maxLength': 500},
+        'description': {
+          'type': 'string',
+          'maxLength': 280,
+          'description': '第一句简明说明用途，随后写适用范围。不要列实现参数。',
+        },
+        'prompt_example': {
+          'type': 'string',
+          'maxLength': 500,
+          'description': '展示给用户且可直接发送的一句日常用语，说明拿什么材料做什么，不含参数、占位符或代码。',
+        },
         'examples': {
           'type': 'array',
           'minItems': 1,
@@ -183,7 +214,7 @@ class AgentCapabilityTools {
     _define(
       ai,
       'manage_personal_capability',
-      '查看已安装的技能或插件只用此工具的 list，空列表也是有效结果。管理安装或已选定安装来源时也用此工具。找公开候选用 search_capability_market。查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
+      '查看已安装的技能或插件只用此工具的 list，空列表也是有效结果。个人条目换图标也用此工具。用户明确要求时先 list，set_icon 传 id、expected_revision 和 list_task_files 核实的唯一原图 artifact_id。偏好选择不代表要求更换。两组同名方案先问。只有对比页时读取并提取准确原图，不能重画冒充。restore_icon 撤销上次更换。只改个人条目，不发布。找公开候选用 search_capability_market。查询、安装、启用、停用、检查更新、更新或卸载本人的技能和插件。list 先用 query 查重名和修订。安装使用实际市场条目及修订，或 GitHub 检查中的 inspection_id 和 candidate_id。更新先用 check_update 取得同源候选。推荐的安装、关键变化或无可核验明确指令时由宿主确认。MCP 用独立连接工具。',
       const {
         'action': {
           'type': 'string',
@@ -195,11 +226,14 @@ class AgentCapabilityTools {
             'check_update',
             'update',
             'uninstall',
+            'set_icon',
+            'restore_icon',
           ],
         },
         'query': {'type': 'string', 'maxLength': 128},
         'id': {'type': 'string', 'description': '本人目录的 ID'},
         'expected_revision': {'type': 'integer', 'minimum': 1},
+        'artifact_id': {'type': 'string', 'maxLength': 300},
         'publication_id': {'type': 'string'},
         'publication_revision': {'type': 'integer', 'minimum': 1},
         'inspection_id': {'type': 'string'},
@@ -287,6 +321,51 @@ class AgentCapabilityTools {
     cancellation.throwIfCancelled();
     onEvent({'type': 'tool_succeeded', 'tool': name});
     return _reply(result);
+  }
+
+  Future<ToolResult<String>> _capture(
+    Map<String, dynamic> input,
+    ToolFnArg context,
+  ) async {
+    const tool = 'capture_webpage';
+    final validate = validateWebUrl;
+    final owner = execution();
+    void check() {
+      cancellation.throwIfCancelled();
+      owner.check('workspace');
+      _requireNetwork();
+      if (!isEnabled(tool)) throw StateError('网页截图已停用');
+    }
+
+    check();
+    if (!scriptsAvailable || validate == null)
+      return _reply({'ok': false, 'message': '网页截图服务暂时不可用。'});
+    onEvent({'type': 'tool_started', 'tool': tool});
+    try {
+      final result = await captureWebpage(
+        owner: owner,
+        executor: codeExecutor,
+        cancellation: cancellation,
+        validateUrl: validate,
+        check: check,
+        input: input,
+        invocation: context.toolRequest?.toolRequest.ref,
+      );
+      onEvent({
+        'type': result['ok'] == true ? 'tool_succeeded' : 'tool_failed',
+        'tool': tool,
+      });
+      return _reply(result);
+    } on ExecutionBudgetExceeded {
+      rethrow;
+    } on FormatException catch (error) {
+      if (error.message.startsWith('请') || error.message.startsWith('不能'))
+        rethrow;
+      throw StateError('截图服务没有返回有效结果，未取得图片。');
+    } on Object {
+      check();
+      throw StateError('无法打开这个公开网页，暂时没有取得截图。');
+    }
   }
 
   Future<ToolResult<String>> _personal(
@@ -627,6 +706,57 @@ class AgentCapabilityTools {
         : personalCapabilitySummary(installed);
     if (installed != null && input['expected_revision'] != installed.revision) {
       throw RevisionConflict(input['id'].toString());
+    }
+    if (action == 'set_icon' || action == 'restore_icon') {
+      final undo = action == 'restore_icon';
+      final change = PersonalIcon.prepare(
+        execution(),
+        installed!,
+        recentFiles,
+        undo: undo,
+        artifactId: input['artifact_id'] as String?,
+      );
+      final name = current!['name'] as String;
+      final decision = await _approve(
+        context,
+        tool: tool,
+        action: action as String,
+        arguments: {...input, 'image_digest': change.fingerprint},
+        title: name,
+        description: undo ? '恢复上一次更换前的图标。' : '使用「${change.filename}」作为个人图标。',
+        source: current['kind'] == 'plugin' ? '我的插件' : '我的技能',
+        label: undo ? '恢复图标' : '更换图标',
+        target: name,
+        mustConfirm:
+            !operations.hasUniquePersonalName(name) ||
+            (!undo &&
+                !(execution().requestText ?? '').contains(change.filename)),
+        details: {'图标': change.filename},
+      );
+      if (decision != null) return decision;
+      final receipt = await _run(tool, slot, input, (_) async {
+        cancellation.throwIfCancelled();
+        if (!isEnabled(tool)) throw StateError('管理个人工具的权限已变化');
+        final checked = PersonalIcon.prepare(
+          execution(),
+          operations.owned(input['id']),
+          recentFiles,
+          undo: undo,
+          artifactId: input['artifact_id'] as String?,
+        );
+        if (change.revision != checked.revision ||
+            change.fingerprint != checked.fingerprint) {
+          throw RevisionConflict(change.id);
+        }
+        checked.save();
+        return {
+          'status': undo ? 'icon_restored' : 'icon_changed',
+          'name': name,
+          'location': current['kind'] == 'plugin' ? '我的插件' : '我的技能',
+          if (!undo) 'undo': '可要求恢复上一个图标',
+        };
+      });
+      return _reply(receipt);
     }
     if (action == 'install' || action == 'update') {
       final market = input['publication_id'] != null;

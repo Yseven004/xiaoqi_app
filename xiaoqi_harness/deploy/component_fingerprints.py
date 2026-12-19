@@ -32,6 +32,8 @@ SPECS = {
     ),
     "sandbox": (
         "genkit_server/sandbox_image/Dockerfile",
+        "genkit_server/sandbox_image/capture.cjs",
+        "genkit_server/sandbox_image/capture.test.cjs",
     ),
     "proxy": (
         "genkit_server/sandbox_proxy/Dockerfile",

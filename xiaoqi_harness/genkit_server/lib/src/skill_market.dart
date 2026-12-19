@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:characters/characters.dart';
-import 'package:pi_resources/builtin_catalog.dart' show retiredOfficialPackageIds;
+import 'package:pi_resources/builtin_catalog.dart'
+    show retiredOfficialPackageIds;
 
 import 'beta_auth.dart';
 import 'capability_review.dart';
@@ -98,6 +99,8 @@ Map<String, dynamic> normalizeSkillPresentation(
                   'polygon',
                   'title',
                   'desc',
+                  'text',
+                  'tspan',
                 }.contains(m.group(1)),
               )) {
         throw const FormatException('SVG 仅支持不含脚本、外链和嵌入图片的固定图形');
@@ -287,15 +290,17 @@ class OfficialPackageRetirements {
     return switch (record['origin']) {
       'market' =>
         (id is String &&
-            id.startsWith('market-') &&
-            publicationIds.contains(id.substring(7))) ||
-        publicationIds.contains(record['publication_id']) ||
-        packageIds.contains(record['curated_capability_id']) ||
-        (source is Map &&
-            (publicationIds.contains(source['publication_id']) ||
-                packageIds.contains(source['curated_capability_id']))),
-      'github' when source is Map =>
-        isRetiredGithubPackage(source['source_url'], source['root']),
+                id.startsWith('market-') &&
+                publicationIds.contains(id.substring(7))) ||
+            publicationIds.contains(record['publication_id']) ||
+            packageIds.contains(record['curated_capability_id']) ||
+            (source is Map &&
+                (publicationIds.contains(source['publication_id']) ||
+                    packageIds.contains(source['curated_capability_id']))),
+      'github' when source is Map => isRetiredGithubPackage(
+        source['source_url'],
+        source['root'],
+      ),
       _ => false,
     };
   }

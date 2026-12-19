@@ -17,6 +17,8 @@ import 'package:xiaoqi_genkit_server/src/mcp_connection_service.dart';
 import 'package:xiaoqi_genkit_server/src/release.dart';
 import 'package:xiaoqi_genkit_server/src/selected_skills.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
+import 'package:xiaoqi_genkit_server/src/task_text_files.dart';
+import 'package:xiaoqi_genkit_server/src/personal_icon.dart';
 import 'package:xiaoqi_genkit_server/src/tool_execution.dart';
 import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
 
@@ -86,6 +88,51 @@ void main() {
   });
 
   StoredDocument saved() => store.get('cap/alice/$id')!;
+  test(
+    'owned icon accepts the exact SVG and undo checks the saved revision',
+    () async {
+      final owner = ToolExecution(
+        store,
+        'alice',
+        'after',
+        TurnContract(mode: 'revise', imageLimit: 0),
+        requestIdentity: 'icon',
+      )..bind();
+      const svg =
+          '<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg"><text x="12" y="24">?</text></svg>';
+      final result = await TaskTextFiles(owner).write('icon-D.svg', svg);
+      final artifact = result['artifact'];
+      expect(artifact['media_type'], 'image/svg+xml');
+      final originalVersion = saved().value['current_version_id'];
+      PersonalIcon prepare(String artifactId) => PersonalIcon.prepare(
+        owner,
+        saved(),
+        const [],
+        undo: false,
+        artifactId: artifactId,
+      );
+      expect(() => prepare('before/body'), throwsFormatException);
+      final changed = prepare(artifact['id']);
+      changed.save();
+      expect(
+        saved().value['presentation']['icon_data'],
+        endsWith(base64Encode(utf8.encode(svg))),
+      );
+      expect(saved().value['current_version_id'], originalVersion);
+      expect(changed.save, throwsA(isA<RevisionConflict>()));
+      PersonalIcon.prepare(owner, saved(), const [], undo: true).save();
+      expect(saved().value['presentation']['icon_data'], '');
+      expect(
+        () => PersonalIcon.prepare(owner, saved(), const [], undo: true),
+        throwsFormatException,
+      );
+      final bad = await TaskTextFiles(
+        owner,
+      ).write('script.svg', '<svg><script/></svg>');
+      expect(() => prepare(bad['artifact']['id']), throwsFormatException);
+      expect(store.list('skill-market/'), isEmpty);
+    },
+  );
   Map<String, dynamic> update({
     String task = 'after',
     String version = 'agent-v1',

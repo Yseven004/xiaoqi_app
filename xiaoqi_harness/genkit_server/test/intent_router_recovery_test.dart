@@ -2,8 +2,56 @@ import 'dart:convert';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/intent_router.dart';
+import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
+import 'package:xiaoqi_genkit_server/src/web_screenshot.dart';
 
 void main() {
+  test(
+    'advice calls at most once, reuses scope and rejects stale targets',
+    () async {
+      final advice = IntentAdvice();
+      var calls = 0;
+      final result = TurnContract(
+        mode: 'revise',
+        imageLimit: 0,
+        targetArtifactId: 'first/D',
+      );
+      Future<Map> ask(String id, {TurnContract? existing}) => advice.resolve(
+        identity: id,
+        classified: existing,
+        candidates: const [
+          {'id': 'other/D', 'name': 'D.svg'},
+        ],
+        classify: () async {
+          calls++;
+          return result;
+        },
+      );
+      expect((await ask('a', existing: result))['intent'], 'clarify');
+      expect(calls, 0);
+      await Future.wait([ask('b'), ask('b')]);
+      expect(calls, 1);
+      expect((await ask('c'))['target'], isNull);
+      expect(calls, 2);
+    },
+  );
+  test(
+    'screenshots exclude credentials, local hosts and hidden files',
+    () async {
+      for (final url in [
+        'http://127.0.0.1/',
+        'https://localhost/',
+        'https://user:pass@a.example/',
+        'file:///etc/hosts',
+        'https://a.example/?access_token=x',
+      ]) {
+        await expectLater(
+          screenshotTarget(url, (v) async => Uri.parse(v)),
+          throwsFormatException,
+        );
+      }
+    },
+  );
   String proposal(String mode) => jsonEncode({
     'mode': mode,
     'image_count': 0,

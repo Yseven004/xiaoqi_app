@@ -14,6 +14,15 @@ from stdio_channel import StdioChannel
 
 
 class RunnerValidationTests(unittest.TestCase):
+    def test_screenshot_only_allows_fixed_entrypoint_and_no_workspace_inputs(self):
+        request = dict(execution_profile='web_screenshot', language='javascript',
+                       code='web_screenshot', arguments=['{}'], authorized_domains=['www.example.com'])
+        self.assertEqual(server._execution_run_seconds(request), 45)
+        for change in [dict(code='other'), dict(materials=[{}]), dict(skill_files={'foo': 'eA=='}),
+                       dict(command=['any']), dict(script_path='scripts/a.js'), dict(authorized_domains=[])]:
+            with self.assertRaises(server.RequestError):
+                server._execution_run_seconds({**request, **change})
+
     def test_artifacts_keep_distinct_paths_with_the_same_filename(self):
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode='w') as archive:

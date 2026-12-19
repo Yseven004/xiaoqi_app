@@ -128,6 +128,7 @@ void main() {
       unorderedEquals([
         'create-skill',
         'skill-installer',
+        'web-screenshot',
         'conversation-notes',
         'note-visualize',
         'memory-management',

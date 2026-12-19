@@ -6,6 +6,8 @@ const publicProcessInvocation = #xiaoqiPublicProcessInvocation;
 
 String publicToolName(String raw) => switch (raw.split('/').last) {
   'web_search' => 'web_search',
+  'capture_webpage' => 'capture_webpage',
+  'resolve_intent' => 'resolve_intent',
   'web_fetch' => 'web_fetch',
   'find_book_material' => 'find_book_material',
   'inspect_book_source' => 'inspect_book_source',
@@ -47,6 +49,8 @@ String publicToolName(String raw) => switch (raw.split('/').last) {
 
 String publicToolLabel(String tool) => switch (tool) {
   'web_search' => '联网搜索',
+  'capture_webpage' => '截取网页',
+  'resolve_intent' => '核对你的意思',
   'web_fetch' => '阅读网页',
   'find_book_material' => '网上找书',
   'inspect_book_source' => '核对书籍来源',

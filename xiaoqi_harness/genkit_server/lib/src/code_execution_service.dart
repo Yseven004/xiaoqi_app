@@ -14,6 +14,7 @@ import 'mcp_rpc_journal.dart';
 
 enum SandboxExecutionProfile {
   code('code', 120),
+  webScreenshot('web_screenshot', 45),
   pluginHook('plugin_hook', 120),
   pluginHookReadOnly('plugin_hook_read_only', 120),
   pluginCommandContext('plugin_command_context', 120),
