@@ -1529,6 +1529,23 @@ void main() {
     },
   );
 
+  test('a stale official install cannot revive a retired tool by switching versions', () async {
+    const key = 'cap/alice/market-legacy';
+    store.put(key, {
+      'id': 'market-legacy',
+      'origin': 'market',
+      'source': {'curated_capability_id': 'learning-notes-manager'},
+      'current_version_id': 'v2',
+    }, null);
+    final (status, _) = await call(
+      'POST',
+      '/v1/capabilities/market-legacy/version',
+      body: {'expected_revision': 1, 'version_id': 'v1'},
+    );
+    expect(status, 410);
+    expect(store.get(key)!.revision, 1);
+  });
+
   test(
     'official package version switch changes only the installed default',
     () async {
@@ -1541,20 +1558,20 @@ void main() {
       store.put('skill-market/official-publication', {
         'id': 'official-publication',
         'owner_tenant': '_official-curated',
-        'capability_id': 'study-notes-studio',
+        'capability_id': 'test-release-switch',
       }, null);
       store.put('cap/alice/market-official-publication', {
         'id': 'market-official-publication',
         'kind': 'skill',
-        'name': 'study-notes-studio',
+        'name': 'test-release-switch',
         'description': 'Official package',
         'origin': 'market',
         'enabled': false,
         'show_in_menu': false,
-        'curated_capability_id': 'study-notes-studio',
+        'curated_capability_id': 'test-release-switch',
         'source': {
           'publication_id': 'official-publication',
-          'curated_capability_id': 'study-notes-studio',
+          'curated_capability_id': 'test-release-switch',
         },
         'current_version_id': 'version-two',
         'versions': [
@@ -1564,7 +1581,7 @@ void main() {
             'artifact_key': 'test/official-v1.zip',
             'content_hash': 'a' * 64,
             'market_display': {
-              'name': 'study-notes-studio',
+              'name': 'test-release-switch',
               'description': 'First installed introduction',
               'presentation': {'title': 'Version one'},
             },
@@ -1575,18 +1592,18 @@ void main() {
             'artifact_key': 'test/official-v2.zip',
             'content_hash': 'b' * 64,
             'market_display': {
-              'name': 'study-notes-studio',
+              'name': 'test-release-switch',
               'description': 'Second installed introduction',
               'presentation': {'title': 'Version two'},
             },
             'capability_release': {
-              'id': 'study-notes-studio',
+              'id': 'test-release-switch',
               'capabilities': ['learning_notes.append'],
             },
           },
         ],
         'capability_release': {
-          'id': 'study-notes-studio',
+          'id': 'test-release-switch',
           'capabilities': ['learning_notes.append'],
         },
       }, null);

@@ -49,14 +49,8 @@ String composerCapabilityScope(
 
 // SkillMarket assigns publication IDs from the publisher tenant and package ID.
 final _retiredOfficialPublicationIds = {
-  for (final id in _retiredOfficialPackageIds)
+  for (final id in retiredOfficialPackageIds)
     sha256.convert(utf8.encode('_official-curated/$id')).toString(),
-};
-const _retiredOfficialPackageIds = {
-  'book-to-skill',
-  'learning-notes-manager',
-  'original-reading-annotations',
-  'study-notes-studio',
 };
 
 bool isRetiredOfficialPublication(Object? id) =>
@@ -419,11 +413,13 @@ class CapabilityRecord {
   bool get isRetired => switch (origin) {
     'market' =>
       isRetiredOfficialPublication(source['publication_id']) ||
+          isRetiredOfficialPublication(publicationId) ||
+          retiredOfficialPackageIds.contains(source['curated_capability_id']) ||
           _isRetiredInstallationId(id),
     'github' =>
       source['source_url']?.toString().toLowerCase() ==
               'https://github.com/yseven004/xiaoqi-capabilities' &&
-          _retiredOfficialPackageIds.contains(
+          retiredOfficialPackageIds.contains(
             source['root']?.toString().split('/').first,
           ),
     _ => false,
@@ -550,9 +546,13 @@ class CapabilityRecord {
       cloudRevision: (raw['cloud_revision'] as num?)?.toInt() ?? 0,
       origin: raw['origin']?.toString() ?? 'local',
       enabled: raw['enabled'] != false,
-      source: raw['source'] is Map
-          ? Map<String, dynamic>.from(raw['source'] as Map)
-          : const {},
+      source: {
+        if (raw['source'] case final Map source)
+          ...Map<String, dynamic>.from(source),
+        if (raw['origin'] == 'market' &&
+            retiredOfficialPackageIds.contains(raw['curated_capability_id']))
+          'curated_capability_id': raw['curated_capability_id'],
+      },
       compatibility: raw['compatibility'] is Map
           ? Map<String, dynamic>.from(raw['compatibility'] as Map)
           : const {},

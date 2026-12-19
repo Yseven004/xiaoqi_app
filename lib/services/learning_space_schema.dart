@@ -114,11 +114,12 @@ Future<void> upgradeTaskLibrary(DatabaseExecutor db) async {
       WHERE COALESCE(m.removed,0)=0)
     WHERE is_default=0
   """);
+  // Android SQLite before 3.39 rejects HAVING without GROUP BY, even on
+  // an empty database. Keep the uniqueness check inside the scalar result.
   await db.execute('''UPDATE notebooks SET task_id=(
-    SELECT MIN(t.id) FROM learning_tasks t
+    SELECT CASE WHEN COUNT(*)=1 THEN MIN(t.id) END FROM learning_tasks t
     LEFT JOIN learning_task_management m ON m.task_id=t.id
-    WHERE t.book_id=notebooks.book_id AND COALESCE(m.removed,0)=0
-    HAVING COUNT(*)=1)
+    WHERE t.book_id=notebooks.book_id AND COALESCE(m.removed,0)=0)
     WHERE is_default=0 AND book_id IS NOT NULL AND task_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM conversation_note_notebooks c WHERE c.notebook_id=notebooks.id)
     AND (SELECT COUNT(DISTINCT scope) FROM learning_tasks)=1

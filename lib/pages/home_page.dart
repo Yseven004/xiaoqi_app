@@ -111,7 +111,6 @@ import '../services/note_editor_visual_artifact.dart';
 import '../widgets/conversation_note_action.dart';
 import '../widgets/conversation_note_visual.dart';
 import '../widgets/reply_content_action.dart';
-import '../widgets/learning_notes_status_bar.dart';
 import '../widgets/agent_question_summary.dart';
 import '../services/conversation_sidebar_status.dart'
     show ConversationSidebarStatusStore;
@@ -707,11 +706,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     unawaited(_refreshEmailSession());
     unawaited(_openScheduledStorage());
-    unawaited(
-      _syncCapabilitiesAtStartup().whenComplete(
-        () => LearningNotesService.instance.catchUp(),
-      ),
-    );
+    unawaited(_syncCapabilitiesAtStartup());
     _lastKeyboardInset = _currentKeyboardInset;
     _composerController.addListener(_cacheCurrentDraft);
     _composerFocusNode.addListener(_onComposerFocusChanged);
@@ -5757,24 +5752,22 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final skillRevisionDraft = selectionOnly
         ? null
         : await _skillRevisionDraft(question);
-    final notesService = LearningNotesService.instance;
-    final notesScope = selectionOnly ? null : await notesService.accountScope();
+    final deviceOwner = selectionOnly ? null : await cloud.capabilityOwnerEmail;
     final allowNoteTools = cloud.toolAvailable(noteEditorId);
     final nativeNotesEnabled =
         allowNoteTools &&
-        !selectionOnly &&
-        await notesService.selected(capability);
-    if (nativeNotesEnabled) notesService.processing(conversationId);
+        deviceOwner != null &&
+        await LearningNotesService.selected(capability);
     final turnMetadata = <String, dynamic>{
       'inline_questions': true,
       'inline_artifacts': true,
       if (textContinuationOf != null)
         'text_continuation_of': textContinuationOf,
-      if (notesScope != null) 'device_file_lookup': true,
+      if (deviceOwner != null) 'device_file_lookup': true,
       'visual_preview': 'image_gallery',
-      if (allowNoteTools && notesScope != null) 'device_note_tools': true,
+      if (allowNoteTools && deviceOwner != null) 'device_note_tools': true,
       if (nativeNotesEnabled)
-        'learning_note_topics': await notesService.topics(),
+        'learning_note_topics': await LearningNotesService.topics(deviceOwner),
       'task_id': taskId,
       'attempt_id': taskId,
       'workflow_id': conversationId,
@@ -6615,7 +6608,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           throw const AiException('服务端返回了暂不支持的工具权限请求');
         }
         if (input['type'] == 'file_lookup' &&
-            notesScope != null &&
+            deviceOwner != null &&
             (interrupt.name == 'list_task_files' &&
                     const {'device', 'library'}.contains(input['action']) ||
                 interrupt.name == 'read_task_material' &&
@@ -7062,15 +7055,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (sameActionContext()) _recheckTask(taskId);
         return null;
       }
-      if (response.state?['learning_notes_task_id'] == taskId) {
-        await notesService.accept(
+      if (nativeNotesEnabled &&
+          response.state?['learning_notes_task_id'] == taskId) {
+        final notice = await LearningNotesService.accept(
           response.state?['learning_notes'],
+          capability: capability,
           conversationId: conversationId,
           messageId: question.id,
-          expectedScope: notesScope,
+          owner: deviceOwner,
+          isCurrent: sameActionContext,
         );
+        if (!sameActionContext()) return null;
+        if (notice != null && mounted) AppToast.show(context, notice);
       }
-      notesService.finishWithoutUpdates(conversationId);
       final createdSkill =
           CreatedSkillReceipt.fromTaskArtifactMetadata(
             response.artifacts.map((artifact) => artifact.metadata),
@@ -7216,7 +7213,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (_isCurrentRequest(generation, conversationId)) {
         _abortActiveAgentTurn = null;
       }
-      notesService.finishWithoutUpdates(conversationId);
       if (_activeRemoteAgentTaskId == taskId &&
           _isCurrentRequest(generation, conversationId)) {
         _activeRemoteAgentTaskId = null;
@@ -9662,12 +9658,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           (prefix.isEmpty
               ? resultText
               : _joinQuestionReply(prefix, resultText));
-      await LearningNotesService.instance.collectTask(
-        taskId,
-        conversationId: conversationId,
-        messageId: messageId,
-        expectedScope: await LearningNotesService.instance.accountScope(),
-      );
+      // Reuse the completed task. Ordinary chat recovery needs no extra fetch.
+      if (task?['learning_notes'] case final List updates
+          when updates.isNotEmpty && task?['status'] == 'completed') {
+        final message = _conversation?.nodeById(messageId);
+        final owner = await cloud.capabilityOwnerEmail;
+        if (message != null && owner != null && isCurrent()) {
+          final notice = await LearningNotesService.accept(
+            updates,
+            capability: message.capabilityMetadata,
+            conversationId: conversationId,
+            messageId: messageId,
+            owner: owner,
+            isCurrent: isCurrent,
+          );
+          if (notice != null && isCurrent() && mounted) {
+            AppToast.show(context, notice);
+          }
+        }
+      }
       if (!isCurrent()) return;
       if (result.trim().isEmpty &&
           artifacts.isEmpty &&
@@ -13029,12 +13038,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               )
             : ReadingCompanionComposer(
                 key: ValueKey(chat?.id),
-                content: Column(
-                  children: [
-                    Expanded(child: history),
-                    LearningNotesStatusBar(conversationId: chat?.id),
-                  ],
-                ),
+                content: history,
                 draftHeader: _editingQuestion != null
                     ? Row(
                         children: [
@@ -14197,9 +14201,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                   child: _readingCompanionOpen
                                       ? const SizedBox.expand()
                                       : _conversationBody(),
-                                ),
-                                LearningNotesStatusBar(
-                                  conversationId: _conversation?.id,
                                 ),
                                 if (_isPreparingToSend || _isGenerating)
                                   ValueListenableBuilder<

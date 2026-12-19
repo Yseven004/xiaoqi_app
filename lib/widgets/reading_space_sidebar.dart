@@ -290,11 +290,11 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
       widget.onStatusRecordsChanged?.call(
         _learningMode ? _learningSearchRecords : records,
       );
-    } catch (error) {
+    } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
-        _error = '侧栏内容暂时无法加载：$error';
+        _error = '侧栏内容暂时无法加载，请重试';
       });
     }
   }

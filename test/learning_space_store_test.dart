@@ -53,6 +53,52 @@ void main() {
     'updated_at': '2026-12-02',
   });
 
+  for (final multiAccount in [false, true]) {
+    test('v44 → v45 只回填唯一且有效的任务，多个账号=$multiAccount', () async {
+      // Use the v44 notebook shape, including rows with explicit mappings.
+      await db.execute('DROP TABLE notebooks');
+      await db.execute('''CREATE TABLE notebooks (
+        id INTEGER PRIMARY KEY, book_id INTEGER, is_default INTEGER,
+        is_deleted INTEGER DEFAULT 0, is_archived INTEGER DEFAULT 0)''');
+      await db.execute('''INSERT INTO notebooks(id,book_id,is_default) VALUES
+        (1,10,0),(2,20,0),(3,30,1),(4,40,0),(5,50,0),(6,60,0)''');
+      await db.execute(
+        '''INSERT INTO learning_tasks(id,scope,title,book_id) VALUES
+        (11,'alice','匹配',10),(22,'alice','移除',20),(33,'alice','默认',30),
+        (44,'alice','指定',40),(55,'alice','保留',50)''',
+      );
+      if (multiAccount) {
+        await db.execute(
+          "INSERT INTO learning_tasks(scope,title,book_id) VALUES ('bob','另一账号',10)",
+        );
+      }
+      await db.insert('learning_task_management', {
+        'task_id': 22,
+        'removed': 1,
+      });
+      await db.execute('''INSERT INTO conversation_note_notebooks VALUES
+        ('alice','task:33',4),('alice','conversation:other',5)''');
+
+      await database.migrateForTesting(db, 44, 45);
+      final rows = await db.query('notebooks', orderBy: 'id');
+      expect(rows.map((row) => row['task_id']), [
+        multiAccount ? null : 11,
+        null,
+        null,
+        33,
+        null,
+        null,
+      ]);
+      // Reopening must not override a later explicit unlink.
+      await db.execute('UPDATE notebooks SET task_id=NULL WHERE id=1');
+      await database.migrateForTesting(db, 44, 45);
+      expect(
+        (await db.query('notebooks', where: 'id=1')).single['task_id'],
+        isNull,
+      );
+    });
+  }
+
   test(
     'task management is durable, account scoped, and preserves materials',
     () async {

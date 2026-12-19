@@ -220,6 +220,9 @@ class SelectedSkills {
     Iterable<String> aliases, {
     bool explicitOnly = false,
   }) {
+    // A pinned archive remains readable. It cannot grant new device actions
+    // once the publisher has withdrawn the package, even within a live turn.
+    late final retired = OfficialPackageRetirements(store);
     for (final alias in aliases) {
       if (explicitOnly && !explicitIds.contains(alias)) continue;
       final entry = entries[alias];
@@ -232,6 +235,7 @@ class SelectedSkills {
           record['enabled'] == false ||
           record['deleted_at'] != null ||
           record['origin'] != 'market' ||
+          retired.isRetiredInstallation(record) ||
           curatedId == null ||
           curatedId.isEmpty ||
           source?['curated_capability_id'] != curatedId) {

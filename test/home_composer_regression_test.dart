@@ -126,6 +126,35 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  testWidgets('侧栏开库失败不显示 SQL，重试后恢复原有任务', (tester) async {
+    await tester.runAsync(() => db.execute(
+      'ALTER TABLE learning_tasks RENAME TO offline_tasks',
+    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReadingSpaceSidebar(
+          onNewConversation: () {},
+          onOpenBook: (_) {},
+          onOpenConversation: (_) {},
+          onOpenLibrary: () {},
+          onOpenExtensionMarket: () {},
+          onCreateLearningTask: () {},
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.textContaining('侧栏内容暂时无法加载'), findsOneWidget);
+    expect(find.textContaining('DatabaseException'), findsNothing);
+    expect(find.textContaining('learning_tasks'), findsNothing);
+    await tester.runAsync(() => db.execute(
+      'ALTER TABLE offline_tasks RENAME TO learning_tasks',
+    ));
+    await tester.tap(find.text('重试'));
+    await _settle(tester);
+    expect(find.textContaining('侧栏内容暂时无法加载'), findsNothing);
+    expect(find.text('每周复盘'), findsOneWidget);
+  });
+
   testWidgets('重开会话只显示题干，补答不回显为用户追问或协议，草稿仍可恢复', (tester) async {
     await tester.binding.setSurfaceSize(const Size(600, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));

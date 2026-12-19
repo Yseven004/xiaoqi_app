@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/services/learning_notes_service.dart';
 
 Map<String, dynamic> update(String receipt, {String conversation = 'chat-1'}) =>
     {
@@ -44,11 +47,73 @@ void main() {
     root.deleteSync(recursive: true);
   });
 
+  test('只接收当前账号、当前有效扩展的回执，不重放退役工具的旧队列', () async {
+    const owner = 'alice@example.test';
+    final scope = sha256.convert(utf8.encode(owner)).toString();
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.auth.email.v1': owner,
+      'xiaoqi.capabilities.device_token.v1': 'synthetic',
+    });
+    const retired = 'learning-notes-manager';
+    const active = 'fixture-active-extension';
+    SharedPreferences.setMockInitialValues({
+      'xiaoqi_capabilities_v1': jsonEncode([
+        for (final id in [retired, active])
+          {
+            'id': 'cached-$id',
+            'origin': 'market',
+            'kind': 'plugin',
+            'local_owner_email': owner,
+            'source': {'curated_capability_id': id},
+            'current_version_id': 'v1',
+            'versions': [
+              {
+                'id': 'v1',
+                'capability_release': {
+                  'id': id,
+                  'capabilities': ['learning_notes.append'],
+                },
+              },
+            ],
+          },
+      ]),
+    });
+    Future<String?> deliver(String id, {String account = owner}) =>
+        LearningNotesService.accept(
+          [update('new')],
+          capability: {'id': 'cached-$id', 'version_id': 'v1'},
+          conversationId: 'chat-1',
+          messageId: 'message-new',
+          owner: account,
+          isCurrent: () => true,
+        );
+    await service.enqueueLearningNotes(scope, [update('old')]);
+    expect(await LearningNotesService.selected(null), isFalse);
+    expect(await deliver(retired), isNull);
+    expect(await deliver(active, account: 'bob@example.test'), isNull);
+    expect(await db.query('notes'), isEmpty);
+    expect(await deliver(active), contains('已保存'));
+    expect(await deliver(active), isNull);
+    expect(await db.query('notes'), hasLength(1));
+    expect(await db.query('note_chat_sources'), hasLength(1));
+    expect(
+      (await db.query(
+        'learning_note_queue',
+        where: "receipt_id='old'",
+      )).single['status'],
+      'pending',
+    );
+  });
+
   test(
     'cross-chat append survives restart and duplicate delivery preserves manual rich text',
     () async {
       await service.enqueueLearningNotes('alice', [update('first')]);
-      final first = await service.applyLearningNotes('alice');
+      final first = await service.applyLearningNotes(
+        'alice',
+        receiptIds: {'first'},
+      );
       final id = first.single.noteId;
       final manual = [
         {
@@ -78,14 +143,20 @@ void main() {
       await db.close();
       db = await databaseFactoryFfi.openDatabase(path);
       service.useDatabaseForTesting(db);
-      final next = await service.applyLearningNotes('alice');
+      final next = await service.applyLearningNotes(
+        'alice',
+        receiptIds: {'second'},
+      );
       expect(next.single.noteId, id);
       final note = (await service.getNoteById(id))!;
       expect(note.title, '我改过的标题');
       expect(note.content, startsWith('我手动改过的内容\n'));
       final delta = jsonDecode(note.contentDelta) as List;
       expect(delta.take(manual.length).toList(), manual);
-      expect(await service.applyLearningNotes('alice'), isEmpty);
+      expect(
+        await service.applyLearningNotes('alice', receiptIds: {'second'}),
+        isEmpty,
+      );
       expect(await db.query('notes'), hasLength(1));
       expect(await db.query('note_chat_sources'), hasLength(2));
       expect(await service.learningNoteTopics('bob'), isEmpty);
@@ -97,15 +168,24 @@ void main() {
     () async {
       await service.enqueueLearningNotes('alice', [update('one')]);
       expect(
-        await service.applyLearningNotes('alice', shouldContinue: () => false),
+        await service.applyLearningNotes(
+          'alice',
+          receiptIds: {'one'},
+          shouldContinue: () => false,
+        ),
         isEmpty,
       );
       expect(
-        await service.applyLearningNotes('alice', enabledConversations: {}),
+        await service.applyLearningNotes(
+          'alice',
+          receiptIds: {'one'},
+          enabledConversations: {},
+        ),
         isEmpty,
       );
       final saved = await service.applyLearningNotes(
         'alice',
+        receiptIds: {'one'},
         enabledConversations: {'chat-1'},
       );
       final id = saved.single.noteId;
@@ -116,7 +196,10 @@ void main() {
         whereArgs: [id],
       );
       await service.enqueueLearningNotes('alice', [update('two')]);
-      expect(await service.applyLearningNotes('alice'), isEmpty);
+      expect(
+        await service.applyLearningNotes('alice', receiptIds: {'two'}),
+        isEmpty,
+      );
       expect(await db.query('notes'), hasLength(1));
       expect(
         (await db.query(
@@ -133,7 +216,10 @@ void main() {
     'migration adds only queue and topic tables without changing existing notes',
     () async {
       await service.enqueueLearningNotes('alice', [update('migrate')]);
-      final id = (await service.applyLearningNotes('alice')).single.noteId;
+      final id = (await service.applyLearningNotes(
+        'alice',
+        receiptIds: {'migrate'},
+      )).single.noteId;
       final before = (await service.getNoteById(id))!.toMap();
       await db.execute('DROP TABLE learning_note_queue');
       await db.execute('DROP TABLE learning_note_topics');
@@ -148,11 +234,14 @@ void main() {
     'stale editor snapshot cannot erase an automatic append made just before opening',
     () async {
       await service.enqueueLearningNotes('alice', [update('baseline')]);
-      final id = (await service.applyLearningNotes('alice')).single.noteId;
+      final id = (await service.applyLearningNotes(
+        'alice',
+        receiptIds: {'baseline'},
+      )).single.noteId;
       final old = (await service.getNoteById(id))!;
       final extra = update('late')..['summary'] = '打开编辑器前刚刚追加的知识';
       await service.enqueueLearningNotes('alice', [extra]);
-      await service.applyLearningNotes('alice');
+      await service.applyLearningNotes('alice', receiptIds: {'late'});
       final operations = jsonDecode(old.contentDelta) as List;
       operations.add({
         'insert': '我的手工补充\n',

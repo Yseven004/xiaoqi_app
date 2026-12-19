@@ -7354,7 +7354,7 @@ class GenkitXiaoqiAgentRuntime
           .where((part) => part.isMedia)
           .length,
     });
-    final nativeNotesEnabled =
+    bool canAppendLearningNotes() =>
         official.enabled(noteEditorId) &&
         selectedSkills.hasCapabilityClaim(
           'learning_notes.append',
@@ -7362,6 +7362,7 @@ class GenkitXiaoqiAgentRuntime
           explicitOnly: true,
         ) &&
         !const {'cancel', 'clarify'}.contains(turnContract.mode);
+    final nativeNotesEnabled = canAppendLearningNotes();
     final memoryToolsAvailable =
         deviceSupportsMemory &&
         builtinSkillsAllowed &&
@@ -7430,41 +7431,43 @@ class GenkitXiaoqiAgentRuntime
     final nativeTopics = nativeNotesEnabled
         ? LearningNotes.topics(request['learning_note_topics'])
         : <Map<String, dynamic>>[];
-    ai.defineTool<Map<String, dynamic>, String>(
-      name: 'append_learning_notes',
-      description:
-          '仅在本聊天明确启用学习笔记管家时，提交最多三个主题的追加知识。topic_id 只能选本轮目录，留空另建。不能删除、替换或读其他笔记；客户端保存后才算完成。',
-      inputSchema: learningNotesSchema,
-      fn: (input, context) async {
-        cancellation.throwIfCancelled();
-        if (context.context?['xiaoqi_plugin_agent_read_only'] == true)
-          throw StateError('只读任务不能提交笔记');
-        final updates = LearningNotes.submit(
-          store,
-          tenant: tenantId,
-          taskId: taskId,
-          identity: requestIdentity,
-          conversationId: request['workflow_id']?.toString() ?? '',
-          messageId: request['user_message_id']?.toString() ?? '',
-          sourceText: latestUserText,
-          catalog: nativeTopics,
-          input: input,
-          explicitlyEnabled:
-              nativeNotesEnabled && official.enabled(noteEditorId),
-        );
-        onProcessEvent({'type': 'learning_notes_ready', 'updates': updates});
-        onProcessEvent({
-          'type': 'tool_succeeded',
-          'tool': 'append_learning_notes',
-        });
-        return ToolResult.response(
-          jsonEncode({
-            'status': 'queued_for_native_save',
-            'count': updates.length,
-          }),
-        );
-      },
-    );
+    if (nativeNotesEnabled) {
+      ai.defineTool<Map<String, dynamic>, String>(
+        name: 'append_learning_notes',
+        description:
+            '用户明确选择有追加权限的扩展并要求整理笔记时，提交最多三个主题的追加内容。'
+            'topic_id 只能选本轮目录，留空另建。不能删除、替换或读其他笔记，客户端保存后才算完成。',
+        inputSchema: learningNotesSchema,
+        fn: (input, context) async {
+          cancellation.throwIfCancelled();
+          if (context.context?['xiaoqi_plugin_agent_read_only'] == true)
+            throw StateError('只读任务不能提交笔记');
+          final updates = LearningNotes.submit(
+            store,
+            tenant: tenantId,
+            taskId: taskId,
+            identity: requestIdentity,
+            conversationId: request['workflow_id']?.toString() ?? '',
+            messageId: request['user_message_id']?.toString() ?? '',
+            sourceText: latestUserText,
+            catalog: nativeTopics,
+            input: input,
+            explicitlyEnabled: canAppendLearningNotes(),
+          );
+          onProcessEvent({'type': 'learning_notes_ready', 'updates': updates});
+          onProcessEvent({
+            'type': 'tool_succeeded',
+            'tool': 'append_learning_notes',
+          });
+          return ToolResult.response(
+            jsonEncode({
+              'status': 'queued_for_native_save',
+              'count': updates.length,
+            }),
+          );
+        },
+      );
+    }
     final bookMaterials = <String, Map<String, dynamic>>{
       for (final material in taskMaterials)
         if (material['reading_book_id'] is String && material['id'] is String)

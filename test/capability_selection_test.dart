@@ -390,6 +390,26 @@ void main() {
     },
   );
 
+  for (final slug in retiredOfficialPackageIds) {
+    test('旧安装、历史草稿不能恢复已退役的官方包 $slug，同名私人作品保留', () {
+      final publication = sha256.convert(utf8.encode('_official-curated/$slug')).toString();
+      for (final fields in [
+        {'id': 'market-$publication'},
+        {'publication_id': publication},
+        {'curated_capability_id': slug},
+        {'source': {'curated_capability_id': slug}},
+        {'source': {'publication_id': publication}},
+      ]) {
+        final raw = {'name': slug, ...fields};
+        expect(CapabilityRecord.fromJson({...raw, 'origin': 'market'}).isRetired, isTrue);
+        expect(CapabilityRecord.fromJson({...raw, 'origin': 'local'}).isRetired, isFalse);
+      }
+      final tag = selection('market-$publication', type: 'plugin');
+      expect(CapabilityTagTextController.availableMetadata('', tag), isNull);
+      expect(CapabilityTagTextController.availableMetadata('', selection(slug)), isNotNull);
+    });
+  }
+
   test(
     'new drafts drop official retired tags but retain private selections',
     () {

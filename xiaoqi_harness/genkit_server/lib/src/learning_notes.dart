@@ -88,7 +88,7 @@ class LearningNotes {
     required Map<String, dynamic> input,
     required bool explicitlyEnabled,
   }) {
-    if (!explicitlyEnabled) throw StateError('仅本聊天明确启用的官方笔记管家可整理笔记');
+    if (!explicitlyEnabled) throw StateError('当前对话未授权追加笔记');
     if (conversationId.isEmpty || messageId.isEmpty)
       throw const FormatException('笔记来源缺失');
     final key = 'task/$tenant/$taskId';

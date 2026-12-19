@@ -683,6 +683,26 @@ void main() {
     },
   );
 
+  test('retired official identities survive incomplete installation caches', () {
+    final retired = OfficialPackageRetirements(store);
+    const slug = 'learning-notes-manager';
+    final publication = SkillMarket.publicationId('_official-curated', slug);
+    for (final source in [
+      {'id': 'market-$publication'},
+      {'curated_capability_id': slug},
+      {'source': {'curated_capability_id': slug}},
+      {'source': {'publication_id': publication}},
+    ]) {
+      expect(retired.isRetiredInstallation({...source, 'origin': 'market'}), isTrue);
+      expect(retired.isRetiredInstallation({...source, 'origin': 'local'}), isFalse);
+    }
+    expect(retired.isRetiredInstallation({
+      'origin': 'market',
+      'name': slug,
+      'source': {'publication_id': SkillMarket.publicationId('alice', slug)},
+    }), isFalse);
+  });
+
   test('verified package release is installed as a curated version', () {
     final release = _release('test-study-tools', '1.0.0');
     final files = _packageFiles('test-study-tools', '1.0.0');
@@ -1358,6 +1378,17 @@ void main() {
       throwsFormatException,
     );
     expect(store.get('skill-market/$publicationId')!.revision, revision);
+    // A live selection must not keep host write access after a withdrawal.
+    OfficialPackageRetirements.remember(store, {'future-capability'});
+    expect(
+      oldWork.hasCapabilityClaim(
+        'learning_notes.append',
+        oldWork.explicitIds,
+        explicitOnly: true,
+      ),
+      isFalse,
+    );
+    expect(oldWork.files(oldWork.entries.values.single)['SKILL.md'], isNotEmpty);
   });
 
   test('documentation access keeps exact resource names with spaces', () {

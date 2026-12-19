@@ -1886,12 +1886,20 @@ class DatabaseService {
     await db.transaction((txn) async {
       for (final update in updates) {
         final delta = LearningNoteDelta.fromJson(update);
+        final payload = jsonEncode(update);
         await txn.insert('learning_note_queue', {
           'scope': scope,
           'receipt_id': delta.receiptId,
-          'payload': jsonEncode(update),
+          'payload': payload,
           'status': 'pending',
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        // A redelivery retries this exact failed write, never the whole account.
+        await txn.update(
+          'learning_note_queue',
+          {'status': 'pending', 'error': null},
+          where: 'scope=? AND receipt_id=? AND status=? AND payload=?',
+          whereArgs: [scope, delta.receiptId, 'error', payload],
+        );
       }
     });
   }
@@ -1899,14 +1907,17 @@ class DatabaseService {
   Future<List<({int noteId, String title, String conversationId})>>
   applyLearningNotes(
     String scope, {
+    required Set<String> receiptIds,
     bool Function()? shouldContinue,
     Set<String>? enabledConversations,
   }) async {
+    if (receiptIds.isEmpty) return [];
     final db = await database;
     final pending = await db.query(
       'learning_note_queue',
-      where: 'scope=? AND status=?',
-      whereArgs: [scope, 'pending'],
+      where: 'scope=? AND status=? '
+          'AND receipt_id IN (${receiptIds.map((_) => '?').join(',')})',
+      whereArgs: [scope, 'pending', ...receiptIds],
     );
     final saved = <({int noteId, String title, String conversationId})>[];
     for (final row in pending) {
@@ -2038,39 +2049,18 @@ class DatabaseService {
     return saved;
   }
 
-  Future<({String message, bool retry, String conversationId})?>
-  learningNoteError(String scope, {String? conversationId}) async {
+  Future<String?> learningNoteError(String scope, Set<String> receiptIds) async {
+    if (receiptIds.isEmpty) return null;
     final db = await database;
     final rows = await db.query(
       'learning_note_queue',
-      columns: ['error', 'status', 'payload'],
-      where: 'scope=? AND status IN (?,?)',
-      whereArgs: [scope, 'error', 'deleted'],
-      limit: 50,
+      columns: ['error'],
+      where: 'scope=? AND status IN (?,?) '
+          'AND receipt_id IN (${receiptIds.map((_) => '?').join(',')})',
+      whereArgs: [scope, 'error', 'deleted', ...receiptIds],
+      limit: 1,
     );
-    for (final row in rows) {
-      final source =
-          (jsonDecode(row['payload'] as String) as Map)['conversation_id']
-              as String;
-      if (conversationId == null || source == conversationId) {
-        return (
-          message: row['error'] as String? ?? '本次整理未完成',
-          retry: row['status'] == 'error',
-          conversationId: source,
-        );
-      }
-    }
-    return null;
-  }
-
-  Future<void> retryLearningNotes(String scope) async {
-    final db = await database;
-    await db.update(
-      'learning_note_queue',
-      {'status': 'pending', 'error': null},
-      where: 'scope=? AND status=?',
-      whereArgs: [scope, 'error'],
-    );
+    return rows.isEmpty ? null : rows.single['error'] as String? ?? '笔记未保存';
   }
 
   Future<(Note, List<NoteAttachment>)> saveNoteEditorSnapshot(

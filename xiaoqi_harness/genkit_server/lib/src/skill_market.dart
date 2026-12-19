@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:characters/characters.dart';
+import 'package:pi_resources/builtin_catalog.dart' show retiredOfficialPackageIds;
 
 import 'beta_auth.dart';
 import 'capability_review.dart';
@@ -243,17 +244,11 @@ Map<String, dynamic> capabilitySkillDocuments(
 class OfficialPackageRetirements {
   OfficialPackageRetirements(CloudStore store)
     : packageIds = {
-        ...legacyIds,
+        ...retiredOfficialPackageIds,
         ...(store.get(_key)?.value['ids'] as List? ?? const []).cast<String>(),
       };
 
   static const _key = 'official-registry/retired';
-  static const legacyIds = {
-    'learning-notes-manager',
-    'original-reading-annotations',
-    'study-notes-studio',
-    'book-to-skill',
-  };
   final Set<String> packageIds;
   late final publicationIds = {
     for (final id in packageIds)
@@ -261,13 +256,15 @@ class OfficialPackageRetirements {
   };
 
   static void remember(CloudStore store, Set<String> retiredIds) {
-    if (retiredIds.difference(legacyIds).isEmpty) return;
+    if (retiredIds.difference(retiredOfficialPackageIds).isEmpty) return;
     store.writeTransaction(() {
       final current = store.get(_key);
       final saved = (current?.value['ids'] as List? ?? [])
           .cast<String>()
           .toSet();
-      final additions = retiredIds.difference(legacyIds).difference(saved);
+      final additions = retiredIds
+          .difference(retiredOfficialPackageIds)
+          .difference(saved);
       if (additions.isEmpty) return;
       store.put(_key, {
         'ids': [...saved, ...additions]..sort(),
@@ -284,10 +281,21 @@ class OfficialPackageRetirements {
 
   bool isRetiredInstallation(Map record) {
     final source = record['source'];
-    if (source is! Map) return false;
+    // Older cached installations may have only the stable installation ID
+    // or the curated package ID. Never infer an identity from its title.
+    final id = record['id'];
     return switch (record['origin']) {
-      'market' => publicationIds.contains(source['publication_id']),
-      'github' => isRetiredGithubPackage(source['source_url'], source['root']),
+      'market' =>
+        (id is String &&
+            id.startsWith('market-') &&
+            publicationIds.contains(id.substring(7))) ||
+        publicationIds.contains(record['publication_id']) ||
+        packageIds.contains(record['curated_capability_id']) ||
+        (source is Map &&
+            (publicationIds.contains(source['publication_id']) ||
+                packageIds.contains(source['curated_capability_id']))),
+      'github' when source is Map =>
+        isRetiredGithubPackage(source['source_url'], source['root']),
       _ => false,
     };
   }

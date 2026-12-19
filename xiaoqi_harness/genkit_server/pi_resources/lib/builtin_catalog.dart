@@ -24,6 +24,15 @@ const drawingBoardId = 'drawing-board';
 const markdownPluginId = 'markitdown';
 const offlineSpeechId = 'offline-speech-input';
 
+/// Official withdrawals that both the offline client and server must honor.
+/// Match the publisher's identity, never a user-authored name.
+const retiredOfficialPackageIds = <String>{
+  'book-to-skill',
+  'learning-notes-manager',
+  'original-reading-annotations',
+  'study-notes-studio',
+};
+
 /// Only official entries, never IDs supplied by an installed extension.
 const officialToolDefaults = <String, bool>{
   superNotesId: true,
