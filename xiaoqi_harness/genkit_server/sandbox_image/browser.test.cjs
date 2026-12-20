@@ -17,8 +17,14 @@ test('reject unrelated hosts, credentials, ports, local URLs and private tokens'
     assert.equal(permitted(u,domains),false);
 });
 test('official MCP discovery, dynamic page, interaction, attachments and restrictions', async t => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(),'pi-browser-test-'));
-  fs.mkdirSync(path.join(cwd,'output'));
+  // Mirror _run_sandbox: the process runs inside work, output is its sibling.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'pi-browser-test-'));
+  const cwd = path.join(root,'work');
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(path.join(root,'output'));
+  fs.writeFileSync(path.join(root,'input_manifest.json'), JSON.stringify({
+    schema_version:1, inputs:[], work_dir:cwd, output_dir:path.join(root,'output'),
+  }));
   const unexpected = [];
   const server = http.createServer((req,res) => {
     if (req.headers.host !== 'public.example' || req.method !== 'GET') unexpected.push(req.url);
@@ -33,7 +39,7 @@ test('official MCP discovery, dynamic page, interaction, attachments and restric
   t.after(async () => {
     await client.close();
     server.close();
-    fs.rmSync(cwd,{recursive:true,force:true});
+    fs.rmSync(root,{recursive:true,force:true});
   });
   await client.connect(new StdioClientTransport({
     command:process.execPath,args:[path.join(__dirname,'browser.cjs')],cwd,
@@ -69,7 +75,7 @@ test('official MCP discovery, dynamic page, interaction, attachments and restric
     const result=await call('take_screenshot',{filename,type:'png',scale:'css',...args});
     if (result.error) return result.error;
     assert.equal(result.file,filename);
-    const bytes=fs.readFileSync(path.join(cwd,'output',filename));
+    const bytes=fs.readFileSync(path.join(root,'output',filename));
     return bytes.readUInt32BE(20);
   }
   assert.equal(await shot(),900);
@@ -85,6 +91,7 @@ test('official MCP discovery, dynamic page, interaction, attachments and restric
     assert.equal((await call('navigate',{url:url+route})).error,'restricted');
     assert.equal(await shot(),'restricted');
   }
-  assert.equal(fs.readdirSync(path.join(cwd,'output')).length,4);
+  assert.equal(fs.readdirSync(path.join(root,'output')).length,4);
+  assert.equal(fs.existsSync(path.join(cwd,'output')),false);
   assert.deepEqual(unexpected,[]);
 });

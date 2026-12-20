@@ -213,10 +213,15 @@ class BrowserTransport extends StdioServerTransport {
 }
 
 async function main() {
+  // The runner starts us in work, not the workspace root. Only publish into
+  // the runner's designated artifact directory, never a process-relative one.
+  const manifest = JSON.parse(fs.readFileSync(path.resolve('..','input_manifest.json'),'utf8'));
+  if (path.resolve(manifest.work_dir) !== process.cwd() || !path.isAbsolute(manifest.output_dir) ||
+      !fs.statSync(manifest.output_dir).isDirectory()) invalid('blocked');
   const transport = new BrowserTransport({
     domains:JSON.parse(process.env.PI_BROWSER_DOMAINS), proxy:process.env.HTTPS_PROXY,
     executable:process.platform === 'win32' ? process.env.PI_TEST_BROWSER : '/usr/bin/chromium-headless-shell',
-    python:process.platform === 'win32' ? 'python' : 'python3', output:path.resolve('output'),
+    python:process.platform === 'win32' ? 'python' : 'python3', output:manifest.output_dir,
   });
   const server = await createConnection({
     webmcp:false, codegen:'none', imageResponses:'omit', ignoreRoots:true,
