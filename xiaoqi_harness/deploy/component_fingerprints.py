@@ -32,8 +32,10 @@ SPECS = {
     ),
     "sandbox": (
         "genkit_server/sandbox_image/Dockerfile",
-        "genkit_server/sandbox_image/capture.cjs",
-        "genkit_server/sandbox_image/capture.test.cjs",
+        "genkit_server/sandbox_image/browser.cjs",
+        "genkit_server/sandbox_image/browser.test.cjs",
+        "genkit_server/sandbox_image/package.json",
+        "genkit_server/sandbox_image/package-lock.json",
     ),
     "proxy": (
         "genkit_server/sandbox_proxy/Dockerfile",

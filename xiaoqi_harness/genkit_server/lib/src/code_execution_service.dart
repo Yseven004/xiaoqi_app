@@ -14,7 +14,6 @@ import 'mcp_rpc_journal.dart';
 
 enum SandboxExecutionProfile {
   code('code', 120),
-  webScreenshot('web_screenshot', 45),
   pluginHook('plugin_hook', 120),
   pluginHookReadOnly('plugin_hook_read_only', 120),
   pluginCommandContext('plugin_command_context', 120),
@@ -721,6 +720,33 @@ class DockerCodeExecutionService {
     return File(worker).existsSync();
   }
 
+  Future<Map<String, Object>> _networkGrant(
+    String tenantId,
+    String taskId,
+    List<String> domains,
+    CancellationToken cancellation,
+  ) async {
+    if (domains.isEmpty) return const {};
+    final networkRevision =
+        (store.get('task/$tenantId/$taskId')?.value['network_policy_revision']
+                    as num? ??
+                0)
+            .toInt();
+
+    final grant = await _runnerControlResult({
+      'action': 'network_token',
+      'task_id': _runnerTaskId(tenantId, taskId),
+      'network_revision': networkRevision,
+    });
+    final networkToken = grant['network_token'] as String?;
+    if (networkToken == null ||
+        !RegExp(r'^[0-9]{1,20}\.[a-f0-9]{64}$').hasMatch(networkToken)) {
+      throw StateError('沙箱未返回有效的本次联网凭据');
+    }
+    cancellation.throwIfCancelled();
+    return {'network_token': networkToken, 'network_revision': networkRevision};
+  }
+
   Future<SandboxMcpTransport> connectMcp({
     required String tenantId,
     required String taskId,
@@ -729,6 +755,8 @@ class DockerCodeExecutionService {
     required Map<String, List<int>> files,
     required List<Map<String, dynamic>> materials,
     required CancellationToken cancellation,
+    List<String> browserDomains = const [],
+    void Function()? beforeStart,
   }) async {
     cancellation.throwIfCancelled();
     final url =
@@ -737,11 +765,28 @@ class DockerCodeExecutionService {
     if (url == null || token == null || token.length < 32) {
       throw StateError('服务器隔离 MCP 宿主未配置');
     }
-    final inputs = _materialsForNextExecution(
-      tenantId: tenantId,
-      taskId: taskId,
-      materials: materials,
+    final browser = browserDomains.isNotEmpty;
+    if (browser &&
+        (files.isNotEmpty ||
+            materials.isNotEmpty ||
+            environment.isNotEmpty ||
+            command.isNotEmpty)) {
+      throw StateError('浏览器会话不能传入扩展命令或用户文件');
+    }
+    final inputs = browser
+        ? const <Map<String, dynamic>>[]
+        : _materialsForNextExecution(
+            tenantId: tenantId,
+            taskId: taskId,
+            materials: materials,
+          );
+    final grant = await _networkGrant(
+      tenantId,
+      taskId,
+      browserDomains,
+      cancellation,
     );
+    beforeStart?.call();
     _claimExecution(tenantId, taskId, skillScript: false);
     late McpRpcJournal rpcJournal;
     return SandboxMcpTransport.connect(
@@ -772,9 +817,11 @@ class DockerCodeExecutionService {
           rpcJournal.recordEvents(messages, cursor),
       request: {
         'task_id': _runnerTaskId(tenantId, taskId),
-        'command': command,
+        if (browser) 'execution_profile': 'browser_mcp',
+        'command': browser ? ['node', '/opt/pi/browser.cjs'] : command,
         'environment': environment,
-        'authorized_domains': <String>[],
+        'authorized_domains': browserDomains,
+        ...grant,
         'materials': inputs,
         'skill_files': {
           for (final entry in files.entries)
@@ -982,26 +1029,13 @@ class DockerCodeExecutionService {
     }.contains(language)) {
       throw const FormatException('不支持的代码语言');
     }
-    String? networkToken;
-    final networkRevision =
-        (store.get('task/$tenantId/$taskId')?.value['network_policy_revision']
-                    as num? ??
-                0)
-            .toInt();
-    if (authorizedDomains.isNotEmpty) {
-      final grant = await _runnerControlResult({
-        'action': 'network_token',
-        'task_id': _runnerTaskId(tenantId, taskId),
-        'network_revision': networkRevision,
-      });
-      networkToken = grant['network_token'] as String?;
-      if (networkToken == null ||
-          !RegExp(r'^[0-9]{1,20}\.[a-f0-9]{64}$').hasMatch(networkToken)) {
-        throw StateError('沙箱未返回有效的本次联网凭据');
-      }
-      cancellation.throwIfCancelled();
-      beforeSubmit?.call();
-    }
+    final networkGrant = await _networkGrant(
+      tenantId,
+      taskId,
+      authorizedDomains,
+      cancellation,
+    );
+    if (networkGrant.isNotEmpty) beforeSubmit?.call();
     final executionMaterials = _materialsForNextExecution(
       tenantId: tenantId,
       taskId: taskId,
@@ -1108,8 +1142,7 @@ class DockerCodeExecutionService {
         'language': language,
         'execution_profile': profile.wireName,
         'authorized_domains': authorizedDomains,
-        if (networkToken != null) 'network_token': networkToken,
-        if (networkToken != null) 'network_revision': networkRevision,
+        ...networkGrant,
         'materials': executionMaterials,
         'skill_files': {
           for (final entry in skillFiles.entries)

@@ -507,7 +507,7 @@ void main() {
       expect(
         contract.validatePlan({
           'tools': [
-            {'name': 'capture_webpage'},
+            {'name': 'browser_action'},
           ],
           'artifacts': [
             {'media_type': 'image/png', 'count': 1},
@@ -519,7 +519,7 @@ void main() {
       expect(
         contract.validatePlan({
           'tools': [
-            {'name': 'capture_webpage'},
+            {'name': 'browser_action'},
             {'name': 'generate_image'},
           ],
           'artifacts': [

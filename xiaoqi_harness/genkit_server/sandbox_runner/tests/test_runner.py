@@ -14,14 +14,19 @@ from stdio_channel import StdioChannel
 
 
 class RunnerValidationTests(unittest.TestCase):
-    def test_screenshot_only_allows_fixed_entrypoint_and_no_workspace_inputs(self):
-        request = dict(execution_profile='web_screenshot', language='javascript',
-                       code='web_screenshot', arguments=['{}'], authorized_domains=['www.example.com'])
-        self.assertEqual(server._execution_run_seconds(request), 45)
+    def test_browser_mcp_only_allows_fixed_entrypoint_without_workspace_inputs(self):
+        request = dict(execution_profile='browser_mcp', command=['node', '/opt/pi/browser.cjs'],
+                       authorized_domains=['www.example.com'], environment={}, materials=[], skill_files={})
+        channel = Mock()
+        self.assertEqual(server._execution_run_seconds(request, channel), server.MAX_RUN_SECONDS)
+        with self.assertRaises(server.RequestError):
+            server._execution_run_seconds(request)
         for change in [dict(code='other'), dict(materials=[{}]), dict(skill_files={'foo': 'eA=='}),
-                       dict(command=['any']), dict(script_path='scripts/a.js'), dict(authorized_domains=[])]:
+                       dict(environment={'NODE_OPTIONS': 'other'}), dict(arguments=['extra']),
+                       dict(execution_profile='code'), dict(command=['any']),
+                       dict(script_path='scripts/a.js'), dict(authorized_domains=[])]:
             with self.assertRaises(server.RequestError):
-                server._execution_run_seconds({**request, **change})
+                server._execution_run_seconds({**request, **change}, channel)
 
     def test_artifacts_keep_distinct_paths_with_the_same_filename(self):
         stream = io.BytesIO()

@@ -3,7 +3,7 @@ import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/intent_router.dart';
 import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
-import 'package:xiaoqi_genkit_server/src/web_screenshot.dart';
+import 'package:xiaoqi_genkit_server/src/browser_mcp.dart';
 
 void main() {
   test(
@@ -46,12 +46,44 @@ void main() {
         'https://a.example/?access_token=x',
       ]) {
         await expectLater(
-          screenshotTarget(url, (v) async => Uri.parse(v)),
+          browserTarget(url, (v) async => Uri.parse(v)),
           throwsFormatException,
         );
       }
     },
   );
+  test(
+    'browser actions use page refs, safe keys and a closed operation list',
+    () {
+      for (final input in [
+        {'action': 'click', 'ref': '#submit'},
+        {'action': 'key', 'key': 'Enter'},
+        {'action': 'type', 'ref': 'e1', 'text': 'name@example.org'},
+        {'action': 'screenshot', 'ref': 'e1', 'mode': 'full'},
+        {'action': 'screenshot', 'mode': 'section'},
+        {'action': 'run_code'},
+        {'action': 'evaluate'},
+      ]) {
+        expect(() => browserArguments(input), throwsFormatException);
+      }
+      expect(browserArguments({'action': 'click', 'ref': 'e3'}), {
+        'target': 'e3',
+      });
+      expect(
+        browserArguments({'action': 'screenshot', 'section': '课程'})['target'],
+        'getByText("课程")',
+      );
+      expect(
+        browserArguments({'action': 'screenshot', 'mode': 'full'})['fullPage'],
+        isTrue,
+      );
+      expect(browserDomains('example.com'), ['example.com', 'www.example.com']);
+      expect(browserDomains('course.example.org'), ['course.example.org']);
+      expect(browserDomains('www.pinterest.com'), contains('i.pinimg.com'));
+      expect(browserActions.values, isNot(contains('browser_run_code_unsafe')));
+    },
+  );
+
   String proposal(String mode) => jsonEncode({
     'mode': mode,
     'image_count': 0,

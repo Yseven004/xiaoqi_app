@@ -51,6 +51,40 @@ void main() {
     );
   });
 
+  test('browser discovery does not depend on shortcut visibility', () async {
+    final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
+    final menu = ToolMenuPreferences(store, 'tenant-a', 'account-a');
+    const key = 'builtin:$browserOperationId';
+    expect(defaultMenuTools, isNot(contains(key)));
+    expect(browserOperationId, 'web-screenshot');
+    expect(builtinAgentCatalog[browserOperationId]!.aliases, contains('网页截图'));
+    expect(builtinAgentCatalog[browserOperationId]!.name, '浏览器操作');
+    expect(
+      AgentCapabilityTools.skillByTool['browser_action'],
+      browserOperationId,
+    );
+    expect(
+      AgentCapabilityTools.skillByTool,
+      isNot(contains('capture_webpage')),
+    );
+    for (final show in [false, true, false]) {
+      menu.setVisible(key, show);
+      expect(menu.overrides.contains(key), show);
+      expect(settings.enabled(browserOperationId), isTrue);
+    }
+    final staged = await stageBuiltinCapabilitySkills(
+      root,
+      enabledIds: builtinCapabilitySkills.keys.where(settings.enabled),
+    );
+    expect(
+      await File('$staged/$browserOperationId/SKILL.md').readAsString(),
+      contains('browser_action'),
+    );
+    settings.setEnabled(browserOperationId, false);
+    menu.setVisible(key, true);
+    expect(settings.enabled(browserOperationId), isFalse);
+  });
+
   test('disabling notes after registration prevents cover requests', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
     final ai = Genkit(isDevEnv: false, promptDir: null);

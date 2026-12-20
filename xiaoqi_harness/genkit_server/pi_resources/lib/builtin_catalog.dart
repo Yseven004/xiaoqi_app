@@ -10,9 +10,9 @@ const noteVisualizationSkillId = 'note-visualize';
 const noteVisualizationDisplayName = '创建可视化';
 const createSkillId = 'create-skill';
 const createSkillDisplayName = '创建工具';
-const webScreenshotId = 'web-screenshot';
-const webScreenshotName = '网页截图';
-const webScreenshotIntro = '把公开网页的实际画面截给你。';
+const browserOperationId = 'web-screenshot';
+const browserOperationName = '浏览器操作';
+const browserOperationIntro = '打开公开网页，点击、翻页或截取画面。';
 const findSkillsId = 'find-skills';
 const findSkillsName = 'Find Skills';
 const skillInstallerId = 'skill-installer';
@@ -47,7 +47,7 @@ const officialToolDefaults = <String, bool>{
   drawingBoardId: true,
   markdownPluginId: true,
   offlineSpeechId: true,
-  webScreenshotId: true,
+  browserOperationId: true,
   findSkillsId: true,
   skillInstallerId: true,
   memorySkill: true,
@@ -103,9 +103,9 @@ const builtinAgentCatalog = <String, BuiltinIdentity>{
     aliases: ['创建技能', '创建插件', 'Create Skill'],
     plugin: true,
   ),
-  webScreenshotId: BuiltinIdentity(
-    webScreenshotName,
-    aliases: ['截网页', 'Playwright'],
+  browserOperationId: BuiltinIdentity(
+    browserOperationName,
+    aliases: ['网页截图', '截网页', 'Playwright', 'Playwright MCP'],
   ),
   findSkillsId: BuiltinIdentity(findSkillsName, aliases: ['查找技能', '查找能力']),
   skillInstallerId: BuiltinIdentity(

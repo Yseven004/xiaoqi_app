@@ -15,11 +15,11 @@ RUN apt-get update \
  && mkdir -p /workspace \
  && chmod 0755 /workspace
 
-COPY capture.cjs capture.test.cjs /opt/pi/
-RUN npm install --prefix /opt/pi --ignore-scripts --no-audit --no-fund --save-exact playwright-core@1.58.2 \
+COPY package.json package-lock.json /opt/pi/
+RUN npm ci --prefix /opt/pi --ignore-scripts --no-audit --no-fund \
  && npm cache clean --force \
- && command -v chromium-headless-shell >/dev/null \
- && node --check /opt/pi/capture.cjs
+ && command -v chromium-headless-shell >/dev/null
+COPY browser.cjs browser.test.cjs /opt/pi/
 
 WORKDIR /workspace
 ENV HOME=/tmp/home \
@@ -33,4 +33,4 @@ ENV HOME=/tmp/home \
 
 USER 10001:10001
 # Smoke-test the exact browser with local fixtures before exporting the image.
-RUN --network=none node --test /opt/pi/capture.test.cjs
+RUN --network=none node --test /opt/pi/browser.test.cjs

@@ -219,7 +219,9 @@ class TurnContract {
         .toSet();
     // A screenshot captures a public page. It cannot grant generate_image.
     final captures =
-        tools.contains('capture_webpage') && !tools.contains('generate_image');
+        (tools.contains('browser_action') ||
+            tools.contains('capture_webpage')) &&
+        !tools.contains('generate_image');
     final images = (plan['artifacts'] as List? ?? const [])
         .whereType<Map>()
         .where(
