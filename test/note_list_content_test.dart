@@ -331,6 +331,16 @@ void main() {
         tester.getTopLeft(media).dx,
         closeTo(tester.getTopLeft(title).dx, .5),
       );
+      await tap(tester, find.text('添加图片'));
+      expect(find.text('上传图像'), findsOneWidget);
+      expect(find.text('从资料空间中选择'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('上传图像'), findsNothing);
+      expect(find.text('添加图片'), findsOneWidget);
+      await tap(tester, find.byTooltip('插入'));
+      await tap(tester, find.text('可视化'));
+      expect(find.text('描述要生成的可视化内容'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();

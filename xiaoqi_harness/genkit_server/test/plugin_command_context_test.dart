@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_command_context.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_commands.dart';
+import 'support/plugin_test_tools.dart';
 
 void main() {
   test('context and argument outputs are inserted once as literal data', () {
@@ -88,9 +89,7 @@ void main() {
     },
   );
 
-  final node = Platform.isWindows
-      ? r'C:\Program Files\nodejs\node.exe'
-      : '/usr/bin/node';
+  final node = pluginTestNode;
   final bash = Platform.isWindows
       ? r'C:\Program Files\Git\bin\bash.exe'
       : '/bin/bash';
@@ -147,7 +146,7 @@ void main() {
         await directory.delete(recursive: true);
       }
     },
-    skip: !File(node).existsSync() || !File(bash).existsSync()
+    skip: skipUnavailablePluginTools([node, bash])
         ? 'Native Node/Bash unavailable; real-container gate runs this launcher'
         : false,
   );

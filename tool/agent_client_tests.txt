@@ -20,4 +20,5 @@ test/home_composer_menu_test.dart
 test/home_composer_panel_test.dart
 test/reading_companion_composer_test.dart
 test/note_editor_visual_artifact_test.dart
+test/note_list_content_test.dart
 test/learning_notes_persistence_test.dart

@@ -27,6 +27,8 @@ TOOL_CHAIN_TESTS = frozenset({
     "test/public_agent_transport_test.dart",
     "test/plugin_agent_session_test.dart",
     "test/plugin_agent_runtime_test.dart",
+    "test/plugin_command_context_test.dart",
+    "test/plugin_hook_condition_test.dart",
     "test/plugin_hook_middleware_test.dart",
     "test/network_call_authorization_test.dart",
     "test/network_resume_test.dart",

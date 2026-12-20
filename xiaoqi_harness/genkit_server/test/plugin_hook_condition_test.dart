@@ -3,11 +3,10 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_hooks.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_hook_command.dart';
+import 'support/plugin_test_tools.dart';
 
 void main() {
-  final node = Platform.isWindows
-      ? r'C:\Program Files\nodejs\node.exe'
-      : '/usr/bin/node';
+  final node = pluginTestNode;
   for (final row in [
     ('git *', 'FOO=bar git push', true),
     ('git *', 'npm test && git push', true),
@@ -46,7 +45,7 @@ void main() {
         expect(output['stdout'], row.$3 ? 'checked' : '');
         expect(output['stderr'], '');
       },
-      skip: !File(node).existsSync()
+      skip: skipUnavailablePluginTools([node])
           ? 'Native Node unavailable; isolated container Hook probe verifies positive and negative if matches'
           : false,
     );

@@ -3,6 +3,12 @@
 set -euo pipefail
 # Never inherit a helper binary from an unrelated invocation.
 unset XIAOQI_TEST_FIXTURE_EXECUTABLE
+# Both native plugin suites must run in the release container. Its Node
+# executable is installed under /usr/local/bin, unlike most distro packages.
+XIAOQI_TEST_NODE="$(node -p process.execPath)"
+test -x "$XIAOQI_TEST_NODE"
+test -x /bin/bash
+export XIAOQI_TEST_NODE
 if [[ "${XIAOQI_TEST_COMPILE_FIXTURES:-1}" == 0 ]]; then
   exec dart test "$@"
 fi
