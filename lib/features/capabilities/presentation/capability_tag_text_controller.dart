@@ -104,6 +104,12 @@ class CapabilityTagTextController extends TextEditingController {
       }
       return true;
     }
+    if (prompt.isEmpty) {
+      return _insertCapability(
+        metadata,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    }
     final exampleOffset = containsExample ? text.indexOf(prompt) : -1;
     if (exampleOffset >= 0) {
       return _insertCapability(
@@ -325,6 +331,19 @@ class CapabilityTagTextController extends TextEditingController {
       tools.add(tag.copyAt(tag.offset - skipped));
     }
     return _metadataForTags(tools);
+  }
+
+  void clearSentMessage({required bool keepSources}) {
+    final retained = keepSources
+        ? _tags.where((tag) => tag.data['type'] == 'source').toList()
+        : <CapabilityTextTag>[];
+    setMessage(
+      '',
+      _metadataForTags([
+        for (final (index, tag) in retained.indexed) tag.copyAt(index),
+      ]),
+      isExplicit: retained.isNotEmpty,
+    );
   }
 
   static List<Map<String, Object?>> sources(Map<String, Object?>? metadata) {

@@ -416,6 +416,12 @@ final _agentClarificationCatalog = a2ui_flutter.CatalogImplementation(
 String _agentToolLabel(String name) => switch (name) {
   'web_search' => '联网搜索',
   'find_book_material' => '网上找书',
+  'browser_action' => '浏览器操作',
+  'capture_webpage' => '截取网页',
+  'resolve_intent' => '核对你的意思',
+  'manage_personal_capability' => '管理我的工具',
+  'personal_tool' => '使用个人工具',
+  'save_private_skill' => '保存技能',
   'web_fetch' => '阅读网页',
   'execute_python' => 'Python',
   'execute_shell' => 'Shell',
@@ -4270,12 +4276,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .toList();
       ++_annotationDraftEpoch;
       unawaited(_persistAnnotationDraft().catchError((Object _) {}));
-      // Leave the chip visible and removable for the requested follow-up.
-      if (!userMessage.isSelectionOnly &&
-          _composerController.messageText == rawText &&
+      // Never clear a new draft typed while the sent message was being saved.
+      if (_composerController.messageText == rawText &&
           jsonEncode(_composerController.messageMetadata()) ==
               jsonEncode(selectedCapability)) {
-        _composerController.setMessage('', null, isExplicit: false);
+        _composerController.clearSentMessage(
+          keepSources: userMessage.isSelectionOnly,
+        );
       }
       unawaited(_persistAttachments());
     }
@@ -6244,13 +6251,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (artifactMetadata?['task_id'] == taskId) {
               final ready = _taskArtifacts(artifactMetadata?['artifacts']);
               _prefetchArtifactImages(ready);
-              final photos = ready
-                  .where(
-                    (file) =>
-                        file['media_type']?.toString().startsWith('image/') ==
-                        true,
-                  )
-                  .toList();
+              final photos = ready.where(taskRasterImage).toList();
               if (photos.isNotEmpty && isCurrent()) {
                 final process = _agentStreamPresentation.value;
                 _agentStreamPresentation.value = process.copyWith(
@@ -7539,24 +7540,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           .firstOrNull;
       final version = skill?.currentVersionId;
       if (skill == null ||
-          skill.kind != CapabilityKind.skill ||
+          skill.kind.name != receipt.kind ||
           skill.isDeleted ||
           skill.isRetired ||
           !skill.enabled ||
           version == null ||
           version.isEmpty) {
-        _showReplyError('这个技能当前不可用，请到「我的技能」查看');
+        _showReplyError('这项工具当前不可用，请到「市场 → ${receipt.section} → 我的」查看');
         return;
       }
       _activeSkillWorkflow = null;
       if (!_composerController.appendCapabilityExample({
-        'type': 'skill',
+        'type': receipt.kind,
         'id': skill.id,
         'name': skill.name,
         'display_name': skill.displayName,
         'description': skill.description,
         'version_id': version,
-      }, receipt.promptExample)) {
+      }, receipt.editableExample)) {
         _showReplyError('输入框已选用太多技能，请先移除一项');
       }
     } catch (_) {
@@ -9042,13 +9043,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         jsonEncode(merged) == jsonEncode(previous.outputArtifacts)) {
       return;
     }
-    _prefetchArtifactImages(
-      images
-          .where(
-            (a) => a['media_type']?.toString().startsWith('image/') == true,
-          )
-          .toList(),
-    );
+    _prefetchArtifactImages(images);
     final updated = previous == null
         ? current.copyWith(
             messages: [
@@ -9873,7 +9868,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _prefetchArtifactImages(List<Map<String, Object?>> artifacts) {
     for (final artifact in artifacts) {
-      if (artifact['media_type']?.toString().startsWith('image/') != true) {
+      if (!taskRasterImage(artifact)) {
         continue;
       }
       final taskId = artifact['task_id']?.toString() ?? '';
@@ -10107,7 +10102,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         _clearStreamingReply();
       });
     }
-    if (savedSkill != null) unawaited(_refreshCreatedSkills());
+    if (savedSkill != null ||
+        processDetails.any(
+          (row) =>
+              const {
+                'personal_tool',
+                'manage_personal_capability',
+              }.contains(row['tool']) &&
+              row['status'] == 'completed',
+        ))
+      unawaited(_refreshCreatedSkills());
     final deliveredTask = agentTaskId ?? parent?.agentTaskId;
     if (!isIncomplete &&
         resolvedStatus == 'completed' &&
@@ -10345,7 +10349,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       _maybeGenerateConversationTitle(updated, answer.parentMessageId, content);
     }
-    if (savedSkill != null) unawaited(_refreshCreatedSkills());
+    if (savedSkill != null ||
+        processDetails.any(
+          (row) =>
+              const {
+                'personal_tool',
+                'manage_personal_capability',
+              }.contains(row['tool']) &&
+              row['status'] == 'completed',
+        ))
+      unawaited(_refreshCreatedSkills());
     return true;
   }
 
@@ -13057,6 +13070,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 annotationTray:
                     _editingQuestion == null && _annotations.isNotEmpty
                     ? ChatAnnotationTray(
+                        hasAttachments: _attachments.isNotEmpty,
                         annotations: _annotations,
                         onTap: _reviewAnnotations,
                         onRemove: () => _applyAnnotations(const []),
@@ -15481,6 +15495,7 @@ class _HomeComposerState extends State<_HomeComposer> {
     final annotationTray =
         !widget.isEditingMessage && widget.annotations.isNotEmpty
         ? ChatAnnotationTray(
+            hasAttachments: widget.attachments.isNotEmpty,
             annotations: widget.annotations,
             onTap: widget.onReviewAnnotations ?? () {},
             onRemove: widget.onRemoveAnnotations ?? () {},
@@ -18153,7 +18168,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   }
 
   bool _isPhoto(Map<String, Object?> item) =>
-      item['media_type']?.toString().startsWith('image/') == true;
+      taskRasterImage(item);
 
   bool _galleryItem(Map<String, Object?> item) =>
       _isPhoto(item) ||
@@ -18482,8 +18497,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         },
       );
     }
-    final isImage =
-        artifact['media_type']?.toString().startsWith('image/') == true;
+    final isImage = _isPhoto(artifact);
     final preview = isImage && taskId.isNotEmpty && artifactId.isNotEmpty
         ? _artifactImageBytes(artifact)
         : null;
@@ -18535,8 +18549,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
         download: _artifactDownloadButton(artifact, compact: true),
       );
     }
-    if (taskHtmlWork(artifact)) {
+    if (taskHtmlWork(artifact) || taskSvgWork(artifact)) {
       return TaskHtmlThumbnail(
+        svg: taskSvgWork(artifact),
         key: key,
         title: taskFileTitle(artifact),
         load: load,
@@ -18928,8 +18943,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
       final bytes = await cloud.downloadTaskArtifact(
         taskId,
         artifactId,
-        cacheImage:
-            artifact['media_type']?.toString().startsWith('image/') == true,
+        cacheImage: taskRasterImage(artifact),
       );
       if (!isCurrent()) return;
       saving = true;

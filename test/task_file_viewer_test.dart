@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdfrx/pdfrx.dart' show Pdfrx, PdfViewer;
@@ -83,6 +84,73 @@ Future<void> _menu(WidgetTester tester, String action) async {
 }
 
 void main() {
+  const icon =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="书摘"><rect width="120" height="120" fill="blue"/><text x="20" y="35">?</text></svg>';
+  for (final mime in ['text/plain', 'image/svg+xml']) {
+    testWidgets('历史和新 SVG 默认看图，能切换代码 $mime', (tester) async {
+      await _open(
+        tester,
+        _viewer(
+          file: {..._file, 'name': 'icon.SVG', 'media_type': mime},
+          load: () async => utf8.encode(icon),
+        ),
+      );
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SvgPicture && w.semanticsLabel == 'icon.SVG',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SvgPicture), findsWidgets);
+      await _menu(tester, '查看代码');
+      await _menu(tester, '返回预览');
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SvgPicture && w.semanticsLabel == 'icon.SVG',
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+  test('有固定画布尺寸的历史图标可预览，注释和下载原件不变', () {
+    const original =
+        '<?xml version="1.0"?>\n'
+        '<svg width="512px" height="512"><!-- 文字 -->'
+        '<text x="56" y="80">?</text></svg>';
+    final doc = TaskDocument.read((
+      ext: 'svg',
+      type: 'text/plain',
+      bytes: utf8.encode(original),
+    ));
+    expect(doc.source, original);
+    expect(doc.svg, contains('viewBox="0 0 512 512"'));
+    expect(doc.svg, contains('>?</text>'));
+  });
+
+  test('不渲染主动内容、外部引用、伪装和源码', () {
+    expect(taskRasterImage({'media_type': 'image/png'}), isTrue);
+    expect(taskRasterImage({'media_type': 'image/svg+xml'}), isFalse);
+    expect(
+      taskRasterImage({'name': 'icon.SVG', 'media_type': 'image/png'}),
+      isFalse,
+    );
+    expect(taskSvgWork({'name': 'icon.svg', 'role': 'source'}), isFalse);
+    for (final item in [
+      '<script/>',
+      '<image href="https://example.com"/>',
+      '<path onclick="go()"/>',
+      '<use href="#x"/>',
+    ]) {
+      final source = icon.replaceFirst('<rect', '$item<rect');
+      final doc = TaskDocument.read((
+        ext: 'svg',
+        type: 'text/plain',
+        bytes: utf8.encode(source),
+      ));
+      expect(doc.svg, isNull);
+      expect(doc.source, source);
+    }
+  });
   const html = '<!DOCTYPE html><html><body>竖版关系图</body></html>';
   const chart = {
     'schemaVersion': 1,

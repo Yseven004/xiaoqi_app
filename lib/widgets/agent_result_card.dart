@@ -365,22 +365,16 @@ class _AgentResultCardState extends State<AgentResultCard> {
                 ),
               ),
               if (!preview && widget.showActions)
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: colors.outlineVariant),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      download,
-                      _ResultAction(
-                        asset: _expandIcon,
-                        label: '放大预览',
-                        onPressed: _openPreview,
-                      ),
-                    ],
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    download,
+                    _ResultAction(
+                      asset: _expandIcon,
+                      label: '放大预览',
+                      onPressed: _openPreview,
+                    ),
+                  ],
                 ),
             ],
           ),

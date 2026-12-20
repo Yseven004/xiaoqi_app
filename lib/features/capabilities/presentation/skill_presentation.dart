@@ -47,6 +47,7 @@ String? marketCatalogIconPath(String? id) => switch (id) {
   'skill-installer' ||
   'online-book-search-workflow' ||
   'conversation-notes-skill' => '$_catalogIconDirectory$id.png',
+  browserOperationId ||
   'memory-management' ||
   'context-compression' ||
   'markitdown' ||

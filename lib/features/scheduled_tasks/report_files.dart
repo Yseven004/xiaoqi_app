@@ -215,7 +215,7 @@ class _ReportAttachmentViewState extends State<ReportAttachmentView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (f.image)
+          if (f.image && taskFileExtension(item) != 'svg')
             Semantics(
               button: true,
               label: '查看${f.name}',
@@ -251,8 +251,9 @@ class _ReportAttachmentViewState extends State<ReportAttachmentView> {
                 icon: const Icon(Icons.file_download_outlined),
               ),
             )
-          else if (taskHtmlWork(item))
+          else if (taskHtmlWork(item) || taskSvgWork(item))
             TaskHtmlThumbnail(
+              svg: taskSvgWork(item),
               title: taskFileTitle(item),
               load: () => _preview.load(f),
               onOpen: _open,

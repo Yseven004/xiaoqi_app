@@ -2499,6 +2499,51 @@ void main() {
     },
   );
 
+  testWidgets('浏览器操作隐藏后仍能从市场带入聊天，不需要连接 MCP', (tester) async {
+    ExtensionChatRequest? returned;
+    final writes = <String>[];
+    await _open(
+      tester,
+      returned: (value) => returned = value,
+      respond: (request) {
+        if (request.method != 'GET') writes.add(request.url.path);
+        if (request.url.path == '/v1/builtin-skill-settings') {
+          return {
+            'settings': {browserOperationId: true},
+          };
+        }
+        return null;
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('技能'));
+    await tester.enterText(find.byType(TextField), '网页截图');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('浏览器操作'), findsOneWidget);
+    expect(
+      marketCatalogIconPath(browserOperationId),
+      'assets/icons/extension_market/catalog/web-screenshot.svg',
+    );
+    final toggle = find.bySemanticsLabel('在工具弹窗显示浏览器操作');
+    await _tap(tester, toggle);
+    expect(
+      await CapabilityStore.instance.menuOverrides('reader@example.test'),
+      {'builtin:$browserOperationId'},
+    );
+    await _tap(tester, toggle);
+    expect(
+      await CapabilityStore.instance.menuOverrides('reader@example.test'),
+      isEmpty,
+    );
+    await _tap(tester, find.text('浏览器操作'));
+    expect(find.text('已停用'), findsNothing);
+    await _tap(tester, find.text('在聊天中使用'));
+    expect(returned?.selection['id'], browserOperationId);
+    expect(writes, isEmpty);
+  });
+
   testWidgets(
     'hiding a builtin leaves add and chat actions enabled on an older service',
     (tester) async {

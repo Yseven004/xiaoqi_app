@@ -12,10 +12,12 @@ class CreatedSkillReceipt {
     required this.description,
     required this.promptExample,
     required this.artifactIds,
+    required this.previousVersion,
+    required this.enabled,
+    required this.plugin,
   });
 
   static const field = 'created_skill';
-  static const savedStatus = '已加入我的技能。';
 
   final String taskId;
   final String id;
@@ -24,9 +26,21 @@ class CreatedSkillReceipt {
   final String description;
   final String promptExample;
   final Set<String> artifactIds;
+  final String? previousVersion;
+  final bool enabled;
+  final bool plugin;
+  String get kind => plugin ? 'plugin' : 'skill';
+  String get section => plugin ? '插件' : '技能';
 
   static CreatedSkillReceipt? fromPayload(Object? value, {String? taskId}) {
-    if (value is! Map || value['status'] != 'enabled') return null;
+    if (value is! Map ||
+        !const {
+          'enabled',
+          'saved_disabled',
+          'plugin_enabled',
+        }.contains(value['status'])) {
+      return null;
+    }
     String? read(String key) => switch (value[key]) {
       final String text when text.trim().isNotEmpty => text.trim(),
       _ => null,
@@ -54,6 +68,9 @@ class CreatedSkillReceipt {
       displayName: displayName,
       description: description,
       promptExample: promptExample,
+      previousVersion: read('previous_version_id'),
+      enabled: value['status'] != 'saved_disabled',
+      plugin: value['status'] == 'plugin_enabled',
       artifactIds: Set.unmodifiable([
         if (value['artifact_ids'] case final List ids)
           ...ids.whereType<String>(),
@@ -73,7 +90,28 @@ class CreatedSkillReceipt {
     return null;
   }
 
-  String get messageText => '$displayName$savedStatus\n$description';
+  String get usage {
+    if (!enabled) return '已保存到「我的技能」，还没启用。可以在市场的「我的」里启用。';
+    final status = previousVersion == null
+        ? '已保存到「市场 → $section → 我的」。'
+        : '已在「市场 → $section → 我的」中更新。';
+    final example = editableExample;
+    if (example.isEmpty) {
+      return '$status\n下次点「$displayName」，再发来要处理的内容。';
+    }
+    return '$status\n下次可以说「$example」';
+  }
+
+  String get editableExample {
+    final example = promptExample.trim();
+    final technical = RegExp(
+      r'[{}\[\]`]|[a-zA-Z]+_[a-zA-Z]+|[a-zA-Z]+\s*[:=]|JSON|参数|字段|https?://|<[^>]+>',
+      caseSensitive: false,
+    );
+    return example.length > 85 || technical.hasMatch(example) ? '' : example;
+  }
+
+  String get messageText => '$displayName$usage';
 
   List<Map<String, Object?>> visibleArtifacts(
     List<Map<String, Object?>> artifacts,
@@ -83,7 +121,7 @@ class CreatedSkillReceipt {
   ];
 
   Map<String, Object?> toMessageMetadata() => {
-    'type': 'skill',
+    'type': kind,
     'id': id,
     'name': displayName,
     'version_id': versionId,
@@ -95,7 +133,12 @@ class CreatedSkillReceipt {
       'description': description,
       'prompt_example': promptExample,
       'artifact_ids': artifactIds.toList(growable: false),
-      'status': 'enabled',
+      if (previousVersion != null) 'previous_version_id': previousVersion,
+      'status': plugin
+          ? 'plugin_enabled'
+          : enabled
+          ? 'enabled'
+          : 'saved_disabled',
     },
   };
 }
@@ -124,7 +167,7 @@ class CreatedSkillReply extends StatelessWidget {
           baseline: TextBaseline.alphabetic,
           child: InstalledCapabilityInlineLabel(
             selection: {
-              'type': 'skill',
+              'type': receipt.kind,
               'id': receipt.id,
               'display_name': receipt.displayName,
             },
@@ -132,9 +175,7 @@ class CreatedSkillReply extends StatelessWidget {
             onTap: onUse,
           ),
         ),
-        TextSpan(
-          text: '${CreatedSkillReceipt.savedStatus}\n${receipt.description}',
-        ),
+        TextSpan(text: receipt.usage),
       ],
     ),
   );

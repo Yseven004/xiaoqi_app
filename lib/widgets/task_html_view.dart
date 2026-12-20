@@ -8,6 +8,7 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 
 import '../services/note_editor_visual_artifact.dart';
 import '../services/task_file_document.dart';
+import 'media_outline.dart';
 
 /// The inline surface only displays a static, inert first look. The viewer
 /// creates a separate sandbox and never gives downloaded code a native bridge.
@@ -151,7 +152,9 @@ class TaskHtmlThumbnail extends StatefulWidget {
     required this.title,
     required this.load,
     required this.onOpen,
+    this.svg = false,
   });
+  final bool svg;
   final String title;
   final Future<Uint8List> Function() load;
   final VoidCallback onOpen;
@@ -163,19 +166,22 @@ class TaskHtmlThumbnail extends StatefulWidget {
 class _TaskHtmlThumbnailState extends State<TaskHtmlThumbnail> {
   late final _source = widget.load().then((bytes) {
     if (bytes.length > 2 * 1024 * 1024) throw const FormatException();
-    return utf8.decode(bytes);
+    final source = utf8.decode(bytes);
+    if (!widget.svg) return source;
+    return NoteVisualArtifact.staticSvg(source) ??
+        (throw const FormatException());
   });
 
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
-    label: '打开网页 ${widget.title}',
+    label: widget.svg ? '打开图片 ${widget.title}' : '打开网页 ${widget.title}',
     child: InkWell(
       overlayColor: const WidgetStatePropertyAll(Colors.transparent),
       onTap: widget.onOpen,
       borderRadius: BorderRadius.circular(12),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
+      child: OutlinedMedia(
+        radius: 12,
         child: SizedBox(
           width: double.infinity,
           height: 220,
@@ -188,9 +194,18 @@ class _TaskHtmlThumbnailState extends State<TaskHtmlThumbnail> {
                 }
                 final text = snapshot.data;
                 if (text == null) {
+                  if (widget.svg) return const SizedBox.expand();
                   return const ColoredBox(
                     color: Color(0xfff6f6f7),
                     child: Center(child: Text('正在打开网页…')),
+                  );
+                }
+                if (widget.svg) {
+                  return SvgPicture.string(
+                    text,
+                    semanticsLabel: widget.title,
+                    errorBuilder: (_, _, _) =>
+                        Center(child: Text('打开 ${widget.title}')),
                   );
                 }
                 return TaskHtmlView(

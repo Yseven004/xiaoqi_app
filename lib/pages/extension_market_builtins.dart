@@ -70,6 +70,7 @@ class _BuiltinCapability {
       createSkillId => const ['Create Skill', '生成技能', '创建技能', '创建插件', '生成 MCP'],
       memorySkill => const ['记忆系统', '查阅记忆', '记住', '更新记忆', '遗忘记忆'],
       compressionSkill => const ['压缩上下文', '精简对话', '压缩对话'],
+      browserOperationId => const ['网页截图', '网页截屏', '截图', 'Playwright'],
       findSkillsId => const ['查找能力', '查找技能', '搜索插件', '查找 MCP'],
       skillInstallerId => const ['安装技能', '安装插件', '管理技能', '管理插件'],
       'markitdown' => const ['Microsoft', '微软', 'MarkItDown'],
@@ -247,6 +248,18 @@ const _builtinPlugins = <_BuiltinCapability>[
 ];
 
 final _builtinSkills = <_BuiltinCapability>[
+  _BuiltinCapability(
+    browserOperationId,
+    browserOperationName,
+    browserOperationIntro,
+    '网页浏览',
+    examples: ['打开这个网站，展开课程目录。', '帮我找一下 Flutter 官网，截下首页。'],
+    introduction:
+        '直接告诉 π 要看哪个网页。π 可以在独立浏览器里点击、翻页、查看动态内容，也能截取首屏、整页或指定区域并附上来源。仅浏览公开内容，不代为登录或提交表单。',
+    website: 'https://github.com/microsoft/playwright-mcp',
+    upstream: 'Playwright MCP',
+    tools: [('browser_action', '浏览、操作公开页面并截图')],
+  ),
   _BuiltinCapability(
     findSkillsId,
     findSkillsName,

@@ -13,6 +13,8 @@ import 'package:xiaoqi_app/features/ai_study_annotation/domain/chat_message_pres
 import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/models/home_chat_attachment.dart';
+import 'package:xiaoqi_app/services/home_chat_attachment_preparer.dart';
+import 'package:xiaoqi_app/widgets/home_composer_attachment_tray.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_controls.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_navigation.dart';
 
@@ -58,6 +60,74 @@ AiConversationMessage message(
 );
 
 void main() {
+  testWidgets('无附件贴顶，附件旁的注释仍贴在同一行的底边', (tester) async {
+    for (final attached in [false, true]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatAnnotationTray(
+              annotations: const [annotation],
+              onTap: () {},
+              onRemove: () {},
+              hasAttachments: attached,
+            ),
+          ),
+        ),
+      );
+      final tray = tester.getRect(find.byType(ChatAnnotationTray));
+      final label = tester.getRect(find.text('1 条注释'));
+      expect(tray.height, greaterThanOrEqualTo(48));
+      expect(
+        label.center.dy,
+        attached ? greaterThan(tray.center.dy) : lessThan(tray.center.dy),
+      );
+    }
+  });
+  testWidgets('PDF 右侧的注释与文件卡片底边对齐', (tester) async {
+    const pdf = HomeChatAttachment(
+      id: 'file',
+      name: '书摘.pdf',
+      path: '',
+      mimeType: 'application/pdf',
+      byteLength: 1024,
+      source: 'file',
+      remoteAttachmentId: 'ready',
+    );
+    final states = ValueNotifier<Map<String, AttachmentPreparationState>>({});
+    addTearDown(states.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeComposerAttachmentTray(
+            attachments: const [pdf],
+            annotationTray: ChatAnnotationTray(
+              hasAttachments: true,
+              annotations: const [annotation],
+              onTap: () {},
+              onRemove: () {},
+            ),
+            preparationStates: states,
+            onPreviewImage: null,
+            onRemove: (_) {},
+            onRetry: (_) {},
+          ),
+        ),
+      ),
+    );
+    final file = tester.getRect(
+      find
+          .ancestor(of: find.text(pdf.name), matching: find.byType(Material))
+          .first,
+    );
+    final chip = tester.getRect(find.byType(ChatAnnotationTray));
+    expect(chip.left, greaterThan(file.right));
+    expect(chip.bottom, closeTo(file.bottom, .1));
+    expect(
+      tester.getCenter(find.text('1 条注释')).dy,
+      greaterThan(chip.center.dy),
+    );
+  });
+
   test('local snapshot is immutable and survives copies and persistence', () {
     final pending = [annotation];
     final runtimeText = appendChatAnnotations('', pending);

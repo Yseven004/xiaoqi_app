@@ -683,7 +683,9 @@ class _ChatAnnotationCommentPopoverState
 }
 
 class ChatAnnotationTray extends StatelessWidget {
+  final bool hasAttachments;
   const ChatAnnotationTray({
+    this.hasAttachments = false,
     required this.annotations,
     required this.onTap,
     required this.onRemove,
@@ -701,20 +703,22 @@ class ChatAnnotationTray extends StatelessWidget {
       tablet ? 34.0 : 30.0,
       MediaQuery.textScalerOf(context).scale(tablet ? 13 : 12) * 1.5 + 8,
     );
-    // Keep both actions easy to hit above the compact, bottom-aligned outline.
+    final edge = hasAttachments ? Alignment.bottomLeft : Alignment.topLeft;
+    final center = hasAttachments ? Alignment.bottomCenter : Alignment.topCenter;
     return Align(
-      alignment: Alignment.bottomLeft,
+      alignment: edge,
       widthFactor: 1,
       heightFactor: 1,
       child: SizedBox(
         height: math.max(48.0, height),
         child: Stack(
-          alignment: Alignment.bottomLeft,
+          alignment: edge,
           children: [
             Positioned(
               left: 0,
               right: 0,
-              bottom: 0,
+              bottom: hasAttachments ? 0 : null,
+              top: hasAttachments ? null : 0,
               height: height,
               child: DecoratedBox(
                 decoration: ShapeDecoration(
@@ -724,13 +728,15 @@ class ChatAnnotationTray extends StatelessWidget {
             ),
             Row(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
+              crossAxisAlignment: hasAttachments
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
               children: [
                 InkWell(
                   onTap: onTap,
                   child: Container(
                     height: math.max(48.0, height),
-                    alignment: Alignment.bottomCenter,
+                    alignment: center,
                     padding: const EdgeInsets.only(left: 11, right: 9),
                     child: SizedBox(
                       height: height,
@@ -770,7 +776,7 @@ class ChatAnnotationTray extends StatelessWidget {
                       width: 36,
                       height: math.max(48.0, height),
                       child: Align(
-                        alignment: Alignment.bottomCenter,
+                        alignment: center,
                         child: SizedBox(
                           height: height,
                           child: Icon(Icons.close, size: 15, color: ink),

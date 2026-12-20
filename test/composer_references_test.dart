@@ -90,6 +90,20 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('发送纯技能和混合标签后只保留资料', () {
+    final c = CapabilityTagTextController();
+    addTearDown(c.dispose);
+    c.insertCapability({'type': 'skill', 'id': 'create-skill', 'name': '创建工具'});
+    c.clearSentMessage(keepSources: true);
+    expect(c.text, isEmpty);
+    expect(c.messageMetadata(), isNull);
+    c.insertCapability(label('notebook', book, '书摘'));
+    c.insertCapability({'type': 'mcp', 'id': 'drive', 'name': '云盘'});
+    c.clearSentMessage(keepSources: true);
+    expect(c.messageMetadata()?['type'], 'source');
+    expect(c.messageMetadata()?['name'], '书摘');
+  });
+
   test('只发显式标签时先问用途，补充正文后按保留的标签解析资料', () async {
     final controller = CapabilityTagTextController();
     addTearDown(controller.dispose);
@@ -344,7 +358,8 @@ void main() {
     });
     final reading = ReadingTaskMaterials();
     addTearDown(reading.dispose);
-    final authorization = (await cloud.authenticatedHeaders())['Authorization']!;
+    final authorization = (await cloud
+        .authenticatedHeaders())['Authorization']!;
     ConversationFileLookup newLookup(String task) => ConversationFileLookup(
       currentId: 'fixture',
       taskId: task,

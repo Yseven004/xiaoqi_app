@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../services/task_file_document.dart';
+import 'media_outline.dart';
 import 'conversation_note_visual.dart' show isChatVisualization;
 
 typedef TaskFile = Map<String, Object?>;
@@ -14,6 +15,7 @@ String taskFileExtension(TaskFile file) {
   final extension = RegExp(r'\.([A-Za-z0-9]{1,12})$').firstMatch(name);
   return extension?.group(1)?.toLowerCase() ??
       switch (file['media_type']?.toString().split(';').first) {
+        'image/svg+xml' => 'svg',
         'application/pdf' => 'pdf',
         'application/json' => 'json',
         'text/markdown' => 'md',
@@ -22,6 +24,16 @@ String taskFileExtension(TaskFile file) {
         _ => '',
       };
 }
+
+bool taskRasterImage(TaskFile file) =>
+    file['media_type']?.toString().startsWith('image/') == true &&
+    taskFileExtension(file) != 'svg' &&
+    file['media_type']?.toString().split(';').first != 'image/svg+xml';
+
+bool taskSvgWork(TaskFile file) =>
+    taskFileExtension(file) == 'svg' &&
+    file['role'] != 'source' &&
+    file['kind'] != 'source';
 
 bool taskHtmlWork(TaskFile file) =>
     const {'html', 'htm'}.contains(taskFileExtension(file)) &&
@@ -45,7 +57,7 @@ String taskFileTitle(TaskFile file, {String? label}) {
 bool _fileLabel(TaskFile file) {
   final type = file['media_type']?.toString() ?? '';
   return file['internal'] != true &&
-      !type.startsWith('image/') &&
+      (!type.startsWith('image/') || taskFileExtension(file) == 'svg') &&
       !type.startsWith('video/') &&
       !type.startsWith('audio/') &&
       !type.contains('visualization') &&
@@ -185,16 +197,19 @@ class _PresentationCoverState extends State<PresentationCover> {
         child: InkWell(
           overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           onTap: link.onOpen,
-          child: Image(
-            image: ResizeImage(
-              MemoryImage(bytes),
-              width: 720,
-              height: 480,
-              policy: ResizeImagePolicy.fit,
+          child: OutlinedMedia(
+            radius: 12,
+            child: Image(
+              image: ResizeImage(
+                MemoryImage(bytes),
+                width: 720,
+                height: 480,
+                policy: ResizeImagePolicy.fit,
+              ),
+              width: 360,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => link,
             ),
-            width: 360,
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) => link,
           ),
         ),
       );

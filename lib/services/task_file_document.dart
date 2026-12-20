@@ -153,8 +153,10 @@ class TaskDocument {
     this.source,
     this.parts = const [],
     this.notice,
+    this.svg,
     this.visualization,
   });
+  final String? svg;
   final TaskVisualization? visualization;
   final String? source;
   final List<TaskDocumentPart> parts;
@@ -229,6 +231,12 @@ class TaskDocument {
       final source = utf8.decode(bytes);
       if (source.trim().isEmpty) {
         return const TaskDocument(notice: '文件里没有可显示的内容。');
+      }
+      if (ext == 'svg') {
+        return TaskDocument(
+          source: source,
+          svg: NoteVisualArtifact.staticSvg(source),
+        );
       }
       if (ext == 'json' && bytes.length <= NoteVisualArtifact.maxBytes) {
         final visual = NoteVisualArtifact.tryPreview(bytes);

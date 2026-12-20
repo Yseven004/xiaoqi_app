@@ -303,7 +303,12 @@ class _SkillsPluginsComposerControlsState
         return;
       }
     }
-    if (const {findSkillsId, skillInstallerId, memorySkill}.contains(id)) {
+    if (const {
+      browserOperationId,
+      findSkillsId,
+      skillInstallerId,
+      memorySkill,
+    }.contains(id)) {
       unawaited(_recordUse('builtin:$id'));
     }
     widget.onCapabilitySelected({
@@ -521,6 +526,7 @@ class _SkillsPluginsComposerControlsState
         title: name,
         detail: intro,
         keywords: switch (id) {
+          browserOperationId => '网页截图 网页截屏 网页浏览 Playwright',
           findSkillsId => '查找技能 搜索插件',
           memorySkill => '记忆系统 个人偏好 记住 遗忘',
           _ => '安装技能 管理插件',
@@ -659,6 +665,12 @@ class _SkillsPluginsComposerControlsState
                     kind == CapabilityKind.skill ? '技能' : '插件',
                     frequentMenuItems([
                       if (kind == CapabilityKind.skill && settings != null) ...[
+                        if (builtin(browserOperationId))
+                          _builtinSkill(
+                            browserOperationId,
+                            browserOperationName,
+                            browserOperationIntro,
+                          ),
                         if (builtin(findSkillsId))
                           _builtinSkill(
                             findSkillsId,

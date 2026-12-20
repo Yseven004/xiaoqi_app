@@ -99,6 +99,42 @@ class NoteVisualArtifact {
     );
   }
 
+  /// Only allow the same inert markup used by note previews. Keep original
+  /// bytes separately for download and explicit source viewing.
+  static String? staticSvg(String source) {
+    if (source.length > 256 * 1024) return null;
+    final svg = source.trim().replaceFirst(
+      RegExp(r'^<\?xml\s[^<>]*\?>\s*'),
+      '',
+    );
+    if (RegExp(r'<!(?!--)|<\?', caseSensitive: false).hasMatch(svg)) {
+      return null;
+    }
+    try {
+      // Standalone icons often specify only pixel dimensions. Normalize a
+      // preview copy, leaving the original bytes and note format unchanged.
+      final root = XmlDocument.parse(svg).rootElement;
+      for (final comment in root.descendants.whereType<XmlComment>().toList()) {
+        comment.remove();
+      }
+      if (root.getAttribute('viewBox') == null) {
+        final dimension = RegExp(r'^(\d+(?:\.\d+)?)(?:px)?$');
+        String? pixels(String name) => dimension
+            .firstMatch(root.getAttribute(name)?.trim() ?? '')
+            ?.group(1);
+        final width = pixels('width');
+        final height = pixels('height');
+        if (width == null || height == null) return null;
+        root.setAttribute('viewBox', '0 0 $width $height');
+      }
+      final normalized = root.toXmlString();
+      _validateSvg(normalized);
+      return normalized;
+    } on Exception {
+      return null;
+    }
+  }
+
   static double _validateSvg(String svg) {
     if (RegExp(r'<!|<\?', caseSensitive: false).hasMatch(svg)) {
       throw const FormatException('预览格式不支持');
@@ -160,6 +196,9 @@ class NoteVisualArtifact {
       'stroke-linecap',
       'stroke-linejoin',
       'stroke-dasharray',
+      'stroke-miterlimit',
+      'fill-rule',
+      'clip-rule',
       'opacity',
       'fill-opacity',
       'stroke-opacity',

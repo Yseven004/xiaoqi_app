@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, rootBundle;
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -91,12 +92,15 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
   bool get _html =>
       taskHtmlWork(widget.file) ||
       (_visual && _document!.visualization!.interactiveHtml != null);
-  bool get _image => const {
-    'image/png',
-    'image/jpeg',
-    'image/gif',
-    'image/webp',
-  }.contains(widget.file['media_type']);
+  bool get _svg => taskSvgWork(widget.file);
+  bool get _image =>
+      _extension != 'svg' &&
+      const {
+        'image/png',
+        'image/jpeg',
+        'image/gif',
+        'image/webp',
+      }.contains(widget.file['media_type']);
   String get _pdfName => agentResultPdfFileName(taskFileTitle(widget.file));
   String? get _source => _document?.source;
   bool get _current => mounted && widget.isCurrent();
@@ -686,6 +690,21 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       );
     }
     if (_showPdf) return _pdfView(_pdf!, _pdfHash!);
+    if (_svg && !_original) {
+      const unavailable = Center(child: Text('这张图暂时无法安全预览，可从菜单查看代码或下载原件。'));
+      final svg = doc.svg;
+      if (svg == null) return unavailable;
+      return InteractiveViewer(
+        maxScale: 6,
+        child: SizedBox.expand(
+          child: SvgPicture.string(
+            svg,
+            semanticsLabel: _name,
+            errorBuilder: (_, _, _) => unavailable,
+          ),
+        ),
+      );
+    }
     if (_image) {
       return InteractiveViewer(
         maxScale: 6,
@@ -802,6 +821,7 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
       if (_html && _source != null && !_original)
         _entry(_Action.reload, const Icon(Icons.refresh_rounded), '重新加载'),
       if ((_visual ||
+              _svg ||
               _html ||
               _markdown ||
               _document?.parts.isNotEmpty == true) &&
@@ -811,7 +831,7 @@ class _TaskFileViewerState extends State<TaskFileViewer> {
           const Icon(Icons.code_rounded),
           _original
               ? '返回预览'
-              : _html
+              : _html || _svg
               ? '查看代码'
               : '查看原文',
         ),

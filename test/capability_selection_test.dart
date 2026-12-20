@@ -19,6 +19,20 @@ import 'package:xiaoqi_app/features/capabilities/presentation/created_skill_repl
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 
 void main() {
+  test('浏览器操作保留原身份，隐藏快捷入口不影响内置能力', () {
+    const key = 'builtin:$browserOperationId';
+    expect(toolMenuVisible(key, {}), isFalse);
+    expect(toolMenuVisible(key, {key}), isTrue);
+    expect(officialToolEnabled({}, browserOperationId), isTrue);
+    final sent = CapabilityTagTextController.executionMetadata({
+      'type': 'builtin_skill',
+      'id': 'web-screenshot',
+      'name': '网页截图',
+    });
+    expect(sent['id'], browserOperationId);
+    expect(sent['name'], '浏览器操作');
+  });
+
   test('聊天标签和执行请求使用同一能力目录，保留独立安装的身份', () {
     for (final entry in builtinAgentCatalog.entries) {
       final label = {'type': 'builtin_skill', 'id': entry.key, 'name': '旧名'};
@@ -392,21 +406,36 @@ void main() {
 
   for (final slug in retiredOfficialPackageIds) {
     test('旧安装、历史草稿不能恢复已退役的官方包 $slug，同名私人作品保留', () {
-      final publication = sha256.convert(utf8.encode('_official-curated/$slug')).toString();
+      final publication = sha256
+          .convert(utf8.encode('_official-curated/$slug'))
+          .toString();
       for (final fields in [
         {'id': 'market-$publication'},
         {'publication_id': publication},
         {'curated_capability_id': slug},
-        {'source': {'curated_capability_id': slug}},
-        {'source': {'publication_id': publication}},
+        {
+          'source': {'curated_capability_id': slug},
+        },
+        {
+          'source': {'publication_id': publication},
+        },
       ]) {
         final raw = {'name': slug, ...fields};
-        expect(CapabilityRecord.fromJson({...raw, 'origin': 'market'}).isRetired, isTrue);
-        expect(CapabilityRecord.fromJson({...raw, 'origin': 'local'}).isRetired, isFalse);
+        expect(
+          CapabilityRecord.fromJson({...raw, 'origin': 'market'}).isRetired,
+          isTrue,
+        );
+        expect(
+          CapabilityRecord.fromJson({...raw, 'origin': 'local'}).isRetired,
+          isFalse,
+        );
       }
       final tag = selection('market-$publication', type: 'plugin');
       expect(CapabilityTagTextController.availableMetadata('', tag), isNull);
-      expect(CapabilityTagTextController.availableMetadata('', selection(slug)), isNotNull);
+      expect(
+        CapabilityTagTextController.availableMetadata('', selection(slug)),
+        isNotNull,
+      );
     });
   }
 
@@ -446,6 +475,28 @@ void main() {
     'artifact_ids': ['package-file'],
     'status': 'enabled',
   };
+
+  test('technical examples never enter the receipt or a new draft', () {
+    final receipt = CreatedSkillReceipt.fromPayload({
+      ...created,
+      'prompt_example': 'run_tool({"item_id": 1})',
+    })!;
+    expect(receipt.messageText, isNot(contains('run_tool')));
+    expect(receipt.editableExample, isEmpty);
+    final controller = CapabilityTagTextController()..text = '保留这句';
+    addTearDown(controller.dispose);
+    final tag = selection('reader');
+    expect(
+      controller.appendCapabilityExample(tag, receipt.editableExample),
+      isTrue,
+    );
+    expect(
+      controller.appendCapabilityExample(tag, receipt.editableExample),
+      isTrue,
+    );
+    expect(controller.messageText.trim(), '保留这句');
+    expect(controller.text, '保留这句${CapabilityTagTextController.objectMarker}');
+  });
 
   test('a saved skill receipt is task-bound and hides only package files', () {
     expect(CreatedSkillReceipt.fromPayload(created, taskId: 'other'), isNull);
@@ -497,6 +548,26 @@ void main() {
     expect(find.byType(Card), findsNothing);
     await tester.tap(find.byType(InstalledCapabilityInlineLabel));
     expect(taps, 1);
+  });
+
+  test('技能和插件回执用可直接发送的示例，隐藏技术描述', () {
+    for (final entry in {'enabled': '技能', 'plugin_enabled': '插件'}.entries) {
+      final receipt = CreatedSkillReceipt.fromPayload({
+        ...created,
+        'description': 'excerpts, answers',
+        'status': entry.key,
+      })!;
+      expect(receipt.messageText, contains('市场 → ${entry.value} → 我的'));
+      expect(receipt.messageText, isNot(contains('excerpts')));
+      expect(receipt.messageText, contains(created['prompt_example']));
+    }
+    expect(
+      CreatedSkillReceipt.fromPayload({
+        ...created,
+        'status': 'saved_disabled',
+      })!.messageText,
+      contains('还没启用'),
+    );
   });
 
   test('skill examples preserve selected draft text and earlier tags', () {

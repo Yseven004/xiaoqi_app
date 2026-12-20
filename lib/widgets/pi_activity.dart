@@ -93,6 +93,9 @@ class PiActivity {
       }
       if (row['status'] != 'running' || tool == null) continue;
       working ??= switch (tool) {
+        'browser_action' ||
+        'capture_webpage' ||
+        'resolve_intent' ||
         'web_search' ||
         'find_book_material' ||
         'search_task_text' ||
