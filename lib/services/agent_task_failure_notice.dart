@@ -1,8 +1,4 @@
-String agentTaskFailureNotice({
-  required String details,
-  String? code,
-  bool isImageGeneration = false,
-}) {
+String agentTaskFailureNotice({required String details, String? code}) {
   final reason = details.toLowerCase();
   if (reason.contains('failed to compile a2ui') ||
       reason.contains("'root' must be assigned a component")) {
@@ -30,7 +26,10 @@ String agentTaskFailureNotice({
       reason.contains('限流')) {
     return '服务现在比较忙，请稍后再试。';
   }
-  if (isImageGeneration) return '这次没能生成图片，请稍后再试。';
+  if (code?.startsWith('ark_') == true ||
+      code?.startsWith('image_generation_') == true) {
+    return '这次没能生成图片，请稍后再试。';
+  }
   if (reason.contains('没有返回可用内容') || reason.contains('没有返回可恢复的结果')) {
     return '这次没有收到结果，请重试。';
   }

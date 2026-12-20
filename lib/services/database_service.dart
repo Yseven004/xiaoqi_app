@@ -3116,6 +3116,7 @@ class DatabaseService {
     String? name,
     int? presetCoverIndex,
     Uint8List? coverImage,
+    Future<void> Function(Transaction tx, String scope, Notebook updated)? onSave,
   }) async {
     final cleanName = name?.trim();
     if (cleanName != null && cleanName.isEmpty) {
@@ -3165,6 +3166,8 @@ class DatabaseService {
         if (updated.coverPath != current.coverPath) {
           replacedPath = current.coverPath;
         }
+        await onSave?.call(txn, scope, updated);
+        if (sessionRevision.value != expectedRevision) throw StateError('账号已切换');
         return updated;
       });
     });

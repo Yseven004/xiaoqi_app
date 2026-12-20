@@ -1,0 +1,39 @@
+name: Agent client checks
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'tool/agent_client_tests.txt'
+      - 'pubspec.*'
+      - 'xiaoqi_harness/genkit_server/pi_resources/**'
+      - '.github/workflows/agent-client-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'tool/agent_client_tests.txt'
+      - 'pubspec.*'
+      - '.github/workflows/agent-client-tests.yml'
+permissions:
+  contents: read
+jobs:
+  device-replies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Match flutterw.cmd
+        run: |
+          git clone --depth 1 --branch 3.47.5 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 6a19cca56475dbfba1478ee68d7bd0c2ef891da1
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Check selections, device approvals, cancellation and receipts
+        run: |
+          flutter pub get --enforce-lockfile
+          mapfile -t tests < tool/agent_client_tests.txt
+          flutter test --no-pub --concurrency=3 --reporter expanded "${tests[@]}"

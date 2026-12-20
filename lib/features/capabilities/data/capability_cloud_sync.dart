@@ -87,17 +87,6 @@ class SkillDraftConflict implements Exception {
       details: details,
     );
   }
-  if (normalized.contains('create-image') ||
-      normalized.contains('所选技能') ||
-      normalized.contains('技能不存在') ||
-      (imageGeneration && normalized.contains('技能 id 无效'))) {
-    return (
-      code: 'image_action_not_deployed',
-      message:
-          '图片生成失败：服务端把“创建图像”当成了普通技能加载；该内置动作没有技能版本 ID（version_id），所以在调用 Seedream 前就失败了。请更新并重启当前连接的 Genkit 服务端，使其支持 create-image 动作。',
-      details: details,
-    );
-  }
   if (normalized.contains('deepseek_api_key')) {
     return (
       code: 'text_model_not_configured',
@@ -1772,19 +1761,7 @@ class CapabilityCloudSync {
       'messages': messages,
       'model_id': modelId,
       'reasoning_level': reasoningLevel,
-      'selected_capabilities':
-          capability == null ||
-              capability['type'] == 'action' ||
-              capability['type'] == 'builtin_skill'
-          ? const []
-          : capability['selected_capabilities'] ?? [capability],
-      if (capability != null)
-        'capability': {
-          if (capability['type'] != null) 'type': capability['type'],
-          'id': capability['id'],
-          if (capability['version_id'] != null)
-            'version_id': capability['version_id'],
-        },
+      ...capabilityRequestFields(capability),
       'materials': materials,
     });
     late http.Response response;

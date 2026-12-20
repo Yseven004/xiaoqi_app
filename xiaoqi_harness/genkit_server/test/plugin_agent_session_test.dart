@@ -6,6 +6,7 @@ import 'package:genkit_openai/genkit_openai.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/agent_tool_protocol.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/plugin_agent_session.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
@@ -27,7 +28,12 @@ void main() {
     requestIdentity: identity,
   )..bind();
 
-  Agent<dynamic> child({ExecutionLimits limits = const ExecutionLimits()}) {
+  final handlerCalls = <String>[];
+  Agent<dynamic> child({
+    ExecutionLimits limits = const ExecutionLimits(),
+    bool emptyFirst = false,
+    bool failFirst = false,
+  }) {
     client = TaskModelClient(
       store,
       'tenant',
@@ -90,17 +96,22 @@ void main() {
         ),
       ],
     );
-    ai.defineTool<Map<String, dynamic>, String>(
+    ai.defineTool<Map<String, dynamic>, String?>(
       name: 'child_action',
       description: 'Execute one original approved fixture action',
       inputSchema: .map(.string(), .dynamicSchema()),
       fn: (input, context) async {
         final target = input['target'].toString();
+        handlerCalls.add(target);
         if (context.resumed is Map &&
             context.resumed['approval_hash'] == 'approve-$target' &&
             context.resumed['approved'] is bool) {
           if (context.resumed['approved'] == true)
             effects.update(target, (count) => count + 1, ifAbsent: () => 1);
+          if (target == 'A' && emptyFirst) return .response(null);
+          if (target == 'A' && failFirst) {
+            return .response(jsonEncode({'ok': false, 'status': 'failed'}));
+          }
           return .response(
             context.resumed['approved'] == true
                 ? jsonEncode({
@@ -122,11 +133,16 @@ void main() {
         });
       },
     );
+    final guard = ai.defineGenerateMiddleware<void>(
+      name: 'guard_child_calls',
+      create: (_, _) => ToolRequestGuard(),
+    );
     return ai.defineAgent(
       name: 'fixture_child',
       model: openAI.model('fixture', namespace: 'fixture'),
       system: 'Use child_action for A and B, then report completion.',
       toolNames: ['child_action'],
+      use: [guard()],
       maxTurns: 6,
     );
   }
@@ -137,6 +153,7 @@ void main() {
     store.put('task/tenant/task', {'status': 'running'}, null);
     providerCalls = 0;
     effects.clear();
+    handlerCalls.clear();
   });
   tearDown(() {
     client.close();
@@ -174,6 +191,11 @@ void main() {
         run({'approved': true, 'approval_hash': 'wrong-hash'}),
         throwsStateError,
       );
+      await expectLater(
+        run({'approved': true, 'approval_hash': 'approve-B'}),
+        throwsStateError,
+      );
+      expect(effects, isEmpty);
       expect(providerCalls, 1);
       client.close();
       store.close();
@@ -186,12 +208,14 @@ void main() {
       });
       expect(second.interrupt?['approval_hash'], 'approve-B');
       expect(effects, {'A': 1});
+      expect(handlerCalls, ['A', 'B', 'A']);
       final completed = await run({
         'approved': true,
         'approval_hash': 'approve-B',
       });
       expect(completed.interrupt, isNull);
       expect(completed.result['ok'], true);
+      expect(handlerCalls, ['A', 'B', 'A', 'B']);
       expect(effects, {'A': 1, 'B': 1});
       expect(
         store.get('task/tenant/task')!.value['model_request_runs'],
@@ -254,6 +278,36 @@ void main() {
       expect(store.get(key)!.value['phase'], 'unknown');
     },
   );
+
+  for (final empty in [false, true]) {
+    test(
+      'a second same-name child action does not erase the first result (empty=$empty)',
+      () async {
+        final agent = child(emptyFirst: empty, failFirst: !empty);
+        final scope = owner();
+        Future<PluginAgentSessionResult> run([String? target]) =>
+            PluginAgentSessions(store).run(
+              agent: agent,
+              owner: scope,
+              invocation: 'call',
+              definitionBinding: 'v1',
+              task: 'task',
+              cancellation: CancellationController().token,
+              resumed: target == null
+                  ? null
+                  : {'approved': true, 'approval_hash': 'approve-$target'},
+            );
+        await run();
+        expect((await run('A')).interrupt?['target'], 'B');
+        expect((await run()).interrupt?['target'], 'B');
+        final finalStep = await run('B');
+        expect(finalStep.result['ok'], empty);
+        if (!empty) expect(finalStep.result['tool_failures'], ['child_action']);
+        expect(effects, {'A': 1, 'B': 1});
+        expect(providerCalls, 2);
+      },
+    );
+  }
 
   test(
     'denying a later child action preserves the earlier approved result',

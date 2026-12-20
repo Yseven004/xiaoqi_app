@@ -37,7 +37,10 @@ try {
     Invoke-Check 'server-analyze' $server { dart analyze }
     Invoke-Check 'server-tests' $server { dart test --reporter json }
     Invoke-Check 'flutter-analyze' $project { .\flutterw.cmd analyze --no-fatal-infos lib/pages/home_page.dart lib/pages/extension_market_page.dart lib/features/ai_study_annotation/data/ai_conversation_history.dart }
-    Invoke-Check 'flutter-tests' $project { .\flutterw.cmd test test/capability_scope_history_test.dart test/capability_selection_test.dart --reporter expanded }
+    Invoke-Check 'flutter-tests' $project {
+        $tests = Get-Content -LiteralPath 'tool/agent_client_tests.txt' -ErrorAction Stop
+        .\flutterw.cmd test --reporter expanded @tests
+    }
     if ($BuildApk) { Invoke-Check 'apk-build' $project { .\flutterw.cmd build apk --release } }
 } catch {
     Write-Error $_ -ErrorAction Continue

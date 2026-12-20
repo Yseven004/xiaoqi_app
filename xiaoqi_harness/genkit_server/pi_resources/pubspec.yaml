@@ -3,3 +3,6 @@ description: Versioned public articles and built-in skill definitions shared by 
 publish_to: none
 environment:
   sdk: ^3.12.0
+
+dependencies:
+  genkit: 1.0.2

@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:genkit/genkit.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 
+import 'agent_tool_protocol.dart';
 import 'code_execution_service.dart';
 import 'store.dart';
 import 'tool_access_policy.dart';
@@ -22,6 +24,28 @@ class NetworkResume {
         requestIdentity: 'input',
         authority: request,
       );
+
+  List<ToolRequestPart> _networkCalls(List<Message> messages) {
+    if (messages.lastOrNull?.role != Role.model) {
+      throw StateError('没有可恢复的联网请求');
+    }
+    final calls = pendingToolRequests(messageToolCalls(messages.last));
+    if (calls.isEmpty ||
+        !calls.every((call) {
+          final prompt = call.metadata?['interrupt'];
+          return prompt is Map && prompt['type'] == 'network_permission';
+        })) {
+      throw StateError('该任务还有当前入口无法处理的确认，请在原对话中继续');
+    }
+    return calls;
+  }
+
+  Never suspend(Map<String, dynamic> request, List<Message> messages) {
+    final history = normalizeToolHistory(messages);
+    final pending = _networkCalls(history).first;
+    save(request: request, messages: history, pending: pending);
+    throw permission(pending);
+  }
 
   void save({
     required Map<String, dynamic> request,
@@ -78,8 +102,6 @@ class NetworkResume {
       throw StateError('待确认任务来自旧服务版本，请按当前版本重新开始任务');
     }
     final hash = saved['approval_hash'];
-    final decision = (task?['tool_authorizations'] as Map?)?[hash];
-    if (decision is! bool) return null;
     final objectKey = saved['object_key']?.toString() ?? '';
     if (objectKey != 'tenants/$tenant/tasks/$taskId/network-resume/$hash') {
       throw StateError('待恢复的联网操作不属于当前任务');
@@ -88,26 +110,36 @@ class NetworkResume {
     final pending = ToolRequestPart.fromJson(
       Map<String, dynamic>.from(body['pending'] as Map),
     );
-    final permission = pending.metadata?['interrupt'] as Map;
-    if (permission['approval_hash'] != hash ||
-        permission['type'] != 'network_permission') {
+    final original = pending.metadata?['interrupt'] as Map;
+    final messages = normalizeToolHistory(
+      (body['messages'] as List)
+          .map((m) => Message.fromJson(Map<String, dynamic>.from(m as Map)))
+          .toList(),
+    );
+    final calls = _networkCalls(messages);
+    if (original['approval_hash'] != hash ||
+        !calls.any(
+          (call) => jsonEncode(call.toJson()) == jsonEncode(pending.toJson()),
+        )) {
       throw StateError('待恢复的联网确认记录不一致');
     }
-    return (
-      messages: (body['messages'] as List)
-          .map(
-            (message) =>
-                Message.fromJson(Map<String, dynamic>.from(message as Map)),
-          )
-          .toList(),
-      restart: [
-        pending.restart({
+    // The polling endpoint shows one prompt at a time. Reuse its action
+    // journal and the original snapshot. Do not submit a partial restart.
+    final restart = <ToolRequestPart>[];
+    for (final call in calls) {
+      final prompt = call.metadata!['interrupt'] as Map;
+      final action = prompt['approval_hash'];
+      final decision = (task?['tool_authorizations'] as Map?)?[action];
+      if (decision is! bool) throw permission(call);
+      restart.add(
+        call.restart({
           'approved': decision,
-          'approval_hash': hash,
-          'domains': permission['domains'],
+          'approval_hash': action,
+          'domains': prompt['domains'],
         }),
-      ],
-    );
+      );
+    }
+    return (messages: messages, restart: restart);
   }
 
   NetworkPermissionRequired permission(ToolRequestPart pending) {

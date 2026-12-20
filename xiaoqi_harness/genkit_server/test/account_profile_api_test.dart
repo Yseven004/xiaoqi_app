@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:genkit/genkit.dart' show CancellationToken;
 import 'package:image/image.dart' as image;
+import 'package:pi_resources/builtin_catalog.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
@@ -127,7 +128,8 @@ void main() {
               as Map;
       final initial = await read();
       final tools = initial['official_tools'] as Map;
-      expect(tools.length, 14);
+      expect(tools, officialToolDefaults);
+      expect(tools[browserOperationId], isTrue);
       expect(
         tools.keys.where((k) => tools[k] == false),
         unorderedEquals(['online-book-search', 'isbn-scanner']),

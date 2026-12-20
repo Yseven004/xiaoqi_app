@@ -116,6 +116,79 @@ void main() {
     },
   );
 
+  test(
+    'replaying a tool cannot overwrite a subsequently edited cover',
+    () async {
+      var downloads = 0;
+      var active = true;
+      Future<Map> apply({
+        String asset = 'image',
+        String ref = 'a',
+        String account = 'local',
+      }) => ConversationNotesService().setCover(
+        conversationId: 'chat',
+        operationId: 'task/$ref',
+        expectedAccountScope: account,
+        notebookId: id,
+        artifactTask: 'source',
+        artifactId: asset,
+        download: () async {
+          downloads++;
+          return imageBytes;
+        },
+        isCurrent: () => active,
+      );
+      final first = await apply();
+      expect(first['status'], 'saved');
+      await database.editNotebookIdentity(
+        notebookId: id,
+        name: '新的名称',
+        presetCoverIndex: 3,
+      );
+      final replay = await apply();
+      expect(replay, {...first, 'replayed': true});
+      await expectLater(apply(asset: 'another'), throwsStateError);
+      await expectLater(apply(account: 'another'), throwsStateError);
+      active = false;
+      await expectLater(apply(ref: 'b'), throwsStateError);
+      expect(downloads, 1);
+      final notebook = await database.getNotebookById(id);
+      expect(notebook!.coverPath, isEmpty);
+      expect(notebook.coverIndex, 3);
+      expect(await db.query('conversation_note_operations'), hasLength(1));
+    },
+  );
+
+  test(
+    'concurrent duplicate cover submissions leave one receipt and one file',
+    () async {
+      final both = Completer<void>();
+      var started = 0;
+      Future<Map> apply() => ConversationNotesService().setCover(
+        conversationId: 'chat',
+        operationId: 'task/a',
+        expectedAccountScope: 'local',
+        notebookId: id,
+        artifactTask: 'source',
+        artifactId: 'image',
+        download: () async {
+          if (++started == 2) both.complete();
+          await both.future;
+          return imageBytes;
+        },
+        isCurrent: () => true,
+      );
+      final results = await Future.wait([apply(), apply()]);
+      expect(results.where((v) => v['replayed'] == true), hasLength(1));
+      expect(await db.query('conversation_note_operations'), hasLength(1));
+      final files = Directory(p.join(root.path, 'notebook_covers')).listSync();
+      expect(
+        files.single.path,
+        (await database.getNotebookById(id))!.coverPath,
+      );
+    },
+  );
+
   testWidgets('both cover taps open the album and only saving persists', (
     tester,
   ) async {

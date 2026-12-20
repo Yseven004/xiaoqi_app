@@ -60,6 +60,22 @@ void main() {
       );
       expect(saved.effectiveCapabilityScopeOperation, 'replace');
       expect(active(saved), creator);
+      const notes = {'type': 'builtin_skill', 'id': superNotesId};
+      const library = {'type': 'mcp', 'id': 'library'};
+      final combined = AiConversationMessage.fromJson(
+        question(
+          {
+            ...creator,
+            'selected_capabilities': [notes, selected, creator],
+            'selected_mcp_connections': [library],
+          },
+          'replace',
+          'explicit',
+        ).toJson(),
+      );
+      final restored = active(combined);
+      expect(selectedSkillWorkflow(restored), creator);
+      expect(selectedTools(restored), [notes, selected, creator, library]);
       expect(active(question(oldAction, 'replace', 'explicit')), isNull);
       expect(
         question({

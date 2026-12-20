@@ -6,6 +6,9 @@ import 'package:genkit/experimental.dart';
 import 'package:genkit/genkit.dart';
 import 'package:genkit_mcp/genkit_mcp.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:pi_resources/capability_selection.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
@@ -45,6 +48,8 @@ const makerTitle = '考前笔记';
 const owner = 'alice';
 const other = 'bob';
 const notesChat = '把刚才讨论的运费要点记一下。';
+const combinedChat = '用选中的工具查找我记过的复习要点。';
+const combinedImageChat = '先查我的复习笔记，再按笔记生成一张光合作用插画并讲解。';
 const filesChat = '找另一段对话里的沉浸伴读图，查明画布尺寸。';
 const lookupId = 'file_12345678901234567890123456789012';
 const notesSkillDescription =
@@ -125,6 +130,7 @@ Map<String, dynamic> details(AgentResponse<dynamic> response) {
 Message turn(
   String id,
   String text, {
+  Map<String, Object?>? selection,
   bool creator = false,
   bool deviceNoteTools = false,
   bool deviceFiles = false,
@@ -140,6 +146,10 @@ Message turn(
       'current_turn_text': text,
       'model_id': 'deepseek-flash',
       'network_mode': 'off',
+      if (selection != null) ...{
+        'capability_scope_operation': 'replace',
+        ...capabilityRequestFields(selection),
+      },
       if (creator)
         'capability': {
           'type': reading ? 'builtin_skill' : 'action',
@@ -329,11 +339,22 @@ Future<void> main(List<String> args) async {
       'revoked_at': null,
     }, null);
   }
+  var imageCalls = 0;
   final api = XiaoqiApi(
     store,
     GenkitXiaoqiAgentRuntime(
       store,
-      ImageService(store, apiKey: 'fixture-image-only'),
+      ImageService(
+        store,
+        apiKey: 'fixture-image-only',
+        client: MockClient((request) async {
+          imageCalls++;
+          return http.Response(
+            '{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGJ0AAAAASUVORK5CYII="}]}',
+            200,
+          );
+        }),
+      ),
       mcpConnections: mcp,
     ),
     officialCatalogRefresher: (_) async => {'updated_count': 0},
@@ -731,24 +752,41 @@ Future<void> main(List<String> args) async {
           ),
         ),
       );
-      final noteDetails = details(pendingNote);
+      final noteDetails =
+          pendingNote.toolRequests.first.metadata!['interrupt'] as Map;
       expectThat(
-        pendingNote.interrupts.single.name == 'manage_notes' &&
+        pendingNote.finishReason == AgentFinishReason.interrupted &&
+            pendingNote.interrupts.length == 2 &&
+            pendingNote.interrupts.every((it) => it.name == 'manage_notes') &&
             noteDetails['type'] == 'note_device_operation' &&
             noteDetails['operation'] is Map &&
             (noteDetails['operation'] as Map)['action'] == 'create',
         'the installed notes plugin must reach the real device write interrupt',
         noteDetails,
       );
+      final seen = <String?>[];
+      final replies = await AgentReplyCollector().collect(
+        pendingNote.toolRequests,
+        isCurrent: () => true,
+        handle: (interrupt, _) async {
+          seen.add(interrupt.ref);
+          return interrupt.respond(
+            interrupt.ref == 'second-note'
+                ? {'status': 'skipped'}
+                : {
+                    'status': 'saved',
+                    'note': {'id': 42, 'title': '采购运费'},
+                  },
+          );
+        },
+      );
+      expectThat(
+        seen.join(',') == 'create-conversation-note,second-note',
+        'both device requests must run in order exactly once',
+        seen,
+      );
       final doneNote = await finish(
-        notes.resumeStream(
-          respond: [
-            pendingNote.interrupts.single.respond({
-              'status': 'saved',
-              'note': {'id': 42, 'title': '采购运费'},
-            }),
-          ],
-        ),
+        notes.resumeStream(respond: replies!.respond),
       );
       expectThat(
         doneNote.finishReason == AgentFinishReason.stop &&
@@ -1088,6 +1126,92 @@ Future<void> main(List<String> args) async {
           mcp.opened.every((id) => id == selectedConnection),
       'only the approved connection at the duplicate endpoint may be called',
       {'opened': mcp.opened, 'called': mcpCalls},
+    );
+
+    final version = store
+        .get('cap/alice/$directCap')!
+        .value['current_version_id'];
+    const connector = {'type': 'mcp', 'id': selectedConnection};
+    final selection = {
+      ...connector,
+      'selected_capabilities': [
+        {'type': 'builtin_skill', 'id': 'conversation-notes'},
+        {'type': 'skill', 'id': directCap, 'version_id': version},
+        {'type': 'builtin_skill', 'id': 'web-screenshot'},
+      ],
+      'selected_mcp_connections': [connector],
+    };
+    final combined = alice.chat();
+    final lookup = await finish(
+      combined.sendStream(
+        message: turn(
+          'combined-selections',
+          combinedChat,
+          deviceNoteTools: true,
+          selection: selection,
+        ),
+      ),
+    );
+    expectThat(
+      lookup.interrupts.singleOrNull?.name == 'manage_notes',
+      'combined selection did not reach the notes tool',
+      lookup.finishReason,
+    );
+    final lookedUp = await finish(
+      combined.resumeStream(
+        respond: [
+          lookup.interrupts.single.respond({'ok': true, 'results': []}),
+        ],
+      ),
+    );
+    expectThat(
+      lookedUp.text.contains('没有找到') &&
+          lookedUp.sessionId == lookup.sessionId &&
+          mcpCalls.length == 1 &&
+          imageCalls == 0,
+      'selection alone should not call a connector or image provider',
+      lookedUp.text,
+    );
+
+    final illustration = alice.chat();
+    final search = await finish(
+      illustration.sendStream(
+        message: turn(
+          'combined-image',
+          combinedImageChat,
+          deviceNoteTools: true,
+          selection: selection,
+        ),
+      ),
+    );
+    expectThat(
+      search.interrupts.singleOrNull?.name == 'manage_notes' && imageCalls == 0,
+      'the reference should be read before drawing',
+      search.finishReason,
+    );
+    final illustrated = await finish(
+      illustration.resumeStream(
+        respond: [
+          search.interrupts.single.respond({
+            'ok': true,
+            'results': [
+              {'title': '光合作用', 'text': '叶绿体利用光能'},
+            ],
+          }),
+        ],
+      ),
+    );
+    final artifacts = store
+        .get('task/alice/combined-image')!
+        .value['artifacts'];
+    expectThat(
+      illustrated.text.contains('光能') &&
+          imageCalls == 1 &&
+          mcpCalls.length == 1 &&
+          artifacts is List &&
+          artifacts.single['media_type'] == 'image/png',
+      'a text request should deliver one image alongside other selections',
+      illustrated.finishReason,
     );
 
     final created = await finish(

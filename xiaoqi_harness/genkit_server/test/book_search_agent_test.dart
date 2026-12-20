@@ -71,7 +71,7 @@ void main() {
   );
 
   test(
-    'label-only messages ask once without prior tasks, device access or tools',
+    'label-only messages clarify with public context but no prior tools, permissions or device work',
     () async {
       final model = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => model.close(force: true));
@@ -95,7 +95,7 @@ void main() {
                     'delta': {
                       'content': requests.length == 3
                           ? '已经调用 memory-management'
-                          : '你想用「${['创建技能', '创建图像', '记忆管理', '不'][requests.length - 1]}」做什么？',
+                          : '你想用「${['创建技能', '超级笔记', '记忆管理', '不'][requests.length - 1]}」做什么？',
                     },
                     'finish_reason': 'stop',
                   },
@@ -108,7 +108,7 @@ void main() {
         if (requests.length == 4) await model.close();
       });
       final result = await runFixture(model.port, args: ['tag-submissions']);
-      const labels = ['创建技能', '创建图像', '记忆管理', '不'];
+      const labels = ['创建技能', '超级笔记', '记忆管理', '不'];
       expect(requests, hasLength(labels.length));
       expect(result['format'], '你想把什么内容做成表格？');
       expect(
@@ -125,13 +125,20 @@ void main() {
       expect(offline['awaiting'], isFalse);
       for (final (i, label) in labels.indexed) {
         final messages = (requests[i]['messages'] as List).whereType<Map>();
-        final user = messages.where((m) => m['role'] == 'user').single;
+        final dialogue = messages.where((m) => m['role'] != 'system').toList();
+        expect(dialogue.map((m) => m['role']), ['user', 'assistant', 'user']);
+        expect(jsonEncode(dialogue.first['content']), contains('继续查上一份资料'));
+        expect(jsonEncode(dialogue[1]['content']), contains('好的'));
+        expect(
+          jsonEncode(messages.toList()),
+          isNot(contains('PRIVATE_PRIOR_RESULT')),
+        );
+        final user = dialogue.last;
         final systemText = jsonEncode(
           messages.where((m) => m['role'] == 'system').toList(),
         );
         expect(systemText, isNot(contains('<skills>')));
         expect(requests[i]['tools'], anyOf(isNull, isEmpty));
-        expect(messages.where((m) => m['role'] == 'assistant'), isEmpty);
         expect(user['content'], [
           {'type': 'text', 'text': label},
         ]);

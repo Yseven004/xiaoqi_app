@@ -135,16 +135,16 @@ Future<Map<String, dynamic>> runConversationNoteAction({
       if (matches.length != 1) {
         return {'ok': false, 'error': '请明确指定要更换封面的笔记本'};
       }
-      final bytes = await download(16 * 1024 * 1024);
-      if (scope != await DatabaseService.currentPrivateNoteScope() ||
-          !isCurrent()) {
-        throw StateError('账号已切换');
-      }
-      final notebook = await DatabaseService().setNotebookCover(
+      return await service.setCover(
+        conversationId: conversationId,
+        operationId: operationId,
+        expectedAccountScope: scope,
         notebookId: matches.single['id'] as int,
-        imageBytes: bytes,
+        artifactTask: asset?['task_id'] as String? ?? '',
+        artifactId: asset?['id'] as String? ?? '',
+        download: () => download(16 * 1024 * 1024),
+        isCurrent: isCurrent,
       );
-      return {'ok': true, 'notebook': notebook.name, 'status': 'saved'};
     }
 
     try {

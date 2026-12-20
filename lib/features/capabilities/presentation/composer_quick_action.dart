@@ -11,7 +11,6 @@ enum ComposerQuickAction {
     '插件',
     '说说你想做的事，让 π 帮你创建能重复使用的技能、插件或 MCP 工具',
   ),
-  createImage('create-image', '创建图像', '图像工具'),
   visualize(
     noteVisualizationSkillId,
     noteVisualizationDisplayName,
@@ -39,15 +38,13 @@ enum ComposerQuickAction {
   final String id;
   final String label;
   final String role;
-  String? get _catalogId => switch (this) {
-    createImage => null,
+  String get _catalogId => switch (this) {
     drawing => 'drawing-board',
     _ => id,
   };
 
   Widget withLabelInk(Widget Function(Color) build, {Color? background}) {
     final catalogId = _catalogId;
-    if (catalogId == null) return build(const Color(0xFF19498D));
     return FutureBuilder<Color?>(
       key: ValueKey(catalogId),
       future: catalogIconTint(catalogId),
@@ -60,12 +57,8 @@ enum ComposerQuickAction {
     );
   }
 
-  Widget buildIcon() => this == createImage
-      ? marketIconArtwork(
-          'assets/icons/capabilities/home_quick_create_image.svg',
-        )
-      : CapabilityArtwork(
-          catalogId: _catalogId,
-          kind: this == superNotes || this == drawing ? 'plugin' : 'skill',
-        );
+  Widget buildIcon() => CapabilityArtwork(
+    catalogId: _catalogId,
+    kind: this == superNotes || this == drawing ? 'plugin' : 'skill',
+  );
 }

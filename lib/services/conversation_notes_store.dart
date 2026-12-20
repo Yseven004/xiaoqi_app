@@ -62,6 +62,82 @@ class ConversationNotesService {
 
   final DatabaseService _db;
 
+  /// Use the same operation key as note edits. Check before downloading an
+  /// image, then commit the receipt together with the notebook update. A
+  /// concurrent duplicate rolls back the update and discards its staged file.
+  Future<Map<String, dynamic>> setCover({
+    required String conversationId,
+    required String operationId,
+    required String expectedAccountScope,
+    required int notebookId,
+    required String artifactTask,
+    required String artifactId,
+    required Future<Uint8List> Function() download,
+    required bool Function() isCurrent,
+  }) async {
+    if ([
+      conversationId,
+      operationId,
+      artifactTask,
+      artifactId,
+    ].any((s) => s.trim().isEmpty)) {
+      throw const FormatException('笔记本封面缺少原始操作信息');
+    }
+    final digest = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode(['set_cover', notebookId, artifactTask, artifactId]),
+          ),
+        )
+        .toString();
+    void check(String? scope) {
+      if (scope != expectedAccountScope || !isCurrent()) {
+        throw StateError('封面操作已停止或账号已切换');
+      }
+    }
+
+    Future<Map<String, dynamic>?> previous() =>
+        _db.editorTransaction((tx, scope) {
+          check(scope);
+          return _operationResult(
+            tx,
+            expectedAccountScope,
+            conversationId,
+            operationId,
+            digest,
+          );
+        });
+    final saved = await previous();
+    if (saved != null) return saved;
+    final bytes = await download();
+    check(await DatabaseService.currentPrivateNoteScope());
+    late Map<String, dynamic> result;
+    try {
+      await _db._saveNotebookIdentity(
+        notebookId,
+        coverImage: bytes,
+        onSave: (tx, scope, notebook) async {
+          check(scope);
+          result = {'ok': true, 'notebook': notebook.name, 'status': 'saved'};
+          await _saveOperation(
+            tx,
+            scope,
+            conversationId,
+            operationId,
+            digest,
+            result,
+          );
+          check(scope);
+        },
+      );
+    } on DatabaseException {
+      final concurrent = await previous();
+      if (concurrent == null) rethrow;
+      return concurrent;
+    }
+    return result;
+  }
+
   Future<Map<String, dynamic>> run(
     Map<String, dynamic> request, {
     required String conversationId,
@@ -135,21 +211,14 @@ class ConversationNotesService {
           utf8.encode(jsonEncode([originalRequest ?? request, learningTaskId])),
         )
         .toString();
-    final operationKey = [scope, conversationId, operationId];
-    final previous = await tx.query(
-      'conversation_note_operations',
-      columns: ['digest', 'result'],
-      where: 'scope = ? AND conversation_id = ? AND operation_id = ?',
-      whereArgs: operationKey,
+    final previous = await _operationResult(
+      tx,
+      scope,
+      conversationId,
+      operationId,
+      digest,
     );
-    if (previous.isNotEmpty) {
-      final saved = previous.single;
-      if (saved['digest'] != digest) throw StateError('笔记操作标识已使用');
-      return {
-        ...jsonDecode(saved['result'] as String) as Map<String, dynamic>,
-        'replayed': true,
-      };
-    }
+    if (previous != null) return previous;
 
     final result = await _write(
       tx,
@@ -163,6 +232,47 @@ class ConversationNotesService {
       confirmation,
       attachments,
     );
+    await _saveOperation(
+      tx,
+      scope,
+      conversationId,
+      operationId,
+      digest,
+      result,
+    );
+    return result;
+  });
+
+  Future<Map<String, dynamic>?> _operationResult(
+    Transaction tx,
+    String scope,
+    String conversationId,
+    String operationId,
+    String digest,
+  ) async {
+    final previous = await tx.query(
+      'conversation_note_operations',
+      columns: ['digest', 'result'],
+      where: 'scope = ? AND conversation_id = ? AND operation_id = ?',
+      whereArgs: [scope, conversationId, operationId],
+    );
+    if (previous.isEmpty) return null;
+    final saved = previous.single;
+    if (saved['digest'] != digest) throw StateError('笔记操作标识已使用');
+    return {
+      ...jsonDecode(saved['result'] as String) as Map<String, dynamic>,
+      'replayed': true,
+    };
+  }
+
+  Future<void> _saveOperation(
+    Transaction tx,
+    String scope,
+    String conversationId,
+    String operationId,
+    String digest,
+    Map<String, dynamic> result,
+  ) async {
     await tx.insert('conversation_note_operations', {
       'scope': scope,
       'conversation_id': conversationId,
@@ -170,8 +280,7 @@ class ConversationNotesService {
       'digest': digest,
       'result': jsonEncode(result),
     });
-    return result;
-  });
+  }
 
   Future<Map<String, dynamic>> _search(
     Transaction tx,

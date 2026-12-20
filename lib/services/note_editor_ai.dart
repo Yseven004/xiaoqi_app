@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:genkit/experimental_client.dart' as client;
 import 'package:genkit/genkit.dart' as genkit;
@@ -11,7 +10,6 @@ import 'ai_service.dart' show AiException;
 import 'home_chat_model_preferences.dart';
 
 typedef NoteEditorReply = ({String answer, String? replacement});
-typedef NoteGeneratedImage = ({String name, String mimeType, Uint8List bytes});
 
 /// Reuses the authenticated Genkit transport and the SDK-owned chat handle.
 class NoteEditingAgent {
@@ -165,71 +163,3 @@ Object? _decodeModelJson(String value) => jsonDecode(
       )
       .replaceFirst(RegExp(r'\s*\x60\x60\x60$'), ''),
 );
-
-Future<NoteGeneratedImage> generateNoteImage({
-  required String request,
-  required bool Function() isCurrent,
-}) async {
-  final cloud = CapabilityCloudSync.instance;
-  final preferences = HomeChatModelPreferences.instance;
-  await preferences.load();
-  final authorization = (await cloud.authenticatedHeaders())['Authorization']!;
-  final model = preferences.defaultSelection.value;
-  if (!isCurrent()) throw const AiException('笔记已关闭或账号已更换');
-  final id = CapabilityCloudSync.newTaskId();
-  final task = await cloud.createAgentTask(
-    taskId: id,
-    expectedAuthorization: authorization,
-    messages: [
-      {'role': 'user', 'content': request},
-    ],
-    modelId: model.modelId,
-    reasoningLevel: model.reasoningLevel.name,
-    capability: const {'type': 'action', 'id': 'create-image'},
-  );
-  if (task['task_id'] != id) throw const AiException('任务编号有误，请重试');
-  await for (final event in cloud.watchTask(
-    id,
-    imageGeneration: true,
-    expectedAuthorization: authorization,
-  )) {
-    if (!isCurrent()) throw const AiException('笔记已关闭或账号已更换');
-    if (event['type'] == 'error') {
-      throw AiException(event['message']?.toString() ?? '生成图片失败，请重试');
-    }
-    if (event['type'] != 'completed' && event['type'] != 'artifacts_ready') {
-      continue;
-    }
-    final list = event['artifacts'];
-    if (list is! List) continue;
-    for (final item in list.whereType<Map>()) {
-      final mimeType = item['media_type'];
-      final extension = switch (mimeType) {
-        'image/png' => 'png',
-        'image/jpeg' => 'jpg',
-        'image/webp' => 'webp',
-        _ => null,
-      };
-      if (extension == null || mimeType is! String || item['id'] is! String) {
-        continue;
-      }
-      final bytes = await cloud.downloadTaskArtifact(
-        id,
-        item['id'] as String,
-        cacheImage: true,
-        expectedAuthorization: authorization,
-      );
-      if (!isCurrent()) throw const AiException('笔记已关闭或账号已更换');
-      return (name: '生成图片.$extension', mimeType: mimeType, bytes: bytes);
-    }
-  }
-  throw const AiException('未收到生成图片，请重试');
-}
-
-String noteEditorAiError(Object error, String fallback) {
-  if (error is AiException) return error.message;
-  if (error is StateError && error.message == '请先登录个人账号') {
-    return '请先登录个人账号';
-  }
-  return fallback;
-}

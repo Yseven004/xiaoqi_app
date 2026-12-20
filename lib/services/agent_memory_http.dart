@@ -12,19 +12,21 @@ class MemoryDeviceChannel {
   final AgentMemoryStore store;
   final AgentMemoryScope scope;
   final String text;
-  String? _ref;
-  Map? _receipt;
+  final _receipts = <String, Map>{};
   void bind(String ref, Map receipt) {
-    _ref = ref;
-    _receipt = receipt;
+    if (receipt['revision'] == null) return;
+    _receipts.removeWhere((_, old) => old['revision'] != receipt['revision']);
+    _receipts[ref] = receipt;
   }
 
-  bool owns(Map input) =>
-      _receipt != null &&
-      _receipt!['revision'] == input['revision'] &&
-      (_receipt!['matches'] as List? ?? []).whereType<Map>().any(
-        (e) => e['ref'] == input['ref'],
-      );
+  bool owns(Map input) => _receipts.values.any(
+    (receipt) =>
+        receipt['revision'] == input['revision'] &&
+        (receipt['matches'] as List? ?? []).whereType<Map>().any(
+          (e) => e['ref'] == input['ref'],
+        ),
+  );
+
   Future<void> attach(http.Request request, Map data, bool fresh) async {
     request.followRedirects = false;
     request.headers['x-pi-memory-tools'] = memoryVersion;
@@ -36,21 +38,29 @@ class MemoryDeviceChannel {
     }
     final resume = data['resume'];
     final responses = resume is Map ? resume['respond'] : null;
-    if (responses is! List || _ref == null || _receipt == null) return;
+    if (responses is! List || _receipts.isEmpty) return;
+    final matches = <Map>[];
     for (final r in responses.whereType<Map>()) {
       final part = r['toolResponse'];
-      if (part is! Map ||
-          part['name'] != 'recall_memory' ||
-          part['ref'] != _ref) {
+      if (part is! Map || part['name'] != 'recall_memory') continue;
+      final receipt = _receipts[part['ref']];
+      if (receipt == null ||
+          jsonEncode(part['output']) != jsonEncode(receipt)) {
         continue;
       }
-      final excerpts = await store.excerpts(scope, text, _receipt!);
-      if (excerpts.isNotEmpty) {
-        request.headers['x-pi-memory'] = base64UrlEncode(
-          utf8.encode(jsonEncode(excerpts)),
-        );
-      }
-      break;
+      matches.addAll((receipt['matches'] as List? ?? []).whereType<Map>());
+    }
+    if (matches.isEmpty) return;
+    // Merge refs before reading the document. The three-excerpt limit applies
+    // to the whole request even with several parallel recall calls.
+    final excerpts = await store.excerpts(scope, text, {
+      'revision': _receipts.values.first['revision'],
+      'matches': matches,
+    });
+    if (excerpts.isNotEmpty) {
+      request.headers['x-pi-memory'] = base64UrlEncode(
+        utf8.encode(jsonEncode(excerpts)),
+      );
     }
   }
 }

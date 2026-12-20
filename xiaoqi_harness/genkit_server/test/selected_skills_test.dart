@@ -51,6 +51,33 @@ void main() {
     );
   });
 
+  test(
+    'built-ins validate each label, deduplicate aliases and ignore personal namesakes',
+    () {
+      final tools = [
+        {'type': 'builtin_skill', 'id': superNotesId},
+        {'type': 'builtin_skill', 'id': notesDetailId},
+        {'type': 'plugin', 'id': browserOperationId, 'version_id': 'private'},
+        {'type': 'builtin_skill', 'id': noteVisualizationSkillId},
+      ];
+      expect(
+        selectedBuiltinCapabilities({'selected_capabilities': tools}),
+        unorderedEquals([superNotesId, noteVisualizationSkillId]),
+      );
+      for (final index in [0, tools.length]) {
+        final choices = [...tools]
+          ..insert(index, {'type': 'builtin_skill', 'id': 'missing'});
+        expect(
+          () => selectedBuiltinCapabilities({
+            ...tools.first,
+            'selected_capabilities': choices,
+          }),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
   test('browser discovery does not depend on shortcut visibility', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');
     final menu = ToolMenuPreferences(store, 'tenant-a', 'account-a');

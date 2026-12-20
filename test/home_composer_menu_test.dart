@@ -9,6 +9,7 @@ import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skills_plugins_composer_controls.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
 import 'package:xiaoqi_app/widgets/home_composer_menu.dart';
 import 'package:xiaoqi_app/widgets/home_chat_attachment_action_panel.dart';
@@ -532,6 +533,8 @@ void main() {
     var marketOpens = 0;
     var editorTaps = 0;
     var toolTaps = 0;
+    final draft = CapabilityTagTextController()..text = '整理课堂要点';
+    addTearDown(draft.dispose);
     Map<String, Object?>? selected;
     await tester.pumpWidget(
       MaterialApp(
@@ -545,7 +548,10 @@ void main() {
                 isSignedIn: false,
                 onOpenMenu: () {},
                 onOpenMarket: () => marketOpens++,
-                onCapabilitySelected: (value) => selected = value,
+                onCapabilitySelected: (value) {
+                  selected = value;
+                  expect(draft.insertCapability(value), isTrue);
+                },
                 onDrawingSelected: () {},
                 onSaveReviewDraft: (_) async {},
                 onReviseReviewDraft: (_) async {},
@@ -642,6 +648,22 @@ void main() {
       'id': 'create-skill',
       'name': '创建工具',
     });
+    expect(panel, findsNothing);
+    await tester.tap(skills);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('超级笔记'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('超级笔记'));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(draft.messageText, '整理课堂要点');
+    expect(
+      CapabilityTagTextController.submittedLabels(
+        draft.messageText,
+        draft.messageMetadata(),
+      ),
+      ['创建工具', '超级笔记'],
+    );
     await tester.tap(skills);
     await tester.pumpAndSettle();
 

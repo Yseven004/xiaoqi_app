@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
-import '../features/capabilities/data/capability_models.dart' show noteEditorId;
+import '../features/capabilities/data/capability_models.dart'
+    show noteEditorId, selectedTools, isInstalledSelection;
 import '../features/capabilities/data/capability_store.dart';
 import '../models/learning_note_delta.dart';
 import 'database_service.dart';
@@ -15,11 +16,10 @@ abstract final class LearningNotesService {
 
   static Future<bool> selected(Map<String, Object?>? capability) async {
     if (capability == null) return false;
-    final raw = capability['selected_capabilities'];
-    final refs = raw is List ? raw : [capability];
+    final refs = selectedTools(capability).where(isInstalledSelection);
     final owner = await CapabilityCloudSync.instance.capabilityOwnerEmail;
     if (owner == null) return false;
-    for (final item in refs.whereType<Map>()) {
+    for (final item in refs) {
       final id = item['id'];
       if (id is! String) continue;
       final record = await CapabilityStore.instance.findForOwner(id, owner);

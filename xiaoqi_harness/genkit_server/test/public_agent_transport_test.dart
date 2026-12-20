@@ -24,6 +24,20 @@ void main() {
         'toolRequest': {'name': 'tool', 'input': 'private-false-interrupt'},
         'metadata': {'interrupt': false},
       },
+      for (final result in [null, 'private-result'])
+        {
+          'toolRequest': {
+            'name': 'private-completed',
+            'input': 'private-completed-input',
+          },
+          'metadata': {
+            'interrupt': {
+              'type': 'mcp_tool_approval',
+              'approval_hash': 'private-old-approval',
+            },
+            'pendingOutput': result,
+          },
+        },
       {
         'toolResponse': {'name': 'execute_python', 'output': 'private-output'},
       },

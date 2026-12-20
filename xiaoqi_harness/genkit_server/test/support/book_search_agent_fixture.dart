@@ -119,7 +119,7 @@ Future<void> main(List<String> args) async {
       final records = <Map>[];
       for (final (id, label) in [
         ('create-skill', '创建技能'),
-        ('create-image', '创建图像'),
+        ('conversation-notes', '超级笔记'),
         ('memory-management', '记忆管理'),
         ('source', '不'),
         ('find-skills', 'Find Skills'),
@@ -144,6 +144,30 @@ Future<void> main(List<String> args) async {
             Message(
               role: Role.user,
               content: [TextPart(text: '继续查上一份资料')],
+            ),
+            Message(
+              role: Role.model,
+              content: [
+                ToolRequestPart(
+                  toolRequest: ToolRequest(
+                    name: 'old_lookup',
+                    ref: 'past',
+                    input: {'query': 'PRIVATE_PRIOR_RESULT'},
+                  ),
+                ),
+              ],
+            ),
+            Message(
+              role: Role.tool,
+              content: [
+                ToolResponsePart(
+                  toolResponse: ToolResponse(
+                    name: 'old_lookup',
+                    ref: 'past',
+                    output: 'PRIVATE_PRIOR_RESULT',
+                  ),
+                ),
+              ],
             ),
             Message(
               role: Role.model,

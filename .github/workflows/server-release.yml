@@ -45,14 +45,14 @@ jobs:
           from server_test_shards import plan_matrix
           event=os.environ['EVENT_NAME']
           commit=os.environ['SOURCE_COMMIT']
-          # scope-baseline-v3: older successful runs did not prove cumulative checks.
+          # scope-baseline-v4: require the shared tool and client suites as a baseline.
           try:
               before=subprocess.check_output(['gh','run','list','--workflow','server-release.yml','--status','success','--branch','main','--limit','1','--json','headSha','--jq','.[0].headSha // empty'],text=True).strip()
               if before and subprocess.run(['git','merge-base','--is-ancestor',before,commit]).returncode:
                   before=''
               if before:
                   baseline_workflow=subprocess.check_output(['git','show',before+':.github/workflows/server-release.yml'],text=True)
-                  if '# scope-baseline-v3:' not in baseline_workflow:
+                  if '# scope-baseline-v4:' not in baseline_workflow:
                       before=''
           except subprocess.CalledProcessError:
               before=''
@@ -151,12 +151,19 @@ jobs:
             --cache-to type=gha,mode=max,scope=app-tests-"$TEST_SCOPE" \
             -f genkit_server/Dockerfile .
 
+  client-tests:
+    needs: plan
+    if: needs.plan.outputs.app_tests == 'true'
+    uses: ./.github/workflows/agent-client-tests.yml
+    permissions:
+      contents: read
+
   build:
-    needs: [plan, server-tests]
+    needs: [plan, server-tests, client-tests]
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' &&
-          ((needs.plan.outputs.app_tests == 'true' && needs.server-tests.result == 'success') ||
-           (needs.plan.outputs.app_tests == 'false' && needs.server-tests.result == 'skipped')) }}
+          ((needs.plan.outputs.app_tests == 'true' && needs.server-tests.result == 'success' && needs.client-tests.result == 'success') ||
+           (needs.plan.outputs.app_tests == 'false' && needs.server-tests.result == 'skipped' && needs.client-tests.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

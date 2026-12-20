@@ -68,9 +68,11 @@ import 'account_profile.dart';
 import 'app_homepage.dart';
 import 'agent_documents.dart';
 import 'agent_runtime.dart';
+import 'agent_tool_protocol.dart';
 import 'device_memory_context.dart';
 import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/memory.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
 import 'book_metadata_service.dart';
@@ -181,19 +183,6 @@ final _deepSeekBaseUrl =
       message:
           '图片生成失败：服务端没有配置火山引擎 Ark 密钥（ARK_API_KEY）。'
           '请在实际连接的 API 服务器配置密钥并重启服务。',
-      details: details,
-    );
-  }
-  if (imageGeneration &&
-      (normalized.contains('create-image') ||
-          normalized.contains('所选技能') ||
-          normalized.contains('技能不存在') ||
-          normalized.contains('技能 id 无效'))) {
-    return (
-      code: 'image_action_not_deployed',
-      message:
-          '图片生成失败：服务端把“创建图像”当成了普通技能加载；该内置动作没有技能版本 ID（version_id），'
-          '所以在调用 Seedream 前就失败了。请更新并重启当前连接的 Genkit 服务端，使其支持 create-image 动作。',
       details: details,
     );
   }
@@ -2816,7 +2805,7 @@ class XiaoqiApi {
         throw const FormatException('新消息必须来自用户，工具答复请使用原中断继续');
       }
       final parentSnapshot = session.lastSnapshot;
-      var messages = _coalesceRepeatedToolInterrupts(
+      var messages = normalizeToolHistory(
         _bindMaterialSourceSnapshot(session.getMessages(), parentSnapshot),
       );
       final rawResume = input.message?.metadata?['xiaoqi_agent_resume'];
@@ -3311,9 +3300,10 @@ class XiaoqiApi {
         'partially_completed',
       }.contains(settled['status']);
       final checkpoint = settled['agent_snapshot_id'];
-      final snapshotInterrupt = _interruptData(messages)?['type'];
-      final reopenCapabilityInterrupt =
-          _capabilityInterrupts.contains(snapshotInterrupt) &&
+      final snapshotPrompt = _interruptData(messages);
+      final snapshotInterrupt = snapshotPrompt?['type']?.toString();
+      final reopenInterrupt =
+          snapshotPrompt != null &&
           resumeControl != null &&
           const {'paused', 'cancelled'}.contains(settled['status']);
       final recoveringInput =
@@ -3321,10 +3311,10 @@ class XiaoqiApi {
           context['_background_restart'] == true;
       // A transport retry carries the original turn metadata. A new A2UI
       // action can inherit metadata from the previous message.
-      final replay =
+      var replay =
           !hasResumeAction &&
           !recoveringInput &&
-          (reopenCapabilityInterrupt ||
+          (reopenInterrupt ||
               (done || pending) &&
                   (input.message == null ||
                       resumeControl != null ||
@@ -3373,6 +3363,33 @@ class XiaoqiApi {
           }
         }
       }
+      if (hasResumeAction) {
+        if (input.message != null) {
+          throw GenkitException(
+            '请分别提交新消息和工具答复。',
+            status: StatusCode.invalidArgument,
+          );
+        }
+        try {
+          validateToolResume(messages.lastOrNull, input.resume!);
+        } on StaleToolApproval catch (error) {
+          // Keep the existing single-prompt UX for an outdated decision.
+          // Do not rerun the tool or re-prompt a whole mixed batch.
+          if (pendingToolRequests(messageToolCalls(messages.last)).length !=
+              1) {
+            throw GenkitException(
+              error.message,
+              status: StatusCode.failedPrecondition,
+            );
+          }
+          replay = true;
+        } on ToolBatchException catch (error) {
+          throw GenkitException(
+            error.message,
+            status: StatusCode.invalidArgument,
+          );
+        }
+      }
       if (replay) {
         final saved = checkpoint is! String
             ? null
@@ -3388,7 +3405,7 @@ class XiaoqiApi {
             saved.sessionId == sessionId &&
             history != null &&
             history.isNotEmpty;
-        if (reopenCapabilityInterrupt) {
+        if (reopenInterrupt) {
           if (!sameSession ||
               checkpoint != turnContext.parentSnapshotId ||
               _controllers.containsKey(executionKey)) {
@@ -3397,6 +3414,7 @@ class XiaoqiApi {
               status: StatusCode.failedPrecondition,
             );
           }
+          pendingToolRequests(messageToolCalls(messages.last));
           // The user explicitly reopened a suspended approval. Only the
           // original Genkit interrupt can be answered, no tool runs here.
           _mutateTask(
@@ -3406,14 +3424,15 @@ class XiaoqiApi {
           _setRemoteAgentTaskStatus(
             tenantId,
             taskId,
-            'waiting_for_user',
-            interruptType: snapshotInterrupt?.toString(),
+            _interruptStatus(snapshotInterrupt),
+            pendingQuestion: _interruptQuestion(snapshotPrompt),
+            interruptType: snapshotInterrupt,
           );
         }
         if (sameSession) {
           // Restore the actual transcript, including tool refs, once. The
           // task result is a presentation string, not another model message.
-          session.setMessages(history);
+          session.setMessages(normalizeToolHistory(history));
         } else if (!done ||
             _taskDelivery.isExpired(settled) ||
             turnContext.parentSnapshotId != null) {
@@ -3456,20 +3475,18 @@ class XiaoqiApi {
         );
         session.addArtifacts(_remoteAgentArtifacts(tenantId, taskId));
         if (pending ||
-            reopenCapabilityInterrupt ||
+            reopenInterrupt ||
             settled['status'] == 'partially_completed') {
           session.addArtifacts([
             _remoteAgentStatusArtifact(
               taskId,
-              reopenCapabilityInterrupt
-                  ? store.get(executionKey)!.value
-                  : settled,
-              interruptType: snapshotInterrupt?.toString(),
+              reopenInterrupt ? store.get(executionKey)!.value : settled,
+              interruptType: snapshotInterrupt,
             ),
           ]);
         }
         return TurnResult(
-          finishReason: reopenCapabilityInterrupt
+          finishReason: reopenInterrupt
               ? AgentFinishReason.interrupted
               : saved?.finishReason ?? AgentFinishReason.stop,
         );
@@ -4135,15 +4152,27 @@ class XiaoqiApi {
                 .whereType<String>()
                 .toSet() ??
             const <String>{};
-        publicProcess.acknowledgeResponses(
-          result.messages
-              .where((message) => message.role == Role.tool)
-              .expand((message) => message.content)
-              .map((part) => part.toolResponsePart?.toolResponse.ref)
-              .whereType<String>()
-              .where(resumedRefs.contains),
+        final resultMessages = normalizeToolHistory(
+          result.messages,
+          respond: result.finishReason == AgentFinishReason.interrupted
+              ? input.resume?.respond
+              : null,
         );
-        final resultMessages = _coalesceRepeatedToolInterrupts(result.messages);
+        publicProcess.acknowledgeResponses([
+          // A provider may reuse a ref from an older turn. Only the new
+          // responses or receipts on this batch can settle its pending rows.
+          for (final message in resultMessages.skip(messages.length))
+            if (message.role == Role.tool)
+              for (final part in message.content)
+                if (part.toolResponse?.ref case final String ref
+                    when resumedRefs.contains(ref))
+                  ref,
+          for (final part
+              in resultMessages.lastOrNull?.content ?? const <Part>[])
+            if (hasToolResult(part.metadata) &&
+                resumedRefs.contains(part.toolRequest?.ref))
+              part.toolRequest!.ref!,
+        ]);
         for (
           var index = 0;
           index < messages.length && index < resultMessages.length;
@@ -4246,7 +4275,7 @@ class XiaoqiApi {
         }
         final taskValue =
             store.get('task/$tenantId/$taskId')?.value ?? const {};
-        final interruptData = _interruptData(result.messages);
+        final interruptData = _interruptData(resultMessages);
         final interruptType = interruptData?['type']?.toString();
         if (readingDiscussion && interruptType == 'file_lookup') {
           cleanConfig[_readingDiscussionTaskContextKey] = true;
@@ -4287,10 +4316,7 @@ class XiaoqiApi {
               }.contains(result.finishReason)
             ? 'failed'
             : result.finishReason == AgentFinishReason.interrupted
-            ? interruptType == 'user_questions' ||
-                      _capabilityInterrupts.contains(interruptType)
-                  ? 'waiting_for_user'
-                  : 'awaiting_network_permission'
+            ? _interruptStatus(interruptType)
             : result.waitingForUser
             ? 'waiting_for_user'
             : problemLimitReached ||
@@ -4779,10 +4805,7 @@ class XiaoqiApi {
         // Genkit 1.0.2 preserves completed siblings of a parallel interrupt
         // in pendingOutput, including null. Use only these actual receipts.
         final metadata = part.metadata;
-        if (metadata == null ||
-            metadata.containsKey('interrupt') ||
-            !metadata.containsKey('pendingOutput'))
-          continue;
+        if (metadata == null || !hasToolResult(metadata)) continue;
         kept.add(ToolRequestPart(toolRequest: request));
         receipts.add(
           ToolResponsePart(
@@ -4809,47 +4832,22 @@ class XiaoqiApi {
     return branch;
   }
 
-  // Genkit 1.0.2 can append a replacement interrupt after the still-pending
-  // model message. A restart updated that request, so only its latest copy
-  // should reach the snapshot and the provider. Remove this when the locked
-  // SDK keeps one pending message across repeated restarts.
-  static List<Message> _coalesceRepeatedToolInterrupts(List<Message> messages) {
-    String? pendingContent(Message message) {
-      if (message.role != Role.model ||
-          !message.content.any(
-            (part) => part.isToolRequest && part.metadata?['interrupt'] != null,
-          ) ||
-          message.content.any(
-            (part) => part.isToolRequest && part.toolRequest?.ref == null,
-          )) {
-        return null;
-      }
-      return jsonEncode([
-        for (final part in message.content)
-          Map<String, dynamic>.of(part.toJson())..remove('metadata'),
-      ]);
-    }
-
-    final normalized = <Message>[];
-    String? previous;
-    for (final message in messages) {
-      final current = pendingContent(message);
-      if (current != null && current == previous) {
-        normalized[normalized.length - 1] = message;
-      } else {
-        normalized.add(message);
-      }
-      previous = current;
-    }
-    return normalized;
-  }
+  static String _interruptStatus(String? type) =>
+      type == 'user_questions' || _capabilityInterrupts.contains(type)
+      ? 'waiting_for_user'
+      : 'awaiting_network_permission';
 
   static Map<String, dynamic>? _interruptData(List<Message> messages) {
     final last = messages.lastOrNull;
-    if (last == null) return null;
-    for (final part in last.content.reversed) {
+    if (last == null || last.role != Role.model) return null;
+    for (final part in last.content) {
+      if (!part.isToolRequest || !needsToolReply(part.metadata)) continue;
       final value = part.metadata?['interrupt'];
       if (value is Map) return Map<String, dynamic>.from(value);
+      if (value == true &&
+          part.toolRequest?.name == 'request_network_permission') {
+        return const {'type': 'network_permission'};
+      }
     }
     return null;
   }
@@ -6412,6 +6410,23 @@ class XiaoqiApi {
         return _error('原面板请求的参数已变化', 409);
       if (saved?.value['phase'] == 'completed')
         return _json(saved!.value['response'] as Map);
+      final approval = body['approval'];
+      if (approval != null) {
+        if (approval is! Map<String, dynamic> ||
+            approval.length != 2 ||
+            approval['approved'] is! bool ||
+            approval['approval_hash'] is! String ||
+            (approval['approval_hash'] as String).trim().isEmpty) {
+          return _error('插件操作确认格式无效', 400);
+        }
+        if (saved?.value['phase'] != 'pending' ||
+            saved?.value['approval_hash'] != approval['approval_hash']) {
+          return _error('面板确认已变化，请从原操作重新确认', 409);
+        }
+      }
+      final active = runtime;
+      if (active is! GenkitXiaoqiAgentRuntime)
+        return _error('当前运行时未提供插件面板执行入口', 503);
       final priorCalls = store.list(
         'private_mcp_app_calls/${device.tenant}/$taskId/$app/',
         limit: 257,
@@ -6433,21 +6448,12 @@ class XiaoqiApi {
           'tool_name': tool,
           'arguments': arguments,
         }, null);
-      final active = runtime;
-      if (active is! GenkitXiaoqiAgentRuntime)
-        return _error('当前运行时未提供插件面板执行入口', 503);
       cancellation = CancellationController();
       controllerKey = taskKey;
       _appControllers[taskKey] = (
         callId: '$app:$call',
         controller: cancellation,
       );
-      final approval = body['approval'];
-      if (approval != null &&
-          (approval is! Map ||
-              approval['approved'] is! bool ||
-              approval['approval_hash'] is! String))
-        return _error('插件操作确认格式无效', 400);
       final panelProcess = PublicAgentProcess(_uuid.v4());
       final result = await active.runMcpAppAction(
         tenantId: device.tenant,
@@ -6456,9 +6462,7 @@ class XiaoqiApi {
         tool: tool,
         arguments: arguments,
         callId: call,
-        approval: approval == null
-            ? null
-            : Map<String, dynamic>.from(approval as Map),
+        approval: approval as Map<String, dynamic>?,
         cancellation: cancellation.token,
         onProcessEvent: (event) {
           final row = panelProcess.add(event);
@@ -6466,16 +6470,19 @@ class XiaoqiApi {
         },
       );
       if (result.finishReason == AgentFinishReason.interrupted) {
-        final pending = result.messages
-            .expand((message) => message.content)
-            .where((part) => part.isToolRequest)
-            .where((part) => part.metadata?['interrupt'] is Map)
-            .toList();
-        if (pending.isEmpty) throw StateError('面板操作被中断但没有可恢复的确认结果');
-        return _json({
-          'status': 'approval_required',
-          'approval': pending.first.metadata!['interrupt'],
-        });
+        // The panel dispatcher issues exactly one bound call. Never pick the
+        // first prompt from a transcript, or authorize a sibling by accident.
+        final prompt = mcpAppApproval(
+          result.messages,
+          callId: call,
+          tool: tool,
+        );
+        final current = store.get(actionKey)!;
+        store.put(actionKey, {
+          ...current.value,
+          'approval_hash': prompt['approval_hash'],
+        }, current.revision);
+        return _json({'status': 'approval_required', 'approval': prompt});
       }
       final output = jsonDecode(result.text);
       if (output is! Map<String, dynamic> ||

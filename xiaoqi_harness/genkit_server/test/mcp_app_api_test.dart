@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
+import 'package:genkit/experimental.dart';
 import 'package:genkit/genkit.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -18,6 +19,7 @@ class _Runtime extends GenkitXiaoqiAgentRuntime {
   _Runtime(CloudStore store)
     : super(store, ImageService(store, apiKey: 'unused'));
   int calls = 0;
+  List<Message>? prompts;
   Object? failure;
   Completer<void>? gate;
   void Function()? afterEffect;
@@ -38,6 +40,13 @@ class _Runtime extends GenkitXiaoqiAgentRuntime {
       await Future.any([gate!.future, cancellation.whenCancelled]);
     cancellation.throwIfCancelled();
     if (failure != null) throw failure!;
+    if (prompts != null && approval == null) {
+      return XiaoqiAgentTurnResult(
+        text: '',
+        messages: prompts!,
+        finishReason: AgentFinishReason.interrupted,
+      );
+    }
     afterEffect?.call();
     return XiaoqiAgentTurnResult(
       text: jsonEncode({
@@ -80,6 +89,22 @@ void main() {
     'tool_name': 'get-time',
     'arguments': <String, dynamic>{},
   };
+  ToolRequestPart prompt(String id, {bool completed = false}) =>
+      ToolRequestPart(
+        toolRequest: ToolRequest(
+          name: 'mcp_gateway',
+          ref: 'app-$id',
+          input: {},
+        ),
+        metadata: {
+          'interrupt': {
+            'type': 'mcp_tool_approval',
+            'tool_name': 'get-time',
+            'approval_hash': 'grant-$id',
+          },
+          if (completed) 'pendingOutput': null,
+        },
+      );
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('app-api-');
     store = CloudStore(root: directory.path);
@@ -174,6 +199,76 @@ void main() {
         ...cap.value,
         'enabled': false,
       }, cap.revision);
+      expect((await request('POST', body: call('one'))).statusCode, 409);
+      expect(runtime.calls, 1);
+    },
+  );
+  test(
+    'invalid approvals cannot reserve a panel or replace a current decision',
+    () async {
+      const grant = {'approved': true, 'approval_hash': 'grant-one'};
+      for (final approval in [
+        {'approved': true},
+        {...grant, 'approval_hash': ' '},
+        {...grant, 'refresh': true},
+      ]) {
+        expect(
+          (await request(
+            'POST',
+            body: {...call('bad'), 'approval': approval},
+          )).statusCode,
+          400,
+        );
+      }
+      expect(
+        (await request(
+          'POST',
+          body: {...call('one'), 'approval': grant},
+        )).statusCode,
+        409,
+      );
+      expect(runtime.calls, 0);
+      expect(store.list('private_mcp_app_calls/personal/task/$app/'), isEmpty);
+      runtime.prompts = [
+        Message(role: Role.model, content: [prompt('previous')]),
+        Message(
+          role: Role.model,
+          content: [prompt('done', completed: true), prompt('one')],
+        ),
+      ];
+      final pending = await request('POST', body: call('one'));
+      expect(pending.statusCode, 200);
+      expect(
+        jsonDecode(await pending.readAsString())['approval']['approval_hash'],
+        'grant-one',
+      );
+      for (final id in ['previous', 'done']) {
+        final stale = await request(
+          'POST',
+          body: {
+            ...call('one'),
+            'approval': {...grant, 'approval_hash': 'grant-$id'},
+          },
+        );
+        expect(stale.statusCode, 409);
+      }
+      expect(runtime.calls, 1);
+      for (var i = 0; i < 2; i++) {
+        final result = await request(
+          'POST',
+          body: {...call('one'), 'approval': grant},
+        );
+        expect(jsonDecode(await result.readAsString())['status'], 'completed');
+      }
+      expect(runtime.calls, 2);
+    },
+  );
+  test(
+    'the one-call panel cannot silently choose a prompt from a batch',
+    () async {
+      runtime.prompts = [
+        Message(role: Role.model, content: [prompt('one'), prompt('two')]),
+      ];
       expect((await request('POST', body: call('one'))).statusCode, 409);
       expect(runtime.calls, 1);
     },

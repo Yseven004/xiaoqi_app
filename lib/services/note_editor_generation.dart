@@ -69,18 +69,14 @@ class NoteGenerationService {
     String selection = '',
     String? operationId,
   }) async {
-    if (prompt.trim().isEmpty ||
-        blockId.isEmpty ||
-        !{'visualization', 'image'}.contains(kind)) {
+    if (prompt.trim().isEmpty || blockId.isEmpty || kind != 'visualization') {
       throw ArgumentError('请填写生成描述并选择目标块');
     }
     final account = await DatabaseService.currentPrivateNoteScope();
     if (account == null || account == 'local') {
       throw StateError('当前没有可用的生成服务会话');
     }
-    final visualization = kind == 'visualization'
-        ? await noteVisualizationSelection()
-        : null;
+    final visualization = await noteVisualizationSelection();
     final auth = (await _cloud.authenticatedHeaders())['Authorization']!;
     final id = operationId ?? CapabilityCloudSync.newTaskId();
     String? canvasSize;
@@ -143,7 +139,6 @@ class NoteGenerationService {
       final launched = _dispatch(
         noteId,
         id,
-        kind,
         prompt,
         selection,
         auth,
@@ -160,12 +155,11 @@ class NoteGenerationService {
   Future<void> _dispatch(
     int noteId,
     String id,
-    String kind,
     String prompt,
     String selection,
     String auth,
     String? canvasSize,
-    Map<String, Object?>? visualization,
+    Map<String, Object?> visualization,
   ) async {
     final prefs = HomeChatModelPreferences.instance;
     await prefs.load();
@@ -174,25 +168,6 @@ class NoteGenerationService {
     );
     if (op['status'] != 'running') throw StateError('生成操作已取消或替换');
     final model = prefs.defaultSelection.value;
-    if (kind == 'image') {
-      final task = await _cloud.createAgentTask(
-        taskId: id,
-        expectedAuthorization: auth,
-        modelId: model.modelId,
-        reasoningLevel: model.reasoningLevel.name,
-        messages: [
-          {
-            'role': 'user',
-            'content': canvasSize == null
-                ? prompt
-                : '$prompt\n按 $canvasSize 的画布宽高比构图。',
-          },
-        ],
-        capability: const {'type': 'action', 'id': 'create-image'},
-      );
-      if (task['task_id'] != id) throw StateError('生成任务编号不匹配');
-      return;
-    }
     final agent = _cloud.createRemoteAgent(expectedAuthorization: auth);
     final cancel = genkit.CancellationController();
     _cancels[id] = cancel;
@@ -216,7 +191,7 @@ class NoteGenerationService {
                   'model_id': model.modelId,
                   'reasoning_level': model.reasoningLevel.name,
                   'capability_scope_operation': 'replace',
-                  'capability': visualization!,
+                  'capability': visualization,
                   'selected_capabilities': const [],
                   'current_turn_text': prompt,
                   'work_goal': prompt,
@@ -315,6 +290,7 @@ class NoteGenerationService {
     if (await DatabaseService.currentPrivateNoteScope() != op['account']) {
       throw StateError('账号已切换');
     }
+    // Existing operations may still own image results. Only observe their task.
     final image = op['kind'] == 'image';
     final launch = _launches[id];
     if (launch != null) {

@@ -85,7 +85,10 @@ void main() {
           matching: find.byType(MarketRowSwitch),
         );
         expect(find.text('停用'), findsNWidgets(2));
-        expect(find.byType(MarketRowSwitch), findsNWidgets(14));
+        expect(
+          find.byType(MarketRowSwitch),
+          findsNWidgets(officialToolDefaults.length),
+        );
         for (final id in officialToolDefaults.keys) {
           expect(toggle(id), findsOneWidget);
           expect(tester.widget<MarketRowSwitch>(toggle(id)).value, policy[id]);

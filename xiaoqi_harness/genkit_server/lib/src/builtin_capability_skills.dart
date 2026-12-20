@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:pi_resources/builtin_catalog.dart';
+import 'package:pi_resources/capability_selection.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'package:pi_resources/memory.dart';
 
@@ -153,17 +154,18 @@ class BuiltinSkillPreferences {
 
 String? selectedBuiltinCapability(Object? selection) {
   if (selection is! Map) return null;
-  final id = selection['id'];
-  if (id is! String) return null;
-  if (selection['type'] == 'builtin_skill') {
-    final binding = builtinExecutionId(id);
-    if (!builtinCapabilitySkills.containsKey(binding)) {
-      throw const FormatException('所选内置技能已不可用，请移除该技能标签后重试');
-    }
-    return binding;
+  final id = selectedBuiltinId(Map<String, Object?>.from(selection));
+  if (selection['type'] == 'builtin_skill' &&
+      !builtinCapabilitySkills.containsKey(id)) {
+    throw const FormatException('所选内置技能已不可用，请移除该技能标签后重试');
   }
-  return selection['type'] == 'action' && id == createSkillId ? id : null;
+  return id;
 }
+
+Set<String> selectedBuiltinCapabilities(Object? selection) => {
+  for (final item in selectedTools(selection))
+    if (selectedBuiltinCapability(item) case final id?) id,
+};
 
 Future<String> stageBuiltinCapabilitySkills(
   Directory workspace, {

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'package:genkit/genkit.dart';
 import 'package:genkit/experimental.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 
+import 'agent_tool_protocol.dart';
 import 'store.dart';
 import 'tool_execution.dart';
 
@@ -63,14 +65,18 @@ class PluginAgentSessions {
         owner.checkpointDelegation(operation, 'unknown');
         throw UnconfirmedToolOperation('原子 Agent 的执行结果尚未确认，不能从头重跑其任务');
       }
-      final pending = (saved?.value['pending'] as List? ?? const [])
-          .whereType<Map>()
-          .map(
-            (part) => ToolRequestPart.fromJson(Map<String, dynamic>.from(part)),
-          )
-          .toList();
+      final state = saved?.value['state'];
+      final session = state is Map
+          ? SessionState.fromJson(Map<String, dynamic>.from(state))
+          : null;
       List<ToolRequestPart>? restarts;
       if (saved?.value['phase'] == 'interrupted') {
+        final history = normalizeToolHistory(session?.messages ?? const []);
+        if (session == null || history.lastOrNull?.role != Role.model) {
+          throw StateError('子 Agent 的确认会话缺失，不能恢复');
+        }
+        session.messages = history;
+        final pending = pendingToolRequests(messageToolCalls(history.last));
         if (pending.isEmpty) throw StateError('原子 Agent 审批请求缺失，不能恢复');
         if (resumed == null) {
           owner.checkpointDelegation(operation, 'interrupted');
@@ -83,14 +89,14 @@ class PluginAgentSessions {
         }
         if (resumed['approved'] is! bool || resumed['approval_hash'] is! String)
           throw StateError('子 Agent 审批响应格式无效');
-        final part = pending
-            .where(
-              (part) =>
-                  (part.metadata?['interrupt'] as Map?)?['approval_hash'] ==
-                  resumed['approval_hash'],
-            )
-            .firstOrNull;
-        if (part == null) throw StateError('子 Agent 审批不属于原始请求');
+        // The parent has displayed only the first approval. A decision for a
+        // different pending request is not authority for this step.
+        final part = pending.first;
+        if ((part.metadata!['interrupt'] as Map)['approval_hash'] !=
+            resumed['approval_hash']) {
+          throw StateError('子 Agent 审批不属于当前请求');
+        }
+        checkToolReply(part, part.restart(resumed));
         // SDK resume requires every pending request. Only the selected request
         // receives a decision; the others re-enter their existing approval
         // guard with no grant and remain interrupted, without submitting an effect.
@@ -104,12 +110,7 @@ class PluginAgentSessions {
       if (saved == null) {
         saved = store.put(key, {'binding': binding, 'phase': 'prepared'}, null);
       }
-      final state = saved.value['state'];
-      final chat = agent.chat(
-        state: state is Map
-            ? SessionState.fromJson(Map<String, dynamic>.from(state))
-            : null,
-      );
+      final chat = agent.chat(state: session);
       owner.check('workspace');
       cancellation.throwIfCancelled();
       saved = store.put(key, {
@@ -134,16 +135,9 @@ class PluginAgentSessions {
         owner.check('read');
       }
       final response = await turn.response;
-      final interrupts = response.toolRequests
-          // Genkit 1.0.0 preserves an old interrupt marker alongside the
-          // completed pendingOutput while another parallel request is paused.
-          // Such a completed request must neither be shown nor restarted.
-          .where(
-            (part) =>
-                part.metadata?['interrupt'] is Map &&
-                part.metadata?['pendingOutput'] == null,
-          )
-          .toList();
+      final interrupts = response.finishReason == AgentFinishReason.interrupted
+          ? pendingToolRequests(response.toolRequests)
+          : const <ToolRequestPart>[];
       final interrupted =
           response.finishReason == AgentFinishReason.interrupted &&
           interrupts.isNotEmpty;
@@ -167,6 +161,9 @@ class PluginAgentSessions {
       final snapshot =
           response.raw.state ??
           SessionState(messages: chat.messages, artifacts: chat.artifacts);
+      snapshot.messages = normalizeToolHistory(
+        snapshot.messages ?? chat.messages,
+      );
       final current = store.get(key)!;
       store.put(key, {
         ...current.value,
@@ -176,6 +173,7 @@ class PluginAgentSessions {
             ? 'completed'
             : 'failed',
         'state': snapshot.toJson(),
+        // Older versions read this projection. Always restore from SessionState.
         'pending': interrupts.map((part) => part.toJson()).toList(),
         'result': result,
       }, current.revision);
@@ -217,45 +215,49 @@ class PluginAgentSessions {
   static List<String> _toolFailures(List<Message> messages) {
     final latest = <String, bool>{};
     final hard = <String>{};
-    for (final part in messages.expand((message) => message.content)) {
-      if (!part.isToolResponse) continue;
-      final response = part.toolResponse!;
-      Object? output = response.output;
-      if (output is String) {
-        try {
-          output = jsonDecode(output);
-        } on FormatException {
+    for (final message in messages) {
+      final batchFailures = <String>{};
+      for (final part in message.content) {
+        if (!part.isToolResponse) continue;
+        final response = part.toolResponse!;
+        Object? output = response.output;
+        if (output is String) {
+          try {
+            output = jsonDecode(output);
+          } on FormatException {
+            continue;
+          }
+        }
+        if (output is! Map) {
+          latest[response.name] = batchFailures.contains(response.name);
           continue;
         }
+        final status = output['status'];
+        final failed =
+            output['ok'] == false ||
+            output['isError'] == true ||
+            const {
+              'failed',
+              'denied',
+              'external_result_unknown',
+              'workspace_result_unknown',
+              'catalog_unavailable',
+              'catalog_changed',
+              'not_submitted',
+              'unavailable',
+            }.contains(status) ||
+            (output['error'] != null &&
+                status != 'completed' &&
+                output['ok'] != true);
+        if (failed) batchFailures.add(response.name);
+        latest[response.name] = batchFailures.contains(response.name);
+        if (const {
+          'denied',
+          'external_result_unknown',
+          'workspace_result_unknown',
+        }.contains(status))
+          hard.add(response.name);
       }
-      if (output is! Map) {
-        latest[response.name] = false;
-        continue;
-      }
-      final status = output['status'];
-      final failed =
-          output['ok'] == false ||
-          output['isError'] == true ||
-          const {
-            'failed',
-            'denied',
-            'external_result_unknown',
-            'workspace_result_unknown',
-            'catalog_unavailable',
-            'catalog_changed',
-            'not_submitted',
-            'unavailable',
-          }.contains(status) ||
-          (output['error'] != null &&
-              status != 'completed' &&
-              output['ok'] != true);
-      latest[response.name] = failed;
-      if (const {
-        'denied',
-        'external_result_unknown',
-        'workspace_result_unknown',
-      }.contains(status))
-        hard.add(response.name);
     }
     return {
       ...hard,

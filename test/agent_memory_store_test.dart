@@ -371,6 +371,77 @@ void main() {
   );
 
   test(
+    'parallel memory lookups bind each result but share one privacy limit',
+    () async {
+      await store.configure(recall: true);
+      await store.saveDocument('数学复习\n练习作文\n背诵古诗\n历史专题', 0);
+      final doc = await store.document();
+      final channel = MemoryDeviceChannel(store, scope, '我的记忆');
+      final parts = <Map>[];
+      for (final line in doc.lines) {
+        final ref = 'tool-${parts.length}';
+        final result = {
+          'revision': doc.revision,
+          'matches': [
+            {'ref': line['ref']},
+          ],
+        };
+        channel.bind(ref, result);
+        parts.add({
+          'toolResponse': {
+            'name': 'recall_memory',
+            'ref': ref,
+            'output': result,
+          },
+        });
+      }
+      Future<List> sent(List<Map> items) async {
+        final request = http.Request(
+          'POST',
+          Uri.parse('https://pi.example/v1/agent/chat'),
+        );
+        await channel.attach(request, {
+          'resume': {'respond': items},
+        }, false);
+        final header = request.headers['x-pi-memory'];
+        return header == null
+            ? []
+            : jsonDecode(utf8.decode(base64Url.decode(header))) as List;
+      }
+
+      final first = doc.lines.first;
+      expect(
+        channel.owns({'ref': first['ref'], 'revision': doc.revision}),
+        isTrue,
+      );
+      expect(
+        (await sent([parts.first])).single,
+        "${first['ref']} ${first['content']}",
+      );
+      expect(await sent([parts.first, parts.last]), hasLength(2));
+      expect(await sent(parts), hasLength(3));
+      expect(
+        await sent([
+          {
+            'toolResponse': {
+              'name': 'recall_memory',
+              'ref': 'tool-0',
+              'output': {},
+            },
+          },
+        ]),
+        isEmpty,
+      );
+      channel.bind('later', {'revision': doc.revision + 1, 'matches': []});
+      expect(await sent(parts), isEmpty);
+      expect(
+        channel.owns({'ref': first['ref'], 'revision': doc.revision}),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'match header, single scoped response, grapheme-safe cap, revocation',
     () async {
       await store.configure(recall: true);

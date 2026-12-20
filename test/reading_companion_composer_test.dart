@@ -236,7 +236,11 @@ void main() {
     bool canSend() => tester.widget<IconButton>(sendButton).onPressed != null;
 
     expect(canSend(), isFalse);
-    const action = {'type': 'action', 'id': 'create-image', 'name': '创建图像'};
+    const action = {
+      'type': 'builtin_skill',
+      'id': 'conversation-notes',
+      'name': '超级笔记',
+    };
     controller.setMessage('', action, isExplicit: false);
     await tester.pump();
     expect(canSend(), isFalse);

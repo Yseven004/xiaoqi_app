@@ -105,12 +105,26 @@ void checkChatFixture({
         }
 
         if (system.contains('XIAOQI_TURN_INTENT_V1')) {
+          final intent = responseJson(userText);
+          final illustrate =
+              intent['latest_user_request'] == fixture.combinedImageChat;
+          if (illustrate) {
+            fixture.expectThat(
+              intent['current_ui_action'] == null,
+              'the requested picture must come from the text alone',
+              intent['current_ui_action'],
+            );
+          }
           output = jsonEncode({
-            'mode': 'answer',
+            'mode': illustrate ? 'workflow' : 'answer',
             'answer_required': true,
-            'image_count': 0,
-            'skill_ids': [],
-            'connection_ids': [],
+            'image_count': illustrate ? 1 : 0,
+            'skill_ids': [
+              if (illustrate)
+                for (final skill in (intent['skills'] as List).whereType<Map>())
+                  if (skill['user_preferred'] == true) skill['id'],
+            ],
+            'connection_ids': [if (illustrate) fixture.selectedConnection],
             'target_artifact_id': null,
             'clarification': null,
           });
@@ -242,6 +256,50 @@ void checkChatFixture({
             ref = 'load-memory';
             input = {'skillName': 'memory-management'};
           }
+        } else if (userText == fixture.combinedChat ||
+            userText == fixture.combinedImageChat) {
+          final tools = (body['tools'] as List? ?? const [])
+              .whereType<Map>()
+              .map((entry) => entry['function'])
+              .whereType<Map>();
+          final preloads = system.split('当前已载入技能：').last;
+          fixture.expectThat(
+            preloads.contains('"id":"conversation-notes"') &&
+                preloads.contains('"id":"web-screenshot"') &&
+                preloads.contains('VERIFIED-PRIVATE-SKILL') &&
+                tools.any((t) => t['name'] == 'manage_notes') &&
+                tools.any((t) => t['name'] == 'browser_action') &&
+                tools.any(
+                  (t) =>
+                      t['name'].toString().startsWith('mcp_') &&
+                      t['description'].toString().contains('要用的工作区'),
+                ),
+            'all selected scopes must survive the original turn and device resume',
+            tools.map((t) => t['name']).toList(),
+          );
+          if (result('combined-lookup') == null) {
+            tool = 'manage_notes';
+            ref = 'combined-lookup';
+            input = {'action': 'search', 'query': '复习'};
+          } else if (userText == fixture.combinedImageChat) {
+            final image = result('combined-image-result');
+            if (image == null) {
+              fixture.expectThat(
+                tools.any((t) => t['name'] == 'generate_image') &&
+                    jsonEncode(result('combined-lookup')).contains('叶绿体'),
+                'the text request and notes should both survive resume',
+                tools.map((t) => t['name']).toList(),
+              );
+              tool = 'generate_image';
+              ref = 'combined-image-result';
+              input = {'prompt': '光合作用插画，叶绿体利用光能'};
+            } else {
+              fixture.expectThat(image['ok'] == true, 'image response', image);
+              output = '叶绿体能利用光能。';
+            }
+          } else {
+            output = '没有找到相关笔记。';
+          }
         } else if (userText == fixture.notesChat) {
           const loadRef = 'load-conversation-notes';
           const writeRef = 'create-conversation-note';
@@ -256,8 +314,18 @@ void checkChatFixture({
           if (saved != null) {
             fixture.expectThat(
               saved['status'] == 'saved' &&
-                  (saved['note'] as Map?)?['id'] == 42,
-              'native note tool did not return the device receipt',
+                  (saved['note'] as Map?)?['id'] == 42 &&
+                  result('second-note')?['status'] == 'skipped' &&
+                  messages
+                          .where(
+                            (m) => const {
+                              writeRef,
+                              'second-note',
+                            }.contains(m['tool_call_id']),
+                          )
+                          .length ==
+                      2,
+              'each native note must have one distinct device receipt',
               saved,
             );
             reachedNativeNotes = true;
@@ -588,6 +656,20 @@ void checkChatFixture({
                     'type': 'function',
                     'function': {'name': tool, 'arguments': jsonEncode(input)},
                   },
+                  if (ref == 'create-conversation-note')
+                    {
+                      'index': 1,
+                      'id': 'second-note',
+                      'type': 'function',
+                      'function': {
+                        'name': 'manage_notes',
+                        'arguments': jsonEncode({
+                          'action': 'create',
+                          'title': '运费备忘',
+                          'body': '待确认。',
+                        }),
+                      },
+                    },
                 ],
               };
         final finish = tool == null ? 'stop' : 'tool_calls';

@@ -4,6 +4,7 @@ import 'package:genkit/experimental.dart';
 import 'package:genkit/genkit.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_runtime.dart';
+import 'package:xiaoqi_genkit_server/src/agent_tool_protocol.dart';
 import 'package:xiaoqi_genkit_server/src/image_service.dart';
 import 'package:xiaoqi_genkit_server/src/execution_limits.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
@@ -162,11 +163,20 @@ void main() {
           if (send) {
             expect(first.finishReason, AgentFinishReason.interrupted);
             expect(calls, 0);
-            final pending = first.messages
-                .expand((message) => message.content)
-                .where((part) => part.isToolRequest)
-                .firstWhere((part) => part.metadata?['interrupt'] is Map);
-            final grant = pending.metadata!['interrupt'] as Map;
+            final grant = mcpAppApproval(
+              first.messages,
+              callId: 'one',
+              tool: tool,
+            );
+            expect(
+              () => mcpAppApproval(first.messages, callId: 'two', tool: tool),
+              throwsStateError,
+            );
+            expect(
+              () =>
+                  mcpAppApproval(first.messages, callId: 'one', tool: 'other'),
+              throwsStateError,
+            );
             final approved = await run(
               'one',
               approval: {

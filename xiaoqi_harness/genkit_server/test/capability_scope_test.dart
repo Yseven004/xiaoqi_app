@@ -1,7 +1,73 @@
+import 'package:pi_resources/capability_selection.dart';
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
 import 'package:xiaoqi_genkit_server/src/capability_scope.dart';
 
 void main() {
+  test(
+    'mixed selections preserve two built-ins and pins without repeating a per-turn action',
+    () {
+      const connector = {'type': 'mcp', 'id': 'library'};
+      const plugin = {
+        'type': 'plugin',
+        'id': 'conversation-notes',
+        'version_id': 'student-v3',
+      };
+      const revise = {
+        'type': 'action',
+        'id': 'revise-skill',
+        'target_id': 'my-tool',
+      };
+      const tools = [
+        {'type': 'builtin_skill', 'id': 'conversation-notes'},
+        {'type': 'builtin_skill', 'id': 'web-screenshot'},
+        plugin,
+        revise,
+      ];
+      for (final primary in [connector, plugin, revise, tools.first]) {
+        final original = resolveCapabilityScope({
+          'work_id': 'one',
+          'capability_scope_operation': 'replace',
+          ...capabilityRequestFields({
+            ...primary,
+            'selected_capabilities': tools,
+            'selected_mcp_connections': [connector],
+          }),
+        }, []);
+        final next = resolveCapabilityScope(
+          {'work_id': 'one', 'capability_scope_operation': 'inherit'},
+          [original],
+        );
+        for (final turn in [original, next]) {
+          expect(
+            selectedBuiltinCapabilities(turn['capability']),
+            unorderedEquals(['conversation-notes', 'web-screenshot']),
+          );
+          expect(turn['selected_capabilities'], [plugin]);
+          expect(turn['selected_mcp_connections'], [connector]);
+          expect(turn['work_bound_capabilities'], [
+            {'id': 'conversation-notes', 'version_id': 'student-v3'},
+          ]);
+        }
+        expect(selectedAction(original['capability'], 'revise-skill'), revise);
+        expect(selectedAction(next['capability'], 'revise-skill'), isNull);
+        final cleared = resolveCapabilityScope(
+          {'work_id': 'one', 'capability_scope_operation': 'clear'},
+          [next],
+        );
+        expect(cleared['selected_capabilities'], isEmpty);
+        expect(cleared['selected_mcp_connections'], isEmpty);
+        expect(cleared['capability'], isNull);
+        final other = resolveCapabilityScope(
+          {'work_id': 'another', 'capability_scope_operation': 'inherit'},
+          [next],
+        );
+        expect(other['capability'], isNull);
+        expect(other['work_bound_capabilities'], isEmpty);
+      }
+    },
+  );
+
   test('a new work cannot inherit another work capability', () {
     final resolved = resolveCapabilityScope(
       {

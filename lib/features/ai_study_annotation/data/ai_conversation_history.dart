@@ -676,11 +676,10 @@ class AiConversationRecord {
       if (operation == 'clear') {
         active = null;
       } else if (operation == 'replace') {
-        active = isInheritableCapability(metadata) ? metadata : null;
-      } else if (message.capabilityTagOrigin != 'inherited' &&
-          isInheritableCapability(metadata)) {
+        active = followUpSelection(metadata);
+      } else if (message.capabilityTagOrigin != 'inherited') {
         // Earlier messages could contain an actual selection with the default "inherit".
-        active = metadata;
+        active = followUpSelection(metadata) ?? active;
       }
     }
     return active;

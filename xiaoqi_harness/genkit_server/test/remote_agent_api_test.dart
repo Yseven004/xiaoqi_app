@@ -40,6 +40,7 @@ class _StreamingRuntime
 
   bool interruptFirstTurn = false;
   Message? pendingFirstMessage;
+  Message? pendingSecondMessage;
   var turnCount = 0;
   List<ToolRequestPart>? lastRestart;
   List<ToolResponsePart>? lastRespond;
@@ -130,6 +131,13 @@ class _StreamingRuntime
       return XiaoqiAgentTurnResult(
         text: '',
         messages: [...messages, pendingFirstMessage!],
+        finishReason: AgentFinishReason.interrupted,
+      );
+    }
+    if (pendingSecondMessage != null && turnCount == 2) {
+      return XiaoqiAgentTurnResult(
+        text: '',
+        messages: [...messages, pendingSecondMessage!],
         finishReason: AgentFinishReason.interrupted,
       );
     }
@@ -2731,17 +2739,29 @@ void main() {
   );
 
   test(
-    'preserves an explicit empty image turn instead of deriving a prompt',
+    'preserves empty text on a multi-label turn instead of deriving a prompt',
     () async {
       final chat = ownerAgent.chat();
       final turn = chat.sendStream(
         message: Message(
           role: Role.user,
-          content: [TextPart(text: '我选择了“创建图像”，请结合当前对话继续。')],
+          content: [
+            TextPart(text: '超级笔记'),
+            TextPart(text: '浏览器操作'),
+          ],
           metadata: {
             'xiaoqi_agent_turn': {
-              'task_id': 'empty-image-contract-task',
-              'capability': {'type': 'action', 'id': 'create-image'},
+              'task_id': 'empty-selection-contract-task',
+              'intent_mode': 'capability_only',
+              'capability_scope_operation': 'replace',
+              'capability': {
+                'type': 'builtin_skill',
+                'id': 'web-screenshot',
+                'selected_capabilities': [
+                  {'type': 'builtin_skill', 'id': 'conversation-notes'},
+                  {'type': 'builtin_skill', 'id': 'web-screenshot'},
+                ],
+              },
               'current_turn_text': '',
             },
           },
@@ -2841,6 +2861,180 @@ void main() {
       },
     );
   }
+
+  test(
+    'resume checks the entire batch before invoking any tool and remains recoverable',
+    () async {
+      final items = [
+        for (final id in ['first', 'second'])
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'mcp_mock',
+              ref: id,
+              input: {'id': id},
+            ),
+            metadata: {
+              'interrupt': {'type': 'mcp_tool_approval', 'approval_hash': id},
+            },
+          ),
+      ];
+      runtime.pendingFirstMessage = Message(role: Role.model, content: items);
+      final pending = await ownerAgent.chat().send(
+        message: userMessage('确认操作', 'batch-guard'),
+      );
+      final first = pending.interrupts.first;
+      final second = pending.interrupts.last;
+      final yes = first.restart({'approved': true, 'approval_hash': 'first'});
+      final no = second.restart({'approved': false, 'approval_hash': 'second'});
+      // Legacy single reply, duplicate, wrong approval, wrong channel, and a
+      // modified action must all fail before the first authorized action runs.
+      for (final attempts in [
+        [yes],
+        [yes, yes],
+        [yes, no, no],
+        [
+          yes,
+          second.restart({'approved': true, 'approval_hash': 'first'}),
+        ],
+        [
+          yes,
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'mcp_mock',
+              ref: 'second',
+              input: {'id': 'changed'},
+            ),
+            metadata: no.metadata,
+          ),
+        ],
+      ]) {
+        await expectLater(
+          ownerAgent
+              .chat(snapshotId: pending.snapshotId)
+              .resume(restart: attempts),
+          throwsA(anything),
+        );
+        expect(runtime.turnCount, 1);
+      }
+      await expectLater(
+        ownerAgent
+            .chat(snapshotId: pending.snapshotId)
+            .resume(restart: [yes], respond: [second.respond('bypass')]),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 1);
+      expect(
+        store.get('task/personal/batch-guard')!.value['agent_snapshot_id'],
+        pending.snapshotId,
+      );
+      final done = await ownerAgent
+          .chat(snapshotId: pending.snapshotId)
+          .resume(restart: [yes, no]);
+      expect(done.text, '你好');
+      expect(runtime.turnCount, 2);
+      expect(
+        runtime.lastRestart!.map((p) => p.metadata!['resumed']['approved']),
+        [true, false],
+      );
+    },
+  );
+
+  test(
+    'reconnect and branch retain a device reply and an empty result without exposing either',
+    () async {
+      Message batch(bool second) => Message(
+        role: Role.model,
+        content: [
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'manage_notes',
+              ref: 'note',
+              input: {},
+            ),
+            metadata: {
+              'interrupt': {
+                'type': 'note_device_operation',
+                'operation': {'action': 'create'},
+              },
+            },
+          ),
+          for (final id in ['a', 'b'])
+            ToolRequestPart(
+              toolRequest: ToolRequest(
+                name: 'mcp_mock',
+                ref: id,
+                input: {'id': id},
+              ),
+              metadata: {
+                'interrupt': {
+                  'type': 'mcp_tool_approval',
+                  'approval_hash': second && id == 'a' ? 'again' : id,
+                },
+                if (second && id == 'b') 'pendingOutput': null,
+              },
+            ),
+        ],
+      );
+      runtime.pendingFirstMessage = batch(false);
+      runtime.pendingSecondMessage = batch(true);
+      final chat = ownerAgent.chat();
+      final first = await chat.send(
+        message: userMessage('保存并确认', 'mixed-reconnect'),
+      );
+      final second = await chat.resume(
+        respond: [
+          first.interrupts.first.respond({'status': 'saved', 'note_id': 73}),
+        ],
+        restart: [
+          for (final i in first.interrupts.skip(1))
+            i.restart({'approved': true, 'approval_hash': i.ref}),
+        ],
+      );
+      expect(second.interrupts.single.ref, 'a');
+      expect(jsonEncode(second.message!.toJson()), isNot(contains('note_id')));
+      final reopened = ownerAgent.chat(snapshotId: second.snapshotId);
+      final waiting = await reopened.send();
+      expect(waiting.interrupts.single.ref, 'a');
+      expect(runtime.turnCount, 2);
+      await expectLater(
+        ownerAgent
+            .chat(snapshotId: first.snapshotId)
+            .resume(
+              restart: [
+                first.interrupts.last.restart({
+                  'approved': true,
+                  'approval_hash': 'b',
+                }),
+              ],
+            ),
+        throwsA(anything),
+      );
+      expect(runtime.turnCount, 2);
+      final fork = ownerAgent.chat(snapshotId: second.snapshotId);
+      await fork.send(message: userMessage('换个问题', 'mixed-branch'));
+      final receipts = runtime.lastMessages!
+          .where((m) => m.role == Role.tool)
+          .single
+          .content;
+      expect(receipts.map((p) => p.toolResponse?.ref), ['note', 'b']);
+      expect(receipts.first.toolResponse!.output['note_id'], 73);
+      expect(receipts.last.toolResponse!.output, isNull);
+      final done = await reopened.resume(
+        restart: [
+          waiting.interrupts.single.restart({
+            'approved': false,
+            'approval_hash': 'again',
+          }),
+        ],
+      );
+      expect(done.text, '你好');
+      expect(runtime.lastRestart!.single.toolRequest.ref, 'a');
+      expect(runtime.lastRespond, isNull);
+      final calls = runtime.lastMessages!.last.content;
+      expect(calls.first.metadata!['pendingOutput']['note_id'], 73);
+      expect(calls.last.metadata!.containsKey('pendingOutput'), isTrue);
+    },
+  );
 
   test(
     'a normal signed-in chat resumes a private device note operation',
@@ -2967,6 +3161,95 @@ void main() {
       );
     },
   );
+
+  for (final type in [
+    'mcp_tool_approval',
+    'network_permission',
+    'dependency_install_permission',
+  ]) {
+    test(
+      'resume shows the same $type and device request before running either',
+      () async {
+        const taskId = 'reopen-permissions';
+        const domains = ['example.com'];
+        final network = type != 'mcp_tool_approval';
+        runtime.pendingFirstMessage = Message(
+          role: Role.model,
+          content: [
+            ToolRequestPart(
+              toolRequest: ToolRequest(
+                name: 'protected',
+                ref: 'permission',
+                input: {},
+              ),
+              metadata: {
+                'interrupt': {
+                  'type': type,
+                  'approval_hash': 'first',
+                  if (network) 'domains': domains,
+                },
+              },
+            ),
+            ToolRequestPart(
+              toolRequest: ToolRequest(
+                name: 'manage_notes',
+                ref: 'note',
+                input: {},
+              ),
+              metadata: {
+                'interrupt': {
+                  'type': 'note_device_operation',
+                  'operation': {'action': 'search'},
+                },
+              },
+            ),
+          ],
+        );
+        final first = await ownerAgent.chat().send(
+          message: userMessage('查找例题', taskId),
+        );
+        const key = 'task/personal/$taskId';
+        final stored = store.get(key)!;
+        expect(stored.value['status'], 'awaiting_network_permission');
+        store.put(key, {
+          ...stored.value,
+          'status': 'paused',
+          'cancel_requested': true,
+        }, stored.revision);
+        final chat = ownerAgent.chat(snapshotId: first.snapshotId);
+        final pending = await chat.send(
+          message: Message(
+            role: Role.user,
+            content: const [],
+            metadata: {'xiaoqi_agent_resume': const <String, dynamic>{}},
+          ),
+        );
+        expect(pending.finishReason, AgentFinishReason.interrupted);
+        expect(pending.interrupts.map((i) => i.ref), ['permission', 'note']);
+        expect(store.get(key)!.value['status'], 'awaiting_network_permission');
+        expect(runtime.turnCount, 1);
+        final finished = await chat.resume(
+          respond: [
+            pending.interrupts.last.respond({'status': 'empty'}),
+          ],
+          restart: [
+            pending.interrupts.first.restart({
+              'approved': false,
+              'approval_hash': 'first',
+              if (network) 'domains': domains,
+            }),
+          ],
+        );
+        expect(finished.text, '你好');
+        expect(runtime.turnCount, 2);
+        expect(
+          runtime.lastRestart!.single.metadata!['resumed']['approved'],
+          false,
+        );
+        expect(runtime.lastRespond!.single.toolResponse.ref, 'note');
+      },
+    );
+  }
 
   test(
     'an explicitly reopened device action is still pending until answered',

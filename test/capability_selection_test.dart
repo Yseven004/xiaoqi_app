@@ -381,6 +381,109 @@ void main() {
     'version_id': 'version-$id',
   };
 
+  test('多选保留每个工具的身份，资料不当作工具，专用操作只执行一轮', () {
+    const builtins = [
+      {'id': superNotesId, 'type': 'builtin_skill', 'name': '超级笔记'},
+      {'id': browserOperationId, 'type': 'builtin_skill', 'name': '浏览器操作'},
+    ];
+    const mcp = {'id': 'library', 'type': 'mcp', 'name': '图书馆'};
+    const source = {'id': 'book', 'type': 'source', 'name': '课程资料'};
+    const revise = {
+      'id': 'revise-skill',
+      'type': 'action',
+      'name': '修改技能',
+      'target_id': 'mine',
+    };
+    final installed = [
+      selection('reader'),
+      selection(superNotesId, type: 'plugin'),
+    ];
+    final items = [...builtins, ...installed, mcp, source, revise];
+    for (final order in [
+      items,
+      items.reversed.toList(),
+      [...items.skip(1), items.first],
+    ]) {
+      final controller = CapabilityTagTextController()
+        ..text = '查好教材后做笔记，再画一张示意图';
+      addTearDown(controller.dispose);
+      for (final item in order) {
+        expect(controller.insertCapability(item), isTrue);
+      }
+      final text = controller.messageText;
+      final data = controller.messageMetadata()!;
+      expect(
+        CapabilityTagTextController.submittedLabels(text, data),
+        order.map((m) => m['name']),
+      );
+      final snapshot = controller.snapshot();
+      final restored = CapabilityTagTextController()..setMessage(text, data);
+      addTearDown(restored.dispose);
+      expect(restored.messageMetadata(), data);
+      final sent = CapabilityTagTextController.executionMetadata(data);
+      final wire = capabilityRequestFields(sent);
+      expect(wire['selected_capabilities'], unorderedEquals(installed));
+      expect(wire['selected_mcp_connections'], [mcp]);
+      expect(
+        selectedTools(sent).map(selectedBuiltinId).whereType<String>(),
+        unorderedEquals([superNotesId, browserOperationId]),
+      );
+      expect(selectedSkillWorkflow(sent)?['target_id'], 'mine');
+      expect(jsonEncode(wire), isNot(contains('课程资料')));
+      expect(
+        composerCapabilityScope(data, explicit: true, whenUnselected: 'clear'),
+        'replace',
+      );
+      final next = followUpSelection(sent);
+      expect(selectedAction(next, 'revise-skill'), isNull);
+      expect(
+        selectedTools(next).map((m) => m['id']),
+        unorderedEquals([
+          superNotesId,
+          browserOperationId,
+          'reader',
+          superNotesId,
+          'library',
+        ]),
+      );
+      controller.clearSentMessage(keepSources: true);
+      expect(controller.messageMetadata()?['type'], 'source');
+      controller.restore(snapshot);
+      expect(controller.messageMetadata(), data);
+      controller.clearSentMessage(keepSources: false);
+      expect(controller.text, isEmpty);
+      expect(controller.messageMetadata(), isNull);
+    }
+  });
+
+  test('重复选择同一个内置技能只移动自己的标签，逐项删除不影响其他工具', () {
+    final controller = CapabilityTagTextController();
+    addTearDown(controller.dispose);
+    for (final id in [
+      superNotesId,
+      browserOperationId,
+      noteVisualizationSkillId,
+      notesDetailId,
+    ]) {
+      controller.insertCapability({
+        'id': id,
+        'type': 'builtin_skill',
+        'name': '旧名',
+      });
+    }
+    List<String> labels() => CapabilityTagTextController.submittedLabels(
+      controller.messageText,
+      controller.messageMetadata(),
+    ).toList();
+    expect(labels(), ['浏览器操作', '创建可视化', '超级笔记']);
+    controller.value = TextEditingValue(
+      text: controller.text.replaceRange(1, 2, ''),
+      selection: const TextSelection.collapsed(offset: 1),
+    );
+    expect(labels(), ['浏览器操作', '超级笔记']);
+    expect(controller.messageText, isEmpty);
+  });
+
   test(
     'sibling skills keep separate identities and a whole-plugin selection replaces them',
     () {
@@ -658,8 +761,6 @@ void main() {
         controller.messageMetadata()!['selected_capabilities'] as List;
     expect(selections, hasLength(2));
     expect(selections.last['version_id'], 'new');
-    controller.insertCapability({'type': 'action', 'id': 'create-image'});
-    expect(controller.messageMetadata()!['selected_capabilities'], isNull);
   });
 
   test('independent inline positions survive trim, edit and history', () {
@@ -783,56 +884,48 @@ void main() {
   ) async {
     final controller = CapabilityTagTextController()..text = '处理材料';
     addTearDown(controller.dispose);
-    for (final (id, name, fixedColor) in [
-      ('create-skill', '创建工具', null),
-      ('create-image', '创建图像', const Color(0xFF19498D)),
-    ]) {
-      final sample = fixedColor == null
-          ? await tester.runAsync(() => catalogIconTint(id))
-          : null;
-      if (fixedColor == null) expect(sample, isNotNull);
-      controller.clearCapabilities();
-      controller.insertCapability({'type': 'action', 'id': id, 'name': name});
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Column(
-              children: [
-                TextField(
-                  controller: controller,
-                  style: const TextStyle(fontSize: 19),
-                ),
-                CapabilityMessageText(
-                  message: controller.messageText,
-                  metadata: controller.messageMetadata(),
-                  textStyle: const TextStyle(fontSize: 16),
-                ),
-              ],
-            ),
+    const id = createSkillId;
+    const name = createSkillDisplayName;
+    final sample = await tester.runAsync(() => catalogIconTint(id));
+    expect(sample, isNotNull);
+    controller.insertCapability({'type': 'action', 'id': id, 'name': name});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              TextField(
+                controller: controller,
+                style: const TextStyle(fontSize: 19),
+              ),
+              CapabilityMessageText(
+                message: controller.messageText,
+                metadata: controller.messageMetadata(),
+                textStyle: const TextStyle(fontSize: 16),
+              ),
+            ],
           ),
         ),
-      );
-      final color =
-          fixedColor ??
-          readableCapabilityInk(
-            sample,
-            Theme.of(
-              tester.element(find.byType(CapabilityInlineLabel).first),
-            ).scaffoldBackgroundColor,
-          );
-      expect(
-        tester
-            .widgetList<CapabilityInlineLabel>(
-              find.byWidgetPredicate(
-                (widget) =>
-                    widget is CapabilityInlineLabel && widget.name == name,
-              ),
-            )
-            .map((label) => (label.style.fontSize, label.color)),
-        [(19, color), (16, color)],
-      );
-      expect(controller.messageMetadata()?['id'], id);
-    }
+      ),
+    );
+    final color = readableCapabilityInk(
+      sample,
+      Theme.of(
+        tester.element(find.byType(CapabilityInlineLabel).first),
+      ).scaffoldBackgroundColor,
+    );
+    expect(
+      tester
+          .widgetList<CapabilityInlineLabel>(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is CapabilityInlineLabel && widget.name == name,
+            ),
+          )
+          .map((label) => (label.style.fontSize, label.color)),
+      [(19, color), (16, color)],
+    );
+    expect(controller.messageMetadata()?['id'], id);
   });
 
   testWidgets(

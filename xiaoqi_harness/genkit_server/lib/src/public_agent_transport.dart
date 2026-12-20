@@ -1,11 +1,13 @@
 import 'dart:convert';
 
 import 'package:shelf/shelf.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 import 'public_agent_process.dart';
 
 bool _isApproval(Map part) {
   final metadata = part['metadata'];
   return metadata is Map &&
+      !hasToolResult(metadata) &&
       (metadata['interrupt'] == true || metadata['interrupt'] is Map);
 }
 

@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:pi_resources/builtin_catalog.dart';
+import 'package:pi_resources/capability_selection.dart';
 
 export 'package:pi_resources/builtin_catalog.dart';
+export 'package:pi_resources/capability_selection.dart';
 
 bool toolMenuVisible(String key, Set<String> overrides) =>
     defaultMenuTools.contains(key) != overrides.contains(key);
@@ -27,12 +29,9 @@ bool isBuiltinSkillCreator(Map<String, Object?>? selection) =>
     selection?['id'] == createSkillId &&
     (selection?['type'] == 'builtin_skill' || selection?['type'] == 'action');
 
-bool isInheritableCapability(Map<String, Object?>? selection) => const {
-  'skill',
-  'plugin',
-  'mcp',
-  'builtin_skill',
-}.contains(selection?['type']);
+Map<String, Object?>? selectedSkillWorkflow(Map<String, Object?>? selection) =>
+    selectedAction(selection, 'revise-skill') ??
+    selectedTools(selection).where(isBuiltinSkillCreator).firstOrNull;
 
 String composerCapabilityScope(
   Map<String, Object?>? selection, {
@@ -42,7 +41,7 @@ String composerCapabilityScope(
   if (!explicit || selection == null || selection['type'] == 'source') {
     return whenUnselected;
   }
-  return isInheritableCapability(selection) || isBuiltinSkillCreator(selection)
+  return followUpSelection(selection) != null || selection['type'] == 'action'
       ? 'replace'
       : 'clear';
 }
@@ -62,8 +61,16 @@ bool _isRetiredInstallationId(Object? id) =>
     isRetiredOfficialPublication(id.substring('market-'.length));
 
 bool isRetiredCapabilityTag(Map<String, Object?> tag) =>
+    (tag['type'] == 'action' &&
+        !const {
+          createSkillId,
+          'revise-skill',
+          noteVisualizationSkillId,
+          'drawing',
+          'drawing-board',
+        }.contains(tag['id'])) ||
     (tag['type'] == 'skill' || tag['type'] == 'plugin') &&
-    _isRetiredInstallationId(tag['id']);
+        _isRetiredInstallationId(tag['id']);
 
 enum CapabilityKind { skill, plugin }
 

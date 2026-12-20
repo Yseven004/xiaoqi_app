@@ -136,17 +136,15 @@ class CapabilityTagTextController extends TextEditingController {
     final end = selection.isValid ? selection.end : caret;
     var draft = text.replaceRange(caret, end, '');
     var tags = _afterReplacement(_tags, caret, end, 0);
-    // Built-in actions are exclusive. Reselecting an extension moves its tag.
-    bool isAction(Object? type) => type == 'action' || type == 'builtin_skill';
+    // Reselect only the same tool. A built-in and a personal package may
+    // share a display name or even an id without sharing an identity.
+    final builtin = selectedBuiltinId(metadata);
     for (final tag in List.of(tags.reversed)) {
       final previous = tag.data;
       final samePackage =
           previous['id'] == metadata['id'] &&
           previous['type'] == metadata['type'];
-      final involvesSource =
-          previous['type'] == 'source' || metadata['type'] == 'source';
-      if ((!involvesSource &&
-              (isAction(previous['type']) || isAction(metadata['type']))) ||
+      if ((builtin != null && selectedBuiltinId(previous) == builtin) ||
           (samePackage &&
               (previous['version_id'] != metadata['version_id'] ||
                   previous['component_id'] == null ||
@@ -566,7 +564,11 @@ class CapabilityMessageText extends StatelessWidget {
       if (offset > cursor) {
         spans.add(TextSpan(text: message.substring(cursor, offset)));
       }
-      spans.add(_tagSpan(tag.data, textStyle));
+      if (tag.data['type'] == 'action' && isRetiredCapabilityTag(tag.data)) {
+        spans.add(TextSpan(text: tag.data['name']?.toString()));
+      } else {
+        spans.add(_tagSpan(tag.data, textStyle));
+      }
       cursor = offset;
     }
     if (cursor < message.length) {
@@ -656,7 +658,6 @@ class CapabilityInlineTag extends StatelessWidget {
     final quickAction = creator
         ? ComposerQuickAction.createSkill
         : switch ((data['type'], data['id'])) {
-            ('action', 'create-image') => ComposerQuickAction.createImage,
             ('action', 'drawing' || 'drawing-board') =>
               ComposerQuickAction.drawing,
             ('action', noteVisualizationSkillId) =>

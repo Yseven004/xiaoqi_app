@@ -83,6 +83,7 @@ import '../models/reader_pagination.dart';
 import '../models/reading_companion_evidence.dart';
 import '../models/agent_material_evidence.dart';
 import '../models/agent_result_card.dart';
+import '../services/agent_interrupts.dart';
 import '../services/agent_task_failure_notice.dart';
 import '../services/agent_memory_store.dart';
 import '../services/agent_memory_http.dart';
@@ -167,13 +168,11 @@ part 'home_reading_positions.dart';
 class _AgentTaskFailure extends AiException {
   const _AgentTaskFailure(
     super.message, {
-    required this.isImageGeneration,
     this.errorCode,
     this.details,
     this.restoreQuestionSubmission = false,
   });
 
-  final bool isImageGeneration;
   final String? errorCode;
   final String? details;
   final bool restoreQuestionSubmission;
@@ -3905,13 +3904,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return;
       }
     }
-    if ((selectedCapability?['type'] == 'builtin_skill' ||
-            isBuiltinSkillCreator(selectedCapability)) &&
-        CapabilityCloudSync
-                .instance
-                .builtinSkillSettings
-                .value?[selectedCapability?['id']] ==
-            false) {
+    final builtinSettings =
+        CapabilityCloudSync.instance.builtinSkillSettings.value;
+    if (selectedTools(selectedCapability)
+        .map(selectedBuiltinId)
+        .whereType<String>()
+        .any((id) => builtinSettings?[id] == false)) {
       _showReplyError('所选内置技能已停用，请重新启用或移除技能标签');
       return;
     }
@@ -4131,9 +4129,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           : Map<String, Object?>.from(capabilityForMessage),
       capabilityScopeOperation: capabilityScopeOperation,
     );
-    if (isBuiltinSkillCreator(selectedCapability) ||
-        (selectedCapability?['type'] == 'action' &&
-            selectedCapability?['id'] == 'revise-skill')) {
+    if (selectedSkillWorkflow(selectedCapability) != null) {
+      // The draft target is just one item in this work's tool selection.
       _activeSkillWorkflow = Map<String, Object?>.from(
         CapabilityTagTextController.toolsOnly(rawText, selectedCapability)!,
       )..remove('composer_text_offset');
@@ -5237,21 +5234,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
     );
     if (question.capabilityMetadata?['type'] == 'source') return null;
-    if (metadata?['type'] == 'action' && metadata?['id'] == 'create-image') {
-      return {'type': 'action', 'id': 'create-image'};
-    }
-    if (metadata?['type'] == 'action' && metadata?['id'] == 'create-skill') {
-      return {'type': 'action', 'id': 'create-skill'};
-    }
-    if (metadata?['type'] == 'action' && metadata?['id'] == 'revise-skill') {
-      return {
-        'type': 'action',
-        'id': 'revise-skill',
-        if (metadata?['target_id'] case final String targetId)
-          'target_id': targetId,
-      };
-    }
-    if (metadata?['type'] == 'skill' ||
+    if (metadata?['type'] == 'action' ||
+        metadata?['type'] == 'skill' ||
         metadata?['type'] == 'plugin' ||
         metadata?['type'] == 'mcp' ||
         metadata?['type'] == 'builtin_skill') {
@@ -5632,8 +5616,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       question,
       resume: resumeTaskId != null,
     );
-    final isImageGeneration =
-        capability?['type'] == 'action' && capability?['id'] == 'create-image';
     if (!_isCurrentRequest(generation, conversationId)) return null;
 
     final taskId =
@@ -5808,24 +5790,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'capability_scope_operation': question.effectiveCapabilityScopeOperation,
       'model_id': modelId,
       'reasoning_level': reasoningLevel,
-      if (question.capabilityTagOrigin != 'inherited' && capability != null)
-        'capability': capability,
-      'selected_capabilities':
-          capability == null ||
-              capability['type'] == 'action' ||
-              question.capabilityTagOrigin == 'inherited'
-          ? const []
-          : capability['selected_capabilities'] ??
-                (capability['type'] == 'skill' || capability['type'] == 'plugin'
-                    ? [capability]
-                    : const []),
-      'selected_mcp_connections':
-          capability == null ||
-              capability['type'] == 'action' ||
-              question.capabilityTagOrigin == 'inherited'
-          ? const []
-          : capability['selected_mcp_connections'] ??
-                (capability['type'] == 'mcp' ? [capability] : const []),
+      ...capabilityRequestFields(
+        question.capabilityTagOrigin == 'inherited' ? null : capability,
+      ),
       'materials': materials,
       if (learningTaskId != null) 'learning_task_id': learningTaskId,
       'learning_task_title': ?usageTaskTitle,
@@ -5862,11 +5829,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (cloud.toolAvailable(memorySkill) &&
         !readingDiscussion &&
         !hasAnnotationBatch &&
-        !isImageGeneration &&
         question.isUser &&
         !question.isQuestionAnswer &&
         (submitted.capability == null ||
-            submitted.capability?['id'] == memorySkill) &&
+            selectedTools(
+              submitted.capability,
+            ).map(selectedBuiltinId).contains(memorySkill)) &&
         submitted.annotations.isEmpty &&
         question.annotations.isEmpty &&
         question.attachments.isEmpty &&
@@ -6157,6 +6125,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
 
       final autoRefreshedInterrupts = <Object?>{};
+      final replyCollector = AgentReplyCollector();
       bool sameActionContext() =>
           isCurrent() && cloud.emailSessionRevision.value == accountRevision;
       ConversationFileLookup? fileLookup;
@@ -6596,432 +6565,411 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
         if (response.interrupts.isEmpty) break;
 
-        final interrupt = response.interrupts.first;
-        final input = response.toolRequests
-            .firstWhere(
-              (part) =>
-                  part.toolRequest.name == interrupt.name &&
-                  part.toolRequest.ref == interrupt.ref &&
-                  part.metadata?['interrupt'] != null,
-            )
-            .metadata?['interrupt'];
-        if (input is! Map) {
-          throw const AiException('服务端返回了暂不支持的工具权限请求');
-        }
-        if (input['type'] == 'file_lookup' &&
-            deviceOwner != null &&
-            (interrupt.name == 'list_task_files' &&
-                    const {'device', 'library'}.contains(input['action']) ||
-                interrupt.name == 'read_task_material' &&
-                    input['action'] == 'read')) {
-          if (!mounted || !sameActionContext() || interrupt.ref == null) {
-            return null;
-          }
-          // Resuming the existing snapshot must not resubmit text materials.
-          // Only re-open the local directory if a tool actually requests it.
-          if (fileLookup == null && resumeTaskId != null) {
-            final local = labels
-                .where(
-                  (label) =>
-                      const {'notebook', 'note'}.contains(label['source_kind']),
-                )
-                .toList();
-            if (local.isNotEmpty) {
-              try {
-                references = await ComposerReferences.resolve(
-                  await LearningSpaceStore.open(),
-                  local,
-                  sameActionContext,
-                );
-              } on FormatException {
-                // A deleted or moved item must not block the rest of the turn.
-                references = ComposerReferences.empty;
+        Future<genkit.Part?> handleInterrupt(
+          genkit_client.AgentInterrupt interrupt,
+          Map input,
+        ) async {
+          if (input['type'] == 'file_lookup' &&
+              deviceOwner != null &&
+              (interrupt.name == 'list_task_files' &&
+                      const {'device', 'library'}.contains(input['action']) ||
+                  interrupt.name == 'read_task_material' &&
+                      input['action'] == 'read')) {
+            if (!mounted || !sameActionContext() || interrupt.ref == null) {
+              return null;
+            }
+            // Resuming the existing snapshot must not resubmit text materials.
+            // Only re-open the local directory if a tool actually requests it.
+            if (fileLookup == null && resumeTaskId != null) {
+              final local = labels
+                  .where(
+                    (label) => const {
+                      'notebook',
+                      'note',
+                    }.contains(label['source_kind']),
+                  )
+                  .toList();
+              if (local.isNotEmpty) {
+                try {
+                  references = await ComposerReferences.resolve(
+                    await LearningSpaceStore.open(),
+                    local,
+                    sameActionContext,
+                  );
+                } on FormatException {
+                  // A deleted or moved item must not block the rest of the turn.
+                  references = ComposerReferences.empty;
+                }
               }
             }
-          }
-          if (!sameActionContext()) return null;
-          fileLookup ??= ConversationFileLookup(
-            currentId: conversationId,
-            notes: references.notes,
-            taskId: taskId,
-            history: _historyService,
-            books: _bookLibrary,
-            reading: _readingTaskMaterials,
-            mime: _attachmentMime,
-            authorization:
-                authorization ??
-                (await cloud.authenticatedHeaders())['Authorization']!,
-            isCurrent: sameActionContext,
-            pick: () => _chooseFilesForReply(sameActionContext),
-          );
-          if (!sameActionContext()) return null;
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(
-                currentStep: switch (input['action']) {
-                  'device' => '等待选择文件',
-                  'read' => '正在读取文件',
-                  _ => '正在查找文件',
-                },
-              );
-          final result = await fileLookup.handle(input);
-          if (!sameActionContext()) return null;
-          turn = input['action'] == 'read'
-              ? chat.resumeStream(restart: [interrupt.restart(result)])
-              : chat.resumeStream(
-                  respond: [interrupt.respond(jsonEncode(result))],
+            if (!sameActionContext()) return null;
+            final lookup = fileLookup ??= ConversationFileLookup(
+              currentId: conversationId,
+              notes: references.notes,
+              taskId: taskId,
+              history: _historyService,
+              books: _bookLibrary,
+              reading: _readingTaskMaterials,
+              mime: _attachmentMime,
+              authorization:
+                  authorization ??
+                  (await cloud.authenticatedHeaders())['Authorization']!,
+              isCurrent: sameActionContext,
+              pick: () => _chooseFilesForReply(sameActionContext),
+            );
+            if (!sameActionContext()) return null;
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(
+                  currentStep: switch (input['action']) {
+                    'device' => '等待选择文件',
+                    'read' => '正在读取文件',
+                    _ => '正在查找文件',
+                  },
                 );
-          continue;
-        }
-        if (input['type'] == 'memory_device_operation' &&
-            memoryTools.containsKey(interrupt.name)) {
-          if (!mounted || !sameActionContext() || interrupt.ref == null) {
-            return null;
+            final result = await lookup.handle(input);
+            if (!sameActionContext()) return null;
+            return input['action'] == 'read'
+                ? interrupt.restart(result)
+                : interrupt.respond(jsonEncode(result));
           }
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(
-                currentStep: interrupt.name == 'recall_memory'
-                    ? '正在查阅记忆'
-                    : '正在处理记忆',
-              );
-          final result = await runMemoryAction(
-            context: context,
-            channel: memoryChannel,
-            cloud: cloud,
-            name: interrupt.name,
-            ref: interrupt.ref!,
-            task: taskId,
-            message: question.id,
-            interrupt: input,
-            active: sameActionContext,
-          );
-          if (!sameActionContext()) return null;
-          turn = chat.resumeStream(respond: [interrupt.respond(result)]);
-          continue;
-        }
-        if (input['type'] == 'note_device_operation' &&
-            const {
-              'manage_notes',
-              'set_notebook_cover',
-            }.contains(interrupt.name)) {
-          final deviceAuthorization =
-              authorization ??
-              (await cloud.authenticatedHeaders())['Authorization']!;
-          if (!mounted || !sameActionContext() || interrupt.ref == null) {
-            return null;
+          if (input['type'] == 'memory_device_operation' &&
+              memoryTools.containsKey(interrupt.name)) {
+            if (!mounted || !sameActionContext() || interrupt.ref == null) {
+              return null;
+            }
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(
+                  currentStep: interrupt.name == 'recall_memory'
+                      ? '正在查阅记忆'
+                      : '正在处理记忆',
+                );
+            final result = await runMemoryAction(
+              context: context,
+              channel: memoryChannel,
+              cloud: cloud,
+              name: interrupt.name,
+              ref: interrupt.ref!,
+              task: taskId,
+              message: question.id,
+              interrupt: input,
+              active: sameActionContext,
+            );
+            if (!sameActionContext()) return null;
+            return interrupt.respond(result);
           }
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '正在处理笔记操作');
-          final result = await runConversationNoteAction(
-            context: context,
-            interrupt: input,
-            cloud: cloud,
-            authorization: deviceAuthorization,
-            conversationId: conversationId,
-            operationId: '$taskId/${interrupt.ref}',
-            learningTaskId: learningTaskId,
-            userText: question.isQuestionAnswer ? '' : currentTurnText,
-            isCurrent: () =>
+          if (input['type'] == 'note_device_operation' &&
+              const {
+                'manage_notes',
+                'set_notebook_cover',
+              }.contains(interrupt.name)) {
+            bool notesActive() =>
                 sameActionContext() &&
                 cloud.toolAvailable(noteEditorId) &&
-                cloud.toolAvailable(superNotesId),
-            chatAttachments: history
-                .where((message) => message.isUser && !message.isDeletedMarker)
-                .expand((message) => message.attachments)
-                .where((attachment) => !attachment.isAnnotationExplanation),
-          );
-          if (!sameActionContext()) return null;
-          turn = chat.resumeStream(respond: [interrupt.respond(result)]);
-          continue;
-        }
-        if (input['type'] == 'capability_refresh') {
-          if (!sameActionContext()) return null;
-          if (!autoRefreshedInterrupts.add(interrupt.ref)) {
-            throw const AiException('新能力未能加载，请继续任务重试');
-          }
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '正在加载本次新增的能力');
-          turn = chat.resumeStream(
-            restart: [
-              interrupt.restart({'refresh': true}),
-            ],
-          );
-          continue;
-        }
-        if (input['type'] == 'capability_approval') {
-          if (!mounted || !sameActionContext()) return null;
-          final approvalHash = input['approval_hash'];
-          if (approvalHash is! String || approvalHash.isEmpty) {
-            throw const AiException('能力确认请求缺少身份信息，请重试当前任务');
-          }
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '等待你确认能力操作');
-          final approved = await showAgentCapabilityApproval(
-            context,
-            Map<String, dynamic>.from(input),
-          );
-          if (!sameActionContext()) return null;
-          turn = chat.resumeStream(
-            restart: [
-              interrupt.restart({
-                'approved': approved == true,
-                'approval_hash': approvalHash,
-              }),
-            ],
-          );
-          continue;
-        }
-        if (input['type'] == 'capability_mcp_setup') {
-          if (!mounted || !sameActionContext()) return null;
-          final connection = input['connection'];
-          if (connection is! Map) {
-            throw const AiException('连接设置请求内容无效，请重试当前任务');
-          }
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '等待连接设置完成');
-          final ready = await showAgentCapabilityMcpSetup(
-            context,
-            Map<String, dynamic>.from(connection),
-            cloud: cloud,
-            stillActive: sameActionContext,
-          );
-          if (!sameActionContext()) return null;
-          turn = chat.resumeStream(
-            restart: [
-              interrupt.restart(
-                ready == null
-                    ? {'setup_cancelled': true}
-                    : {'refresh': true, 'connection_id': ready.id},
-              ),
-            ],
-          );
-          continue;
-        }
-        if (input['type'] == 'user_questions') {
-          final questions = (input['questions'] as List? ?? const [])
-              .whereType<Map>()
-              .map((item) => Map<String, Object?>.from(item))
-              .where(
-                (item) =>
-                    item['id']?.toString().trim().isNotEmpty == true &&
-                    item['question']?.toString().trim().isNotEmpty == true,
-              )
-              .take(3)
-              .toList(growable: false);
-          if (questions.isEmpty) {
-            throw const AiException('服务端提问内容无效，请重试当前任务');
-          }
-          final saved = _conversation
-              ?.nodeById(question.id)
-              ?.agentClarification;
-          final savedForQuestion =
-              saved?['task_id'] == taskId &&
-              (saved?['interrupt_ref'] == null
-                  ? jsonEncode(saved?['questions']) == jsonEncode(questions)
-                  : saved?['interrupt_ref'] == interrupt.ref) &&
-              const {
-                'paused',
-                'waiting_for_user',
-                'submitting',
-              }.contains(saved?['status']);
-          final draft = savedForQuestion && saved?['draft'] is Map
-              ? Map<String, Object?>.from(saved!['draft'] as Map)
-              : <String, Object?>{};
-          final currentIndex = savedForQuestion
-              ? (saved?['current_index'] as num? ?? 0).toInt()
-              : 0;
-          final turnPreamble = visibleChatAssistantText(response.text).trim();
-          questionPreamble = _joinQuestionReply(
-            _joinQuestionReply(previousText, questionPreamble),
-            turnPreamble,
-          );
-          _streamingReplyBuffer
-            ..clear()
-            ..write(questionPreamble == previousText ? '' : questionPreamble);
-          _flushStreamingReply(generation, conversationId);
-          final questionAction = Completer<Map<String, Object?>?>();
-          _agentQuestionActionCompleter = questionAction;
-          _abortActiveAgentTurn = () {
-            if (!questionAction.isCompleted) {
-              questionAction.complete(null);
+                cloud.toolAvailable(superNotesId);
+            if (deviceOwner == null || !notesActive()) return null;
+            final deviceAuthorization =
+                authorization ??
+                (await cloud.authenticatedHeaders())['Authorization']!;
+            if (!mounted || !sameActionContext() || interrupt.ref == null) {
+              return null;
             }
-          };
-          final surfaceId = _createAgentQuestionSurface(
-            processor: surfaceProcessor,
-            taskId: taskId,
-            questions: questions,
-            draft: draft,
-            currentIndex: currentIndex,
-            paused: false,
-          );
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(
-                currentStep: '等你回答',
-                processStatus: 'waiting',
-                phase: 'user_questions',
-              );
-          _agentClarification.value = _AgentClarification(
-            processor: surfaceProcessor,
-            surfaceIds: [surfaceId],
-            conversationId: conversationId,
-            messageId: question.id,
-            generation: generation,
-            status: '请补充信息',
-            taskId: taskId,
-            questions: questions,
-            draft: draft,
-            currentIndex: currentIndex,
-            questionPanel: true,
-            interruptRef: interrupt.ref,
-          );
-          _lockAgentQuestionLayout();
-          await _persistAgentQuestionState(
-            conversationId: conversationId,
-            messageId: question.id,
-            taskId: taskId,
-            questions: questions,
-            draft: draft,
-            currentIndex: currentIndex,
-            status: 'waiting_for_user',
-            interruptRef: interrupt.ref,
-            presentationPrefix: questionPreamble,
-          );
-          if (!isCurrent()) return null;
-          final result = await questionAction.future;
-          if (identical(_agentQuestionActionCompleter, questionAction)) {
-            _agentQuestionActionCompleter = null;
-          }
-          if (!_isCurrentRequest(generation, conversationId) ||
-              result == null) {
-            return null;
-          }
-          final action = result['action']?.toString();
-          if (action == 'pause') {
-            final partial = _streamingReplyBuffer.toString().trimRight();
-            final previous = _conversation?.nodeById(
-              _pendingContinuationMessageId ?? '',
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '正在处理笔记操作');
+            final result = await runConversationNoteAction(
+              context: context,
+              interrupt: input,
+              cloud: cloud,
+              authorization: deviceAuthorization,
+              conversationId: conversationId,
+              operationId: '$taskId/${interrupt.ref}',
+              learningTaskId: learningTaskId,
+              userText: question.isQuestionAnswer ? '' : currentTurnText,
+              isCurrent: notesActive,
+              chatAttachments: history
+                  .where(
+                    (message) => message.isUser && !message.isDeletedMarker,
+                  )
+                  .expand((message) => message.attachments)
+                  .where((attachment) => !attachment.isAnnotationExplanation),
             );
-            if (previous != null && previous.isIncomplete) {
-              await _updateIncompleteReply(
-                previous.id,
-                mergeChatAssistantContinuation(previous.text, partial),
-                agentTaskId: taskId,
-                isIncomplete: true,
-                agentSessionId: response.sessionId ?? chat.sessionId,
-                agentSnapshotId: response.snapshotId ?? chat.snapshotId,
-                agentProcessSummary: '任务已暂停',
-                agentProcessStatus: 'stopped',
-                agentWebSources: _agentWebSources,
-              );
-            } else {
-              await _appendAssistantReply(
-                partial,
-                parentMessageId: question.id,
-                agentTaskId: taskId,
-                isIncomplete: true,
-                agentSessionId: response.sessionId ?? chat.sessionId,
-                agentSnapshotId: response.snapshotId ?? chat.snapshotId,
-                agentProcessSummary: '任务已暂停',
-                agentProcessStatus: 'stopped',
-                agentWebSources: _agentWebSources,
-              );
-            }
-            _releaseCapabilityTaskLease(taskId);
-            final pausedQuestion = _conversation?.nodeById(question.id);
-            if (_isCurrentRequest(generation, conversationId) &&
-                pausedQuestion != null) {
-              _showPausedAgentQuestion(conversationId, pausedQuestion);
-            }
-            return null;
+            if (!notesActive()) return null;
+            return interrupt.respond(result);
           }
-          if (action != 'submit') {
-            _releaseCapabilityTaskLease(taskId);
-            return null;
+          if (input['type'] == 'capability_refresh') {
+            if (!sameActionContext()) return null;
+            if (!autoRefreshedInterrupts.add(interrupt.ref)) {
+              throw const AiException('新能力未能加载，请继续任务重试');
+            }
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '正在加载本次新增的能力');
+            return interrupt.restart({'refresh': true});
           }
-          final answers = result['answers'] is Map
-              ? Map<String, Object?>.from(result['answers'] as Map)
-              : <String, Object?>{};
+          if (input['type'] == 'capability_approval') {
+            if (!mounted || !sameActionContext()) return null;
+            final approvalHash = input['approval_hash'];
+            if (approvalHash is! String || approvalHash.isEmpty) {
+              throw const AiException('能力确认请求缺少身份信息，请重试当前任务');
+            }
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '等待你确认能力操作');
+            final approved = await showAgentCapabilityApproval(
+              context,
+              Map<String, dynamic>.from(input),
+            );
+            if (!sameActionContext()) return null;
+            return interrupt.restart({
+              'approved': approved == true,
+              'approval_hash': approvalHash,
+            });
+          }
+          if (input['type'] == 'capability_mcp_setup') {
+            if (!mounted || !sameActionContext()) return null;
+            final connection = input['connection'];
+            if (connection is! Map) {
+              throw const AiException('连接设置请求内容无效，请重试当前任务');
+            }
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '等待连接设置完成');
+            final ready = await showAgentCapabilityMcpSetup(
+              context,
+              Map<String, dynamic>.from(connection),
+              cloud: cloud,
+              stillActive: sameActionContext,
+            );
+            if (!sameActionContext()) return null;
+            return interrupt.restart(
+              ready == null
+                  ? {'setup_cancelled': true}
+                  : {'refresh': true, 'connection_id': ready.id},
+            );
+          }
+          if (input['type'] == 'user_questions') {
+            final questions = (input['questions'] as List? ?? const [])
+                .whereType<Map>()
+                .map((item) => Map<String, Object?>.from(item))
+                .where(
+                  (item) =>
+                      item['id']?.toString().trim().isNotEmpty == true &&
+                      item['question']?.toString().trim().isNotEmpty == true,
+                )
+                .take(3)
+                .toList(growable: false);
+            if (questions.isEmpty) {
+              throw const AiException('服务端提问内容无效，请重试当前任务');
+            }
+            final saved = _conversation
+                ?.nodeById(question.id)
+                ?.agentClarification;
+            final savedForQuestion =
+                saved?['task_id'] == taskId &&
+                (saved?['interrupt_ref'] == null
+                    ? jsonEncode(saved?['questions']) == jsonEncode(questions)
+                    : saved?['interrupt_ref'] == interrupt.ref) &&
+                const {
+                  'paused',
+                  'waiting_for_user',
+                  'submitting',
+                }.contains(saved?['status']);
+            final draft = savedForQuestion && saved?['draft'] is Map
+                ? Map<String, Object?>.from(saved!['draft'] as Map)
+                : <String, Object?>{};
+            final currentIndex = savedForQuestion
+                ? (saved?['current_index'] as num? ?? 0).toInt()
+                : 0;
+            final turnPreamble = visibleChatAssistantText(response.text).trim();
+            questionPreamble = _joinQuestionReply(
+              _joinQuestionReply(previousText, questionPreamble),
+              turnPreamble,
+            );
+            _streamingReplyBuffer
+              ..clear()
+              ..write(questionPreamble == previousText ? '' : questionPreamble);
+            _flushStreamingReply(generation, conversationId);
+            final questionAction = Completer<Map<String, Object?>?>();
+            _agentQuestionActionCompleter = questionAction;
+            _abortActiveAgentTurn = () {
+              if (!questionAction.isCompleted) {
+                questionAction.complete(null);
+              }
+            };
+            final surfaceId = _createAgentQuestionSurface(
+              processor: surfaceProcessor,
+              taskId: taskId,
+              questions: questions,
+              draft: draft,
+              currentIndex: currentIndex,
+              paused: false,
+            );
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(
+                  currentStep: '等你回答',
+                  processStatus: 'waiting',
+                  phase: 'user_questions',
+                );
+            _agentClarification.value = _AgentClarification(
+              processor: surfaceProcessor,
+              surfaceIds: [surfaceId],
+              conversationId: conversationId,
+              messageId: question.id,
+              generation: generation,
+              status: '请补充信息',
+              taskId: taskId,
+              questions: questions,
+              draft: draft,
+              currentIndex: currentIndex,
+              questionPanel: true,
+              interruptRef: interrupt.ref,
+            );
+            _lockAgentQuestionLayout();
+            await _persistAgentQuestionState(
+              conversationId: conversationId,
+              messageId: question.id,
+              taskId: taskId,
+              questions: questions,
+              draft: draft,
+              currentIndex: currentIndex,
+              status: 'waiting_for_user',
+              interruptRef: interrupt.ref,
+              presentationPrefix: questionPreamble,
+            );
+            if (!isCurrent()) return null;
+            final result = await questionAction.future;
+            if (identical(_agentQuestionActionCompleter, questionAction)) {
+              _agentQuestionActionCompleter = null;
+            }
+            if (!_isCurrentRequest(generation, conversationId) ||
+                result == null) {
+              return null;
+            }
+            final action = result['action']?.toString();
+            if (action == 'pause') {
+              final partial = _streamingReplyBuffer.toString().trimRight();
+              final previous = _conversation?.nodeById(
+                _pendingContinuationMessageId ?? '',
+              );
+              if (previous != null && previous.isIncomplete) {
+                await _updateIncompleteReply(
+                  previous.id,
+                  mergeChatAssistantContinuation(previous.text, partial),
+                  agentTaskId: taskId,
+                  isIncomplete: true,
+                  agentSessionId: response.sessionId ?? chat.sessionId,
+                  agentSnapshotId: response.snapshotId ?? chat.snapshotId,
+                  agentProcessSummary: '任务已暂停',
+                  agentProcessStatus: 'stopped',
+                  agentWebSources: _agentWebSources,
+                );
+              } else {
+                await _appendAssistantReply(
+                  partial,
+                  parentMessageId: question.id,
+                  agentTaskId: taskId,
+                  isIncomplete: true,
+                  agentSessionId: response.sessionId ?? chat.sessionId,
+                  agentSnapshotId: response.snapshotId ?? chat.snapshotId,
+                  agentProcessSummary: '任务已暂停',
+                  agentProcessStatus: 'stopped',
+                  agentWebSources: _agentWebSources,
+                );
+              }
+              _releaseCapabilityTaskLease(taskId);
+              final pausedQuestion = _conversation?.nodeById(question.id);
+              if (_isCurrentRequest(generation, conversationId) &&
+                  pausedQuestion != null) {
+                _showPausedAgentQuestion(conversationId, pausedQuestion);
+              }
+              return null;
+            }
+            if (action != 'submit') {
+              _releaseCapabilityTaskLease(taskId);
+              return null;
+            }
+            final answers = result['answers'] is Map
+                ? Map<String, Object?>.from(result['answers'] as Map)
+                : <String, Object?>{};
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(
+                  currentStep: '正在继续',
+                  processStatus: 'thinking',
+                  phase: 'thinking',
+                );
+            pendingQuestionSubmission = {
+              'questions': questions,
+              'draft': answers,
+              'current_index': result['current_index'] as int? ?? currentIndex,
+              'interrupt_ref': interrupt.ref,
+              'presentation_prefix': questionPreamble,
+            };
+            if (questionPreamble.isNotEmpty) {
+              _streamingReplyBuffer.write('\n\n');
+            }
+            return interrupt.respond({'answers': answers});
+          }
+          if (input['type'] == 'mcp_tool_approval') {
+            final connectionName =
+                input['connection_name']?.toString().trim().isNotEmpty == true
+                ? input['connection_name'].toString().trim()
+                : 'MCP 连接器';
+            final toolName = input['tool_name']?.toString().trim() ?? '';
+            final description = input['description']?.toString().trim() ?? '';
+            final arguments = input['arguments'];
+            _agentStreamPresentation.value = _agentStreamPresentation.value
+                .copyWith(currentStep: '等待你确认 MCP 工具调用');
+            final allow = await _confirmAgentMcpTool(
+              connectionName: connectionName,
+              toolName: toolName,
+              description: description,
+              arguments: arguments,
+            );
+            if (!_isCurrentRequest(generation, conversationId)) return null;
+            // Both decisions must run the server's exact-action handler so a
+            // denial is persisted and cannot trigger another confirmation.
+            return interrupt.restart({
+              'approved': allow,
+              'approval_hash': input['approval_hash'],
+            });
+          }
+          if (input['type'] != 'network_permission' &&
+              input['type'] != 'dependency_install_permission') {
+            throw const AiException('服务端返回了暂不支持的工具权限请求');
+          }
+          final domains = (input['domains'] as List? ?? const [])
+              .map((value) => value.toString())
+              .where((value) => value.isNotEmpty)
+              .toList(growable: false);
+          final purpose = input['purpose']?.toString() ?? '脚本需要访问这些域名';
+          final dependencyInstall =
+              input['type'] == 'dependency_install_permission';
           _agentStreamPresentation.value = _agentStreamPresentation.value
               .copyWith(
-                currentStep: '正在继续',
-                processStatus: 'thinking',
-                phase: 'thinking',
+                currentStep: dependencyInstall ? '等待依赖安装确认' : '等待你确认联网权限',
               );
-          pendingQuestionSubmission = {
-            'questions': questions,
-            'draft': answers,
-            'current_index': result['current_index'] as int? ?? currentIndex,
-            'interrupt_ref': interrupt.ref,
-            'presentation_prefix': questionPreamble,
-          };
-          if (questionPreamble.isNotEmpty) _streamingReplyBuffer.write('\n\n');
-          turn = chat.resumeStream(
-            respond: [
-              interrupt.respond({'answers': answers}),
-            ],
-          );
-          continue;
-        }
-        if (input['type'] == 'mcp_tool_approval') {
-          final connectionName =
-              input['connection_name']?.toString().trim().isNotEmpty == true
-              ? input['connection_name'].toString().trim()
-              : 'MCP 连接器';
-          final toolName = input['tool_name']?.toString().trim() ?? '';
-          final description = input['description']?.toString().trim() ?? '';
-          final arguments = input['arguments'];
-          _agentStreamPresentation.value = _agentStreamPresentation.value
-              .copyWith(currentStep: '等待你确认 MCP 工具调用');
-          final allow = await _confirmAgentMcpTool(
-            connectionName: connectionName,
-            toolName: toolName,
-            description: description,
-            arguments: arguments,
+          final allow = await _confirmAgentNetworkAccess(
+            purpose,
+            domains,
+            details: dependencyInstall
+                ? {'dependencies': input['dependencies'], 'scope': '仅当前任务'}
+                : input['details'],
+            dependencyInstall: dependencyInstall,
           );
           if (!_isCurrentRequest(generation, conversationId)) return null;
-          // Both decisions must run the server's exact-action handler so a
-          // denial is persisted and cannot trigger another confirmation.
-          turn = chat.resumeStream(
-            restart: [
-              interrupt.restart({
-                'approved': allow,
-                'approval_hash': input['approval_hash'],
-              }),
-            ],
-          );
-          continue;
+          return interrupt.restart({
+            'approved': allow,
+            'domains': domains,
+            'approval_hash': input['approval_hash'],
+          });
         }
-        if (input['type'] != 'network_permission' &&
-            input['type'] != 'dependency_install_permission') {
-          throw const AiException('服务端返回了暂不支持的工具权限请求');
-        }
-        final domains = (input['domains'] as List? ?? const [])
-            .map((value) => value.toString())
-            .where((value) => value.isNotEmpty)
-            .toList(growable: false);
-        final purpose = input['purpose']?.toString() ?? '脚本需要访问这些域名';
-        final dependencyInstall =
-            input['type'] == 'dependency_install_permission';
-        _agentStreamPresentation.value = _agentStreamPresentation.value
-            .copyWith(
-              currentStep: dependencyInstall ? '等待依赖安装确认' : '等待你确认联网权限',
-            );
-        final allow = await _confirmAgentNetworkAccess(
-          purpose,
-          domains,
-          details: dependencyInstall
-              ? {'dependencies': input['dependencies'], 'scope': '仅当前任务'}
-              : input['details'],
-          dependencyInstall: dependencyInstall,
+
+        final replies = await collectAgentReplies(
+          response.toolRequests,
+          collector: replyCollector,
+          isCurrent: () => mounted && sameActionContext(),
+          handle: handleInterrupt,
         );
-        if (!_isCurrentRequest(generation, conversationId)) return null;
+        if (replies == null || !mounted || !sameActionContext()) return null;
         turn = chat.resumeStream(
-          restart: [
-            interrupt.restart({
-              'approved': allow,
-              'domains': domains,
-              'approval_hash': input['approval_hash'],
-            }),
-          ],
+          respond: replies.respond.isEmpty ? null : replies.respond,
+          restart: replies.restart.isEmpty ? null : replies.restart,
         );
       }
 
@@ -7206,7 +7154,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       throw _AgentTaskFailure(
         '任务未完成',
-        isImageGeneration: isImageGeneration,
         details: _safeAgentTaskDetails(error),
         restoreQuestionSubmission: failedQuestionSubmission != null,
       );
@@ -7305,8 +7252,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final materials = await _agentTaskMaterials(history);
     final taskMessages = aiMessages;
     final capability = await _agentTaskCapability(question);
-    final isImageGeneration =
-        capability?['type'] == 'action' && capability?['id'] == 'create-image';
     if (!_isCurrentRequest(generation, conversationId)) return null;
 
     final taskId = CapabilityCloudSync.newTaskId();
@@ -7328,11 +7273,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       );
     } on Object catch (error) {
       await _clearCapabilityTaskId(conversationId, question.id, taskId);
-      throw _AgentTaskFailure(
-        '任务未完成',
-        isImageGeneration: isImageGeneration,
-        details: _safeAgentTaskDetails(error),
-      );
+      throw _AgentTaskFailure('任务未完成', details: _safeAgentTaskDetails(error));
     } finally {
       _pendingCapabilityTaskCreationIds.remove(taskId);
     }
@@ -7358,7 +7299,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await for (final event in CapabilityCloudSync.instance.watchTask(
         taskId,
-        imageGeneration: isImageGeneration,
       )) {
         if (!_isCurrentRequest(generation, conversationId)) return null;
         switch (event['type']) {
@@ -7419,10 +7359,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             final errorCode = event['error_code']?.toString();
             throw _AgentTaskFailure(
               event['message']?.toString() ?? '服务端未提供任务失败原因。',
-              isImageGeneration:
-                  isImageGeneration ||
-                  errorCode?.startsWith('ark_') == true ||
-                  errorCode?.startsWith('image_generation_') == true,
               errorCode: errorCode,
               details: event['details']?.toString(),
             );
@@ -7461,11 +7397,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (terminalFailure) {
         await _clearCapabilityTaskId(conversationId, question.id, taskId);
       }
-      throw _AgentTaskFailure(
-        '任务未完成',
-        isImageGeneration: isImageGeneration,
-        details: _safeAgentTaskDetails(error),
-      );
+      throw _AgentTaskFailure('任务未完成', details: _safeAgentTaskDetails(error));
     } finally {
       if (_activeCapabilityTaskId == taskId) _activeCapabilityTaskId = null;
       if (terminalFailure || cancelled || completedText != null) {
@@ -7475,10 +7407,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<String?> _skillRevisionDraft(AiConversationMessage message) async {
-    final metadata = message.capabilityMetadata;
-    if (metadata?['type'] != 'action' || metadata?['id'] != 'revise-skill') {
-      return null;
-    }
+    final metadata = selectedAction(message.capabilityMetadata, 'revise-skill');
     final targetId = metadata?['target_id']?.toString();
     if (targetId == null) return null;
     final store = CapabilityStore.instance;
@@ -7828,20 +7757,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     Map<String, String>? skillFiles,
   }) async {
     if (parent == null || parent.isIncomplete) return null;
-    final metadata = parent.capabilityMetadata;
-    if (metadata?['type'] != 'action' && !isBuiltinSkillCreator(metadata)) {
-      return null;
-    }
-    final actionId = metadata?['id']?.toString();
-    if (actionId != 'create-skill' && actionId != 'revise-skill') {
-      return null;
-    }
+    final metadata = selectedSkillWorkflow(parent.capabilityMetadata);
+    if (metadata == null) return null;
     final content = skillDocument ?? _extractSkillDocument(response);
     if (content == null) return null;
     if (!RegExp(r'^---\s*\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)').hasMatch(content)) {
       return null;
     }
-    final targetId = metadata?['target_id']?.toString();
+    final targetId = metadata['target_id']?.toString();
     final owner = await CapabilityCloudSync.instance.signedInAccountId;
     final previousDraft = targetId == null
         ? null
@@ -9283,8 +9206,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             task['error_details'],
           ].whereType<String>().join('\n'),
           code: task['error_code']?.toString(),
-          isImageGeneration:
-              message.capabilityMetadata?['id'] == 'create-image',
         ),
         _ => task['pause_reason'] == 'client_disconnected' ? '网络中断，已暂停' : '',
       };
@@ -9348,9 +9269,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       messageId: message.id,
       conversationId: record.id,
       generation: generation,
-      imageGeneration:
-          message.capabilityMetadata?['type'] == 'action' &&
-          message.capabilityMetadata?['id'] == 'create-image',
       continuationMessageId: incompleteAnswer?.id,
       remoteAgentTurn: task['remote_agent_turn'] == true,
       completedAtOpen: completedAtOpen,
@@ -9369,7 +9287,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     required String messageId,
     required String conversationId,
     required int generation,
-    required bool imageGeneration,
     String? continuationMessageId,
     required bool remoteAgentTurn,
     required bool completedAtOpen,
@@ -9397,7 +9314,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       final events = deliveryExpired
           ? const Stream<Map<String, dynamic>>.empty()
-          : cloud.watchTask(taskId, imageGeneration: imageGeneration);
+          : cloud.watchTask(taskId);
       await for (final event in events) {
         if (!_isCurrentRequest(generation, conversationId)) return;
         if (completedAtOpen &&
@@ -9504,7 +9421,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           case 'error':
             throw _AgentTaskFailure(
               event['message']?.toString() ?? '任务未完成',
-              isImageGeneration: imageGeneration,
               errorCode: event['error_code']?.toString(),
               details: event['details']?.toString(),
             );
@@ -10452,7 +10368,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return agentTaskFailureNotice(
         details: [error.message, error.details ?? ''].join('\n'),
         code: error.errorCode,
-        isImageGeneration: error.isImageGeneration,
       );
     }
     return agentTaskFailureNotice(details: error.toString());

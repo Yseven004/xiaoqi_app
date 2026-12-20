@@ -1,3 +1,5 @@
+import 'package:pi_resources/capability_selection.dart';
+
 /// Resolves scope from the visible snapshot ancestry, never another branch.
 Map<String, dynamic> resolveCapabilityScope(
   Map<String, dynamic> current,
@@ -58,10 +60,10 @@ Map<String, dynamic> resolveCapabilityScope(
   result['capability_scope_operation'] = operation;
   if (operation == 'inherit' &&
       previous?['capability_scope_schema'] == 2 &&
-      previous?['capability'] is Map &&
-      (previous!['capability'] as Map)['type'] != 'action' &&
       current['capability'] == null) {
-    result['capability'] = previous['capability'];
+    if (followUpSelection(previous?['capability']) case final selection?) {
+      result['capability'] = selection;
+    }
   }
   if (operation == 'clear') result.remove('capability');
   // Binding facts survive turns independently from selection preferences.

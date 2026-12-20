@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:genkit/genkit.dart';
 import 'package:test/test.dart';
+import 'package:xiaoqi_genkit_server/src/code_execution_service.dart';
 import 'package:xiaoqi_genkit_server/src/network_resume.dart';
 import 'package:xiaoqi_genkit_server/src/store.dart';
 
@@ -59,7 +60,10 @@ void main() {
     () {
       final resume = NetworkResume(store, 'alice', 'task');
       resume.save(request: request, messages: messages, pending: pending);
-      expect(resume.load(request), isNull);
+      expect(
+        () => resume.load(request),
+        throwsA(isA<NetworkPermissionRequired>()),
+      );
       final document = store.get('task/alice/task')!;
       store.put('task/alice/task', {
         ...document.value,
@@ -101,6 +105,87 @@ void main() {
       expect(NetworkResume(store, 'bob', 'task').load(request), isNull);
     },
   );
+
+  test('polling asks for both exact grants before restarting either call', () {
+    final resume = NetworkResume(store, 'alice', 'task');
+    final second = ToolRequestPart(
+      toolRequest: ToolRequest(
+        name: 'execute_python',
+        ref: 'second',
+        input: {'code': 'second network operation'},
+      ),
+      metadata: {
+        'interrupt': {
+          ...pending.metadata!['interrupt'] as Map,
+          'approval_hash': scope,
+          'domains': ['other.example.com'],
+        },
+      },
+    );
+    final history = [
+      messages.first,
+      Message(
+        role: Role.model,
+        content: [
+          ToolRequestPart(
+            toolRequest: ToolRequest(
+              name: 'execute_python',
+              ref: 'finished',
+              input: {},
+            ),
+            metadata: {...pending.metadata!, 'pendingOutput': null},
+          ),
+          pending,
+          second,
+        ],
+      ),
+    ];
+    void decide(Map<String, bool> approvals) {
+      final doc = store.get('task/alice/task')!;
+      store.put('task/alice/task', {
+        ...doc.value,
+        'tool_authorizations': approvals,
+      }, doc.revision);
+    }
+
+    expect(
+      () => resume.suspend(request, history),
+      throwsA(
+        isA<NetworkPermissionRequired>().having(
+          (p) => p.approvalHash,
+          'first',
+          hash,
+        ),
+      ),
+    );
+    decide({hash: true});
+    expect(
+      () => resume.load(request),
+      throwsA(
+        isA<NetworkPermissionRequired>()
+            .having((p) => p.approvalHash, 'next', scope)
+            .having((p) => p.domains, 'distinct domains', [
+              'other.example.com',
+            ]),
+      ),
+    );
+    decide({hash: true, scope: false});
+    final ready = resume.load(request)!;
+    expect(ready.restart.map((p) => p.toolRequest.ref), [
+      'original-call',
+      'second',
+    ]);
+    expect(ready.restart.map((p) => p.metadata!['resumed']['approved']), [
+      true,
+      false,
+    ]);
+    expect(
+      ready.messages.last.content.first.metadata!.containsKey('pendingOutput'),
+      true,
+    );
+    resume.complete(request);
+    expect(resume.load(request), isNull);
+  });
 
   test('snapshot cannot point into another account or another task', () {
     final resume = NetworkResume(store, 'alice', 'task');

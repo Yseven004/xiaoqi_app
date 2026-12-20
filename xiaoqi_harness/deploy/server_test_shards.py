@@ -12,6 +12,33 @@ SLOW = {
     "plugin-agent-runtime": "test/plugin_agent_runtime_test.dart",
 }
 
+# A change in one entry point can break a different interrupt consumer.
+# Keep these checks even in a focused release. A missing check is a failure.
+TOOL_CHAIN_TESTS = frozenset({
+    "test/account_profile_api_test.dart",
+    "test/agent_runtime_test.dart",
+    "test/agent_tool_protocol_test.dart",
+    "test/agent_capability_chat_api_test.dart",
+    "test/book_search_agent_test.dart",
+    "test/capability_scope_test.dart",
+    "test/selected_skills_test.dart",
+    "test/turn_scope_test.dart",
+    "test/remote_agent_api_test.dart",
+    "test/public_agent_transport_test.dart",
+    "test/plugin_agent_session_test.dart",
+    "test/plugin_agent_runtime_test.dart",
+    "test/plugin_hook_middleware_test.dart",
+    "test/network_call_authorization_test.dart",
+    "test/network_resume_test.dart",
+    "test/tool_access_policy_test.dart",
+    "test/tool_execution_reconciliation_test.dart",
+    "test/mcp_generic_authorization_test.dart",
+    "test/mcp_app_api_test.dart",
+    "test/mcp_app_action_runtime_test.dart",
+    "test/mcp_rpc_journal_test.dart",
+    "test/skill_tool_recovery_middleware_test.dart",
+})
+
 
 def build_matrix(tracked, selected=None):
     available = set(tracked)
@@ -44,6 +71,17 @@ def build_matrix(tracked, selected=None):
     ]}
 
 
+def release_matrix(tracked, selected=None):
+    available = set(tracked)
+    missing = TOOL_CHAIN_TESTS - available
+    if missing:
+        raise ValueError("Missing required tool tests: " + ", ".join(sorted(missing)))
+    candidates = set(selected or ())
+    if candidates:
+        candidates.update(TOOL_CHAIN_TESTS)
+    return build_matrix(available, candidates)
+
+
 def plan_matrix(selected=None):
     prefix = SERVER + "/"
     raw = subprocess.check_output(["git", "ls-files", "-z", "--", prefix + "test"])
@@ -51,4 +89,4 @@ def plan_matrix(selected=None):
         path.removeprefix(prefix)
         for path in raw.decode().split("\0") if path.endswith("_test.dart")
     ]
-    return json.dumps(build_matrix(tracked, selected), separators=(",", ":"))
+    return json.dumps(release_matrix(tracked, selected), separators=(",", ":"))
