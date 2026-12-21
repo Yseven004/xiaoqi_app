@@ -22,6 +22,9 @@ class NoteMediaDrag {
   final Size _frameSize;
   Offset _grab = Offset.zero;
 
+  Offset anchor(Draggable<Object> source,BuildContext context,Offset position) =>
+      _grab=childDragAnchorStrategy(source,context,position);
+
   double get frameWidth => _frameSize.width;
 
   Offset pointerAt(Offset feedbackOrigin) => feedbackOrigin + _grab;
@@ -444,7 +447,7 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
             .clamp(minHeight, math.max(720.0, minHeight)),
       );
     }
-    final frameAspect = storedAspect ?? defaultAspect;
+    final frameAspect = storedAspect ?? _mediaContent?.aspect ?? defaultAspect;
     final aspect =
         _mediaContent?.aspect ?? (automatic ? defaultAspect : frameAspect);
     if (automatic) {
@@ -771,6 +774,12 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                 widget.offset() != null;
             final drag = NoteMediaDrag(widget.offset, size);
             final media = _mediaContent;
+            Widget measure(Widget child){
+              final key=widget.host.measure;
+              final offset=key==null?null:widget.offset();
+              if(offset==null||key==null)return child;
+              return RepaintBoundary(key:key('media/$offset'),child:child);
+            }
             Widget crop(Widget child) => _cropMediaArtwork(
               child,
               geometry.full.height,
@@ -944,14 +953,7 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                         widget.offset() != null
                     ? 1
                     : 0,
-                dragAnchorStrategy: (draggable, context, position) {
-                  drag._grab = childDragAnchorStrategy(
-                    draggable,
-                    context,
-                    position,
-                  );
-                  return drag._grab;
-                },
+                dragAnchorStrategy: drag.anchor,
                 onDragStarted: () {
                   _clearPreviewTap();
                   _selectFrame();
@@ -970,7 +972,7 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                     // Keep the source and its controller mounted while the
                     // drag overlay paints the artwork at the same size.
                     opacity: _moving ? 0 : 1,
-                    child: SizedBox(
+                    child: measure(SizedBox(
                       key: const ValueKey('media-surface'),
                       width: size.width,
                       height: size.height,
@@ -999,7 +1001,7 @@ class _NoteMediaLayoutState extends State<NoteMediaLayout>
                               : crop(widget.child),
                         ),
                       ),
-                    ),
+                    )),
                   ),
                 ),
               ),

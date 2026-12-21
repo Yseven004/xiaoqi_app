@@ -95,6 +95,7 @@ flutter:
     - third_party/anthropic-skill-creator/SKILL.md
     - third_party/anthropic-skill-creator/agents/grader.md
     - assets/images/
+    - xiaoqi_harness/genkit_server/pi_resources/note_examples/
     - assets/fonts/Tinos-OFL.txt
     - assets/pi/
     - assets/login/pi_login_icon.jpg

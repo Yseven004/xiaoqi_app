@@ -289,7 +289,8 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
       return null;
     }
     if (record.kind == CapabilityKind.skill &&
-        _detailText(version?.content).isNotEmpty) {
+        _detailText(version?.content).isNotEmpty &&
+        (version?.files.isNotEmpty == true || record.origin == 'inline')) {
       return null;
     }
     if (record.kind == CapabilityKind.plugin &&
@@ -343,7 +344,11 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     required bool toolsFailed,
   }) {
     final readOnly = widget.readOnly;
-    final contents = _MarketContents(_entry, documents: docs);
+    final contents = _MarketContents(
+      _entry,
+      documents: docs,
+      cloud: readOnly ? null : widget.cloud,
+    );
     final isPlugin = _entry.kind == ExtensionKind.plugin;
     final isMcp = _entry.kind == ExtensionKind.mcp;
     final needsCheck = _entry.connectionReady && mcpTools?.isEmpty == true;
@@ -472,6 +477,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
         _ => null,
       },
       source: contents.source,
+      references: contents.references,
     );
   }
 }
@@ -664,15 +670,22 @@ class _DetailRow {
     BuildContext context,
     Map<String, dynamic> tool, {
     String? provider,
+    bool builtin = false,
     Future<Map<String, dynamic>?> Function()? read,
   }) => _DetailRow(
-    name: _detailText(tool['name']),
-    description:
-        _marketField(tool['purpose']) ?? _detailText(tool['description']),
+    name: displaySkillText(_detailText(tool['name'])),
+    description: displaySkillText(
+      _marketField(tool['purpose']) ?? _detailText(tool['description']),
+    ),
     icon: 'tool',
     isTool: true,
-    onTap: () =>
-        showExtensionToolDetails(context, tool, provider: provider, read: read),
+    onTap: () => showExtensionToolDetails(
+      context,
+      tool,
+      provider: provider,
+      read: read,
+      builtin: builtin,
+    ),
   );
 
   final String name, description, icon;
@@ -958,6 +971,7 @@ Future<void> showExtensionToolDetails(
   BuildContext context,
   Map<String, dynamic> tool, {
   String? provider,
+  bool builtin = false,
   Future<Map<String, dynamic>?> Function()? read,
 }) {
   final details = read?.call();
@@ -965,7 +979,8 @@ Future<void> showExtensionToolDetails(
   details?.ignore();
   final theme = marketTheme(context);
   return Navigator.of(context).push<void>(
-    MaterialPageRoute(
+    _privateDetailRoute(
+      context,
       builder: (_) => FutureBuilder<Map<String, dynamic>?>(
         future: details,
         builder: (_, snapshot) {
@@ -1003,7 +1018,7 @@ Future<void> showExtensionToolDetails(
                             const SizedBox(width: 14),
                             Expanded(
                               child: SelectableText(
-                                _detailText(tool['name']),
+                                displaySkillText(_detailText(tool['name'])),
                                 style: const TextStyle(
                                   fontSize: 22,
                                   fontFamily: 'monospace',
@@ -1017,15 +1032,29 @@ Future<void> showExtensionToolDetails(
                           const SizedBox(height: 20),
                           _DetailSection(
                             '用途',
-                            SelectableText(purpose ?? description),
+                            SelectableText(
+                              displaySkillText(purpose ?? description),
+                            ),
                           ),
                           if (description.isNotEmpty &&
                               purpose != null &&
                               description != purpose)
-                            _DetailSection('工具原文', SelectableText(description)),
+                            _DetailSection(
+                              '工具原文',
+                              SelectableText(displaySkillText(description)),
+                            ),
                         ],
                         if (provider != null && provider.trim().isNotEmpty)
-                          _DetailSection('提供方', Text(provider)),
+                          _DetailSection(
+                            '提供方',
+                            Text(displaySkillText(provider)),
+                          ),
+                        if (builtin && tool['name'] == 'manage_notes')
+                          const _NoteOperationDetails()
+                        else if (builtin && tool['name'] == appActionTool)
+                          _AppOperationDetails(AppAction.values)
+                        else if (properties is Map)
+                          _DeclaredOperations(properties),
                         if (details != null &&
                             snapshot.connectionState != ConnectionState.done)
                           const _DetailSection(
@@ -1055,7 +1084,9 @@ Future<void> showExtensionToolDetails(
                                         children: [
                                           SelectableText(
                                             [
-                                              entry.key.toString(),
+                                              displaySkillText(
+                                                entry.key.toString(),
+                                              ),
                                               if (entry.value['type']
                                                   case final String type)
                                                 type,
@@ -1072,8 +1103,10 @@ Future<void> showExtensionToolDetails(
                                             entry.value['description'],
                                           ).isNotEmpty)
                                             SelectableText(
-                                              _detailText(
-                                                entry.value['description'],
+                                              displaySkillText(
+                                                _detailText(
+                                                  entry.value['description'],
+                                                ),
                                               ),
                                             ),
                                         ],
@@ -1240,6 +1273,8 @@ class _UnifiedDetailPage extends StatefulWidget {
     this.toolNotice,
     this.source,
     this.sourceAsset,
+    this.references,
+    this.appOperations = const [],
     this.projectLabel,
     this.version,
     this.menuActions = const [],
@@ -1256,6 +1291,8 @@ class _UnifiedDetailPage extends StatefulWidget {
 
   final _MarketEntry entry;
   final bool disabled;
+  final _SkillFiles? references;
+  final List<AppAction> appOperations;
   final Widget? packageRequirements;
   final CapabilityCloudSync? editableCloud;
   final ValueChanged<_MarketEntry>? onSaved;
@@ -1650,6 +1687,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                 child: const Text('工具清单暂未加载完整，点此重试'),
                               ),
                             ),
+                          if (widget.appOperations.isNotEmpty)
+                            _AppOperationDetails(widget.appOperations),
                           if ((widget.source?.trim().isNotEmpty ?? false) ||
                               widget.sourceAsset != null) ...[
                             _SkillSourcePreview(
@@ -1658,6 +1697,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                             ),
                             const SizedBox(height: 20),
                           ],
+                          if (widget.references case final files?)
+                            _SkillDirectory(files),
                           if (widget.readingDocuments &&
                               _entry.kind == ExtensionKind.skill)
                             const _DetailSection(

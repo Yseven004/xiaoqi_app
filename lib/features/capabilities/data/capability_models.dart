@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/capability_selection.dart';
+import 'package:pi_resources/note_templates.dart';
 
 export 'package:pi_resources/builtin_catalog.dart';
 export 'package:pi_resources/capability_selection.dart';
@@ -10,7 +11,18 @@ export 'package:pi_resources/capability_selection.dart';
 bool toolMenuVisible(String key, Set<String> overrides) =>
     defaultMenuTools.contains(key) != overrides.contains(key);
 
-const superNotesIntro = '只需对话，让π帮你做笔记并整理进笔记本';
+const superNotesIntro = '让 π 整理图文笔记，标出重点，配上图解，保存后还能继续编辑。';
+
+Map<String,dynamic> superNotesSelection([NoteTemplate? template]) => {
+  'type':'builtin_skill','id':superNotesId,'name':template?.tag??superNotesName,
+  if(template!=null)...{'note_template':template.name,'template_version':NoteTemplate.version},
+};
+
+const superNotePrompts=[
+  '帮我做一页《花的结构与传粉》笔记，配一张百合花结构图。标题用绿色，重点标黄，用红笔圈出花药。',
+  '我把 y = x² − 4x + 3 的顶点写成了（−2，−1）。帮我做成错题笔记，画图标出正确顶点，讲清楚我错在哪。',
+  '用康奈尔笔记整理第一次工业革命，左栏写自测题，右栏写对应要点，底部用一句话总结。',
+];
 const findSkillsIntro = '说出想完成的任务，让 π 帮你寻找合适的技能、插件或连接器。';
 const skillInstallerIntro = '在聊天中安装、更新和管理自己的技能与插件。';
 

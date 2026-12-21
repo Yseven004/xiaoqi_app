@@ -5,6 +5,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/features/study_notes/note_canvas_ops.dart';
+import 'package:xiaoqi_app/features/study_notes/note_paper.dart';
+import 'package:xiaoqi_app/features/study_notes/paper_stroke.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -45,6 +48,84 @@ void main() {
     explicitRequest: explicit,
     confirmation: confirmation,
   );
+
+  test('revisioned edits retain structured blocks, exact second occurrence, styles and ink',() async{
+    final saved=await run({'operation_id':'objects','action':'create','title':'河网','blocks':[
+      {'kind':'paragraph','text':'支流汇入干流，支流不同于分流。'},
+      {'kind':'sticky','text':'水系','color':'yellow'},
+      {'kind':'sticker','text':'易错'},
+      {'kind':'textbox','text':'看方向'},
+      {'kind':'formula','text':'v=s/t'},
+      {'kind':'divider','pattern':'dashed'},
+      {'kind':'focus','text':'分水岭'},
+    ]},explicit:true);
+    final id=saved['note']['id'] as int;
+    Future<Map> read()async=>(await run({'action':'read','note_id':id}))['note'] as Map;
+    final first=await read();
+    expect(first['elements'],hasLength(6));
+    final format={'note_id':id,'operation_id':'fmt','action':'format','revision':first['revision'],
+      'old_text':'支流','attributes':{'background':'yellow'}};
+    await expectLater(run(format,explicit:true),throwsFormatException);
+    await run({...format,'occurrence':2},explicit:true);
+    final delta=jsonDecode((await database.getNoteById(id))!.contentDelta) as List;
+    final hit=delta.indexWhere((op)=>op['insert']=='支流');
+    expect(hit,greaterThan(0));
+    expect(delta[hit]['attributes']['background'],isNotNull);
+    expect(delta.first['insert'],startsWith('支流汇入'));
+    final reposition={'note_id':id,'operation_id':'move1','action':'edit_element',
+      'revision':(await read())['revision'],'element_index':0,
+      'element_patch':{'width':.65,'color':'green','alignment':'right','gap':12},'before_offset':0};
+    await run(reposition,explicit:true);
+    final moved=await read();
+    expect(moved['elements'].first['offset'],0);
+    expect(moved['elements'].first['text'],'水系');
+    expect(moved['elements'].first['alignment'],'right');
+    expect(moved['elements'].first['width'],.65);
+    expect(moved['elements'].first['gap'],12);
+    expect(moved['elements'].last['text'],'分水岭');
+    expect((await run(reposition,explicit:true))['replayed'],true);
+    await expectLater(run({...reposition,'operation_id':'stale'},explicit:true),throwsStateError);
+    final remove={'note_id':id,'operation_id':'remove','action':'edit_element','revision':moved['revision'],
+      'element_index':0,'remove':true};
+    await expectLater(run(remove,explicit:true),throwsA(isA<ConversationNoteConfirmationRequired>()));
+    await run(remove,explicit:true,confirmation:ConversationNoteConfirmation.deny);
+    expect((await read())['revision'],moved['revision']);
+    await expectLater(run({...remove,'operation_id':'overwrite','remove':false,
+      'element_patch':{'text':'更正'}},explicit:true),throwsA(isA<ConversationNoteConfirmationRequired>()));
+    await run({...remove,'operation_id':'ok'},explicit:true,confirmation:ConversationNoteConfirmation.allow);
+    expect((await read())['elements'],hasLength(5));
+    Future<NotePaper> paper()async=>NotePaper.decode((await database.getNoteById(id))!.paperJson);
+    final draw={'note_id':id,'operation_id':'draw1','action':'draw','revision':(await read())['revision'],
+      'strokes':[
+        {'shape':'arrow','points':[[22,120],[120,200]],'pattern':'dashed','color':'red'},
+        {'shape':'ellipse','points':[[85,270],[220,360]],'filled':true,'pattern':'dotted'},
+        {'nib':'marker','points':[[56,410],[135,410]]},
+      ]};
+    await run(draw,explicit:true);
+    await run(draw,explicit:true);
+    final before=(await describePageInk(await paper(),[]))['strokes'] as List;
+    expect(before,hasLength(3));
+    expect(before.first['tail'],'arrow');
+    expect(before.first['pattern'],'dashed');
+    expect(before[1]['pattern'],'dotted');
+    expect(before[1]['filled'],true);
+    final ids=[before[0]['id'],before[1]['id']];
+    final change={'note_id':id,'operation_id':'change1','action':'edit_stroke','revision':(await read())['revision'],
+      'stroke_ids':ids,'stroke_change':{'group':'join','layer':'front','dx':10,'dy':8,'scale':.9}};
+    await run(change,explicit:true);
+    final after=(await describePageInk(await paper(),[]))['strokes'] as List;
+    expect(after[2]['group'],isNotNull);
+    expect(after[2]['group'],after[1]['group']);
+    expect(after[1]['bounds'],isNot(before[0]['bounds']));
+    expect(after[0]['id'],before[2]['id']);
+    final erase={'note_id':id,'operation_id':'erase','action':'edit_stroke','revision':(await read())['revision'],
+      'stroke_ids':ids,'remove':true};
+    await expectLater(run(erase,explicit:true),throwsA(isA<ConversationNoteConfirmationRequired>()));
+    await run(erase,explicit:true,confirmation:ConversationNoteConfirmation.allow);
+    final left=await decodePaperInk((await paper()).ink!);
+    expect((left.single as PaperStroke).nib,PaperNib.marker);
+    expect((await read())['elements'],hasLength(5));
+  });
 
   test(
     'confirm before creating a task notebook, then reuse it and deduplicate delivery',

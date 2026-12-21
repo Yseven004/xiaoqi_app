@@ -346,42 +346,7 @@ class _HistoryVersionPageState extends State<_HistoryVersionPage> {
                                 )
                               : null,
                         )
-                      : LayoutBuilder(
-                          builder: (context, constraints) {
-                            final inset = notePageInset(
-                              context,
-                              constraints.maxWidth,
-                            );
-                            final gutter = noteEditorGutter(context);
-                            return ListView(
-                              padding: EdgeInsets.fromLTRB(
-                                inset - gutter,
-                                22,
-                                inset - gutter,
-                                24,
-                              ),
-                              children: [
-                                if (note.title.isNotEmpty) ...[
-                                  Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: gutter,
-                                    ),
-                                    child: Text(
-                                      note.title,
-                                      style: const TextStyle(
-                                        color: noteEditorInk,
-                                        fontSize: noteTitleSize,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                widget.buildPreview(note),
-                              ],
-                            );
-                          },
-                        ),
+                      : widget.buildPreview(note),
                 ),
                 if (_restoreFailed)
                   Semantics(

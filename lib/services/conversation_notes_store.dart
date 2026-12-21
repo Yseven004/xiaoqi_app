@@ -148,6 +148,9 @@ class ConversationNotesService {
     ConversationNoteConfirmation? confirmation,
     Map<String, dynamic>? originalRequest,
     List<ConversationNoteMedia> attachments = const [],
+    MeasuredInk? measuredInk,
+    bool receiptOnly=false,
+    Map<String,dynamic>? review,
   }) => _db.editorTransaction((tx, activeScope) async {
     if (activeScope == null || activeScope != expectedAccountScope) {
       throw StateError('账号已切换');
@@ -201,6 +204,8 @@ class ConversationNotesService {
       'move',
       'merge',
       'attach',
+      'format','draw','layout_media','edit_figure','edit_table',
+      'edit_element','edit_stroke','layout_figure',
     }.contains(action)) {
       throw const FormatException('笔记操作不受支持');
     }
@@ -219,6 +224,7 @@ class ConversationNotesService {
       digest,
     );
     if (previous != null) return previous;
+    if(receiptOnly)return {'status':'not_started'};
 
     final result = await _write(
       tx,
@@ -231,7 +237,9 @@ class ConversationNotesService {
       pickedNotebook || (originalRequest ?? request)['notebook_id'] != null,
       confirmation,
       attachments,
+      measuredInk,
     );
+    if(action=='create'&&review!=null&&result['status']=='saved')result['visual_review']=review;
     await _saveOperation(
       tx,
       scope,
@@ -373,6 +381,7 @@ class ConversationNotesService {
     bool rememberChoice,
     ConversationNoteConfirmation? confirmation,
     List<ConversationNoteMedia> attachments,
+    MeasuredInk? measuredInk,
   ) async {
     if (action == 'create' || action == 'merge') {
       final title = input.string('title', limit: 160);
@@ -398,7 +407,10 @@ class ConversationNotesService {
           await _wasSkipped(tx, scope, conversationId, topic)) {
         return {'status': 'skipped'};
       }
-      if (confirmation != ConversationNoteConfirmation.allow) {
+      final directCreate = explicitRequest && !isMerge &&
+          (input.value['blocks']!=null || input.value['body']?.toString().trim().isNotEmpty==true) &&
+          confirmation == null && destination.purpose != 'choose';
+      if (!directCreate && confirmation != ConversationNoteConfirmation.allow) {
         if (confirmation == null) {
           throw ConversationNoteConfirmationRequired(action, {
             'title': title,
@@ -439,7 +451,9 @@ class ConversationNotesService {
           conversation: conversationId,
         );
       }
-      final content = input.body(required: isMerge, includeTable: false);
+      final composed = !isMerge && input.value['blocks'] != null
+          ? layoutNote(input.value) : null;
+      final content = composed?.ops ?? input.body(required: isMerge, includeTable: false);
       final retainedMedia = <NoteAttachment>[];
       if (isMerge) {
         await _preserveSourceMedia(tx, sources, content, retainedMedia);
@@ -455,6 +469,7 @@ class ConversationNotesService {
           title: title,
           content: noteSummaryText(content),
           contentDelta: jsonEncode(content),
+          paperJson: composed?.paper.encode() ?? '',
           sourceType: 'text_note',
           createdAt: now,
           updatedAt: now,
@@ -488,7 +503,7 @@ class ConversationNotesService {
         await _db._touchNotebook(tx, archiveId, now);
       }
       await _grant(tx, scope, conversationId, saved.$1.id!);
-      return {'status': 'saved', 'note': _describe(saved.$1)};
+      return {'status':'saved','note':_describe(saved.$1),'notebook_name':destination.name};
     }
 
     final note = await _activeNote(
@@ -501,11 +516,23 @@ class ConversationNotesService {
     if (expectedRevision != null && expectedRevision != note.updatedAt) {
       throw StateError('笔记刚有更新，请重新查看后操作');
     }
+    final elementEdit=const {'format','draw','layout_media','edit_figure','edit_table','edit_element','edit_stroke','layout_figure'}.contains(action);
+    if(action=='edit_element'||action=='edit_stroke'||action=='draw'){
+      checkNoteCanvas(input.value);
+    }
+    if (elementEdit && expectedRevision==null) {
+      throw const FormatException('请先读取笔记并带上 revision，避免修改已变动的位置');
+    }
     final authRequired = switch (action) {
-      'authorize' || 'attach' => true,
-      'append' ||
-      'replace' => !await _isGranted(tx, scope, conversationId, note.id!),
-      _ => false,
+      'authorize' || 'replace' || 'edit_table' || 'edit_figure' => true,
+      'edit_element'||'edit_stroke'=>replacesNoteContent(input.value)||
+        !explicitRequest&&!await _isGranted(tx,scope,conversationId,note.id!),
+      // The action widget stages the authorized bytes only after this
+      // preflight. Do not acknowledge an attachment before it exists.
+      'attach' => input.value['table_rows']==null || !explicitRequest,
+      'append'||'format'||'draw'||'layout_media'||'layout_figure' => !explicitRequest &&
+         !await _isGranted(tx,scope,conversationId,note.id!),
+      _ => !explicitRequest,
     };
     if ((authRequired && confirmation == null) ||
         confirmation == ConversationNoteConfirmation.deny ||
@@ -564,11 +591,23 @@ class ConversationNotesService {
     }
     final current = noteOperations(note.contentDelta, note.content);
     final List<NoteOp> updated;
+    var paper=NotePaper.decode(note.paperJson);
     switch (action) {
+      case 'edit_stroke':
+      case 'draw' when input.value['strokes']!=null:
+        updated=current;
+        paper=await editPageInk(paper,input.value,measured:measuredInk);
+      case 'format'||'draw'||'layout_media'||'edit_figure'||'edit_table'||'edit_element'||'layout_figure':
+        final changed=updateNoteElement(current,paper,input.value);
+        updated=changed.ops;
+        paper=changed.paper;
       case 'append':
+        final addition=input.value['blocks']==null?null:layoutNote(input.value,existing:paper);
+        paper=addition?.paper??paper;
         updated = [
           ...current,
-          ...input.body(required: true, includeTable: false),
+          ...?addition?.ops,
+          if(addition==null)...input.body(required: true, includeTable: false),
         ];
       case 'replace':
         updated = _replaceText(
@@ -595,6 +634,7 @@ class ConversationNotesService {
       scope,
       note.copyWith(
         title: newTitle,
+        paperJson:paper.encode(),
         content: action == 'rename' ? note.content : noteSummaryText(updated),
         contentDelta: action == 'rename'
             ? note.contentDelta
@@ -867,19 +907,19 @@ class ConversationNotesService {
   ) {
     for (final item in attachments) {
       final a = item.attachment;
-      content.add(
-        item.block ??
-            {
+      final block=item.block ?? {
               'insert': {
                 'note_attachment': jsonEncode({
                   'name': a.name,
                   'kind': a.kind,
                   'relativePath': a.relativePath,
                   'mimeType': a.mimeType,
+                  'blockId':CapabilityCloudSync.newTaskId(),
                 }),
               },
-            },
-      );
+            };
+      content.add(const ['image','video','visualization'].contains(a.kind)
+          ?withNoteMediaFields(block,{'mediaAlignment':'center'}):block);
       content.add({'insert': '\n'});
     }
   }
@@ -950,6 +990,12 @@ class ConversationNotesService {
       if (includeBody)
         'body': body.length <= maxBody ? body : body.substring(0, maxBody),
       if (includeBody && body.length > maxBody) 'body_truncated': true,
+      if(includeBody && canOpenNoteEditor(note)) ...{
+        'paper_width':NotePaper.decode(note.paperJson).width,
+        'title_color':inkHex(NotePaper.decode(note.paperJson).titleColor),
+        'template':NotePaper.decode(note.paperJson).template?.name,
+        'elements':describeNoteElements(noteOperations(note.contentDelta,note.content)),
+      },
     };
   }
 }

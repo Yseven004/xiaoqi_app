@@ -616,7 +616,10 @@ Widget _mediaFrame(
         key,
         payload?['relativePath'] ?? payload?['url'] ?? payload?['source'],
       ),
-      child: child,
+      // Measuring coordinates is never a request to open a URL, play video
+      // or run an interactive attachment in the background.
+      child:host.measure!=null && (key!='note_attachment'||payload?['kind']!='image')
+          ?const SizedBox.shrink():child,
     ),
   );
 }

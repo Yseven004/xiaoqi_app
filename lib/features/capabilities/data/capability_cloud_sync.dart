@@ -1843,6 +1843,38 @@ class CapabilityCloudSync {
       (await findTask(taskId, expectedAuthorization: expectedAuthorization)) ??
       (throw StateError('任务不存在'));
 
+  /// The proof is transient and bound to the active note tool interrupt.
+  /// Never send it as an attachment, user message or persisted job input.
+  Future<Map<String, dynamic>> inspectNotePage({
+    required String taskId,
+    required String ref,
+    required String authorization,
+    required Uint8List png,
+    required bool partial,
+    required bool Function() current,
+  }) async {
+    final headers = await _attachmentHeaders(authorization);
+    if (!current()) throw StateError('笔记复查已结束');
+    final response = await _client
+        .post(
+          capabilityEndpoint(
+            'agent/tasks/${Uri.encodeComponent(taskId)}/note-proof',
+          ),
+          headers: headers,
+          body: jsonEncode({
+            'ref': ref,
+            'png': base64Encode(png),
+            'partial': partial,
+          }),
+        )
+        .timeout(const Duration(seconds: 21));
+    if (!current()) throw StateError('设备或对话已切换');
+    if (const {401, 403, 404, 409, 410}.contains(response.statusCode)) {
+      return {'status': 'cancelled'};
+    }
+    return _checkedAttachment(response);
+  }
+
   Future<Map<String, dynamic>> _contextRequest(
     String snapshotId, {
     required bool apply,
@@ -2590,6 +2622,7 @@ class CapabilityCloudSync {
   Future<Map<String, dynamic>> readInstalledCapabilityDocuments(
     String id, {
     String? versionId,
+    String? reference,
   }) async {
     final session = _emailSessionRevision.value;
     final token = await _requireToken();
@@ -2599,7 +2632,11 @@ class CapabilityCloudSync {
         Uri.parse(
           '$_baseUrl/capabilities/${Uri.encodeComponent(id)}/skill-documents',
         ).replace(
-          queryParameters: versionId == null ? null : {'version_id': versionId},
+          queryParameters: {
+            'version_id': ?versionId,
+            'directory': '1',
+            'reference': ?reference,
+          },
         );
     final documents = _checked(
       await _client

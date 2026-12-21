@@ -20,6 +20,7 @@ import 'package:genkit/client.dart'
     show CancellationController, CancellationToken;
 import 'package:pdfrx/pdfrx.dart';
 import '../services/account_preferences.dart';
+import '../services/reading_companion_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -2381,11 +2382,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
   WidgetBuilder? _outlinePanel;
   Future<List<PdfCatalogEntry>>? _pdfBookmarkOutline;
   final _progressPreview = ValueNotifier<double?>(null);
-  static const _defaultFontScale = 1.0;
-  static const _defaultMarginFraction = .04;
-  static const _defaultLineScale = 1.0;
+  static const _defaultFontScale = ReaderDisplay.font;
+  static const _defaultMarginFraction = ReaderDisplay.margin;
+  static const _defaultLineScale = ReaderDisplay.line;
   static const _defaultBrightness = .65;
-  static const _brightnessPreference = 'reading-companion.brightness';
   double _fontScale = _defaultFontScale;
   double _marginFraction = _defaultMarginFraction;
   double _lineScale = _defaultLineScale;
@@ -3626,16 +3626,13 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     );
   }
 
-  String get _translationPreference =>
-      'reading-companion.translation.${_source.bookId}.${_source.id}';
+  ReaderTranslation get _translationPreference=>ReaderTranslation(_source.bookId,_source.id);
 
   Future<void> _restoreTranslation() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(
-      () => _translationEnabled =
-          (prefs.getBool('reading-companion.translation-consent') ?? false) &&
-          (prefs.getBool(_translationPreference) ?? false),
+      () => _translationEnabled = _translationPreference.enabled(prefs),
     );
     _scheduleTranslation();
   }
@@ -3643,14 +3640,15 @@ class _CompanionDocumentState extends State<_CompanionDocument>
   Future<void> _toggleTranslation() async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
-    if (!_translationEnabled &&
-        !(prefs.getBool('reading-companion.translation-consent') ?? false)) {
+    final preference=_translationPreference;
+    final next=!_translationEnabled;
+    if (next && !preference.allowed(prefs)) {
       final accepted = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('开启连续翻译'),
           content: const Text(
-            'π 会将当前 PDF 页或电子书屏内正文发送给 DeepSeek。翻页后继续翻译，点击「原」可停止。',
+            ReaderTranslation.disclosure,
           ),
           actions: [
             TextButton(
@@ -3665,13 +3663,17 @@ class _CompanionDocumentState extends State<_CompanionDocument>
         ),
       );
       if (!mounted || accepted != true) return;
-      await prefs.setBool('reading-companion.translation-consent', true);
-      if (!mounted) return;
     }
-    final next = !_translationEnabled;
-    setState(() => _translationEnabled = next);
+    if(preference.sourceId!=_source.id || preference.bookId!=_source.bookId)return;
+    try{
+      await preference.save(prefs,next,consent:next);
+    }on Object{
+      if(mounted)AppToast.show(context,'翻译设置未保存，请重试');
+      return;
+    }
+    if(!mounted||preference.sourceId!=_source.id||preference.bookId!=_source.bookId)return;
+    setState(()=>_translationEnabled=next);
     _scheduleTranslation();
-    await prefs.setBool(_translationPreference, next);
   }
 
   void _onVisibleBlocks(List<XiaoqiDocumentBlock> blocks) {
@@ -3899,27 +3901,16 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
-      _dark = prefs.getBool('reading-companion.dark') ?? false;
-      _fontScale =
-          prefs.getDouble('reading-companion.font') ?? _defaultFontScale;
-      _marginFraction =
-          prefs.getDouble('reading-companion.margin') ?? _defaultMarginFraction;
-      _lineScale =
-          prefs.getDouble('reading-companion.line') ?? _defaultLineScale;
-      final legacyTurn = prefs.getString('reading-companion.turn');
-      _pdfPageTurnMode =
-          (prefs.getString('reading-companion.pdf-turn') ?? legacyTurn) ==
-              'horizontal'
-          ? ReaderPaginationMode.horizontal
-          : ReaderPaginationMode.vertical;
-      final ebookTurn =
-          prefs.getString('reading-companion.ebook-turn') ?? legacyTurn;
-      _ebookPaperTurn = ebookTurn == 'paper';
-      _ebookPageTurnMode = _ebookPaperTurn || ebookTurn == 'horizontal'
-          ? ReaderPaginationMode.horizontal
-          : ReaderPaginationMode.vertical;
-      final brightness = prefs.getDouble(_brightnessPreference);
-      if (brightness != null) {
+      final display=ReaderDisplay.read(prefs);
+      _dark=display['dark'];
+      _fontScale=display['font'];
+      _marginFraction=display['margin'];
+      _lineScale=display['line'];
+      _pdfPageTurnMode=ReaderPaginationMode.values.byName(display['pdfTurn']);
+      _ebookPaperTurn=display['ebookTurn']=='paper';
+      _ebookPageTurnMode=_ebookPaperTurn?ReaderPaginationMode.horizontal:ReaderPaginationMode.values.byName(display['ebookTurn']);
+      final brightness = display['brightness'];
+      if (brightness is double) {
         _brightness = brightness;
         _hasBrightnessOverride = true;
       }
@@ -5678,8 +5669,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
             slider(
               '亮度',
               _brightness,
-              .05,
-              1,
+              ReaderDisplay.brightnessRange.$1,
+              ReaderDisplay.brightnessRange.$2,
               _defaultBrightness,
               _readerIcon('assets/icons/chat_note_editor/sun.svg', 20),
               _readerIcon('assets/icons/chat_note_editor/sun.svg', 26),
@@ -5718,8 +5709,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
             slider(
               '字号',
               _fontScale,
-              .8,
-              1.5,
+              ReaderDisplay.fontRange.$1,
+              ReaderDisplay.fontRange.$2,
               _defaultFontScale,
               const Text('A', style: TextStyle(fontSize: 17)),
               const Text('A', style: TextStyle(fontSize: 23)),
@@ -5729,8 +5720,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
             slider(
               '边距',
               _marginFraction,
-              .025,
-              .12,
+              ReaderDisplay.marginRange.$1,
+              ReaderDisplay.marginRange.$2,
               _defaultMarginFraction,
               const Text('小'),
               const Text('大'),
@@ -5740,8 +5731,8 @@ class _CompanionDocumentState extends State<_CompanionDocument>
             slider(
               '行距',
               _lineScale,
-              .85,
-              1.35,
+              ReaderDisplay.lineRange.$1,
+              ReaderDisplay.lineRange.$2,
               _defaultLineScale,
               const Text('紧'),
               const Text('松'),
@@ -5815,24 +5806,16 @@ class _CompanionDocumentState extends State<_CompanionDocument>
 
   Future<void> _persistDisplaySettings() async {
     final prefs = await SharedPreferences.getInstance();
-    await Future.wait([
-      prefs.setBool('reading-companion.dark', _dark),
-      prefs.setDouble('reading-companion.font', _fontScale),
-      prefs.setDouble('reading-companion.margin', _marginFraction),
-      prefs.setDouble('reading-companion.line', _lineScale),
-      prefs.setString('reading-companion.pdf-turn', _pdfPageTurnMode.name),
-      prefs.setString(
-        'reading-companion.ebook-turn',
-        _ebookPaperTurn ? 'paper' : _ebookPageTurnMode.name,
-      ),
-      if (_hasBrightnessOverride)
-        prefs.setDouble(_brightnessPreference, _brightness),
-    ]);
+    await ReaderDisplay.save(prefs,{
+      'dark':_dark,'font':_fontScale,'margin':_marginFraction,'line':_lineScale,
+      'pdfTurn':_pdfPageTurnMode.name,'ebookTurn':_ebookPaperTurn?'paper':_ebookPageTurnMode.name,
+      if(_hasBrightnessOverride&&_supportsReaderBrightness)'brightness':_brightness,
+    });
   }
 
   Future<void> _clearSavedBrightness() async {
     final prefs = await SharedPreferences.getInstance();
-    if (!_hasBrightnessOverride) await prefs.remove(_brightnessPreference);
+    if (!_hasBrightnessOverride&&_supportsReaderBrightness) await ReaderDisplay.save(prefs,{'brightness':'system'});
   }
 
   Widget _flowSelection(
@@ -7458,9 +7441,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
   }
 
   bool get _readerPanelOpen => _activePanel != null;
-  bool get _supportsReaderBrightness =>
-      defaultTargetPlatform == TargetPlatform.android ||
-      defaultTargetPlatform == TargetPlatform.iOS;
+  bool get _supportsReaderBrightness => ReaderDisplay.supportsBrightness;
   bool get _readerWide => MediaQuery.sizeOf(context).width >= 600;
   double get _readerSideInset => _readerWide ? 34 : 16;
   double get _readerNavHeight => math.max(

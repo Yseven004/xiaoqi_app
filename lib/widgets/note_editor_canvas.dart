@@ -2,9 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../features/study_notes/note_element.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../features/study_notes/note_figure.dart';
+import '../features/study_notes/note_paper.dart';
+import '../features/study_notes/note_ink.dart';
+import '../features/study_notes/note_print.dart';
+import 'package:pi_resources/note_templates.dart';
 import '../services/note_editor_block_ops.dart';
 import 'note_editor_blocks.dart';
 import 'note_editor_grid.dart';
@@ -80,12 +86,19 @@ class NoteEditorCanvas extends StatelessWidget {
   const NoteEditorCanvas({
     super.key,
     this.editorKey,
+    this.paper = const NotePaper(),
+    this.anchors,
+    this.pageOverlay,
+    this.printRoot,
+    this.minimumPaperHeight=0,
+    this.drawing=false,
     required this.controller,
     required this.focusNode,
     required this.pageScrollController,
     required this.host,
     required this.titleController,
     required this.titleFocusNode,
+    this.titleHistory,
     this.readOnly = false,
     this.richReadOnly = false,
     this.readOnlyText = '',
@@ -101,12 +114,19 @@ class NoteEditorCanvas extends StatelessWidget {
   });
 
   final GlobalKey<quill.QuillEditorState>? editorKey;
+  final NotePaper paper;
+  final NoteFigureAnchors? anchors;
+  final Widget? pageOverlay;
+  final GlobalKey? printRoot;
+  final double minimumPaperHeight;
+  final bool drawing;
   final quill.QuillController controller;
   final FocusNode focusNode;
   final ScrollController pageScrollController;
   final NoteEditorBlockHost host;
   final TextEditingController titleController;
   final FocusNode titleFocusNode;
+  final UndoHistoryController? titleHistory;
   final bool readOnly;
   final bool richReadOnly;
   final String readOnlyText;
@@ -150,6 +170,8 @@ class NoteEditorCanvas extends StatelessWidget {
             host,
             onLaunchUrl: onLaunchUrl,
             wide: wide,
+            paper:paper,
+            anchors:anchors,
             margin: gutter,
             defaults: textStyles,
             showCursor: showCursor && !readOnly,
@@ -192,23 +214,17 @@ class NoteEditorCanvas extends StatelessWidget {
             },
           ),
         );
-        return CustomScrollView(
-          controller: pageScrollController,
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-          slivers: [
-            SliverToBoxAdapter(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onBlank,
-                child: _heading(wide, inset, compactNoteEditor(context)),
-              ),
+        final article=Column(mainAxisSize:MainAxisSize.min,children:[
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onBlank,
+              child: _heading(wide, inset, compactNoteEditor(context)),
             ),
-            SliverToBoxAdapter(
-              child: Stack(
+            Stack(
                 children: [
                   Padding(
                     padding: EdgeInsets.symmetric(
-                      horizontal: readOnly ? inset : editorInset,
+                      horizontal: readOnly && !richReadOnly ? inset : editorInset,
                     ),
                     child: readOnly && !richReadOnly
                         ? SelectableText(
@@ -232,27 +248,38 @@ class NoteEditorCanvas extends StatelessWidget {
                       right: left ? null : 0,
                       top: 0,
                       bottom: 0,
-                      width: readOnly ? inset : editorInset,
+                      width: readOnly && !richReadOnly ? inset : editorInset,
                       child: _blank(onBlank),
                     ),
                 ],
               ),
-            ),
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(width: inset, child: _blank(onBlank)),
-                  Expanded(
-                    child: Listener(
-                      onPointerDown: (_) => onTrailingBlankDown?.call(),
-                      child: _blank(onTrailingBlank ?? onBlank),
-                    ),
-                  ),
-                  SizedBox(width: inset, child: _blank(onBlank)),
-                ],
-              ),
+            IgnorePointer(ignoring:drawing,child:SizedBox(height:105,width:constraints.maxWidth)),
+          ]);
+        return CustomScrollView(
+          controller:pageScrollController,
+          keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.manual,
+          physics:drawing?const NeverScrollableScrollPhysics():null,
+          slivers:[
+            SliverToBoxAdapter(
+              child:KeyedSubtree(key:printRoot,child:NotePrintBoundary(
+                key:const ValueKey('note-paper'),
+                child:ColoredBox(color:Colors.white,child:ConstrainedBox(
+                constraints:BoxConstraints(minHeight:minimumPaperHeight>constraints.maxHeight
+                    ?minimumPaperHeight:constraints.maxHeight),
+                child:Stack(children:[
+                  Positioned.fill(child:Row(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                    SizedBox(width:inset,child:_blank(onBlank)),
+                    Expanded(child:Listener(onPointerDown:(_)=>onTrailingBlankDown?.call(),
+                      child:_blank(onTrailingBlank??onBlank))),
+                    SizedBox(width:inset,child:_blank(onBlank)),
+                  ])),
+                  Positioned.fill(child:IgnorePointer(child:CustomPaint(
+                    painter:StudyPaperLines(paper.template),
+                  ))),
+                  article,
+                  if(pageOverlay!=null) Positioned.fill(child:pageOverlay!),
+                ]),
+              )))),
             ),
           ],
         );
@@ -273,6 +300,7 @@ class NoteEditorCanvas extends StatelessWidget {
         child: child,
         builder: (context, editor) {
           final document = controller.document;
+          if (paper.handwriting && !document.isEmpty()) return editor!;
           final legacyBlockFirst =
               onLeadingBody != null && noteStartsWithPageBlock(document);
           final firstLine = document.querySegmentLeafNode(0).line;
@@ -340,9 +368,29 @@ class NoteEditorCanvas extends StatelessWidget {
       inset,
       compact ? 9 : 12,
     ),
-    child: TextField(
+    child: LayoutBuilder(builder: (context, limits) => ValueListenableBuilder<TextEditingValue>(
+      valueListenable: titleController,
+      builder: (context,value,_) {
+        final normalSize=compact?30.0:38.0;
+        var size=normalSize;
+        // Match the field's typography and leave caret space. Fit short titles
+        // without shrinking longer headings or negating accessibility scaling.
+        if(paper.handwriting && value.text.isNotEmpty && value.text.length<64 &&
+            !value.text.contains('\n') && limits.hasBoundedWidth) {
+          final measure=TextPainter(
+            text:TextSpan(text:value.text,style:TextStyle(
+              fontFamily:'MaShanZheng',fontFamilyFallback:const ['LXGWWenKai','NotoSansCJKSC'],fontSize:normalSize,fontWeight:FontWeight.w500,letterSpacing:0)),
+            textDirection:TextDirection.ltr,
+          )..layout();
+          final ratio=(limits.maxWidth-10)/measure.width;
+          if(ratio>=.70 && ratio<1)size=normalSize*ratio;
+          measure.dispose();
+        }
+        return TextField(
       controller: titleController,
+      undoController: titleHistory,
       focusNode: titleFocusNode,
+      textAlign:paper.handwriting?TextAlign.center:TextAlign.start,
       readOnly: readOnly,
       selectionControls: noteEditorSelectionHandles,
       onTapOutside: (_) => titleFocusNode.unfocus(),
@@ -350,10 +398,16 @@ class NoteEditorCanvas extends StatelessWidget {
           noteEditorFieldMenu(context, editor, keepBelowPageChrome: true),
       maxLines: null,
       style: TextStyle(
-        fontFamily: 'NotoSansCJKSC',
-        fontSize: compact ? 23 : noteTitleSize,
-        fontWeight: FontWeight.w700,
-        color: noteEditorInk,
+        fontFamily:paper.handwriting?'MaShanZheng':'NotoSansCJKSC',
+        fontFamilyFallback:const ['LXGWWenKai','NotoSansCJKSC'],
+        fontSize:paper.handwriting?size:compact ? 23 : noteTitleSize,
+        letterSpacing:paper.handwriting?0:null,
+        fontWeight: paper.handwriting? FontWeight.w500:FontWeight.w700,
+        color:Color(paper.titleColor),
+        decoration:paper.template==NoteTemplate.diagram?TextDecoration.underline:null,
+        decorationColor:Color(paper.titleColor),
+        decorationThickness:1.1,
+        backgroundColor:paper.template==NoteTemplate.cornell?const Color(0xfffff0a4):null,
         height: 1.4,
       ),
       decoration: const InputDecoration(
@@ -363,7 +417,9 @@ class NoteEditorCanvas extends StatelessWidget {
         contentPadding: EdgeInsets.zero,
         border: InputBorder.none,
       ),
-    ),
+    );
+      },
+    )),
   );
 }
 
@@ -371,6 +427,8 @@ quill.QuillEditorConfig noteEditorConfig(
   NoteEditorBlockHost host, {
   ValueChanged<String>? onLaunchUrl,
   bool wide = false,
+  NotePaper paper = const NotePaper(),
+  NoteFigureAnchors? anchors,
   bool showCursor = true,
   double margin = 0,
   quill.DefaultStyles? defaults,
@@ -393,9 +451,9 @@ quill.QuillEditorConfig noteEditorConfig(
   }) => quill.DefaultTextBlockStyle(
     TextStyle(
       color: noteEditorInk,
-      fontFamily: 'NotoSansCJKSC',
-      fontSize: size,
-      height: 1.55,
+      fontFamily: paper.handwriting?'LXGWWenKai':'NotoSansCJKSC',
+      fontSize: paper.handwriting ? size+(wide?3:1):size,
+      height: paper.handwriting ?1.5:1.55,
       fontWeight: weight,
     ),
     quill.HorizontalSpacing(inset ?? margin, inset ?? margin),
@@ -441,6 +499,12 @@ quill.QuillEditorConfig noteEditorConfig(
     onTapUp: (details, positionForOffset) =>
         isEmbedded(details.globalPosition) ||
         (onTapUp?.call(details, positionForOffset) ?? false),
+    // Some Android keyboards / touch drivers keep sending move events while
+    // the finger is stationary. A hit on the trailing half of a CJK glyph
+    // otherwise replaces the word selected below with an empty selection.
+    onSingleLongTapMoveUpdate: selectionFocus == null
+        ? null
+        : (details, _) => details.offsetFromOrigin.distance < kTouchSlop,
     onSingleLongTapStart: selectionFocus == null
         ? null
         : (details, positionForOffset) {
@@ -459,6 +523,7 @@ quill.QuillEditorConfig noteEditorConfig(
             final render = renderForSelection?.call();
             if (render != null && gestureController != null) {
               final position = positionForOffset(details.globalPosition);
+
               final line = gestureController.document
                   .querySegmentLeafNode(position.offset)
                   .line;
@@ -469,8 +534,17 @@ quill.QuillEditorConfig noteEditorConfig(
                 final end = line.documentOffset + line.length - 1;
                 // The trailing half of a glyph can land on the next caret
                 // with upstream affinity, including between two CJK words.
-                if (position.offset > start &&
-                    render.selectWordAtPosition(position).isCollapsed) {
+                final wordAtHit = render.selectWordAtPosition(position);
+                if (!wordAtHit.isCollapsed && wordAtHit.end <= end) {
+                  // Quill defaults to a collapsed caret on Cupertino. The
+                  // note editor uses the same word menu on both platforms.
+                  gestureController.updateSelection(
+                    wordAtHit,
+                    quill.ChangeSource.local,
+                  );
+                  return true;
+                }
+                if (position.offset > start && wordAtHit.isCollapsed) {
                   final before = TextPosition(offset: position.offset - 1);
                   final edge = render.getLocalRectForCaret(position);
                   final previous = render.getLocalRectForCaret(before);
@@ -485,6 +559,7 @@ quill.QuillEditorConfig noteEditorConfig(
                       _bodyTapBounds(edge).contains(location);
                   if (inside || lastGlyph) {
                     final word = render.selectWordAtPosition(before);
+
                     if (!word.isCollapsed) {
                       gestureController.updateSelection(
                         word,
@@ -582,6 +657,8 @@ quill.QuillEditorConfig noteEditorConfig(
       NoteMediaLinkEmbedBuilder(host: host),
       NoteEditorLinkEmbedBuilder(host: host),
       NoteEditorGridEmbedBuilder(host: host),
+      NoteFigureBuilder(host,paper,anchors),
+      NoteElementBuilder(host),
       NoteLegacyImageEmbedBuilder(host: host),
       const NoteDividerEmbedBuilder(),
       const NoteFormulaEmbedBuilder(),

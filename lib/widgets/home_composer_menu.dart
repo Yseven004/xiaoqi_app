@@ -164,6 +164,7 @@ class ComposerMenuPanel extends StatefulWidget {
     required this.host,
     required this.title,
     required this.groups,
+    this.content,
     this.footer = const [],
     this.status = const [],
     this.emptyArt = 'found',
@@ -174,6 +175,9 @@ class ComposerMenuPanel extends StatefulWidget {
   final ComposerMenuHost host;
   final String title, emptyArt;
   final List<ComposerMenuGroup> groups, searchGroups;
+  /// Embedded pickers share the home menu's anchored overlay, dismissal and
+  /// drag handle. They own their own content and have no search field.
+  final Widget? content;
   final List<Widget> footer, status;
   final VoidCallback? onSearch;
   @override
@@ -387,7 +391,7 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
             ),
           ),
         ),
-        IconButton(
+        if(widget.content==null) IconButton(
           tooltip:
               '搜索${_group ?? (widget.title == "快捷操作" ? "工具" : widget.title)}',
           onPressed: _startSearch,
@@ -470,6 +474,13 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
         if (_phone || widget.title != '快捷操作' || _pages.isNotEmpty) divider,
       ],
     ];
+    if(widget.content case final pane?){
+      if(height<100)return pane;
+      return SizedBox(height:height,child:Column(
+        crossAxisAlignment:CrossAxisAlignment.stretch,
+        children:[...header,Expanded(child:pane)],
+      ));
+    }
     final footer = [
       if (hasFooter) ...[
         divider,
@@ -542,7 +553,9 @@ class _ComposerMenuPanelState extends State<ComposerMenuPanel>
     final cap = math.min(maxHeight, math.max(0.0, h * .5 - bottom));
     final available = math.max(0.0, safe - (_searching ? 58 : 0));
     if (anchor.isEmpty || safe < 1) return const SizedBox.shrink();
-    final initial = math.min(available, keyboard || cap < 100 ? h * .35 : cap);
+    final initial = math.min(available, widget.content==null
+        ? (keyboard || cap < 100 ? h * .35 : cap)
+        : 95+(anchor.width-24)/(_phone?2.23:3.3)*1.72);
     final limit = _searching
         ? available
         : (h - bottom - ComposerMenuViewport.topOf(context) - gap).clamp(

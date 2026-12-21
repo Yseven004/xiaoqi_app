@@ -1,0 +1,730 @@
+import 'dart:io';
+import 'dart:convert';
+import 'package:xiaoqi_app/features/study_notes/note_figure.dart';
+import 'package:xiaoqi_app/features/study_notes/note_element.dart';
+
+import 'package:xiaoqi_app/features/study_notes/note_print.dart';
+import 'package:xiaoqi_app/services/note_editor_pdf.dart' show studyNotePdfBytes;
+import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/services.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pi_resources/note_templates.dart';
+import 'package:pi_resources/builtin_catalog.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/features/study_notes/note_paper.dart';
+import 'package:xiaoqi_app/services/database_service.dart';
+import 'package:xiaoqi_app/services/note_editor_backend.dart';
+import 'package:xiaoqi_app/widgets/note_editor_bar.dart';
+import 'package:xiaoqi_app/widgets/note_editor_canvas.dart';
+import 'super_note_render_test.dart' hide main;
+
+const shot = String.fromEnvironment('PI_NOTE_UI');
+
+Future<void> snapshot(WidgetTester t, String state) async {
+  if (shot.isEmpty) return;
+  final w = t.view.physicalSize.width.round();
+  await writePng(t, windowKey, File('$lab/$shot/$state-$w.png'));
+}
+
+Future<void> settle(WidgetTester t) async {
+  await t.pump(const Duration(milliseconds: 80));
+  await t.pumpAndSettle();
+  await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+  await t.pumpAndSettle();
+}
+
+NoteEditorCanvas canvas(WidgetTester t) =>
+    t.widget<NoteEditorCanvas>(find.byType(NoteEditorCanvas));
+Finder label(String text) => const {'绘图', '清单', '格式', '添加'}.contains(text)
+    ? find.bySemanticsLabel(text)
+    : find.byTooltip(text);
+void keyboard(WidgetTester t, [double height = 270]) {
+  t.view.viewInsets = FakeViewPadding(bottom: height);
+}
+
+Future<void> press(WidgetTester t, Finder f) async {
+  expect(f, findsOneWidget);
+  await t.tap(f);
+  await settle(t);
+}
+
+Future<void> bodyFocus(WidgetTester t, {bool select = false}) async {
+  final rect = t.getRect(find.byType(quill.QuillEditor).first);
+  final where = rect.topLeft + const Offset(80, 17);
+  if (select) {
+    await t.longPressAt(where);
+  } else {
+    await t.tapAt(where);
+  }
+  await settle(t);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final service = DatabaseService();
+  late Database db;
+  late String scope;
+  late int id;
+  setUpAll(() async {
+    sqfliteFfiInit();
+    await loadFonts();
+  });
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'xiaoqi.auth.method.v1': 'email',
+      'xiaoqi.capabilities.device_token.v1': 'fixture-only',
+      'xiaoqi.auth.email.v1': 'genkit-annotation-fixture@invalid.local',
+    });
+    scope = (await DatabaseService.currentPrivateNoteScope())!;
+    db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
+    service.useDatabaseForTesting(db);
+    await service.createForTesting(db);
+    final result = await ConversationNotesService().run(
+      {
+        'action': 'create',
+        'title': '花的结构与传粉',
+        'operation_id': 'ui-note',
+        'blocks': [
+          {'kind': 'paragraph', 'text': '花粉从花药落到柱头上，这个过程叫作传粉。'},
+          for (final entry in noteExamples[NoteTemplate.diagram]!)
+            {...entry, if (entry['figure'] == 'lily') 'circle': '花药'},
+        ],
+      },
+      conversationId: 'ui-test',
+      expectedAccountScope: scope,
+      explicitRequest: true,
+    );
+    id = result['note']['id'] as int;
+  });
+  tearDown(() async {
+    service.useDatabaseForTesting(null);
+    await db.close();
+  });
+  for (final size in [phone, tablet]) {
+    for (final name in ['便签', '贴纸', '文本框', '公式', '重点框', '分隔线', '录音']) {
+      testWidgets('add, modify and reopen $name @ $size', (t) async {
+        await openPage(t, id, size);
+        await bodyFocus(t);
+        keyboard(t);
+        await settle(t);
+        await press(t, label('添加'));
+        keyboard(t, 0);
+        await settle(t);
+        await press(t, find.text(name));
+        if (name == '录音') {
+          expect(find.text('开始录音'), findsOneWidget);
+          await press(t, find.text('取消'));
+          expect(
+            canvas(t).controller.document.toDelta().toJson().toString(),
+            isNot(contains('note_attachment')),
+          );
+          await unmount(t);
+          return;
+        }
+        const msg = '花药由花丝支撑';
+        if (name == '贴纸') {
+          await press(t, find.text('易错'));
+          await press(t, find.byTooltip('收藏易错'));
+          expect(find.byTooltip('取消收藏易错'), findsOneWidget);
+        } else if (name == '分隔线') {
+          await press(t, find.text('点线'));
+        } else {
+          await t.enterText(find.byType(TextField).last, name == '公式' ? 'x^2+1' : msg);
+          await settle(t);
+          if (name == '便签') {
+            await press(t, find.text('手写'));
+            await t.dragFrom(
+              t.getCenter(find.byType(TextField).last) + const Offset(-50, 30),
+              const Offset(100, 16),
+            );
+            await settle(t);
+            await snapshot(t, 'sticky-ink');
+          }
+        }
+        await press(t, find.text('完成'));
+        final obj = find.byType(NoteElementView).first;
+        expect(obj, findsOneWidget);
+        final first = t.widget<NoteElementView>(obj).data;
+        if (name == '便签') expect(first['ink'], isNotNull);
+        await t.ensureVisible(obj);
+        await settle(t);
+        await press(t, obj);
+        await press(t, find.byTooltip('绿色'));
+        await press(t, find.text('完成'));
+        final updated = t.widget<NoteElementView>(obj).data;
+        expect(updated['tone'], 'green');
+        expect(updated['ink'], first['ink']);
+        await t.pump(const Duration(seconds: 2));
+        await settle(t);
+        await unmount(t);
+        await openPage(t, id, size);
+        expect(t.widget<NoteElementView>(obj).data, updated);
+        await snapshot(t, 'insert-${updated['kind']}');
+        await unmount(t);
+      });
+    }
+    testWidgets(
+      'title palette, undo and no focus reclaimed after closing an empty input @ $size',
+      (t) async {
+        await openPage(t, id, size);
+        final title = find.byWidgetPredicate(
+          (w) => w is TextField && w.controller == canvas(t).titleController,
+        );
+        await press(t, title);
+        keyboard(t);
+        await settle(t);
+        expect(canvas(t).titleFocusNode.hasFocus, true);
+        final old = canvas(t).paper.titleColor;
+        await press(t, label('格式'));
+        keyboard(t, 0);
+        await settle(t);
+        expect(find.byTooltip('高亮黄'), findsNothing);
+        await press(t, label('标题蓝'));
+        expect(canvas(t).paper.titleColor, 0xff194790);
+        await press(t, label('撤销'));
+        expect(canvas(t).paper.titleColor, old);
+        await press(t, label('重做'));
+        expect(canvas(t).paper.titleColor, 0xff194790);
+        await press(t, label('完成编辑'));
+        await unmount(t);
+        await openPage(t, id, size);
+        expect(canvas(t).paper.titleColor, 0xff194790);
+        await press(t, title);
+        keyboard(t);
+        await settle(t);
+        await t.enterText(title, '');
+        keyboard(t, 0);
+        await settle(t);
+        await t.pump(const Duration(milliseconds: 350));
+        expect(canvas(t).titleFocusNode.hasFocus, false);
+        expect(find.byType(NoteEditorBottomBar), findsNothing);
+        expect(canvas(t).controller.document.toPlainText(), contains('花粉从花药'));
+        await unmount(t);
+      },
+    );
+    testWidgets(
+      'ink permission is rechecked while writing, reopen after retry keeps the stroke @ $size',
+      (t) async {
+        final policy = ValueNotifier<Map<String, bool>>({
+          ...officialToolDefaults,
+          drawingBoardId: false,
+        });
+        await openPage(t, id, size, tools: policy);
+        await bodyFocus(t, select: true);
+        expect(label('绘图'), findsNothing);
+        expect(label('格式'), findsOneWidget);
+        policy.value = {...policy.value, drawingBoardId: true};
+        await settle(t);
+        await press(t, label('绘图'));
+        expect(find.byTooltip('画笔'), findsOneWidget);
+        await t.runAsync(
+          () => db.execute(
+            "CREATE TEMP TRIGGER block_test_save BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'fixture full disk'); END",
+          ),
+        );
+        final from = t.getTopLeft(find.byKey(paperKey)) + const Offset(80, 100);
+        await t.timedDragFrom(from, const Offset(100, 55), const Duration(milliseconds: 450));
+        await settle(t);
+        policy.value = {...policy.value, drawingBoardId: false};
+        await settle(t);
+        await t.pump(const Duration(seconds: 2));
+        await settle(t);
+        expect(find.byTooltip('画笔'), findsNothing);
+        expect(find.text('重试'), findsOneWidget);
+        expect(canvas(t).controller.document.toPlainText(), contains('花粉从花药'));
+        await t.runAsync(() => db.execute('DROP TRIGGER block_test_save'));
+        await press(t, find.text('重试'));
+        await settle(t);
+        expect(find.text('重试'), findsNothing);
+        await unmount(t);
+        await openPage(t, id, size, tools: policy);
+        expect(canvas(t).paper.ink, isNotNull);
+        await unmount(t);
+        policy.dispose();
+      },
+    );
+    testWidgets('export uses the saved canvas, including offscreen figures and ink @ $size', (
+      t,
+    ) async {
+      await openPage(t, id, size);
+      await settle(t);
+      final target = t.renderObject<NotePrintSurface>(find.byKey(paperKey));
+      final figures = canvas(t).anchors!.bounds(target);
+      expect(figures, hasLength(1));
+      final result = await t.runAsync(() async {
+        var n = 0;
+        final bytes = await studyNotePdfBytes(
+          '花的结构与传粉',
+          (ratio) => target
+              .pages(heightPerWidth: ratio, figures: figures, current: () => true)
+              .map((p) {
+                if (shot.isNotEmpty) {
+                  File('$lab/$shot/print-${size.width.round()}-${++n}.png')
+                    ..createSync(recursive: true)
+                    ..writeAsBytesSync(p);
+                }
+                return p;
+              }),
+        );
+        if (shot.isNotEmpty) {
+          File('$lab/$shot/study-${size.width.round()}.pdf').writeAsBytesSync(bytes);
+        }
+        return bytes;
+      });
+      expect(result, isNotNull);
+      expect(ascii.decode(result!.take(4).toList()), '%PDF');
+      expect(result.length, greaterThan(10000));
+      await unmount(t);
+    });
+    testWidgets(
+      'red circle is a separate erasable stroke, not baked into the figure @ $size',
+      (t) async {
+        await openPage(t, id, size);
+        await bodyFocus(t);
+        keyboard(t);
+        await settle(t);
+        await press(t, label('绘图'));
+        keyboard(t, 0);
+        await settle(t);
+        final widget = t.widget<NoteFigure>(find.byType(NoteFigure));
+        final area = t.getRect(find.byKey(widget.anchor!));
+        final target = figureTarget(widget.data, area.size, '花药')!.shift(area.topLeft);
+        await snapshot(t, 'circle');
+        await press(t, find.byTooltip('橡皮'));
+        final tools = find.byKey(const ValueKey('drawing-eraser-popover'));
+        expect(tools, findsNothing);
+        expect(t.getRect(find.byKey(widget.anchor!)), area);
+        await press(t, find.byTooltip('橡皮'));
+        expect(tools, findsOneWidget);
+        await t.tapAt(target.center);
+        await settle(t);
+        expect(tools, findsNothing);
+        expect(t.getRect(find.byKey(widget.anchor!)), area);
+        await t.timedDragFrom(
+          target.centerLeft - const Offset(16, 0),
+          Offset(target.width + 32, 0),
+          const Duration(milliseconds: 500),
+        );
+        await settle(t);
+        await snapshot(t, 'erased');
+        expect(
+          t.widget<NoteEditorNavigation>(find.byType(NoteEditorNavigation)).onUndo,
+          isNotNull,
+        );
+        await press(t, label('撤销'));
+        expect(
+          t.widget<NoteEditorNavigation>(find.byType(NoteEditorNavigation)).onRedo,
+          isNotNull,
+        );
+        await snapshot(t, 'circle-undo');
+        await press(t, label('重做'));
+        await press(t, label('完成编辑'));
+        await t.pump(const Duration(seconds: 2));
+        await settle(t);
+        await unmount(t);
+        final session = await t.runAsync(() => NoteEditorSession.openEditor(noteId: id));
+        expect(session!.note.contentDelta, contains('lily'));
+        final current = NotePaper.decode(session.note.paperJson);
+        expect(current.marks, isEmpty);
+        expect(current.hasInk, isFalse);
+        await openPage(t, id, size);
+        await snapshot(t, 'erased-reopen');
+        final before = t.widget<NoteFigure>(find.byType(NoteFigure)).data;
+        await press(t, find.byType(NoteFigure));
+        await press(t, find.text('图上方'));
+        await press(t, find.byTooltip('图注左对齐'));
+        await press(t, find.text('完成'));
+        await t.pump(const Duration(seconds: 2));
+        await settle(t);
+        await unmount(t);
+        await openPage(t, id, size);
+        final after = t.widget<NoteFigure>(find.byType(NoteFigure)).data;
+        expect(after['caption_position'], 'above');
+        expect(after['caption_alignment'], 'left');
+        expect(after['labels'], before['labels']);
+        expect(after['blockId'], before['blockId']);
+        expect(after['text'], before['text']);
+        expect(
+          t.getRect(find.text(after['text'] as String)).bottom,
+          lessThan(
+            t.getRect(find.byKey(t.widget<NoteFigure>(find.byType(NoteFigure)).anchor!)).top,
+          ),
+        );
+        await snapshot(t, 'moved-caption');
+        await unmount(t);
+      },
+    );
+    testWidgets('ink stays at its paper position while the page grows and shrinks @ $size', (
+      t,
+    ) async {
+      await openPage(t, id, size);
+      await settle(t);
+      final surface = t.renderObject<NotePrintSurface>(find.byKey(paperKey));
+      final figure = t.widget<NoteFigure>(find.byType(NoteFigure));
+      final bounds = t.getRect(find.byKey(figure.anchor!));
+      final initial = surface.size.height;
+      final crop = bounds.shift(-surface.localToGlobal(Offset.zero));
+      Future<List<int>> figurePixels() async {
+        final bytes = await t.runAsync(() async {
+          final bitmap = await surface.renderStrip(crop, 1);
+          try {
+            return (await bitmap.toByteData())!.buffer.asUint8List();
+          } finally {
+            bitmap.dispose();
+          }
+        });
+        return bytes!;
+      }
+
+      final before = await figurePixels();
+      final controller = canvas(t).controller;
+      final start = controller.document.length - 1;
+      final more = List.filled(18, '\n补充练习').join();
+      controller.replaceText(start, 0, more, null);
+      await settle(t);
+      expect(surface.size.height, greaterThan(initial + 100));
+      expect(t.getRect(find.byKey(figure.anchor!)), bounds);
+      expect(
+        listEquals(before, await figurePixels()),
+        isTrue,
+        reason: 'Adding content below an illustration moved its ink',
+      );
+      controller.replaceText(start, more.length, '', null);
+      await settle(t);
+      expect(
+        listEquals(before, await figurePixels()),
+        isTrue,
+        reason: 'Shortening the page moved its ink',
+      );
+      await unmount(t);
+    });
+    testWidgets('two fingers scroll the page without adding a mark @ $size', (t) async {
+      await openPage(t, id, size);
+      await bodyFocus(t);
+      keyboard(t);
+      await settle(t);
+      final editor = canvas(t);
+      editor.controller.replaceText(
+        editor.controller.document.length - 1,
+        0,
+        List.filled(40, '\n观察与记录').join(),
+        null,
+      );
+      await settle(t);
+      await press(t, label('绘图'));
+      keyboard(t, 0);
+      await settle(t);
+      final scroll = editor.pageScrollController;
+      scroll.jumpTo(0);
+      await settle(t);
+      final start = t.getTopLeft(find.byKey(paperKey)) + const Offset(80, 250);
+      final a = await t.startGesture(start);
+      final b = await t.startGesture(start + const Offset(90, 0));
+      await t.pump();
+      await a.moveBy(const Offset(0, -72));
+      await b.moveBy(const Offset(0, -72));
+      await t.pump();
+      await a.up();
+      await b.up();
+      await settle(t);
+      expect(scroll.offset, greaterThan(60));
+      expect(t.widget<NoteEditorNavigation>(find.byType(NoteEditorNavigation)).onUndo, isNull);
+      await press(t, label('完成编辑'));
+      await t.pump(const Duration(seconds: 2));
+      await settle(t);
+      await unmount(t);
+      final session = await t.runAsync(() => NoteEditorSession.openEditor(noteId: id));
+      final paper = NotePaper.decode(session!.note.paperJson);
+      // The original generated circle alone remains.
+      expect(paper.ink?['drawables'] ?? paper.marks, hasLength(1));
+    });
+    testWidgets('cell Aa edits survive moving a row and reopening @ $size', (t) async {
+      final result = await t.runAsync(
+        () => ConversationNotesService().run(
+          {
+            'action': 'create',
+            'title': '气象',
+            'operation_id': 'ui-table',
+            'blocks': [
+              {
+                'kind': 'table',
+                'columns': ['现象', '备注'],
+                'rows': [
+                  ['雾', '能见度低'],
+                  ['云', '高度不同'],
+                ],
+              },
+            ],
+          },
+          conversationId: 'ui-test',
+          expectedAccountScope: scope,
+          explicitRequest: true,
+        ),
+      );
+      final tableId = result!['note']['id'] as int;
+      await openPage(t, tableId, size);
+      final target = find.text('能见度低');
+      await t.tapAt(t.getCenter(target));
+      await settle(t);
+      await t.tapAt(t.getCenter(target));
+      keyboard(t);
+      await settle(t);
+      expect(label('完成编辑'), findsOneWidget);
+      await press(t, find.text('Aa'));
+      keyboard(t, 0);
+      await settle(t);
+      expect(find.byTooltip('有序列表'), findsNothing);
+      for (final action in ['高亮黄', '居中', '文字红', '粗体']) {
+        await press(t, find.byTooltip(action));
+      }
+      await press(t, find.bySemanticsLabel('第 2 行操作'));
+      await press(t, find.text('向下移动 1 行'));
+      await press(t, label('返回笔记列表'));
+      await unmount(t);
+      await openPage(t, tableId, size);
+      final ops = canvas(t).controller.document.toDelta().toJson();
+      final table = NoteEditorTable.decode(noteEmbed(ops.first['insert'] as Map).value);
+      expect(table.rows.last.last, '能见度低');
+      expect(table.formats, {
+        (row: 2, column: 1): {
+          'align': 'center',
+          'color': '#ae312e',
+          'bold': true,
+          'background': '#ffed92',
+        },
+      });
+      await unmount(t);
+    });
+
+    testWidgets(
+      'stationary CJK long press survives pointer noise and keyboard transition @ $size',
+      (t) async {
+        await openPage(t, id, size);
+        await bodyFocus(t);
+        keyboard(t);
+        await settle(t);
+        final where =
+            t.getTopLeft(find.byType(quill.QuillEditor).first) + const Offset(84, 17);
+        final pressHold = await t.startGesture(where);
+        await t.pump(const Duration(milliseconds: 650));
+        final selected = canvas(t).controller.selection;
+        expect(selected.isCollapsed, false);
+        await pressHold.moveBy(const Offset(1.5, 1));
+        await t.pump(const Duration(milliseconds: 32));
+        await pressHold.up();
+        await settle(t);
+        expect(canvas(t).controller.selection, selected);
+        await press(t, find.text('Aa'));
+        expect(t.getSize(find.byType(NoteEditorBottomBar)).height, lessThan(70));
+        keyboard(t, 0);
+        await settle(t);
+        expect(t.getSize(find.byType(NoteEditorBottomBar)).height, greaterThan(150));
+        expect(canvas(t).controller.selection, selected);
+        await unmount(t);
+      },
+    );
+
+    testWidgets('selection and four actions @ $size', (t) async {
+      await openPage(t, id, size);
+      await press(t, label('更多'));
+      for (final item in ['版本历史', '分享 PDF', '移动到笔记本', '移入回收站']) {
+        expect(find.text(item), findsOneWidget);
+      }
+      await snapshot(t, 'more');
+      await t.tapAt(const Offset(10, 400));
+      await settle(t);
+      await bodyFocus(t, select: true);
+      expect(canvas(t).controller.selection.isCollapsed, false);
+      await snapshot(t, 'selection');
+      const actions = ['剪切', '复制', '粘贴', '全选', '评论', '链接'];
+      final bar = find.byKey(const ValueKey('note-editor-selection-surface'));
+      expect(bar, findsOneWidget);
+      for (final name in actions) {
+        expect(find.descendant(of: bar, matching: find.text(name)), findsOneWidget);
+      }
+      final rect = t.getRect(bar);
+      expect(rect.left, greaterThanOrEqualTo(7));
+      expect(rect.right, lessThanOrEqualTo(size.width - 7));
+      expect(rect.height, lessThanOrEqualTo(60));
+      expect(rect.bottom, lessThan(size.height * .65));
+      final bottom = find.byType(NoteEditorBottomBar);
+      expect(bottom, findsOneWidget);
+      expect(label('完成编辑'), findsOneWidget);
+      final centers = [
+        for (final name in ['绘图', '清单', '格式', '添加']) t.getCenter(label(name)),
+      ];
+      final start = t.getCenter(label('返回笔记列表')).dx;
+      final end = t.getCenter(label('更多')).dx;
+      for (final (i, p) in centers.indexed) {
+        expect(p.dx, closeTo(start + (end - start) * i / 3, 1));
+      }
+      await press(t, find.text('Aa'));
+      expect(find.byTooltip('有序列表'), findsOneWidget);
+      expect(find.byTooltip('无序列表'), findsOneWidget);
+      expect(find.byTooltip('高亮黄'), findsOneWidget);
+      await snapshot(t, 'format');
+      await press(t, find.byTooltip('高亮黄'));
+      expect(
+        canvas(t).controller.document.toDelta().toJson().any(
+          (op) => op['attributes']?['background'] == '#ffed92',
+        ),
+        true,
+      );
+      await press(t, label('添加'));
+      const names = [
+        '图片',
+        '视频',
+        '表格',
+        '可视化',
+        '便签',
+        '贴纸',
+        '文本框',
+        '公式',
+        '分隔线',
+        '重点框',
+        '录音',
+        '文件',
+      ];
+      for (final name in names) {
+        expect(find.text(name), findsOneWidget);
+      }
+      final cols = size.width >= 600 ? 6 : 4;
+      for (final (i, name) in names.indexed) {
+        final position = t.getCenter(find.text(name));
+        expect(position.dy, closeTo(t.getCenter(find.text(names[(i ~/ cols) * cols])).dy, 1));
+        expect(position.dx, closeTo(t.getCenter(find.text(names[i % cols])).dx, 1));
+      }
+      await snapshot(t, 'add');
+      await press(t, label('完成编辑'));
+      expect(label('完成编辑'), findsNothing);
+      expect(label('撤销'), findsNothing);
+      expect(label('重做'), findsNothing);
+      expect(bottom, findsNothing);
+      expect(find.byType(NoteEditorCanvas), findsOneWidget);
+      await unmount(t);
+      await openPage(t, id, size);
+      expect(
+        canvas(t).controller.document.toDelta().toJson().any(
+          (op) => op['attributes']?['background'] == '#ffed92',
+        ),
+        true,
+      );
+      await unmount(t);
+    });
+    testWidgets('external keyboard can reach tools without raising the IME @ $size', (
+      t,
+    ) async {
+      await openPage(t, id, size);
+      await bodyFocus(t);
+      Future<void> chord(LogicalKeyboardKey key) async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await settle(t);
+      }
+
+      expect(find.byType(NoteEditorBottomBar), findsNothing);
+      await chord(LogicalKeyboardKey.digit3);
+      expect(find.byTooltip('有序列表'), findsOneWidget);
+      await chord(LogicalKeyboardKey.digit4);
+      expect(find.text('图片'), findsOneWidget);
+      await chord(LogicalKeyboardKey.enter);
+      expect(find.byType(NoteEditorBottomBar), findsNothing);
+      expect(canvas(t).focusNode.hasFocus, isFalse);
+      await unmount(t);
+    });
+    testWidgets('keyboard, checklist, freehand, undo, redo, reopen @ $size', (t) async {
+      await openPage(t, id, size);
+      await bodyFocus(t);
+      keyboard(t);
+      await settle(t);
+      expect(find.byType(NoteEditorBottomBar), findsOneWidget);
+      await snapshot(t, 'keyboard');
+      await press(t, label('清单'));
+      expect(
+        canvas(t).controller.document.toDelta().toJson().any(
+          (op) => op['attributes']?['list'] == 'unchecked',
+        ),
+        true,
+      );
+      final originalTop = t.getTopLeft(find.byKey(paperKey));
+      final originalFigure = t.getRect(find.byType(NoteFigure).first);
+      final scrollOffset = canvas(t).pageScrollController.offset;
+      await press(t, label('绘图'));
+      keyboard(t, 0);
+      await settle(t);
+      final brush = find.byTooltip('画笔');
+      expect(brush, findsOneWidget);
+      expect(find.byTooltip('橡皮'), findsOneWidget);
+      expect(find.byTooltip('完成涂鸦'), findsNothing);
+      expect(t.getTopLeft(find.byKey(paperKey)), originalTop);
+      expect(t.getRect(find.byType(NoteFigure).first), originalFigure);
+      expect(canvas(t).pageScrollController.offset, scrollOffset);
+      expect(t.getBottomLeft(brush).dy, greaterThan(originalTop.dy));
+      await snapshot(t, 'draw-open');
+      final picker = find.byTooltip('颜色与笔尖粗细');
+      await press(t, picker);
+      final palette = find.byKey(const ValueKey('drawing-color-popover'));
+      expect(palette, findsOneWidget);
+      expect(t.getTopLeft(find.byKey(paperKey)), originalTop);
+      expect(t.getRect(find.byType(NoteFigure).first), originalFigure);
+      await snapshot(t, 'draw-palette');
+      await press(t, picker);
+      final stroke = t.getTopLeft(find.byKey(paperKey)) + const Offset(105, 124);
+      await t.timedDragFrom(stroke, const Offset(116, 36), const Duration(milliseconds: 500));
+      await settle(t);
+      expect(brush, findsNothing);
+      await snapshot(t, 'draw');
+      await t.pump(const Duration(milliseconds: 1300));
+      await settle(t);
+      expect(brush, findsOneWidget);
+      expect(palette, findsNothing);
+      expect(
+        t.widget<NoteEditorNavigation>(find.byType(NoteEditorNavigation)).onUndo,
+        isNotNull,
+      );
+      await press(t, label('撤销'));
+      expect(
+        t.widget<NoteEditorNavigation>(find.byType(NoteEditorNavigation)).onRedo,
+        isNotNull,
+      );
+      await press(t, label('重做'));
+      await press(t, label('完成编辑'));
+      await t.pump(const Duration(seconds: 2));
+      await settle(t);
+      expect(find.byType(NoteEditorBottomBar), findsNothing);
+      await unmount(t);
+      final session = await t.runAsync(() => NoteEditorSession.openEditor(noteId: id));
+      final initialInk = NotePaper.decode(session!.note.paperJson).ink;
+      expect(initialInk, isNotNull);
+      await openPage(t, id, size);
+      await snapshot(t, 'reopen');
+      final figure = find.byType(NoteFigure).first;
+      final original = t.getTopLeft(figure).dy;
+      await bodyFocus(t);
+      final controller = canvas(t).controller;
+      final extra = List.filled(5, '这段话用来让正文产生自然换行，检查原页批注是否跟着文字移动。').join();
+      controller.replaceText(0, 0, extra, const TextSelection.collapsed(offset: 1));
+      await settle(t);
+      expect(t.getTopLeft(figure).dy, greaterThan(original + 24));
+      await press(t, label('完成编辑'));
+      await t.pump(const Duration(seconds: 2));
+      await settle(t);
+      await snapshot(t, 'wrapped');
+      await unmount(t);
+      final wrapped = await t.runAsync(() => NoteEditorSession.openEditor(noteId: id));
+      expect(wrapped!.note.content, contains(extra));
+      expect(NotePaper.decode(wrapped.note.paperJson).ink, initialInk);
+      await openPage(t, id, size);
+      await snapshot(t, 'wrapped-reopen');
+      await unmount(t);
+    });
+  }
+}

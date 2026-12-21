@@ -6,7 +6,9 @@ import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_quill/quill_delta.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import '../features/study_notes/note_layout.dart' show formatNoteCell, noteColor;
 import '../models/note_editor_document.dart';
+import 'package:pi_resources/note_templates.dart';
 import 'note_editor_host.dart';
 import 'note_editor_selection.dart';
 
@@ -73,7 +75,24 @@ class _NoteGrid extends StatefulWidget {
   State<_NoteGrid> createState() => _NoteGridState();
 }
 
-class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
+class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver implements NoteGridEditing {
+  late NoteCellFormats _formats=widget.table.formats;
+
+  @override
+  Map<String,dynamic>? get cellAttributes{
+    final cell=_activeCell;
+    if(_readOnly || cell==null || _axis!=null)return null;
+    return {'bold':_cues?cell.column==0:cell.row==0,'align':'left',...?_formats[cell]};
+  }
+
+  @override
+  void formatCell(String key,Object value){
+    if(cellAttributes==null)return;
+    _commit(formats:formatNoteCell(_formats,_activeCell!,{key:value}));
+  }
+
+  @override
+  void leaveTable()=>_leaveTable();
   late List<List<String>> _rows = [
     for (final row in widget.table.rows) [...row],
   ];
@@ -129,6 +148,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
       for (final row in widget.table.rows) [...row],
     ];
     _widths = [...widget.table.columnWidths];
+    _formats=widget.table.formats;
     final cell = _activeCell;
     if (_readOnly ||
         (cell != null &&
@@ -148,7 +168,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
   void didChangeMetrics() {
     final next = View.of(context).viewInsets.bottom;
     final cell = _activeCell;
-    if (_keyboardInset > 0 &&
+    if (!widget.host.formattingCell && _keyboardInset > 0 &&
         next == 0 &&
         _cellFocus?.hasFocus == true &&
         cell != null &&
@@ -172,14 +192,15 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
     _setCell(cell.row, cell.column, controller.text);
   }
 
-  void _commit({List<List<String>>? rows, List<double>? widths}) {
+  void _commit({List<List<String>>? rows, List<double>? widths, NoteCellFormats? formats}) {
     final nextRows = rows ?? _rows;
     final nextWidths = widths ?? _widths;
     final controller = widget.embedContext.controller;
     if (_readOnly || _node.parent == null) return;
     final offset = _node.documentOffset;
     if (!identical(controller.queryNode(offset), _node)) return;
-    final insert = NoteEditorTable(nextRows, nextWidths).toInsert()['insert'];
+    final insert = NoteEditorTable(nextRows,nextWidths,
+        style:widget.table.style,accent:widget.table.accent,formats:formats??_formats).toInsert()['insert'];
     final delta = Delta()
       ..retain(offset)
       ..insert(insert)
@@ -195,6 +216,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
     setState(() {
       _rows = nextRows;
       _widths = nextWidths;
+      if(formats!=null)_formats=formats;
       if (refreshed is quill.Embed) _node = refreshed;
     });
   }
@@ -211,16 +233,16 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
   void _fitColumn(int column, double widthUnit) {
     final textScaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
-    var pixels = _minimumColumnWidth;
+    var pixels = _minimumWidth;
     for (var row = 0; row < _rows.length; row++) {
       final painter = TextPainter(
-        text: TextSpan(text: _rows[row][column], style: _cellStyle(row)),
+        text: TextSpan(text: _rows[row][column], style: _cellStyle(row,column)),
         textDirection: direction,
         textScaler: textScaler,
       )..layout();
       pixels = math.max(
         pixels,
-        painter.maxIntrinsicWidth + _cellPadding.horizontal,
+        painter.maxIntrinsicWidth + _padding.horizontal,
       );
       painter.dispose();
     }
@@ -235,22 +257,22 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
   }
 
   double _columnPixels(double widthUnit, double weight) =>
-      math.max(_minimumColumnWidth, widthUnit * math.min(weight, 4.0));
+      math.max(_minimumWidth, widthUnit * math.min(weight, 4.0));
 
   void _dragResize(int column, bool left, double widthUnit, double delta) {
     _dragDistance += delta;
     final widths = [..._widths];
     final oldWidth = _columnPixels(widthUnit, widths[column]);
     var newWidth = (oldWidth + (left ? -_dragDistance : _dragDistance)).clamp(
-      _minimumColumnWidth,
+      _minimumWidth,
       widthUnit * 4.0,
     );
     if (left && column > 0) {
       final previousWidth = _columnPixels(widthUnit, widths[column - 1]);
       final total = previousWidth + oldWidth;
       newWidth = newWidth.clamp(
-        math.max(_minimumColumnWidth, total - widthUnit * 4.0),
-        total - _minimumColumnWidth,
+        math.max(_minimumWidth, total - widthUnit * 4.0),
+        total - _minimumWidth,
       );
       widths[column - 1] = (total - newWidth) / widthUnit;
     }
@@ -392,7 +414,9 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
       for (final values in _rows) [...values],
     ];
     final widths = [..._widths];
+    final order=List<int?>.generate(isRow?rows.length:widths.length,(i)=>i);
     if (action == _GridAction.delete) {
+      order.removeAt(index);
       if (isRow) {
         if (rows.length <= 1) return;
         rows.removeAt(index);
@@ -406,6 +430,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
     } else if (action == _GridAction.insertBefore ||
         action == _GridAction.insertAfter) {
       final target = action == _GridAction.insertAfter ? index + 1 : index;
+      order.insert(target,null);
       if (isRow) {
         rows.insert(target, List.filled(widths.length, ''));
       } else {
@@ -417,7 +442,8 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
     } else {
       final after = action == _GridAction.moveAfter;
       final target = after ? index + 1 : index - 1;
-      if (target < 0) return;
+      if (target < 0 || target>=order.length) return;
+      order.insert(target,order.removeAt(index));
       if (isRow) {
         if (target >= rows.length) return;
         final moved = rows.removeAt(index);
@@ -438,7 +464,15 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
       _cellController = null;
     });
     _reportSelection();
-    _commit(rows: rows, widths: widths);
+    final remap = {for (final (to, from) in order.indexed) ?from: to};
+    final formats=<NoteCellKey,Map<String,dynamic>>{};
+    for(final entry in _formats.entries){
+      final key=entry.key;
+      final dest=remap[isRow?key.row:key.column];
+      if(dest==null)continue;
+      formats[(row:isRow?dest:key.row,column:isRow?key.column:dest)]=entry.value;
+    }
+    _commit(rows: rows, widths: widths,formats:formats);
   }
 
   Widget _handle(_GridAxis axis, int index, double widthUnit) {
@@ -490,12 +524,34 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
     );
   }
 
-  TextStyle _cellStyle(int row) => TextStyle(
-    color: noteEditorInk,
-    fontSize: 15,
-    height: 1.4,
-    fontWeight: row == 0 ? FontWeight.w600 : FontWeight.w400,
-  );
+  bool get _cues=>widget.table.style=='cues';
+  bool get _study=>_cues || widget.table.style=='study';
+  EdgeInsets get _padding=>_study ? EdgeInsets.symmetric(horizontal:compactNoteEditor(context)?6:10,vertical:6):_cellPadding;
+  double get _minimumWidth=>_study && !_cues ? 60:_minimumColumnWidth;
+  Color get _accent => _cues ? const Color(0xff254b69)
+    :Color(notePalette[widget.table.accent]??0xff233942);
+  Color? _cellColor(Object? value){
+    if(value==null)return null;
+    try{return Color(noteColor(value));}on FormatException{return null;}
+  }
+
+  TextStyle _cellStyle(int row,[int column=0]) {
+    final format=_formats[(row:row,column:column)];
+    final heading=_cues?column==0:row==0;
+    final strong=format?['bold']??heading;
+    return TextStyle(
+      color: _cellColor(format?['color'])??(_study && heading?_accent:noteEditorInk),
+      fontStyle:format?['italic']==true?FontStyle.italic:FontStyle.normal,
+      decoration:TextDecoration.combine([
+        if(format?['underline']==true)TextDecoration.underline,
+        if(format?['strike']==true)TextDecoration.lineThrough,
+      ]),
+      fontSize:_study?(compactNoteEditor(context)?(_widths.length>2?14.5:16):18):15,
+      fontFamily:_study?'LXGWWenKai':null,
+      height:_study?1.47:1.4,
+      fontWeight: strong==true ? FontWeight.w600 : FontWeight.w400,
+    );
+  }
 
   Widget _cell(int row, int column) {
     final text = _rows[row][column];
@@ -505,11 +561,15 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
         _axis == null &&
         _activeCell == (row: row, column: column) &&
         !_readOnly;
-    const normal = BorderSide(color: noteEditorFrameBorder);
+    final normal = BorderSide(color: _study? _accent.withValues(alpha:.23):noteEditorFrameBorder);
     const selected = BorderSide(color: noteEditorSelection, width: 2);
     final first = column == 0;
     final last = column == _widths.length - 1;
-    final style = _cellStyle(row);
+    final style = _cellStyle(row,column);
+    final format=_formats[(row:row,column:column)];
+    final align=switch(format?['align']){
+      'center'=>TextAlign.center,'right'=>TextAlign.right,_=>TextAlign.start,
+    };
     return Container(
       constraints: const BoxConstraints(minHeight: 40),
       decoration: BoxDecoration(
@@ -534,19 +594,23 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
               ? selected
               : normal,
         ),
-        color: row == 0 ? const Color(0xFFEDEDF0) : Colors.white,
+        color:_cellColor(format?['background'])??(_study
+            ? (_cues?first:row==0) ? _accent.withValues(alpha:.082) : Colors.transparent
+            : row == 0 ? const Color(0xFFEDEDF0) : Colors.white),
       ),
       child: _readOnly
           ? Padding(
-              padding: _cellPadding,
-              child: Text(text, style: style),
+              padding: _padding,
+              child: Text(text, style: style,textAlign:align),
             )
           : _NoteGridCell(
               value: text,
+              padding:_padding,
               label: '第 ${row + 1} 行第 ${column + 1} 列',
               groupId: this,
               style: style,
               selected: cellSelected,
+              textAlign:align,
               onSelect: () => _selectCell(row, column),
               onChanged: (value) => _setCell(row, column, value),
               onActivate: (focus, controller) {
@@ -599,13 +663,26 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
                   ? constraints.maxWidth - gutter * 2
                   : 0.0;
               final widthUnit = math.max(
-                _minimumColumnWidth,
+                _minimumWidth,
                 available / columns,
               );
               final sizes = [
                 for (final width in _dragWidths ?? _widths)
                   _columnPixels(widthUnit, width),
               ];
+              // A minimum width for a short column must not push the last
+              // words off-screen when the whole table can still fit.
+              if (_study && _dragWidths==null &&
+                  (_widths.reduce((a,b)=>a+b)-columns).abs()<.0001 &&
+                  available>=_minimumWidth*columns) {
+                final excess=sizes.reduce((a,b)=>a+b)-available;
+                if(excess>0){
+                  final slack=available+excess-_minimumWidth*columns;
+                  for(var i=0;i<sizes.length;i++){
+                    sizes[i]-=excess*(sizes[i]-_minimumWidth)/slack;
+                  }
+                }
+              }
               final starts = <double>[gutter];
               for (final width in sizes) {
                 starts.add(starts.last + width);
@@ -640,6 +717,7 @@ class _NoteGridState extends State<_NoteGrid> with WidgetsBindingObserver {
                                             column++
                                           )
                                             SizedBox(
+                                              key:widget.host.measure?.call('cell/${widget.embedContext.node.documentOffset}/$row/$column'),
                                               width: sizes[column],
                                               child: _cell(row, column),
                                             ),
@@ -798,9 +876,11 @@ class _GridHandleFace extends StatelessWidget {
 class _NoteGridCell extends StatefulWidget {
   const _NoteGridCell({
     required this.value,
+    required this.padding,
     required this.label,
     required this.groupId,
     required this.style,
+    required this.textAlign,
     required this.selected,
     required this.onSelect,
     required this.onChanged,
@@ -808,9 +888,11 @@ class _NoteGridCell extends StatefulWidget {
   });
 
   final String value;
+  final EdgeInsets padding;
   final String label;
   final Object groupId;
   final TextStyle style;
+  final TextAlign textAlign;
   final bool selected;
   final VoidCallback onSelect;
   final ValueChanged<String> onChanged;
@@ -872,13 +954,14 @@ class _NoteGridCellState extends State<_NoteGridCell> {
           minLines: 1,
           maxLines: null,
           style: widget.style,
+          textAlign:widget.textAlign,
           onChanged: widget.onChanged,
           onTap: () => widget.onActivate(_focus, _controller),
           selectionControls: _selectionHandles,
           contextMenuBuilder: noteEditorFieldMenu,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             isDense: true,
-            contentPadding: _cellPadding,
+            contentPadding: widget.padding,
             border: InputBorder.none,
           ),
         ),

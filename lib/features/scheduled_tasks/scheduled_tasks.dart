@@ -329,15 +329,17 @@ class ScheduledTasks extends ChangeNotifier {
     }
   }
 
-  Future<ScheduledResult> read(ScheduledResult r) async {
+  Future<ScheduledResult> read(ScheduledResult r,{bool markSeen=true}) async {
     _check();
     final args = [r.taskId, r.due];
-    await db.update(
-      'reports',
-      {'seen': 1, 'announced': 1},
-      where: 'task=? AND due=?',
-      whereArgs: args,
-    );
+    if(markSeen){
+      await db.update(
+        'reports',
+        {'seen': 1, 'announced': 1},
+        where: 'task=? AND due=?',
+        whereArgs: args,
+      );
+    }
     final row = await db.query(
       'reports',
       where: 'task=? AND due=?',
@@ -355,7 +357,7 @@ class ScheduledTasks extends ChangeNotifier {
       where: 'task=? AND due=?',
       whereArgs: args,
     );
-    await _refresh();
+    if(markSeen) await _refresh();
     _check();
     return ScheduledResult.fromRow(
       row.single,

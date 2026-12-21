@@ -306,14 +306,16 @@ extension NoteEditorStore on DatabaseService {
     required Note base,
     required String title,
     required String delta,
+    String? paperJson,
     int? bookId,
     int? taskId,
     List<NoteAttachment> attachments = const [],
     List<NoteAnnotationEdit> annotationEdits = const [],
   }) {
     final ops = noteOperations(delta);
+    final paper = paperJson ?? base.paperJson;
     final digest = sha256
-        .convert(utf8.encode(jsonEncode([title, delta])))
+        .convert(utf8.encode(jsonEncode([title, delta, if (paper.isNotEmpty) paper])))
         .toString();
     return editorTransaction((tx, scope) async {
       final receipts = await tx.query(
@@ -340,8 +342,12 @@ extension NoteEditorStore on DatabaseService {
       if (current == null &&
           !noteHasVisibleText(title) &&
           !noteHasBody(ops) &&
+          paper.isEmpty &&
           attachments.isEmpty) {
         return (note: base, ackSeq: editSeq);
+      }
+      if (current != null && current.paperJson != base.paperJson) {
+        throw StateError('笔记的格式或批注已更新，请重新载入或另存草稿');
       }
       String? mergeSince;
       if (current != null &&
@@ -421,6 +427,7 @@ extension NoteEditorStore on DatabaseService {
       final unchanged =
           current != null &&
           title == current.title &&
+          paper == current.paperJson &&
           attachments.isEmpty &&
           jsonEncode(noteOperations(current.contentDelta, current.content)) ==
               jsonEncode(ops);
@@ -437,6 +444,7 @@ extension NoteEditorStore on DatabaseService {
         final note = (current ?? base).copyWith(
           notebookId: current?.notebookId ?? target,
           title: title,
+          paperJson: paper,
           content: noteSummaryText(ops),
           contentDelta: jsonEncode(ops),
           updatedAt: now,
@@ -527,6 +535,7 @@ extension NoteEditorStore on DatabaseService {
     int id,
     String body, {
     String? expectedUpdatedAt,
+    bool requireMatch=false,
   }) async {
     if (body.trim().isEmpty) throw ArgumentError('批注不能为空');
     await editorTransaction((tx, scope) async {
@@ -539,20 +548,21 @@ extension NoteEditorStore on DatabaseService {
             : 'id=? AND note_id=? AND updated_at=?',
         whereArgs: [id, noteId, ?expectedUpdatedAt],
       );
-      if (changed != 1 && expectedUpdatedAt == null) {
+      if (changed != 1 && (expectedUpdatedAt == null || requireMatch)) {
         throw StateError('批注不存在');
       }
     });
   }
 
-  Future<void> removeComment(int noteId, int id) =>
+  Future<void> removeComment(int noteId, int id,{String? expectedUpdatedAt}) =>
       editorTransaction((tx, scope) async {
         await editorNote(tx, noteId, scope);
-        await tx.delete(
+        final removed=await tx.delete(
           'note_comments',
-          where: 'id=? AND note_id=?',
-          whereArgs: [id, noteId],
+          where: expectedUpdatedAt==null?'id=? AND note_id=?':'id=? AND note_id=? AND updated_at=?',
+          whereArgs: [id, noteId, ?expectedUpdatedAt],
         );
+        if(expectedUpdatedAt!=null&&removed!=1)throw StateError('评论已变化，请重新读取。');
       });
 
   Future<({Note parent, Note target})> insertPageLink(

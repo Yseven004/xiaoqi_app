@@ -23,10 +23,16 @@ import '../models/user.dart';
 import 'companion_annotation_sync_schema.dart';
 import 'learning_space_schema.dart';
 import '../models/note_editor_document.dart';
+import '../features/study_notes/note_layout.dart';
+import '../features/study_notes/note_canvas_ops.dart';
+import 'package:pi_resources/note_canvas.dart';
+import '../features/study_notes/note_paper.dart';
+import '../features/study_notes/selection_layout.dart';
 
 part 'conversation_notes_store.dart';
 part 'note_editor_store.dart';
 part 'task_notebooks.dart';
+part 'note_excerpts.dart';
 
 class NoteBodyVersion {
   const NoteBodyVersion({required this.id, required this.updatedAt});
@@ -50,7 +56,7 @@ class DatabaseService {
   Database? _database;
   Future<Database>? _opening;
   static const String _dbName = 'xiaoqi.db';
-  static const int _dbVersion = 45;
+  static const int _dbVersion = 48;
   static const int homeNotebookLimit = 7;
   static const int pinnedNotebookLimit = 10;
   static const Duration deletedNotebookRetention = Duration(days: 30);
@@ -153,6 +159,7 @@ class DatabaseService {
         title TEXT NOT NULL DEFAULT '',
         content TEXT NOT NULL DEFAULT '',
         content_delta TEXT NOT NULL DEFAULT '',
+        paper_json TEXT NOT NULL DEFAULT '',
         source_type TEXT NOT NULL DEFAULT 'text_note',
         photo_path TEXT NOT NULL DEFAULT '',
         original_photo_path TEXT NOT NULL DEFAULT '',
@@ -202,6 +209,8 @@ class DatabaseService {
       ON notes(book_id, is_deleted, is_pinned, pinned_at, updated_at)
     ''');
     await _createChatNoteSourceTable(db);
+    await _createNoteExcerptTables(db);
+    await _createActionReceipts(db);
     await _createLearningNoteTables(db);
     await _createNoteAttachmentTable(db);
     await _createNoteBodyVersions(db);
@@ -800,6 +809,18 @@ class DatabaseService {
       await _createConversationNotesTables(db);
     }
     if (oldVersion < 45 && newVersion >= 45) await upgradeTaskLibrary(db);
+    if (oldVersion < 46 && newVersion >= 46) {
+      for (final table in ['notes', 'note_body_versions']) {
+        final columns = await db.rawQuery('PRAGMA table_info($table)');
+        if (columns.isNotEmpty && !columns.any((c) => c['name'] == 'paper_json')) {
+          await db.execute("ALTER TABLE $table ADD COLUMN paper_json TEXT NOT NULL DEFAULT ''");
+        }
+      }
+    }
+    if (oldVersion < 48 && newVersion >= 48) await _createActionReceipts(db);
+    if (oldVersion < 47 && newVersion >= 47) {
+      await _createNoteExcerptTables(db);
+    }
     if (oldVersion < 42 && newVersion >= 42) {
       final columns = await db.rawQuery('PRAGMA table_info(note_attachments)');
       if (!columns.any((column) => column['name'] == 'is_inline')) {
@@ -809,6 +830,11 @@ class DatabaseService {
       }
     }
   }
+
+  static Future<void> _createActionReceipts(DatabaseExecutor db) =>
+      db.execute('''CREATE TABLE IF NOT EXISTS app_action_receipts(
+          scope TEXT NOT NULL, operation_id TEXT NOT NULL, digest TEXT NOT NULL,
+          result TEXT, PRIMARY KEY(scope,operation_id))''');
 
   static Future<void> _createCompanionNoteSnapshots(DatabaseExecutor db) =>
       db.execute('''
@@ -1124,6 +1150,7 @@ class DatabaseService {
         title TEXT NOT NULL,
         content TEXT NOT NULL,
         content_delta TEXT NOT NULL,
+        paper_json TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
       )
     ''');
@@ -2172,6 +2199,7 @@ class DatabaseService {
     } else {
       if (current.title != map['title'] ||
           current.content != map['content'] ||
+          current.paperJson != map['paper_json'] ||
           current.contentDelta != map['content_delta']) {
         if (archive) await _archiveNoteBody(txn, current);
         await _moveNoteComments(
@@ -2321,6 +2349,7 @@ class DatabaseService {
       title: body['title'] as String,
       content: body['content'] as String,
       contentDelta: body['content_delta'] as String,
+      paperJson: body['paper_json'] as String? ?? '',
       updatedAt: body['updated_at'] as String,
     );
   }
@@ -2344,6 +2373,7 @@ class DatabaseService {
     'title': note.title,
     'content': note.content,
     'content_delta': note.contentDelta,
+    'paper_json': note.paperJson,
     'updated_at': note.updatedAt,
   };
 
@@ -2554,6 +2584,7 @@ class DatabaseService {
         AND n.book_name = '' AND n.book_page = '' AND n.pdf_path = ''
         AND n.photo_path = '' AND n.original_photo_path = '' AND n.source_photo_path = ''
         AND COALESCE(n.annotations_json, '') = ''
+        AND n.paper_json = ''
         AND NOT EXISTS (SELECT 1 FROM note_attachments a WHERE a.note_id = n.id)
         AND NOT EXISTS (SELECT 1 FROM note_body_versions v WHERE v.note_id = n.id)
         AND NOT EXISTS (SELECT 1 FROM note_comments c WHERE c.note_id = n.id)

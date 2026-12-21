@@ -18,6 +18,8 @@ import '../data/capability_cloud_sync.dart';
 import '../data/capability_store.dart';
 import '../data/note_visualization_selection.dart';
 import 'composer_quick_action.dart';
+import 'capability_tag_text_controller.dart';
+import '../../study_notes/note_gallery.dart';
 import 'market_authoring_ui.dart';
 import 'skill_presentation.dart';
 
@@ -46,6 +48,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
     required this.onOpenMenu,
     required this.onOpenMarket,
     required this.composer,
+    this.tagController,
     this.editorTapRegionGroup,
     this.dismissMenu = false,
     this.reviewDraft,
@@ -80,6 +83,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
   final VoidCallback onOpenMenu;
   final VoidCallback onOpenMarket;
   final Widget composer;
+  final CapabilityTagTextController? tagController;
   final Object? editorTapRegionGroup;
   final bool dismissMenu;
   final String taskTitle;
@@ -98,7 +102,7 @@ class SkillsPluginsComposerControls extends StatefulWidget {
       _SkillsPluginsComposerControlsState();
 }
 
-enum _ComposerMenu { task, tools, sources }
+enum _ComposerMenu { task, tools, sources, notes }
 
 // Keep existing menu instances alive across a Flutter hot reload.
 typedef SkillsPluginsComposerControlsState =
@@ -158,6 +162,9 @@ class _SkillsPluginsComposerControlsState
   void initState() {
     super.initState();
     _cloud.emailSessionRevision.addListener(_onSessionChanged);
+    widget.tagController?.notePicker.addListener(_showNotes);
+    widget.tagController?.addListener(_checkNotes);
+    _cloud.officialTools.addListener(_checkNotes);
     _recordsChanges = _store.recordsChanges.listen(
       (_) => unawaited(_readLocalRecords()),
     );
@@ -167,6 +174,13 @@ class _SkillsPluginsComposerControlsState
   @override
   void didUpdateWidget(covariant SkillsPluginsComposerControls oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if(widget.tagController!=oldWidget.tagController){
+      oldWidget.tagController?.notePicker.removeListener(_showNotes);
+      oldWidget.tagController?.removeListener(_checkNotes);
+      widget.tagController?.notePicker.addListener(_showNotes);
+      widget.tagController?.addListener(_checkNotes);
+      _checkNotes();
+    }
     final leftReadingSpace = !widget.isReadingSpace && oldWidget.isReadingSpace;
     if (leftReadingSpace || (widget.dismissMenu && !oldWidget.dismissMenu)) {
       _menu = null;
@@ -203,6 +217,9 @@ class _SkillsPluginsComposerControlsState
 
   @override
   void dispose() {
+    widget.tagController?.notePicker.removeListener(_showNotes);
+    widget.tagController?.removeListener(_checkNotes);
+    _cloud.officialTools.removeListener(_checkNotes);
     _cloud.emailSessionRevision.removeListener(_onSessionChanged);
     unawaited(_recordsChanges.cancel());
     super.dispose();
@@ -345,6 +362,17 @@ class _SkillsPluginsComposerControlsState
   void showSources() => _openMenu(_ComposerMenu.sources);
   void dismiss() => _closeMenu();
 
+  bool get _canChoose=>widget.isReadingSpace && !widget.dismissMenu &&
+      _cloud.toolAvailable(superNotesId) && widget.tagController?.hasNoteTag==true;
+  void _checkNotes(){
+    if(_menu!=_ComposerMenu.notes || _canChoose)return;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted && _menu==_ComposerMenu.notes && !_canChoose)_closeMenu();
+    });
+  }
+  void _showNotes(){
+    if(mounted && _canChoose)_openMenu(_ComposerMenu.notes);
+  }
   void _closeMenu() {
     if (_menu == null) return;
     _searchFocus(false);
@@ -359,7 +387,7 @@ class _SkillsPluginsComposerControlsState
     _usage = null;
     setState(() => _menu = menu);
     _menuPortal.show();
-    if (menu != _ComposerMenu.task) unawaited(_loadRecent());
+    if (menu != _ComposerMenu.task && menu!=_ComposerMenu.notes) unawaited(_loadRecent());
     if (menu == _ComposerMenu.tools) {
       if (widget.isSignedIn) {
         unawaited(_refreshMcpConnections());
@@ -568,7 +596,7 @@ class _SkillsPluginsComposerControlsState
           ? ComposerMenuStyle.standard
           : switch (_menu) {
               _ComposerMenu.task => ComposerMenuStyle.phoneTasks,
-              _ComposerMenu.tools => ComposerMenuStyle.phoneTools,
+              _ComposerMenu.tools || _ComposerMenu.notes => ComposerMenuStyle.phoneTools,
               _ => ComposerMenuStyle.standard,
             },
       close: _closeMenu,
@@ -589,6 +617,17 @@ class _SkillsPluginsComposerControlsState
           host,
           () => _openMenu(_ComposerMenu.task),
         );
+      case _ComposerMenu.notes:
+        final account=_cloud.emailSessionRevision.value;
+        final composer=widget.tagController;
+        return NoteGallery(host:host,current:composer?.noteTemplate,onChoose:(template){
+          if(!mounted || _menu!=_ComposerMenu.notes)return;
+          if(_canChoose && account==_cloud.emailSessionRevision.value &&
+              identical(composer,widget.tagController)){
+            composer?.chooseNoteTemplate(template);
+          }
+          _closeMenu();
+        });
       case _ComposerMenu.sources:
         return HomeComposerSources(
           host: host,

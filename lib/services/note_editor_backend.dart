@@ -131,6 +131,7 @@ class NoteEditorSession {
     required int editSeq,
     required String title,
     required List<NoteOp> delta,
+    String? paperJson,
   }) {
     _checkSession();
     if (readOnly) throw StateError('富文本需要修复');
@@ -180,6 +181,7 @@ class NoteEditorSession {
         base: note,
         title: title,
         delta: data,
+        paperJson: paperJson,
         bookId: autoNotebookBookId,
         taskId: taskId,
         attachments: staged,
@@ -334,6 +336,7 @@ class NoteEditorSession {
 
   /// Recover an unsaved conflict into an independent note, preserving file ownership.
   Future<NoteEditorSession> saveAsCopy({
+    String? paperJson,
     required String title,
     required List<NoteOp> delta,
   }) async {
@@ -380,7 +383,7 @@ class NoteEditorSession {
             : {block.key: encoded};
       }
       _checkSession();
-      await copy.saveDraft(editSeq: 1, title: title, delta: ops);
+      await copy.saveDraft(editSeq: 1, title: title, delta: ops, paperJson:paperJson??note.paperJson);
       return copy;
     } catch (_) {
       for (final a in copy._staged.values) {

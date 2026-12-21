@@ -212,25 +212,26 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
     if (authenticated && mounted) await _enter();
   }
 
-  Future<void> _openAccount() async {
+  Future<bool> _openAccount({required bool data}) async {
     final workspace = _workspace;
-    if (workspace == null) return;
+    if (workspace == null) return false;
     final account = await _cloud.betaAccountId;
-    if (!mounted || _workspace != workspace) return;
+    if (!mounted || _workspace != workspace) return false;
     if (account != workspace.accountId) {
       _closeWorkspace(workspace);
-      return;
+      return false;
     }
-    Navigator.of(context).push<void>(
+    void restored()=>_closeWorkspace(workspace,restoreQueued:true);
+    unawaited(Navigator.of(context).push<void>(
       MaterialPageRoute(
-        settings: const RouteSettings(name: PiSettingsPage.routeName),
-        builder: (_) => PiSettingsPage(
+        settings: RouteSettings(name:data?'/pi/settings/data':PiSettingsPage.routeName),
+        builder: (_) => data?PiDataPage(onRestoreQueued:restored):PiSettingsPage(
           onSignOut: () => _closeWorkspace(workspace),
-          onRestoreQueued: () =>
-              _closeWorkspace(workspace, restoreQueued: true),
+          onRestoreQueued: restored,
         ),
       ),
-    );
+    ));
+    return true;
   }
 
   @override
@@ -271,7 +272,8 @@ class _BetaEntryState extends State<_BetaEntry> with WidgetsBindingObserver {
       builder: (_, value, child) => Opacity(opacity: value, child: child),
       child: HomePage(
         key: ObjectKey(_workspace),
-        onOpenAccount: () => unawaited(_openAccount()),
+        onOpenAccount: () => unawaited(_openAccount(data:false)),
+        openSettingsPage:_openAccount,
         accountProfile: PiProfileStore.instance,
       ),
     );

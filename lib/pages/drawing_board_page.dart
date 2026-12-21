@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import '../features/study_notes/paper_input.dart';
+import '../features/study_notes/paper_stroke.dart';
+import '../features/study_notes/paper_tools.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_box_transform/flutter_box_transform.dart';
 import 'package:flutter_painter/flutter_painter.dart';
@@ -43,6 +46,7 @@ class DrawingBoardPage extends StatefulWidget {
     required this.conversationId,
     this.accountScope = 'local',
     this.draftPath,
+    this.paperCoordinates = false,
     this.draftStore,
     this.imagePicker,
     this.imageAspectRatio,
@@ -58,6 +62,7 @@ class DrawingBoardPage extends StatefulWidget {
   const DrawingBoardPage.annotation({
     required DrawingAnnotationLayer layer,
     this.annotationTools,
+    this.paperCoordinates = false,
     this.legacyAnnotation = false,
     this.adoptsLegacyAnnotations = false,
     super.key,
@@ -72,6 +77,7 @@ class DrawingBoardPage extends StatefulWidget {
        imageAspectRatio = null,
        surfaceController = null;
 
+  final bool paperCoordinates;
   final DrawingAnnotationLayer? annotation;
   final DrawingAnnotationTools? annotationTools;
   final bool legacyAnnotation;
@@ -380,6 +386,7 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
     _observedBackground = background;
     if (widget.annotation case final layer?) {
       layer._replace(drawables);
+      widget.annotationTools?._refresh();
       return;
     }
     _saveTimer?.cancel();
@@ -1320,9 +1327,9 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
     _textFocusNode.unfocus();
     _deselectObject();
     setState(() {
+      _eraserPopoverOpen = !_eraserPopoverOpen;
       _tool = 4;
       _controller.freeStyleMode = FreeStyleMode.erase;
-      _eraserPopoverOpen = !_eraserPopoverOpen;
       _colorPopoverOpen = false;
       _imagePopoverOpen = false;
     });
@@ -1459,6 +1466,13 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
       return LayoutBuilder(
         builder: (context, constraints) {
           _canvasViewSize = constraints.biggest;
+          if (widget.paperCoordinates && widget.annotation != null &&
+              constraints.maxWidth>0) {
+            final width=widget.annotation!.size.width;
+            // The sheet may grow as text wraps. Scale both axes by its width
+            // only so adding a line never vertically stretches earlier ink.
+            _imageSceneSize=Size(width,width*constraints.maxHeight/constraints.maxWidth);
+          }
           _imageSceneSize ??= constraints.biggest;
           final card = _buildCanvasCard(colors, constraints.biggest);
           if (widget.annotation == null) return card;
@@ -1569,12 +1583,14 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
             onPointerCancel: (_) => _hideEraserCursor(),
             child: AbsorbPointer(
               key: const ValueKey('drawing-canvas-edit-lock'),
-              absorbing: !_canEdit,
+              absorbing: !_canEdit || widget.paperCoordinates,
               child: Builder(
                 builder: (context) {
                   final painter = RepaintBoundary(
                     key: const ValueKey('drawing-canvas-repaint-boundary'),
-                    child: FlutterPainter(
+                    child: widget.paperCoordinates
+                      ? CustomPaint(painter:_PageInkPainter(_controller))
+                      : FlutterPainter(
                       controller: _controller,
                       onSelectedObjectDrawableChanged:
                           _handlePainterObjectSelection,
@@ -1604,6 +1620,9 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
             child: _buildObjectInteractions(size),
           ),
         ),
+      if(widget.paperCoordinates && _canEdit && widget.annotationTools!=null)
+        Positioned.fill(child:PaperInput(controller:_controller,
+          brush:widget.annotationTools!.paperBrush,size:_imageSceneSize!)),
       if (_eraserCursorVisible && _eraserCursorPosition != null)
         Positioned(
           left: _eraserCursorPosition!.dx - _eraserCursorDiameter / 2,
@@ -1695,6 +1714,8 @@ class _DrawingBoardPageState extends State<DrawingBoardPage>
       ),
   ];
 
+  // Paper ink lives above the document. Erase a touched stroke as a
+  // drawable, without punching holes through an image or its neighbors.
   double get _eraserCursorDiameter {
     final displaySize = _canvasViewSize;
     final coordinateSize = _currentCanvasSize;

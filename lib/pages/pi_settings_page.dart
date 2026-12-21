@@ -203,7 +203,7 @@ class _PiSettingsPageState extends State<PiSettingsPage>
                   ),
                   title: '数据管理',
                   onTap: () => _open(
-                    _DataPage(onRestoreQueued: widget.onRestoreQueued),
+                    PiDataPage(onRestoreQueued: widget.onRestoreQueued),
                     '/pi/settings/data',
                   ),
                 ),
@@ -284,14 +284,14 @@ class _PiSettingsPageState extends State<PiSettingsPage>
   );
 }
 
-class _DataPage extends StatefulWidget {
-  const _DataPage({required this.onRestoreQueued});
+class PiDataPage extends StatefulWidget {
+  const PiDataPage({super.key,required this.onRestoreQueued});
   final VoidCallback onRestoreQueued;
   @override
-  State<_DataPage> createState() => _DataPageState();
+  State<PiDataPage> createState() => _DataPageState();
 }
 
-class _DataPageState extends State<_DataPage> {
+class _DataPageState extends State<PiDataPage> {
   Future<void> _open(bool export) async {
     final restored = await Navigator.push<bool>(
       context,

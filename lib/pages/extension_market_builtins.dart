@@ -98,16 +98,12 @@ const _builtinPlugins = <_BuiltinCapability>[
     superNotesName,
     superNotesIntro,
     notesDetailName,
-    examples: [
-      '帮我记下一个读书方法。每读完一章，合上书，凭记忆写下三个要点。',
-      '把这节生物课的笔记整理成「重点概念」和「易错点」，方便我考前复习。',
-      '帮我把几条关于「时间管理」的笔记合成一篇，先让我看看找到了哪些。',
-    ],
+    examples: superNotePrompts,
     introduction:
-        '在聊天里，用「对话笔记」整理课堂重点，用「创建可视化」把难懂的关系画成图。点开下面的技能，可以分别查看示例和工具。\n\n'
-        '1. 找到旧笔记，接着写\n忘了笔记的标题也没关系，告诉 π 你还记得的内容就行。例如「找到那份生物课笔记，把光合作用的反应式补到重点概念里」。\n\n'
-        '2. 整理零散的笔记\n读同一本书时，摘抄、感想和疑问可能分散在好几条笔记里。你可以让 π 把它们合成一篇读书笔记，按章节整理，再把还想深入了解的问题列在最后。\n\n'
-        '3. 用图片区分笔记本\n先在聊天里选定一张图片，再告诉 π 要把它设为哪个笔记本的封面。',
+        '把课件、错题或一段讲解发给 π，用「对话笔记」整理重点，用「创建可视化」画图。点「超级笔记」标签可横滑选模板，往上拉可以看清示范。也可以直接说要求，让 π 自由排版。\n\n'
+        '1. 看懂结构和过程\n想分清花药和柱头，可以让 π 为百合花画结构图，圈出花药，再把传粉过程分步写清。\n\n'
+        '2. 找出具体错因\n把题目和自己的做法一起发来，让 π 保留误答、指出出错的一步，写出订正和验算。\n\n'
+        '3. 继续补充\n长按聊天里想保留的句子，点「记笔记」。选好目标后就能接着记，点笔记名可以切换。打开笔记还可改字、调颜色、画批注。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.chat,
     skills: [notesDetailId, noteVisualizationSkillId],
@@ -619,11 +615,16 @@ class _BuiltinDetailPage extends StatelessWidget {
       projectLabel: item.upstream,
       version: item.version ?? '随应用',
       source: switch (item.id) {
+        notesDetailId => noteSkillFiles()['SKILL.md'],
         memorySkill => memorySource,
         compressionSkill => compressionSource,
         _ => null,
       },
       sourceAsset: item.sourceAsset,
+      references: item.id == notesDetailId ? _SkillFiles.notes() : null,
+      appOperations: AppAction.values
+          .where((a) => a.owners.contains(item.id) && item.id != superNotesId)
+          .toList(),
       menuActions: [
         if (share != null) _DetailMenuAction.copyLink(() => share(entry)),
       ],
@@ -659,6 +660,7 @@ class _BuiltinDetailPage extends StatelessWidget {
           _DetailRow.tool(
             context,
             {'name': tool, 'description': description},
+            builtin: true,
             provider: switch (tool) {
               'write_task_text_file' || 'web_search' => 'π 通用工具',
               'manage_notes' => superNotesName,

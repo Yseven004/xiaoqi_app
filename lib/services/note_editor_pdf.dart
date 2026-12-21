@@ -18,6 +18,7 @@ import 'note_editor_visual_artifact.dart';
 Future<({File file, String name, String mimeType})> exportNotePdf(
   int noteId, {
   required String revision,
+  Stream<Uint8List> Function(double heightPerWidth)? printed,
   Map<String, Uint8List> currentPreviews = const {},
 }) async {
   final db = DatabaseService();
@@ -35,6 +36,13 @@ Future<({File file, String name, String mimeType})> exportNotePdf(
   });
   final (note, resources) = snapshot;
   final title = note.title.trim().isEmpty ? '未命名笔记' : note.title.trim();
+  if(note.paperJson.isNotEmpty || note.contentDelta.contains('pi_note_figure') ||
+      note.contentDelta.contains('pi_note_element')){
+    if(printed==null)throw StateError('请在支持画板的编辑器中重新导出');
+    final pages=await studyNotePdfBytes(title,printed);
+    if((await db.getNoteById(noteId))?.updatedAt!=revision)throw StateError('笔记已更新，请重新导出');
+    return _shareFile(title,pages,account);
+  }
   final font = pw.Font.ttf(
     await rootBundle.load('assets/fonts/LXGWWenKai-Regular.ttf'),
   );
@@ -311,7 +319,27 @@ Future<({File file, String name, String mimeType})> exportNotePdf(
       build: (_) => body,
     ),
   );
-  final bytes = await pdf.save();
+  return _shareFile(title,await pdf.save(),account);
+}
+
+Future<Uint8List> studyNotePdfBytes(String title,Stream<Uint8List> Function(double) paper)async{
+  final pdf=pw.Document(title:title);
+  const page=PdfPageFormat.a4;
+  const margin=18.0;
+  final width=page.width-2*margin,height=page.height-2*margin;
+  var count=0;
+  await for(final bytes in paper((height-2)/width)){
+    final image=pw.MemoryImage(bytes);
+    pdf.addPage(pw.Page(pageFormat:page,margin:const pw.EdgeInsets.all(margin),
+      build:(_)=>pw.Align(alignment:pw.Alignment.topCenter,
+        child:pw.Image(image,width:width,fit:pw.BoxFit.contain))));
+    count++;
+  }
+  if(count==0)throw StateError('没有可分享的页面');
+  return pdf.save();
+}
+
+Future<({File file,String name,String mimeType})> _shareFile(String title,Uint8List bytes,int account)async{
   final directory = await (await getTemporaryDirectory()).createTemp(
     'note_pdf_',
   );

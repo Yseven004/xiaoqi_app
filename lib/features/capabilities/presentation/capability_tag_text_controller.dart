@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
+import 'package:pi_resources/note_templates.dart';
 import '../data/capability_models.dart';
 import 'capability_inline_label.dart';
 import 'composer_quick_action.dart';
@@ -76,12 +77,56 @@ class CapabilityTagTextController extends TextEditingController {
     );
   }
 
+  final notePicker=ValueNotifier<int>(0);
+  bool get hasNoteTag=>_tags.any((t)=>selectedBuiltinId(t.data)==superNotesId);
+  NoteTemplate? get noteTemplate=>NoteTemplate.parse(_tags
+      .where((t)=>selectedBuiltinId(t.data)==superNotesId).firstOrNull?.data['note_template']);
+
+  void showNotePicker(){
+    if(hasNoteTag)notePicker.value++;
+  }
+
+  @override
+  void dispose(){
+    notePicker.dispose();
+    super.dispose();
+  }
+
+  void chooseNoteTemplate(NoteTemplate? template) {
+    final i=_tags.indexWhere((t)=>selectedBuiltinId(t.data)==superNotesId);
+    if(i<0)return;
+    final old=_tags[i];
+    final data=Map<String,Object?>.of(old.data)..remove('note_template')..remove('template_version');
+    _tags[i]=CapabilityTextTag(offset:old.offset,data:{...data,...superNotesSelection(template)});
+    notifyListeners();
+  }
+
   bool insertCapability(Map<String, Object?> metadata) {
+    if(selectedBuiltinId(metadata)==superNotesId) {
+      // Opening the template sheet is not an instruction to delete selected
+      // draft text. Reselecting the tool retains the chosen template.
+      final choice=noteTemplate;
+      final ok=_insertCapability(choice==null?metadata:{...metadata,...superNotesSelection(choice)},selection:TextSelection.collapsed(
+          offset:value.selection.isValid?value.selection.start:text.length));
+      if(ok)showNotePicker();
+      return ok;
+    }
     return _insertCapability(metadata, selection: value.selection);
   }
 
   /// Adds a skill and its editable example without replacing selected text.
   bool appendCapabilityExample(Map<String, Object?> metadata, String example) {
+    final isNote = selectedBuiltinId(metadata) == superNotesId;
+    final choice = isNote ? noteTemplate : null;
+    final ok = _appendExample(
+      choice == null ? metadata : {...metadata, ...superNotesSelection(choice)},
+      example,
+    );
+    if (ok && isNote) showNotePicker();
+    return ok;
+  }
+
+  bool _appendExample(Map<String, Object?> metadata, String example) {
     final prompt = example.trim().replaceAll(objectMarker, '');
     final existing = _tags.indexWhere(
       (tag) =>
@@ -454,7 +499,8 @@ class CapabilityTagTextController extends TextEditingController {
       if (cursor < tag.offset) {
         _appendText(spans, cursor, tag.offset, style, withComposing);
       }
-      spans.add(_tagSpan(tag.data, style, emphasize: true));
+      spans.add(_tagSpan(tag.data,style,emphasize:true,
+        onTap:selectedBuiltinId(tag.data)==superNotesId?showNotePicker:null));
       cursor = tag.offset + 1;
     }
     if (cursor < text.length) {
@@ -582,6 +628,7 @@ WidgetSpan _tagSpan(
   Map<String, Object?> data,
   TextStyle? textStyle, {
   bool emphasize = false,
+  VoidCallback? onTap,
 }) => WidgetSpan(
   alignment: PlaceholderAlignment.baseline,
   baseline: TextBaseline.alphabetic,
@@ -595,6 +642,7 @@ WidgetSpan _tagSpan(
     data: data,
     textStyle: textStyle,
     emphasize: emphasize,
+    onTap:onTap,
     inTextSpan: true,
   ),
 );

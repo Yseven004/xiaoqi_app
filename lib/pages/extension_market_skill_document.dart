@@ -33,7 +33,7 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
   @override
   Widget build(BuildContext context) {
     final source = widget.source;
-    if (source != null) return _preview(source);
+    if (source != null) return _preview(displaySkillText(source));
     if (_source == null) return const SizedBox.shrink();
     return FutureBuilder<String>(
       future: _source,
@@ -43,7 +43,7 @@ class _SkillSourcePreviewState extends State<_SkillSourcePreview> {
         if (snapshot.hasError) {
           return _preview(null, message: '原文暂时无法读取');
         }
-        return _preview(snapshot.data);
+        return _preview(snapshot.data == null ? null : displaySkillText(snapshot.data!));
       },
     );
   }
@@ -257,14 +257,15 @@ Future<void> _openSkillSource(
   String? source,
   String? asset,
 }) => Navigator.of(context).push<void>(
-  MaterialPageRoute(
+  _privateDetailRoute(context,
     builder: (_) => _SkillSourcePage(source: source, asset: asset),
   ),
 );
 
 class _SkillSourcePage extends StatefulWidget {
-  const _SkillSourcePage({this.source, this.asset});
+  const _SkillSourcePage({this.source, this.asset,this.title='SKILL.md'});
   final String? source, asset;
+  final String title;
 
   @override
   State<_SkillSourcePage> createState() => _SkillSourcePageState();
@@ -273,7 +274,7 @@ class _SkillSourcePage extends StatefulWidget {
 class _SkillSourcePageState extends State<_SkillSourcePage> {
   late String? _source = _detailText(widget.source).isEmpty
       ? null
-      : widget.source;
+      : displaySkillText(widget.source!);
   late final _lines = _documentLines(_source!);
   late final _outline = _skillOutline(_source!, _lines);
   bool _reading = false;
@@ -310,7 +311,7 @@ class _SkillSourcePageState extends State<_SkillSourcePage> {
     setState(() {
       _reading = false;
       _failed = _detailText(contents).isEmpty;
-      if (!_failed) _source = contents;
+      if (!_failed) _source = displaySkillText(contents!);
     });
   }
 
@@ -430,7 +431,7 @@ class _SkillSourcePageState extends State<_SkillSourcePage> {
         data: marketTheme(context),
         child: Scaffold(
           backgroundColor: Colors.white,
-          appBar: _detailAppBar('SKILL.md'),
+          appBar: _detailAppBar(widget.title),
           body: SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(18),
@@ -453,7 +454,7 @@ class _SkillSourcePageState extends State<_SkillSourcePage> {
       child: Scaffold(
         backgroundColor: Colors.white,
         appBar: _detailAppBar(
-          'SKILL.md',
+          widget.title,
           topAction: IconButton(
             tooltip: '复制全文',
             onPressed: _copy,

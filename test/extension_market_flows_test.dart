@@ -8,10 +8,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:pi_resources/note_actions.dart';
+import 'package:pi_resources/note_templates.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_text_controller.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_authoring_ui.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
@@ -42,6 +45,7 @@ Future<void> _open(
   WidgetTester tester, {
   Map<String, dynamic>? Function(http.Request request)? respond,
   ValueChanged<ExtensionChatRequest?>? returned,
+  ValueChanged<CapabilityCloudSync>? onCloud,
   Size size = const Size(740, 960),
   Uri? coldReturn,
   CapabilityShareLink? shareLink,
@@ -100,6 +104,7 @@ Future<void> _open(
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
   final cloud = CapabilityCloudSync.forTesting(mock);
+  onCloud?.call(cloud);
   if (pendingLogin != null) {
     await CapabilityStore.instance.rememberMcpLogin(
       'reader@example.test',
@@ -978,39 +983,79 @@ void main() {
     },
   );
 
-  testWidgets(
-    'a restored Super Notes example sends its exact prompt and built-in identity',
-    (tester) async {
-      ExtensionChatRequest? result;
-      await _open(
-        tester,
-        returned: (value) => result = value,
-        respond: (request) => request.url.path == '/v1/builtin-skill-settings'
-            ? {
-                'settings': {'conversation-notes': true},
-              }
-            : null,
-      );
-      await _tap(tester, find.text('我的'));
-      await _tap(tester, find.text('官方内置'));
-      await _tap(tester, find.text('超级笔记'));
-      expect(find.text('manage_notes'), findsNothing);
-      expect(find.text('set_notebook_cover'), findsOneWidget);
-      expect(find.text('write_task_text_file'), findsNothing);
-      expect(find.text('对话笔记'), findsOneWidget);
-      expect(find.text('创建可视化'), findsOneWidget);
-      const prompt = '把这节生物课的笔记整理成「重点概念」和「易错点」，方便我考前复习。';
-      expect(find.text('在聊天中使用'), findsOneWidget);
-      final pill = find
-          .ancestor(of: find.text(prompt), matching: find.byType(InkWell))
-          .first;
-      expect(tester.widget<InkWell>(pill).customBorder, isA<StadiumBorder>());
-      await _tap(tester, find.text(prompt));
-      expect(result?.prompt, prompt);
-      expect(result?.selection['type'], 'builtin_skill');
-      expect(result?.selection['id'], 'conversation-notes');
-    },
-  );
+  for (final (index, prompt) in superNotePrompts.indexed) {
+    testWidgets(
+      'Super Notes example ${index + 1} populates an editable tagged draft',
+      (tester) async {
+        ExtensionChatRequest? result;
+        await _open(
+          tester,
+          returned: (value) => result = value,
+          respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+              ? {
+                  'settings': {'conversation-notes': true},
+                }
+              : null,
+        );
+        await _tap(tester, find.text('我的'));
+        await _tap(tester, find.text('官方内置'));
+        await _tap(tester, find.text('超级笔记'));
+        expect(superNotePrompts, hasLength(3));
+        expect(find.text('manage_notes'), findsNothing);
+        expect(find.text('set_notebook_cover'), findsOneWidget);
+        expect(find.text('write_task_text_file'), findsNothing);
+        expect(find.text('对话笔记'), findsOneWidget);
+        expect(find.text('创建可视化'), findsOneWidget);
+        expect(find.text('在聊天中使用'), findsOneWidget);
+        final pill = find
+            .ancestor(of: find.text(prompt), matching: find.byType(InkWell))
+            .first;
+        expect(tester.widget<InkWell>(pill).customBorder, isA<StadiumBorder>());
+        expect(result, isNull);
+        await _tap(tester, pill);
+        expect(result?.prompt, prompt);
+        expect(result?.selection['type'], 'builtin_skill');
+        expect(result?.selection['id'], 'conversation-notes');
+        expect(result?.nativeAction, isNull);
+        final composer = CapabilityTagTextController();
+        addTearDown(composer.dispose);
+        final request = result!;
+        expect(
+          composer.appendCapabilityExample(request.selection, request.prompt),
+          isTrue,
+        );
+        expect(composer.messageText.trim(), prompt);
+        expect(composer.hasNoteTag, isTrue);
+        expect(composer.notePicker.value, 1);
+        expect(composer.noteTemplate, isNull);
+      },
+    );
+  }
+
+  testWidgets('Super Notes keeps the personal example in its original slot', (
+    tester,
+  ) async {
+    await _open(tester);
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('超级笔记'));
+    await _tap(tester, find.byTooltip('更多操作'));
+    await _tap(tester, find.text('编辑'));
+    await _tap(tester, find.byTooltip('编辑示例 2'));
+    const personal = '帮我整理本节课的实验步骤。';
+    await tester.enterText(find.byType(TextField), personal);
+    await _tap(tester, find.text('保存修改'));
+    final saved = await CapabilityStore.instance.marketAppearance(
+      'reader@example.test',
+    );
+    expect(saved.values.single, {
+      'example_overrides': {'1': personal},
+    });
+    expect(find.text(personal), findsOneWidget);
+    expect(find.text(superNotePrompts[1]), findsNothing);
+    expect(find.text(superNotePrompts.first), findsOneWidget);
+    expect(find.text(superNotePrompts.last), findsOneWidget);
+  });
 
   testWidgets(
     'empty personal library shows π, full group can return, search reaches collapsed items',
@@ -3013,6 +3058,15 @@ void main() {
                         'skills/class-review/SKILL.md': base64Encode(
                           utf8.encode(source),
                         ),
+                        'skills/class-review/guides/作业.md': base64Encode(
+                          utf8.encode('复习顺序\nAPI_KEY=do-not-copy\n先写题目'),
+                        ),
+                        'skills/class-review/guides/secret.txt': base64Encode(
+                          utf8.encode('do-not-copy'),
+                        ),
+                        'skills/class-review/guides/../.env': base64Encode(
+                          utf8.encode('hidden'),
+                        ),
                       },
                       'capability_release': {
                         'required_tools': ['write_task_text_file'],
@@ -3058,6 +3112,120 @@ void main() {
     expect(find.text('用这节课的讲义出三道复习题。'), findsOneWidget);
     expect(find.textContaining('SKILL.md'), findsWidgets);
     expect(find.text('使用的工具'), findsNothing);
+    await _tap(tester, find.textContaining('guides ·'));
+    expect(find.text('secret.txt'), findsNothing);
+    expect(find.text('.env'), findsNothing);
+    await _tap(tester, find.text('作业.md'));
+    expect(find.text('复习顺序'), findsOneWidget);
+    expect(find.text('[已隐藏]'), findsOneWidget);
+    expect(find.textContaining('do-not-copy'), findsNothing);
+    MethodCall? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await _tap(tester, find.byTooltip('复制全文'));
+    expect(copied?.arguments['text'], '复习顺序\n[已隐藏]\n先写题目');
+  });
+
+  testWidgets('展开对话笔记查看技能目录、四套整页示范和每项授权操作', (tester) async {
+    await _open(tester, size: const Size(390, 844));
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('超级笔记'));
+    await _tap(tester, find.text('对话笔记'));
+    expect(find.text('技能目录'), findsOneWidget);
+    await _tap(tester, find.textContaining('guides ·'));
+    await _tap(tester, find.text('绘图与批注.md'));
+    expect(find.textContaining('把标记落到对象上'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.textContaining('examples ·'));
+    for (final template in NoteTemplate.values) {
+      expect(find.text('${template.label} · 可编辑结构'), findsOneWidget);
+      await _tap(tester, find.text('${template.label} · 示范图'));
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Image &&
+              w.image is AssetImage &&
+              (w.image as AssetImage).assetName == template.previewAsset,
+        ),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    await _tap(tester, find.text('manage_notes'));
+    expect(find.text('具体操作'), findsOneWidget);
+    for (final op in noteToolOperations(
+      editor: true,
+      canvas: true,
+      drawing: true,
+    ).values) {
+      expect(find.text(op.name), findsOneWidget);
+      expect(find.text(op.use), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('安装技能只按当前版本和目录按需读取示范', (tester) async {
+    final reads = <String?>[];
+    late CapabilityCloudSync session;
+    await _open(
+      tester,
+      onCloud: (cloud) => session = cloud,
+      respond: (r) {
+        if (r.url.path == '/v1/capabilities') {
+          return {
+            'items': [
+              {
+                ..._skill,
+                'versions': [
+                  {'id': 'v1'},
+                ],
+              },
+            ],
+          };
+        }
+        if (r.url.path == '/v1/capabilities/review/skill-documents') {
+          final query = r.url.queryParameters;
+          expect(query['version_id'], 'v1');
+          expect(query['directory'], '1');
+          reads.add(query['reference']);
+          return query['reference'] == null
+              ? {
+                  'skill_content': '## 复习方法',
+                  'directory': {
+                    'references/方法.md': 10,
+                    'references/secret.txt': 3,
+                  },
+                  'reference_root': '',
+                }
+              : {'text': '回想本章的问题'};
+        }
+        return null;
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('技能'));
+    await _tap(tester, find.text('书摘复习卡'));
+    await _tap(tester, find.textContaining('references ·'));
+    expect(reads, [null]);
+    expect(find.text('secret.txt'), findsNothing);
+    await _tap(tester, find.text('方法.md'));
+    expect(reads, [null, 'references/方法.md']);
+    expect(find.text('回想本章的问题'), findsOneWidget);
+    await session.signOut();
+    await tester.pumpAndSettle();
+    expect(find.text('回想本章的问题'), findsNothing);
+    expect(find.text('方法.md'), findsNothing);
+    expect(find.byType(ExtensionMarketPage), findsOneWidget);
+    expect(reads, [null, 'references/方法.md']);
   });
   testWidgets('超级阅读列出七个实际组件，不把附件通用工具当作插件工具', (tester) async {
     await _open(tester);

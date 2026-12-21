@@ -7,6 +7,8 @@ class Note {
   final String title;
   final String content;
   final String contentDelta;
+  /// Editable page styling and ink. Separate from scanned-page annotations.
+  final String paperJson;
   final String sourceType;
   final String photoPath;
   final String originalPhotoPath;
@@ -40,6 +42,7 @@ class Note {
     this.title = '',
     this.content = '',
     this.contentDelta = '',
+    this.paperJson = '',
     this.sourceType = 'text_note',
     this.photoPath = '',
     this.originalPhotoPath = '',
@@ -76,6 +79,7 @@ class Note {
       title: map['title'] as String? ?? '',
       content: map['content'] as String? ?? '',
       contentDelta: map['content_delta'] as String? ?? '',
+      paperJson: map['paper_json'] as String? ?? '',
       sourceType:
           map['source_type'] as String? ??
           (type == 'photo' || type == 'annotated_note'
@@ -125,6 +129,7 @@ class Note {
       'title': title,
       'content': content,
       'content_delta': contentDelta,
+      'paper_json': paperJson,
       'source_type': sourceType,
       'photo_path': photoPath,
       'original_photo_path': originalPhotoPath,
@@ -161,6 +166,7 @@ class Note {
     String? title,
     String? content,
     String? contentDelta,
+    String? paperJson,
     String? sourceType,
     String? photoPath,
     String? originalPhotoPath,
@@ -195,6 +201,7 @@ class Note {
       title: title ?? this.title,
       content: content ?? this.content,
       contentDelta: contentDelta ?? this.contentDelta,
+      paperJson: paperJson ?? this.paperJson,
       sourceType: sourceType ?? this.sourceType,
       photoPath: photoPath ?? this.photoPath,
       originalPhotoPath: originalPhotoPath ?? this.originalPhotoPath,

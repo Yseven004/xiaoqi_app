@@ -7,7 +7,6 @@ import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
-import '../services/note_editor_block_ops.dart';
 import 'note_editor_host.dart';
 
 final noteEditorSelectionHandles = NoteEditorSelectionHandles();
@@ -31,14 +30,9 @@ class NoteEditorSelectionHandles extends MaterialTextSelectionControls
   @override
   Size getHandleSize(double textLineHeight) => const Size.square(_target);
 
-  Offset _inset(double height) =>
-      Offset((_target - super.getHandleSize(height).width) / 2, 0);
-
   @override
   Offset getHandleAnchor(TextSelectionHandleType type, double textLineHeight) =>
-      super.getHandleAnchor(type, textLineHeight) +
-      _inset(textLineHeight) +
-      Offset(0, anchorLift);
+      Offset(_target/2, anchorLift);
 
   @override
   Widget buildHandle(
@@ -50,18 +44,20 @@ class NoteEditorSelectionHandles extends MaterialTextSelectionControls
     final handle = SizedBox.square(
       key: ValueKey(('note-editor-handle', type)),
       dimension: _target,
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: _inset(textHeight).dx),
-        child: Align(
+      child: GestureDetector(
+        behavior:HitTestBehavior.opaque,
+        onTap:onTap,
+        child:Align(
           alignment: Alignment.topCenter,
-          child: TextSelectionTheme(
-            data: const TextSelectionThemeData(
-              selectionHandleColor: noteEditorSelection,
-            ),
-            child: Builder(
-              builder: (context) =>
-                  super.buildHandle(context, type, textHeight, onTap),
-            ),
+          child: Transform.translate(
+            offset:Offset(switch(type){
+              TextSelectionHandleType.left=>-3,
+              TextSelectionHandleType.right=>3,
+              TextSelectionHandleType.collapsed=>0,
+            },0),
+            child:const SizedBox.square(dimension:12,child:DecoratedBox(
+              decoration:BoxDecoration(color:noteEditorSelection,shape:BoxShape.circle),
+            )),
           ),
         ),
       ),
@@ -262,8 +258,6 @@ class NoteEditorSelectionMenu extends StatefulWidget {
     super.key,
     required this.editor,
     required this.controller,
-    required this.onFormat,
-    required this.onInlineFormat,
     required this.onCopy,
     required this.onLink,
     required this.onComment,
@@ -271,8 +265,6 @@ class NoteEditorSelectionMenu extends StatefulWidget {
 
   final quill.QuillRawEditorState editor;
   final quill.QuillController controller;
-  final ValueChanged<String> onFormat;
-  final ValueChanged<quill.Attribute<dynamic>> onInlineFormat;
   final VoidCallback onCopy;
   final ValueChanged<TextSelection> onLink;
   final ValueChanged<TextSelection> onComment;
@@ -283,13 +275,15 @@ class NoteEditorSelectionMenu extends StatefulWidget {
 }
 
 class _NoteEditorSelectionMenuState extends State<NoteEditorSelectionMenu> {
+  final _clipboard=ClipboardStatusNotifier();
   TextSelectionToolbarAnchors? _anchors;
-  ModalRoute<dynamic>? _paragraphMenuRoute;
   bool _refreshScheduled = false;
 
   @override
   void initState() {
     super.initState();
+    _clipboard.addListener(_refreshAfterLayout);
+    unawaited(_clipboard.update());
     widget.controller.addListener(_refreshAfterLayout);
     _refreshAfterLayout();
   }
@@ -307,6 +301,7 @@ class _NoteEditorSelectionMenuState extends State<NoteEditorSelectionMenu> {
   @override
   void dispose() {
     widget.controller.removeListener(_refreshAfterLayout);
+    _clipboard.dispose();
     super.dispose();
   }
 
@@ -323,64 +318,6 @@ class _NoteEditorSelectionMenuState extends State<NoteEditorSelectionMenu> {
     });
   }
 
-  static const _paragraphs = [
-    ('h1', '一级标题'),
-    ('h2', '二级标题'),
-    ('h3', '三级标题'),
-    ('plain', '正文'),
-    ('ol', '有序列表'),
-    ('ul', '无序列表'),
-    ('check', '任务清单'),
-    ('quote', '引用'),
-  ];
-  static const _marks = [
-    ('粗体', PhosphorIconsRegular.textB, quill.Attribute.bold),
-    ('斜体', PhosphorIconsRegular.textItalic, quill.Attribute.italic),
-    ('下划线', PhosphorIconsRegular.textUnderline, quill.Attribute.underline),
-    (
-      '删除线',
-      PhosphorIconsRegular.textStrikethrough,
-      quill.Attribute.strikeThrough,
-    ),
-    ('行内代码', PhosphorIconsRegular.code, quill.Attribute.inlineCode),
-  ];
-
-  Future<void> _showParagraphMenu(BuildContext anchor, String format) async {
-    final choice = await showNoteEditorPopover<String>(
-      context: anchor,
-      anchor: anchor,
-      keepAnchorVisible: true,
-      builder: (menu) {
-        _paragraphMenuRoute = ModalRoute.of(menu);
-        return NoteEditorMenuPanel(
-          width: 176,
-          children: [
-            for (final (value, label) in _paragraphs)
-              NoteEditorMenuItem(
-                label: label,
-                selected: value == format,
-                trailing: value == format
-                    ? const Icon(PhosphorIconsRegular.check, size: 16)
-                    : null,
-                onTap: () => closeNoteEditorPopover(menu, value),
-              ),
-          ],
-        );
-      },
-    );
-    _paragraphMenuRoute = null;
-    if (choice != null && mounted && widget.editor.mounted) {
-      widget.editor.hideToolbar(false);
-      widget.onFormat(choice);
-    }
-  }
-
-  void _hideParagraphMenu() {
-    // The selection toolbar uses its own overlay entry above the popover.
-    final route = _paragraphMenuRoute;
-    if (route != null && route.isCurrent) route.navigator?.pop();
-  }
-
   Widget _buildToolbar() {
     final anchors = _anchors;
     final editor = widget.editor;
@@ -393,42 +330,21 @@ class _NoteEditorSelectionMenuState extends State<NoteEditorSelectionMenu> {
         renderBox: editor.renderEditor,
       );
     }
-    final format = noteParagraphFormat(controller) ?? 'plain';
-    final active = controller.getSelectionStyle().attributes;
+    const cause = SelectionChangedCause.toolbar;
     return _NoteSelectionBar(
       key: const ValueKey('note-editor-selection-toolbar'),
       anchors: anchors,
       renderBox: editor.renderEditor,
       actions: [
-        _NoteSelectionAction(label: '复制', onTap: (_) => widget.onCopy()),
-        for (final (label, icon, attribute) in _marks)
-          _NoteSelectionAction(
-            label: label,
-            icon: icon,
-            selected: active.containsKey(attribute.key),
-            onTap: (_) {
-              editor.hideToolbar(false);
-              widget.onInlineFormat(attribute);
-            },
-          ),
-        _NoteSelectionAction(
-          label: '链接',
-          icon: PhosphorIconsRegular.link,
-          onTap: (_) => widget.onLink(controller.selection),
-        ),
-        _NoteSelectionAction(
-          label: _paragraphs.firstWhere((item) => item.$1 == format).$2,
-          trailing: PhosphorIconsRegular.caretDown,
-          persistent: true,
-          onTap: (anchor) => _showParagraphMenu(anchor, format),
-          onTapWhenOpen: _hideParagraphMenu,
-        ),
-        _NoteSelectionAction(
-          label: '评论',
-          icon: PhosphorIconsRegular.chatCenteredText,
-          showLabel: true,
-          onTap: (_) => widget.onComment(controller.selection),
-        ),
+        _NoteSelectionAction(label:'剪切',onTap:(_)=>editor.cutSelection(cause)),
+        _NoteSelectionAction(label:'复制',onTap:(_)=>widget.onCopy()),
+        _NoteSelectionAction(label:'粘贴',onTap: !editor.pasteEnabled ||
+            _clipboard.value==ClipboardStatus.notPasteable ? null : (_)=>editor.pasteText(cause)),
+        _NoteSelectionAction(label:'全选',onTap:(_)=>editor.selectAll(cause)),
+        _NoteSelectionAction(label:'评论',icon:PhosphorIconsRegular.chatCenteredText,
+            onTap:(_)=>widget.onComment(controller.selection)),
+        _NoteSelectionAction(label:'链接',icon:PhosphorIconsRegular.link,
+            onTap:(_)=>widget.onLink(controller.selection)),
       ],
     );
   }
@@ -498,10 +414,9 @@ class _NoteSelectionBar extends StatelessWidget {
         ? (viewport as RenderBox).localToGlobal(Offset.zero).dy
         : 0.0;
     final top = math.max(media.padding.top, viewportTop) + 8;
-    final bottom =
-        media.size.height -
-        math.max(media.padding.bottom, media.viewInsets.bottom) -
-        8;
+    final windowBottom=media.size.height-math.max(media.padding.bottom,media.viewInsets.bottom);
+    final bottom=math.min(windowBottom,viewport is RenderBox
+        ? viewportTop+(viewport as RenderBox).size.height:windowBottom)-8;
     final layout = _SelectionBarLayout(
       above: topAnchor,
       below: bottomAnchor,
@@ -535,12 +450,9 @@ class _NoteSelectionBar extends StatelessWidget {
           child: ClipRRect(
             key: const ValueKey('note-editor-selection-surface'),
             borderRadius: BorderRadius.circular(12),
-            child: SingleChildScrollView(
-              child: Wrap(
-                alignment: WrapAlignment.center,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: actions,
-              ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(mainAxisSize:MainAxisSize.min,children:actions),
             ),
           ),
         ),
@@ -567,7 +479,7 @@ class _SelectionBarLayout extends SingleChildLayoutDelegate {
   final double right;
 
   double get _aboveEdge => above.dy - 8;
-  double get _belowEdge => below.dy + NoteEditorSelectionHandles._target;
+  double get _belowEdge => below.dy + 23;
   double get availableHeight => math.max(_aboveEdge - top, bottom - _belowEdge);
 
   @override
@@ -602,72 +514,29 @@ class _SelectionBarLayout extends SingleChildLayoutDelegate {
 }
 
 class _NoteSelectionAction extends StatelessWidget {
-  const _NoteSelectionAction({
-    required this.label,
-    required this.onTap,
-    this.onTapWhenOpen,
-    this.icon,
-    this.trailing,
-    this.selected = false,
-    this.persistent = false,
-    this.showLabel = false,
-  });
-
+  const _NoteSelectionAction({required this.label,required this.onTap,this.icon});
   final String label;
   final IconData? icon;
-  final IconData? trailing;
-  final bool selected;
-  final bool persistent;
-  final bool showLabel;
-  final FutureOr<void> Function(BuildContext) onTap;
-  final VoidCallback? onTapWhenOpen;
-
+  final FutureOr<void> Function(BuildContext)? onTap;
   @override
   Widget build(BuildContext context) {
-    final color = selected ? noteEditorSelection : noteEditorInk;
-    final textVisible = icon == null || showLabel;
-    final compact = compactNoteEditor(context);
-    final size = compact ? 40.0 : 48.0;
-    return Semantics(
-      selected: selected,
-      child: NoteEditorPressable(
-        label: textVisible ? null : label,
-        targetSize: size,
-        onTap: onTap,
-        onTapWhenOpen: onTapWhenOpen,
-        persistent: persistent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        child: textVisible
-            ? ConstrainedBox(
-                constraints: BoxConstraints(minWidth: size, minHeight: size),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 10),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (icon != null) ...[
-                        Icon(icon, size: compact ? 16 : 18, color: color),
-                        const SizedBox(width: 6),
-                      ],
-                      Flexible(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: compact ? 13 : 14,
-                            color: color,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      if (trailing != null) ...[
-                        const SizedBox(width: 4),
-                        Icon(trailing, size: 14, color: color),
-                      ],
-                    ],
-                  ),
-                ),
-              )
-            : Icon(icon, size: compact ? 17 : 19, color: color),
+    final compact=compactNoteEditor(context);
+    return NoteEditorPressable(
+      targetSize:44,
+      onTap:onTap,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(8)),
+      child:Padding(
+        padding:EdgeInsets.symmetric(horizontal:compact?9:13),
+        child:ConstrainedBox(
+          constraints:const BoxConstraints(minHeight:46),
+          child:Row(mainAxisSize:MainAxisSize.min,children:[
+          if(icon != null)...[
+            Icon(icon,size:compact?16:18,color:noteEditorInk),
+            const SizedBox(width:4),
+          ],
+          Text(label,maxLines:1,style:TextStyle(
+            fontSize:15,fontWeight:FontWeight.w500,color:onTap==null?noteEditorMuted:noteEditorInk)),
+        ])),
       ),
     );
   }

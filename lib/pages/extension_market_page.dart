@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui show ImmutableBuffer, ImageDescriptor;
 
 import 'package:app_links/app_links.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'package:pi_resources/memory.dart';
+import 'package:pi_resources/app_actions.dart';
+import 'package:pi_resources/note_actions.dart';
+import 'package:pi_resources/note_study_skill.dart';
+import 'package:pi_resources/note_templates.dart' show NoteTemplate;
+import 'package:pi_resources/skill_reference.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -48,6 +54,7 @@ part 'extension_market_publish.dart';
 part 'extension_market_reviews.dart';
 part 'extension_market_ui_permissions.dart';
 part 'extension_market_skill_document.dart';
+part 'extension_market_skill_files.dart';
 part 'extension_market_forms.dart';
 part 'extension_market_builtins.dart';
 part 'official_tool_management.dart';
@@ -592,7 +599,7 @@ class _MarketEntry {
       examples: isGithub ? _githubExamples : _marketExamples(data['examples']),
       introduction: isGithub
           ? '把课程仓库的地址和要解决的问题发给 π。这个连接只读访问已获授权的内容，不能代你提交作业。\n\n'
-              '先在下方核对工具清单。例如，有文件读取权限时，可以请 π 从项目说明里整理实验步骤。有提交记录读取权限时，可以按日期回顾小组改动。'
+                '先在下方核对工具清单。例如，有文件读取权限时，可以请 π 从项目说明里整理实验步骤。有提交记录读取权限时，可以按日期回顾小组改动。'
           : null,
       category: 'MCP 连接器',
       aliases: const ['MCP', 'MCP连接器', '连接器'],
@@ -1932,7 +1939,9 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     bool readOnly = false,
   }) async {
     await _pushDetailRoute(
-      MaterialPageRoute<void>(
+      _privateDetailRoute(
+        context,
+        session: _cloud.emailSessionRevision,
         builder: (detailContext) {
           Widget build(_MarketEntry item) => _MarketDetailPage(
             cloud: _cloud,
@@ -3041,7 +3050,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   Icon(
                     Icons.info_outline_rounded,
                     semanticLabel: compactHelp ? helpLabel : null,
-                    size: compactHelp ? 18 : _phone ? 13 : 15,
+                    size: compactHelp
+                        ? 18
+                        : _phone
+                        ? 13
+                        : 15,
                     color: marketMuted,
                   ),
                 ],

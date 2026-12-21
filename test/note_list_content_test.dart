@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter_quill/flutter_quill.dart'
-    show FlutterQuillLocalizations;
+    show FlutterQuillLocalizations, QuillEditor;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -315,15 +315,28 @@ void main() {
       expect(titleField.controller?.text, '示例笔记');
       expect(tester.getTopLeft(title).dx, closeTo(phone ? 18 : 44, .5));
       final back = find.byTooltip('返回笔记列表');
-      expect(tester.getCenter(back).dx, closeTo(phone ? 30 : 68, .5));
+      expect(tester.getCenter(back).dx, closeTo(phone ? 30 : 56, .5));
       expect(tester.getSize(back), const Size.square(48));
-      final insert = find.byTooltip('插入图片');
-      expect(tester.getSize(insert).width, phone ? 42 : 48);
-      expect(
-        tester.getCenter(insert).dy,
-        tester.getCenter(find.byTooltip('更多操作')).dy,
-      );
-      await tap(tester, insert);
+      final add=find.bySemanticsLabel('添加');
+      expect(add,findsNothing);
+      Future<void> openAdd() async {
+        final editor=find.byType(QuillEditor).first;
+        await tester.pumpAndSettle();
+        await tester.tapAt(Offset(tester.getTopLeft(title).dx+18,
+            tester.getTopLeft(editor).dy+17));
+        await tester.pumpAndSettle();
+        tester.view.viewInsets=const FakeViewPadding(bottom:240);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(add).width,48);
+        expect(tester.getCenter(add).dx,tester.getCenter(find.byTooltip('更多')).dx);
+        expect(tester.getCenter(find.bySemanticsLabel('绘图')).dx,tester.getCenter(back).dx);
+        await tap(tester,add);
+        tester.view.viewInsets=FakeViewPadding.zero;
+        await tester.pumpAndSettle();
+      }
+      addTearDown(tester.view.resetViewInsets);
+      await openAdd();
+      await tap(tester,find.text('图片'));
       final media = find.byKey(const ValueKey('media-surface'));
       await waitFor(tester, media);
       expect(tester.getSize(media).height, phone ? 122 : 152);
@@ -338,7 +351,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('上传图像'), findsNothing);
       expect(find.text('添加图片'), findsOneWidget);
-      await tap(tester, find.byTooltip('插入'));
+      await openAdd();
       await tap(tester, find.text('可视化'));
       expect(find.text('描述要生成的可视化内容'), findsOneWidget);
       expect(tester.takeException(), isNull);

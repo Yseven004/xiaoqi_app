@@ -9,6 +9,7 @@ class MessageSelectionActionCard extends StatelessWidget {
     required this.onPrimaryAction,
     this.onCopy,
     this.onAnnotate,
+    this.noteAction,
     this.primaryEnabled = true,
     this.copyFirst = false,
     this.dark = false,
@@ -22,6 +23,7 @@ class MessageSelectionActionCard extends StatelessWidget {
   final VoidCallback onPrimaryAction;
   final VoidCallback? onCopy;
   final VoidCallback? onAnnotate;
+  final Widget? noteAction;
 
   Color get _foreground =>
       dark ? const Color(0xFFE6E3DC) : const Color(0xFF2B2F36);
@@ -38,7 +40,7 @@ class MessageSelectionActionCard extends StatelessWidget {
     style: TextButton.styleFrom(
       foregroundColor: _foreground,
       disabledForegroundColor: _disabled,
-      minimumSize: const Size(48, 48),
+      minimumSize: Size(48, noteAction==null?48:44),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -68,7 +70,8 @@ class MessageSelectionActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MessageSelectionActionSurface(
     dark: dark,
-    child: Row(
+    compact:noteAction!=null,
+    child: FittedBox(fit:BoxFit.scaleDown,child:Row(
       mainAxisSize: MainAxisSize.min,
       textDirection: copyFirst ? TextDirection.rtl : null,
       children: [
@@ -87,15 +90,16 @@ class MessageSelectionActionCard extends StatelessWidget {
               onPressed: onAnnotate!,
             ),
           ],
-          const SizedBox(width: 8),
+          if(noteAction==null) const SizedBox(width: 8),
           _actionButton(
             label: '复制',
             asset: 'assets/images/home_reply_copy.svg',
             onPressed: onCopy!,
           ),
         ],
+        ?noteAction,
       ],
-    ),
+    )),
   );
 }
 
@@ -104,8 +108,12 @@ class MessageSelectionActionSurface extends StatelessWidget {
     super.key,
     required this.dark,
     required this.child,
+    this.compact=false,
   });
 
+  // Flutter's TextSelectionToolbar gives each entry a maximum height of 44.
+  // Avoid scaling the entire row just to make room for vertical padding.
+  final bool compact;
   final bool dark;
   final Widget child;
 
@@ -122,7 +130,7 @@ class MessageSelectionActionSurface extends StatelessWidget {
       ),
     ),
     clipBehavior: Clip.antiAlias,
-    child: Padding(padding: const EdgeInsets.all(4), child: child),
+    child: Padding(padding: compact ? const EdgeInsets.symmetric(horizontal:3) : const EdgeInsets.all(4), child: child),
   );
 }
 

@@ -143,6 +143,12 @@ bool noteEditorOwnsEmbeddedTap(
   });
 }
 
+abstract interface class NoteGridEditing {
+  Map<String,dynamic>? get cellAttributes;
+  void formatCell(String key,Object value);
+  void leaveTable();
+}
+
 /// Everything an embedded block needs from the page.
 class NoteEditorBlockHost {
   const NoteEditorBlockHost({
@@ -164,6 +170,8 @@ class NoteEditorBlockHost {
     this.onInlineCaret,
     this.onMediaFrameSelection,
     this.onGridSelection,
+    this.formattingCell=false,
+    this.measure,
     this.onLeaveInput,
     this.selectedMedia,
     this.mediaCaret,
@@ -178,7 +186,9 @@ class NoteEditorBlockHost {
   final ValueChanged<TextPosition>? onInlineCaret;
   final void Function(Object mediaInstance, bool isSelected)?
   onMediaFrameSelection;
-  final void Function(Object grid, bool isSelected)? onGridSelection;
+  final void Function(NoteGridEditing grid, bool isSelected)? onGridSelection;
+  final bool formattingCell;
+  final GlobalKey Function(String name)? measure;
   final VoidCallback? onLeaveInput;
   final NoteEditorCommitRegistry commits;
   final ValueListenable<Map<String, NoteGenerationView>> generations;

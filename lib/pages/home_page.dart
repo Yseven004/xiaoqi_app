@@ -83,6 +83,18 @@ import '../models/reader_pagination.dart';
 import '../models/reading_companion_evidence.dart';
 import '../models/agent_material_evidence.dart';
 import '../models/agent_result_card.dart';
+import 'package:pi_resources/app_actions.dart';
+import '../features/app_actions/app_action_service.dart';
+import '../models/note_editor_document.dart' show canOpenNoteEditor;
+import '../services/database_service.dart' show DatabaseService;
+import 'agent_memory_page.dart';
+import 'agent_usage_page.dart';
+import 'book_isbn_scanner_page.dart' show scanAndSaveBook;
+import 'note_editor_page.dart';
+import 'pi_account_page.dart';
+import 'pi_profile_editor_page.dart';
+import 'package:pi_resources/note_templates.dart';
+import 'package:pi_resources/note_canvas.dart';
 import '../services/agent_interrupts.dart';
 import '../services/agent_task_failure_notice.dart';
 import '../services/agent_memory_store.dart';
@@ -152,7 +164,7 @@ import '../widgets/home_chat_attachment_controls.dart';
 import '../widgets/home_composer_attachment_tray.dart';
 import '../widgets/home_composer_menu.dart' show ComposerMenuViewport;
 import '../widgets/home_chat_model_selector.dart';
-import '../widgets/message_selection_action_card.dart';
+import '../widgets/chat_message_selection.dart';
 import '../widgets/app_toast.dart';
 import 'task_file_viewer.dart';
 import 'email_login_page.dart';
@@ -163,6 +175,7 @@ import 'extension_market_page.dart';
 import 'pi_product_messages_page.dart';
 
 part 'home_inline_questions.dart';
+part 'home_app_actions.dart';
 part 'home_reading_positions.dart';
 
 class _AgentTaskFailure extends AiException {
@@ -416,6 +429,7 @@ String _agentToolLabel(String name) => switch (name) {
   'web_search' => '联网搜索',
   'find_book_material' => '网上找书',
   'browser_action' => '浏览器操作',
+  appActionTool=>appActionName,
   'capture_webpage' => '截取网页',
   'resolve_intent' => '核对你的意思',
   'manage_personal_capability' => '管理我的工具',
@@ -448,9 +462,10 @@ String? _safeAgentTaskDetails(Object error) {
 
 /// 极简聊天首页：空间切换、会话消息和键盘跟随输入区。
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.onOpenAccount, this.accountProfile});
+  const HomePage({super.key, this.onOpenAccount, this.openSettingsPage, this.accountProfile});
 
   final VoidCallback? onOpenAccount;
+  final Future<bool> Function({required bool data})? openSettingsPage;
   final ValueListenable<PiProfile>? accountProfile;
 
   @override
@@ -5753,8 +5768,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (textContinuationOf != null)
         'text_continuation_of': textContinuationOf,
       if (deviceOwner != null) 'device_file_lookup': true,
+      if (deviceOwner!=null && !_readingCompanionOpen) 'app_tools_protocol':appActionsVersion,
       'visual_preview': 'image_gallery',
-      if (allowNoteTools && deviceOwner != null) 'device_note_tools': true,
+      if (allowNoteTools && deviceOwner != null) ...{
+        'note_editor_protocol': noteEditorProtocol,
+        'note_canvas_protocol': noteCanvasProtocol,
+        'device_note_tools': true,
+      },
       if (nativeNotesEnabled)
         'learning_note_topics': await LearningNotesService.topics(deviceOwner),
       'task_id': taskId,
@@ -6657,6 +6677,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (!sameActionContext()) return null;
             return interrupt.respond(result);
           }
+          if (input['type']==appActionInterrupt && interrupt.name==appActionTool){
+            if (deviceOwner == null || !mounted || !sameActionContext() ||
+                interrupt.ref == null || input['version'] != appActionsVersion ||
+                input['operation'] is! Map) {
+              return null;
+            }
+            final command=AppCommand.parse(input['operation'] as Map);
+            _agentStreamPresentation.value=_agentStreamPresentation.value
+              .copyWith(currentStep:command.action.title);
+            final result=await _appAction(command,operationId:'$taskId/${interrupt.ref}',
+              conversationId:conversationId,active:sameActionContext,learningTaskId:learningTaskId,
+              previousAnswer:command.action==AppAction.captureQuote &&
+                  !question.isQuestionAnswer && requestsNoteEdit(currentTurnText)?
+                history.where((m)=>!m.isUser && !m.isDeletedMarker).lastOrNull:null);
+            if(!sameActionContext())return null;
+            return interrupt.respond(result);
+          }
           if (input['type'] == 'note_device_operation' &&
               const {
                 'manage_notes',
@@ -6665,7 +6702,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             bool notesActive() =>
                 sameActionContext() &&
                 cloud.toolAvailable(noteEditorId) &&
-                cloud.toolAvailable(superNotesId);
+                cloud.toolAvailable(superNotesId) &&
+                cloud.builtinSkillSettings.value?[superNotesId]!=false;
             if (deviceOwner == null || !notesActive()) return null;
             final deviceAuthorization =
                 authorization ??
@@ -9176,6 +9214,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           'capability_approval',
           'capability_refresh',
           'capability_mcp_setup',
+          appActionInterrupt,
           'note_device_operation',
           'memory_device_operation',
           'file_lookup',
@@ -13713,6 +13752,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     LearningTask? task,
     int? initialBaseId,
     String? readingExample,
+    bool selectingBook=false,
   }) async {
     if (_voicePanelVisible) unawaited(_cancelVoiceInput());
     _dismissComposerFocus();
@@ -13723,7 +13763,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         builder: (_) => LearningMaterialLibraryPage(
           task: task,
           initialBaseId: initialBaseId,
-          selectingBook: readingExample != null,
+          selectingBook: selectingBook||readingExample != null,
           onReadBook: (origin, bookId) async {
             final originRoute = ModalRoute.of(origin);
             final revision = CapabilityCloudSync.instance.emailSessionRevision;
@@ -15881,6 +15921,7 @@ class _HomeComposerState extends State<_HomeComposer> {
               onRequestLogin: widget.onRequestLogin,
               isSignedIn: widget.isSignedIn,
               composer: composerCard,
+              tagController:widget.controller,
               editorTapRegionGroup: _capabilityEditorTapRegionGroup,
               onOpenMarket: widget.onOpenMarket,
               dismissMenu: panelOpen || panelPending || widget.voiceRecording,
@@ -17481,7 +17522,7 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   late List<AiConversationMessage> _messageSnapshot;
   late List<_ConversationMessageRow> _messageRows;
   late ThemeData _assistantMarkdownTheme;
-  _MessageSelectionAreaState? _activeSelectionArea;
+  ChatMessageSelectionState? _activeSelectionArea;
   final Map<String, GlobalKey> _versionAnchorKeys = {};
   final Map<String, GlobalKey> _messageAnchorKeys = {};
   final Map<String, GlobalKey> _messageContentKeys = {};
@@ -17958,21 +17999,21 @@ class _ConversationMessagesState extends State<_ConversationMessages>
   }
 
   void _handleSelectionAreaStateChanged(
-    _MessageSelectionAreaState area,
+    ChatMessageSelectionState area,
     bool hasSelection,
   ) {
     if (hasSelection) {
       if (identical(_activeSelectionArea, area)) return;
       final previous = _activeSelectionArea;
       _activeSelectionArea = area;
-      previous?._clearSelection();
+      previous?.clearSelection();
     } else if (identical(_activeSelectionArea, area)) {
       _activeSelectionArea = null;
     }
   }
 
   void _clearActiveSelection() {
-    _activeSelectionArea?._clearSelection();
+    _activeSelectionArea?.clearSelection();
   }
 
   GlobalKey _versionAnchorKeyFor(AiConversationMessage message) {
@@ -19684,7 +19725,9 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     AiConversationMessage message,
     String selectionId,
     Widget child,
-  ) => _MessageSelectionArea(
+  ) => ChatMessageSelection(
+    taskId:widget.record.learningTaskId,
+    conversationId:widget.record.id,
     key: ValueKey<String>('selection:$selectionId'),
     message: message,
     editEnabled:
@@ -20035,163 +20078,6 @@ class _ImageGenerationProgress extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _MessageSelectionArea extends StatefulWidget {
-  const _MessageSelectionArea({
-    super.key,
-    required this.message,
-    required this.editEnabled,
-    required this.onCopySelectedText,
-    required this.onEditMessage,
-    required this.annotations,
-    this.highlight,
-    required this.annotationNumbers,
-    required this.onAnnotate,
-    required this.onSelectionAreaChanged,
-    required this.child,
-  });
-
-  final AiConversationMessage message;
-  final bool editEnabled;
-  final Future<void> Function(String) onCopySelectedText;
-  final ValueChanged<AiConversationMessage> onEditMessage;
-  final List<ChatAnnotation> annotations;
-  final ChatAnnotation? highlight;
-  final Map<String, int> annotationNumbers;
-  final Future<void> Function(ChatAnnotation, Offset) onAnnotate;
-  final void Function(_MessageSelectionAreaState, bool) onSelectionAreaChanged;
-  final Widget child;
-
-  @override
-  State<_MessageSelectionArea> createState() => _MessageSelectionAreaState();
-}
-
-class _MessageSelectionAreaState extends State<_MessageSelectionArea> {
-  final _selectionAreaKey = GlobalKey<SelectionAreaState>();
-  final _selectionListener = SelectionListenerNotifier();
-  String _selectedText = '';
-  bool _hasSelection = false;
-  ChatAnnotation? _annotationDraft;
-
-  Future<void> _editAnnotation(ChatAnnotation annotation, Offset anchor) async {
-    setState(() => _annotationDraft = annotation);
-    try {
-      await widget.onAnnotate(annotation, anchor);
-    } finally {
-      if (mounted) setState(() => _annotationDraft = null);
-    }
-  }
-
-  void _clearSelection() {
-    final region = _selectionAreaKey.currentState?.selectableRegion;
-    if (region != null) {
-      region.hideToolbar();
-      region.clearSelection();
-      return;
-    }
-    if (!_hasSelection) return;
-    _selectedText = '';
-    setState(() => _hasSelection = false);
-    widget.onSelectionAreaChanged(this, false);
-  }
-
-  @override
-  void dispose() {
-    widget.onSelectionAreaChanged(this, false);
-    _selectionListener.dispose();
-    super.dispose();
-  }
-
-  Widget _buildContextMenu(BuildContext context, SelectableRegionState region) {
-    if (_selectedText.isEmpty) return const SizedBox.shrink();
-
-    final anchors = region.contextMenuAnchors;
-    final isUserMessage = widget.message.isUser;
-    return TextSelectionToolbar(
-      anchorAbove: anchors.primaryAnchor,
-      anchorBelow: anchors.secondaryAnchor ?? anchors.primaryAnchor,
-      toolbarBuilder: (context, child) => child,
-      children: [
-        MessageSelectionActionCard(
-          primaryLabel: isUserMessage ? '修改' : '注释',
-          primaryAsset: isUserMessage
-              ? 'assets/images/home_message_edit.svg'
-              : 'assets/icons/chat_annotations/comment.svg',
-          primaryEnabled: !isUserMessage || widget.editEnabled,
-          onPrimaryAction: () {
-            if (isUserMessage) {
-              region.hideToolbar();
-              region.clearSelection();
-              widget.onEditMessage(widget.message);
-              return;
-            }
-            final quote = _selectedText;
-            final range = _selectionListener.registered
-                ? _selectionListener.selection.range
-                : null;
-            final annotation = ChatAnnotation(
-              id: 'text_${DateTime.now().microsecondsSinceEpoch}',
-              messageId: widget.message.id,
-              quote: quote,
-              startOffset: range?.startOffset,
-              endOffset: range?.endOffset,
-              sourceHash: sha256
-                  .convert(utf8.encode(widget.message.text))
-                  .toString(),
-            );
-            region.hideToolbar();
-            region.clearSelection();
-            unawaited(
-              _editAnnotation(
-                annotation,
-                anchors.secondaryAnchor ?? anchors.primaryAnchor,
-              ),
-            );
-          },
-          onCopy: () {
-            final selectedText = _selectedText;
-            region.hideToolbar();
-            region.clearSelection();
-            unawaited(widget.onCopySelectedText(selectedText));
-          },
-        ),
-      ],
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_hasSelection,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && _hasSelection) _clearSelection();
-      },
-      child: ChatTextAnnotationLayer(
-        annotations: widget.annotations,
-        draft: _annotationDraft,
-        highlight: widget.highlight,
-        annotationNumbers: widget.annotationNumbers,
-        onTapAnnotation: (annotation, anchor) =>
-            unawaited(_editAnnotation(annotation, anchor)),
-        child: SelectionArea(
-          key: _selectionAreaKey,
-          contextMenuBuilder: _buildContextMenu,
-          onSelectionChanged: (content) {
-            _selectedText = content?.plainText ?? '';
-            final hasSelection = _selectedText.isNotEmpty;
-            if (_hasSelection == hasSelection) return;
-            setState(() => _hasSelection = hasSelection);
-            widget.onSelectionAreaChanged(this, hasSelection);
-          },
-          child: SelectionListener(
-            selectionNotifier: _selectionListener,
-            child: widget.child,
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 enum _ReplyFeedbackKind { helpful, improve }

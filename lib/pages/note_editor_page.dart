@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 
 import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';
+import '../features/study_notes/note_ink.dart';
+import '../features/study_notes/note_document_view.dart';
+import '../features/study_notes/note_element.dart';
+import '../features/study_notes/note_recording.dart';
+import '../features/study_notes/note_print.dart';
+import '../features/study_notes/note_paper.dart';
+import '../features/study_notes/note_layout.dart' show inkHex;
 import '../models/note_attachment.dart';
 import '../models/note_editor_result.dart';
 import '../services/database_service.dart';
@@ -55,6 +63,7 @@ class NoteEditorPage extends StatefulWidget {
     this.bookId,
     this.bookName = '',
     this.draftKey,
+    this.pdfRequest,
   });
 
   final int? noteId;
@@ -62,6 +71,10 @@ class NoteEditorPage extends StatefulWidget {
   final int? bookId;
   final String bookName;
   final String? draftKey;
+
+  /// Present the same system sheet after a single, explicit approval.
+  /// null means dismissed; true means presented, never proof of delivery.
+  final ({String revision, bool Function() active, ValueChanged<bool?> finish})? pdfRequest;
 
   @override
   State<NoteEditorPage> createState() => _NoteEditorPageState();
@@ -80,13 +93,16 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   DragTargetDetails<NoteMediaDrag>? _mediaDrag;
   final _mediaDropGuide = ValueNotifier<_MediaDropGuide?>(null);
   final _shareAnchor = GlobalKey();
+  final _printRoot=GlobalKey();
+  bool _handledPdfRequest=false;
   final _quillKey = GlobalKey<quill.QuillEditorState>();
   final _annotationsKey = GlobalKey<NoteEditorAnnotationState>();
   final _selectedMedia = ValueNotifier<int?>(null);
   final _mediaCaret = ValueNotifier<NoteMediaCaret?>(null);
   final _mediaCaretKey = GlobalKey();
   final _selectedMediaFrames = <Object>{};
-  final _selectedGrids = <Object>{};
+  final _selectedGrids = <NoteGridEditing>{};
+  NoteGridEditing? get _cell=>_selectedGrids.lastOrNull;
   ({NoteMediaCaret caret, int textOffset})? _mediaEdge;
 
   NoteEditorSession? _session;
@@ -97,12 +113,219 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   String? _loadError;
   bool _legacyReadOnly = false;
   bool _editorEnabled = true;
+  bool _penEnabled=true;
   bool get _readOnly => _legacyReadOnly || !_editorEnabled;
+
+  final _titleHistory=UndoHistoryController();
+  final _titleColors=<int>[];
+  final _redoColors=<int>[];
+  late final _ink=NoteInkController(_markEdited);
+  bool _drawing=false;
+  bool _textRange=false;
+  bool _titleRange=false;
+  NotePanel? _panel;
+  bool _panelTitle=false;
+  bool _panelHadKeyboard=false;
+  bool get _titleTarget=>_panel==null?_titleFocus.hasFocus:_panelTitle;
+  bool get _editorActive=>!_readOnly && (_drawing || _panel!=null || _textRange ||
+      _titleFocus.hasFocus || _editorFocus.hasFocus || _sideEditor!=null ||
+      _selectedGrids.isNotEmpty || _selectedMedia.value!=null);
+
+  void _resetPaper(Note note) {
+    _ink.reset(NotePaper.decode(note.paperJson));
+    _textRange=false;
+    _titleRange=false;
+    _drawing=false;
+    _panel=null;
+    _titleColors.clear();
+    _redoColors.clear();
+  }
+
+  void _inputChanged() {
+    if(mounted)setState((){});
+  }
+
+  void _dismissFloatingBar() {
+    _quillKey.currentState?.editableTextKey.currentState?.hideToolbar(false);
+  }
+
+  void _togglePanel(NotePanel next) {
+    if(_readOnly || _drawing)return;
+    _dismissFloatingBar();
+    if(_panel==next) {
+      final resume=_panelHadKeyboard;
+      setState(()=>_panel=null);
+      if(resume && (_titleFocus.hasFocus||_editorFocus.hasFocus||_sideEditor!=null||_cell?.cellAttributes!=null)){
+        unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+      }
+      return;
+    }
+    if(_panel==null){
+      _panelTitle=_titleFocus.hasFocus;
+      _panelHadKeyboard=_keyboardInset>0;
+    }
+    setState(()=>_panel=next);
+    if(_keyboardInset==0){
+      WidgetsBinding.instance.addPostFrameCallback((_)=>_revealCoveredCaret());
+    }
+    if(_keyboardInset>0)unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+  }
+
+  void _endSelection() {
+    _dismissFloatingBar();
+    _cell?.leaveTable();
+    final controller=_controller;
+    if(controller!=null && !controller.selection.isCollapsed) {
+      _withoutKeyboardRequest(controller,()=>controller.updateSelection(
+        TextSelection.collapsed(offset:controller.selection.extentOffset),
+        quill.ChangeSource.local));
+    }
+    if(_titleController.selection.isValid && !_titleController.selection.isCollapsed) {
+      _titleController.selection=TextSelection.collapsed(offset:_titleController.selection.end);
+    }
+    _unfocusInputs();
+    _commits.flush();
+  }
+
+  void _drawOnPage(){
+    if(_readOnly || _busy || _drawing || !OfficialToolScope.canUse(context,drawingBoardId))return;
+    _endSelection();
+    _ink.begin();
+    setState((){_panel=null; _drawing=true;});
+  }
+
+  Future<void> _doneEditing() async {
+    if(_drawing) {
+      if(_ink.tools.busy)return;
+      _ink.tools.commitText();
+    }
+    _endSelection();
+    setState((){_panel=null; _drawing=false;});
+    await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    await WidgetsBinding.instance.endOfFrame;
+    if(mounted)await _submitAndFlush();
+  }
+
+  void _backFromEditor() {
+    if(_panel!=null){
+      setState(()=>_panel=null);
+    }else if(_drawing){
+      unawaited(_doneEditing());
+    }else{
+      unawaited(_finish());
+    }
+  }
+
+  void _chooseColor(Color? color,bool background){
+    if(_readOnly)return;
+    final cell=_cell;
+    if(cell!=null){
+      cell.formatCell(background?'background':'color',color==null?'none':inkHex(color.toARGB32()));
+      return;
+    }
+    if(_titleTarget){
+      final current=_ink.paper.titleColor;
+      final next=color?.toARGB32()??const NotePaper().titleColor;
+      if(next==current)return;
+      _titleColors.add(current);
+      _redoColors.clear();
+      setState(()=>_ink.paper=_ink.paper.titleInk(next));
+      _markEdited();
+      return;
+    }
+    final controller=_controller;
+    if(controller==null)return;
+    final value=color==null?null:inkHex(color.toARGB32());
+    _withoutKeyboardRequest(controller,() {
+      controller.formatSelection(background?quill.BackgroundAttribute(value):quill.ColorAttribute(value));
+    });
+  }
+
+  void _inlineStyle(quill.Attribute attribute) {
+    final controller=_controller;
+    if(_readOnly || controller==null)return;
+    final cell=_cell;
+    if(cell!=null){
+      final key=attribute.key;
+      cell.formatCell(key,key=='align'?attribute.value??'left':cell.cellAttributes?[key]!=true);
+      return;
+    }
+    final current=controller.getSelectionStyle().attributes[attribute.key];
+    _withoutKeyboardRequest(controller,()=>controller.formatSelection(
+      current?.value==attribute.value?quill.Attribute.clone(attribute,null):attribute));
+  }
+
+  VoidCallback? _undoAction({required bool redo}) {
+    final controller=_controller;
+    if(controller==null || _readOnly || _busy)return null;
+    if(_drawing) {
+      final t=_ink.tools;
+      return redo?t.canRedo?t.redo:null:t.canUndo?t.undo:null;
+    }
+    final colors=redo?_redoColors:_titleColors;
+    final body=redo?controller.hasRedo:controller.hasUndo;
+    if(_titleTarget || !body){
+      if (colors.isNotEmpty) {
+        return () {
+          (redo?_titleColors:_redoColors).add(_ink.paper.titleColor);
+          setState(()=>_ink.paper=_ink.paper.titleInk(colors.removeLast()));
+          _markEdited();
+        };
+      }
+      final h=_titleHistory;
+      if(redo?h.value.canRedo:h.value.canUndo) return redo?h.redo:h.undo;
+    }
+    if(!body)return null;
+    return ()=>_withoutKeyboardRequest(controller,redo?controller.redo:controller.undo);
+  }
+
+  Widget _navigation() => ListenableBuilder(
+    listenable:Listenable.merge([_titleHistory,_ink.tools,_controller]),
+    builder:(_,_)=>TextFieldTapRegion(
+      groupId:_cell??_sideEditor?.group??EditableText,
+      child:NoteEditorNavigation(
+        placeName:_placeName,
+        date:DateTime.tryParse(_session?.note.updatedAt??''),
+        shareAnchor:_shareAnchor,onBack:_backFromEditor,
+        onUndo:_undoAction(redo:false),onRedo:_undoAction(redo:true),
+        onDone:_doneEditing,editing:_editorActive,
+        enabled:!_loading && _loadError==null && !_busy && !_readOnly,
+        onMore:(action)=>unawaited(_onMore(action)),
+      ),
+    ),
+  );
+
+  Widget _bottomTools(){
+    final controller=_controller!;
+    return TextFieldTapRegion(
+      groupId:_cell??_sideEditor?.group??EditableText,
+      child:NoteEditorBottomBar(
+        keyboardHeight:MediaQuery.viewInsetsOf(context).bottom,
+        panel:_panel,onPanel:_togglePanel,onDraw:_penEnabled?_drawOnPage:null,
+        format:_sideEditor?.style??_activeFormat,sideText:_sideEditor!=null,
+        cell:_cell?.cellAttributes,
+        title:_titleTarget,onFormat:_sideEditor?.format??_applyFormat,
+        attributes:_panel==NotePanel.format?controller.getSelectionStyle().attributes:const {},
+        onInline:_inlineStyle,onIndent:(more)=>_withoutKeyboardRequest(
+          controller,()=>controller.indentSelection(more)),
+        onColor:_chooseColor,
+        onInsert:(action){
+          setState(()=>_panel=null);
+          unawaited(_onInsert(action));
+        },
+      ),
+    );
+  }
 
   void _syncEditability() {
     final enabled = OfficialToolScope.allows(context, noteEditorId);
-    if (enabled == _editorEnabled) return;
-    if (!enabled && _controller != null) {
+    _penEnabled=OfficialToolScope.allows(context,drawingBoardId);
+    final stopDrawing=_drawing&&!_penEnabled;
+    if (enabled == _editorEnabled && !stopDrawing) return;
+    if ((!enabled || stopDrawing) && _controller != null) {
+      if (_drawing) _ink.tools.commitText();
+      _drawing=false;
+      _panel=null;
       _unfocusInputs();
       _commits.flush();
       unawaited(_submitAndFlush());
@@ -154,14 +377,16 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               _selectedMediaFrames.remove(frame);
             }
           },
+    formattingCell:_panel==NotePanel.format&&_cell!=null,
     onGridSelection: readOnly
         ? null
         : (grid, selected) {
             if (selected) {
               _selectedGrids.add(grid);
-            } else {
-              _selectedGrids.remove(grid);
+            } else if(!_selectedGrids.remove(grid)){
+              return;
             }
+            scheduleMicrotask(_inputChanged);
           },
     onLeaveInput: readOnly ? null : _unfocusInputs,
     generations: _generations,
@@ -189,6 +414,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _titleFocus.addListener(_inputChanged);
     _titleController.addListener(_onTitleChanged);
     _editorFocus.addListener(_onBodyFocusChanged);
     unawaited(_load(noteId: widget.noteId, draftKey: widget.draftKey));
@@ -208,7 +434,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _documentChanges?.cancel();
     _titleController.removeListener(_onTitleChanged);
     _titleController.dispose();
+    _titleFocus.removeListener(_inputChanged);
     _titleFocus.dispose();
+    _titleHistory.dispose();
+    _ink.dispose();
     _editorFocus.removeListener(_onBodyFocusChanged);
     _editorFocus.dispose();
     _mediaAutoScroll?.stopAutoScroll();
@@ -227,6 +456,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   void didChangeMetrics() {
     final next = View.of(context).viewInsets.bottom;
     if (_keyboardInset > 0 && next == 0) {
+      if (_panel != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_)=>_revealCoveredCaret());
+      }
       final focus = FocusManager.instance.primaryFocus;
       final focusedContext = focus?.context;
       if (focusedContext?.findAncestorStateOfType<_NoteEditorPageState>() ==
@@ -254,7 +486,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   void _revealCoveredCaret() {
     if (!mounted ||
-        _keyboardInset == 0 ||
+        (_keyboardInset == 0 && _panel == null && !_textRange) ||
         !_editorFocus.hasPrimaryFocus ||
         !_pageScroll.hasClients) {
       return;
@@ -264,8 +496,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         _quillKey.currentState?.editableTextKey.currentState?.renderEditor;
     final viewport = _annotationsKey.currentContext?.findRenderObject();
     if (selection == null ||
-        !selection.isCollapsed ||
-        selection.extentOffset < 0 ||
+        !selection.isValid ||
         editor == null ||
         !editor.attached ||
         !editor.hasSize ||
@@ -274,13 +505,15 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       return;
     }
     final media = _mediaCaretKey.currentContext?.findRenderObject();
-    final globalCaret = media is RenderBox && media.attached && media.hasSize
+    final globalCaret = selection.isCollapsed && media is RenderBox && media.attached && media.hasSize
         ? media.localToGlobal(media.size.bottomLeft(Offset.zero))
         : editor.localToGlobal(
             editor.getLocalRectForCaret(selection.extent).bottomLeft,
           );
     final caret = viewport.globalToLocal(globalCaret);
-    final excess = caret.dy + 8 - viewport.size.height;
+    // Reserve room for the visible handles and their touch targets. A panel
+    // replaces the keyboard even when the gesture began with no IME.
+    final excess = caret.dy + (selection.isCollapsed ? 8 : 36) - viewport.size.height;
     if (excess <= .5) return;
     final scroll = _pageScroll.position;
     final target = (scroll.pixels + excess).clamp(
@@ -319,6 +552,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           : await NoteEditorSession.openEditor(noteId: noteId);
       if (!mounted) return;
       _session = session;
+      _resetPaper(session.note);
       _legacyReadOnly = session.readOnly;
       _nextSeq = session.ackSeq + 1;
       _latestSeq = 0;
@@ -334,6 +568,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       await _loadPlaceName(session);
       if (!mounted || !identical(session, _session)) return;
       setState(() => _loading = false);
+      final request=widget.pdfRequest;
+      if(request!=null&&!_handledPdfRequest){
+        _handledPdfRequest=true;
+        WidgetsBinding.instance.addPostFrameCallback((_)async{
+          if(!mounted||!request.active()||session.note.updatedAt!=request.revision||
+              _readOnly||_busy||ModalRoute.of(context)?.isCurrent!=true){
+            request.finish(false);
+            return;
+          }
+          request.finish(await _share(approved:request.active,revision:request.revision));
+        });
+      }
       unawaited(_resumeGenerations());
     } catch (_) {
       if (!mounted) return;
@@ -341,6 +587,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         _loading = false;
         _loadError = '笔记无法打开，请重试';
       });
+      if(!_handledPdfRequest){
+        _handledPdfRequest=true;
+        widget.pdfRequest?.finish(false);
+      }
     }
   }
 
@@ -420,6 +670,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   void _onTitleChanged() {
+    final range=!_titleController.selection.isCollapsed;
+    if(range!=_titleRange&&!_suppressEdits&&mounted)setState(()=>_titleRange=range);
     final text = _titleController.text;
     if (text == _lastTitle) return;
     _lastTitle = text;
@@ -450,12 +702,17 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
     _updateMediaCaret();
     final next = _computeActiveFormat(controller);
-    if (next != _activeFormat && mounted) {
-      setState(() => _activeFormat = next);
+    final textRange=!controller.selection.isCollapsed && _selectedMedia.value==null;
+    if ((next != _activeFormat || _textRange!=textRange || _panel==NotePanel.format) && mounted) {
+      if ((textRange && !_textRange) || _panel==NotePanel.format) {
+        WidgetsBinding.instance.addPostFrameCallback((_)=>_revealCoveredCaret());
+      }
+      setState(() { _activeFormat = next; _textRange=textRange; });
     }
   }
 
   void _onBodyFocusChanged() {
+    _inputChanged();
     if (!_editorFocus.hasPrimaryFocus) _mediaEdge = null;
     _updateMediaCaret();
   }
@@ -539,9 +796,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       final ops = noteOpsForSave(controller.document);
       try {
         if (ops == null) throw const FormatException('正文格式无法保存，请检查后重试');
+        final title=_titleController.text.trim();
+        final paperJson=await _ink.save();
+        if (!mounted || !identical(_session, session)) return false;
+        if(seq!=_latestSeq)continue;
         final receipt = await session.saveDraft(
+          paperJson:paperJson,
           editSeq: seq,
-          title: _titleController.text.trim(),
+          title: title,
           delta: ops,
         );
         if (!mounted || !identical(_session, session)) return false;
@@ -876,7 +1138,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final title = _titleController.text.trim();
     setState(() => _busy = true);
     try {
-      final copy = await session.saveAsCopy(title: title, delta: ops);
+      final copy = await session.saveAsCopy(title: title, delta: ops,paperJson:await _ink.save());
       try {
         await session.discardUnsubmitted();
       } catch (_) {}
@@ -1129,7 +1391,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (original == null ||
         original.documentOffset != source ||
         original.length != 2 ||
-        !noteIsFullWidthMedia({'insert': original.toDelta().first.data})) {
+        (!noteIsFullWidthMedia({'insert': original.toDelta().first.data}) &&
+         noteOpKey({'insert':original.toDelta().first.data})!=noteElementKey)) {
       return null;
     }
 
@@ -1471,12 +1734,30 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   Future<void> _onInsert(NoteEditorInsertAction action) async {
     if (_readOnly || _controller == null || _busy) return;
     switch (action) {
+      case NoteEditorInsertAction.image:
+        _insertBlock(notePlaceholderOp('image',blockId:_newBlockId()));
       case NoteEditorInsertAction.visualization:
         _insertBlock(generationBlock(_newBlockId(), 0));
       case NoteEditorInsertAction.video:
         _insertBlock(notePlaceholderOp('video', blockId: _newBlockId()));
       case NoteEditorInsertAction.audio:
-        await _pickInline('audio');
+        await _pickInline('audio',record:true);
+      case NoteEditorInsertAction.sticky:
+      case NoteEditorInsertAction.sticker:
+      case NoteEditorInsertAction.formula:
+      case NoteEditorInsertAction.textbox:
+      case NoteEditorInsertAction.focus:
+      case NoteEditorInsertAction.divider:
+        final revision=CapabilityCloudSync.instance.emailSessionRevision.value;
+        final controller=_controller;
+        _unfocusInputs();
+        final updated=await editNoteElement(context,action,{'blockId':_newBlockId(),'kind':action.name});
+        if (!mounted || _readOnly || _controller != controller ||
+            CapabilityCloudSync.instance.emailSessionRevision.value != revision ||
+            updated == null) {
+          return;
+        }
+        _insertBlock(noteElementOp(updated));
       case NoteEditorInsertAction.file:
         await _pickInline('file');
       case NoteEditorInsertAction.table:
@@ -1490,7 +1771,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
-  Future<void> _pickInline(String kind) async {
+  Future<void> _pickInline(String kind,{bool record=false}) async {
     final session = _session;
     final controller = _controller;
     if (session == null || controller == null || _busy) return;
@@ -1515,18 +1796,38 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         request == _bodyInputRequest &&
         (ModalRoute.of(context)?.isCurrent ?? true);
     var inserted = false;
+    File? temporaryRecording;
     setState(() => _busy = true);
     try {
-      final picked = await FilePicker.pickFile(
-        type: kind == 'audio' ? FileType.audio : FileType.any,
-      );
-      final path = picked?.path;
+      String? path;
+      String name;
+      if(record){
+        final recording=await recordNoteAudio(context);
+        if(!current()||recording==null){
+          if(recording!=null)temporaryRecording=recording.file;
+          return;
+        }
+        if(recording.file!=null){
+          temporaryRecording=recording.file;
+          path=temporaryRecording!.path;
+          name=recording.name;
+        }else{
+          final picked=await FilePicker.pickFile(type:FileType.audio);
+          path=picked?.path;
+          name=picked?.name??'音频';
+        }
+      }else{
+        final picked=await FilePicker.pickFile(type:FileType.any);
+        path=picked?.path;
+        name=picked?.name??'文件';
+        if(const {'.mp3','.m4a','.wav'}.contains(p.extension(name).toLowerCase()))kind='audio';
+      }
       if (path == null || !current()) return;
       final attachment = await session.importAttachment(
         File(path),
-        name: picked!.name,
+        name: name,
         kind: kind,
-        mimeType: _mimeFor(picked.name),
+        mimeType: _mimeFor(name),
       );
       if (!current()) return;
       final live = controller.document;
@@ -1556,6 +1857,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       if (mounted) AppToast.show(context, _describe(error));
     } finally {
       unawaited(edits.cancel());
+      if(temporaryRecording!=null)await discardNoteRecording(temporaryRecording);
       if (mounted) setState(() => _busy = false);
       if (!inserted &&
           hadBodyFocus &&
@@ -2026,7 +2328,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           : _db.queryNoteBodyVersions(id),
       preview: (version) => _db.previewNoteBodyVersion(id!, version.id),
       buildPreview: (note) =>
-          _HistoryPreview(note: note, host: _blockHost(true)),
+          NoteDocumentView(note: note, host: _blockHost(true)),
       restore: (version) => _restoreVersion(version.id),
     );
   }
@@ -2046,6 +2348,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       if (!mounted) return false;
       _didChange = true;
       _suppressEdits = true;
+      _resetPaper(restored);
       _titleController.text = restored.title;
       _suppressEdits = false;
       _adoptOps(session.delta);
@@ -2060,24 +2363,36 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   // ------------------------------------------------------------------ share
 
-  Future<void> _share() async {
+  Future<bool?> _share({bool Function()? approved,String? revision}) async {
     final session = _session;
-    if (session == null) return;
-    if (!await _submitAndFlush()) return;
+    if (session == null || _busy) return false;
+    if (!await _submitAndFlush()) return false;
     final note = session.note;
-    if (!mounted) return;
+    if (!mounted || (revision!=null && note.updatedAt!=revision) ||
+        approved?.call() == false) {
+      return false;
+    }
     if (note.id == null) {
       AppToast.show(context, '空白笔记无法分享');
-      return;
+      return false;
     }
     setState(() => _busy = true);
     try {
-      final pdf = await exportNotePdf(note.id!, revision: note.updatedAt);
+      final seq=_latestSeq;
+      final size=MediaQuery.sizeOf(context);
+      await WidgetsBinding.instance.endOfFrame;
+      if(!mounted)return false;
+      final surface=_printRoot.currentContext?.findRenderObject();
+      bool stable()=>mounted&&approved?.call()!=false&&seq==_latestSeq&&identical(_session,session)&&
+          session.note.updatedAt==note.updatedAt&&MediaQuery.sizeOf(context)==size;
+      final pdf = await exportNotePdf(note.id!, revision:note.updatedAt,
+        printed:surface is NotePrintSurface&&!_legacyReadOnly?(ratio)=>surface.pages(
+          heightPerWidth:ratio,figures:_ink.anchors.bounds(surface),current:stable):null);
       try {
-        if (!mounted) return;
+        if (!mounted||!stable()||ModalRoute.of(context)?.isCurrent!=true) return false;
         final anchor =
-            _shareAnchor.currentContext?.findRenderObject() as RenderBox?;
-        await SharePlus.instance.share(
+            (_shareAnchor.currentContext??context).findRenderObject() as RenderBox?;
+        final result=await SharePlus.instance.share(
           ShareParams(
             sharePositionOrigin:
                 anchor != null && anchor.attached && anchor.hasSize
@@ -2089,6 +2404,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
             subject: note.title.trim().isEmpty ? '未命名笔记' : note.title.trim(),
           ),
         );
+        return result.status==ShareResultStatus.dismissed?null:true;
       } finally {
         final directory = pdf.file.parent;
         if (await directory.exists()) {
@@ -2097,6 +2413,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       }
     } catch (error) {
       if (mounted) AppToast.show(context, _describe(error));
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2199,7 +2516,11 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   Future<void> _onMore(NoteEditorMoreAction action) async {
+    if (_editorActive)await _doneEditing();
+    if (!mounted||_drawing||_busy)return;
     switch (action) {
+      case NoteEditorMoreAction.history:
+        await _openHistory(_shareAnchor.currentContext??context);
       case NoteEditorMoreAction.share:
         await _share();
       case NoteEditorMoreAction.move:
@@ -2337,12 +2658,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   void _blankTap() {
+    if(_panel!=null)setState(()=>_panel=null);
     if (_annotationsKey.currentState?.dismiss() == true) return;
     _quillKey.currentState?.editableTextKey.currentState?.hideToolbar();
     _unfocusInputs();
   }
 
   void _canvasPointerDown(PointerDownEvent _) {
+    if(_panel!=null)setState(()=>_panel=null);
     final focus = FocusManager.instance.primaryFocus;
     final focusContext = focus?.context;
     final embeddedInput =
@@ -2391,18 +2714,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     return NoteEditorSelectionMenu(
       editor: editor,
       controller: controller,
-      onFormat: _applyFormat,
-      onInlineFormat: (attribute) {
-        final active = controller.getSelectionStyle().attributes;
-        _withoutKeyboardRequest(
-          controller,
-          () => controller.formatSelection(
-            active.containsKey(attribute.key)
-                ? quill.Attribute.clone(attribute, null)
-                : attribute,
-          ),
-        );
-      },
       onCopy: () {
         editor.copySelection(SelectionChangedCause.toolbar);
         _unfocusInputs();
@@ -2423,6 +2734,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final session = _session;
     if (controller == null || session == null) return const SizedBox.shrink();
     final canvas = NoteEditorCanvas(
+      titleHistory:_titleHistory,printRoot:_printRoot,
+      paper:_ink.displayPaper,anchors:_ink.anchors,drawing:_drawing,
+      minimumPaperHeight:_ink.minHeight(MediaQuery.sizeOf(context).width),
+      pageOverlay:_ink.overlay(drawing:_drawing,onResolved:(){if(mounted)setState((){});}),
       editorKey: _quillKey,
       controller: controller,
       focusNode: _editorFocus,
@@ -2509,6 +2824,39 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           );
   }
 
+  Widget _accessibleEditor(Widget child) {
+    final available = !_readOnly && !_busy && !_loading && _controller != null;
+    // Keep the same actions available with a hardware keyboard and no IME.
+    // Avoid Quill's own single-modifier formatting and caret shortcuts.
+    final actions = <(LogicalKeyboardKey, String, VoidCallback)>[
+      if (available && !_drawing) ...[
+        if(_penEnabled)(LogicalKeyboardKey.digit1, '在笔记上绘图', _drawOnPage),
+        if (_sideEditor == null && _cell==null && !_titleTarget)
+          (LogicalKeyboardKey.digit2, '切换清单',
+              () => _applyFormat(_activeFormat == 'check' ? 'plain' : 'check')),
+        (LogicalKeyboardKey.digit3, '编辑格式', () => _togglePanel(NotePanel.format)),
+        if (_sideEditor == null && _cell==null)
+          (LogicalKeyboardKey.digit4, '添加内容', () => _togglePanel(NotePanel.add)),
+      ],
+      if (available && _editorActive)
+        (LogicalKeyboardKey.enter, '完成编辑', () => unawaited(_doneEditing())),
+    ];
+    return CallbackShortcuts(
+      bindings: {
+        for (final item in actions)
+          for (final mac in [false,true])
+            SingleActivator(item.$1,control:!mac,meta:mac,alt:true,includeRepeats:false):item.$3,
+      },
+      child: Semantics(
+        explicitChildNodes:true,
+        customSemanticsActions:{
+          for(final item in actions)CustomSemanticsAction(label:item.$2):item.$3,
+        },
+        child:child,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope<NoteEditorResult>(
@@ -2516,14 +2864,14 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_annotationsKey.currentState?.dismiss() == true) return;
-        unawaited(_finish());
+        _backFromEditor();
       },
-      child: Scaffold(
+      child: _accessibleEditor(Scaffold(
         backgroundColor: Colors.white,
         body: SafeArea(
           child: Column(
             children: [
-              NoteEditorNavigation(placeName: _placeName, onBack: _finish),
+              _navigation(),
               if (!_editorEnabled && _session != null)
                 Align(
                   alignment: Alignment.centerRight,
@@ -2532,42 +2880,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                     onPressed: _busy ? null : _share,
                     icon: const Icon(Icons.ios_share, size: 18),
                     label: const Text('导出 PDF'),
-                  ),
-                ),
-              if (!_readOnly)
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: notePageInset(
-                      context,
-                      MediaQuery.sizeOf(context).width,
-                    ),
-                    vertical: 4,
-                  ),
-                  child: TextFieldTapRegion(
-                    groupId: _sideEditor?.group ?? EditableText,
-                    child: NoteEditorTopBar(
-                      shareAnchor: _shareAnchor,
-                      onHistory: _openHistory,
-                      onLeaveInput: _unfocusInputs,
-                      onOpenInsertMenu: () {
-                        if (_editorFocus.hasPrimaryFocus) {
-                          _quillKey.currentState?.editableTextKey.currentState
-                              ?.hideToolbar();
-                        } else {
-                          _unfocusInputs();
-                        }
-                      },
-                      onFormat: _sideEditor?.format ?? _applyFormat,
-                      sideText: _sideEditor != null,
-                      onImage: () => _insertBlock(
-                        notePlaceholderOp('image', blockId: _newBlockId()),
-                      ),
-                      onInsert: (action) => unawaited(_onInsert(action)),
-                      onMore: (action) => unawaited(_onMore(action)),
-                      activeFormat: _sideEditor?.style ?? _activeFormat,
-                      busy: _busy || _readOnly,
-                      enabled: !_loading && _loadError == null && !_readOnly,
-                    ),
                   ),
                 ),
               _errorBar(),
@@ -2586,12 +2898,19 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                           ),
                         ),
                       )
-                    : _body(),
+                    : Stack(fit:StackFit.expand,children:[
+                        AbsorbPointer(absorbing:_busy,child:_body()),
+                        if(_drawing)_ink.tools.paperControls(),
+                      ]),
               ),
+              if(!_readOnly && !_drawing && _controller!=null && !_loading &&
+                 (_panel!=null || _textRange || (_titleRange&&_titleFocus.hasFocus) || (_editorActive &&
+                    MediaQuery.viewInsetsOf(context).bottom>0)))
+                _bottomTools(),
             ],
           ),
         ),
-      ),
+      )),
     );
   }
 }
@@ -2622,65 +2941,4 @@ class _NoteEditorPlaceholder extends StatelessWidget {
       ],
     ),
   );
-}
-
-/// Read-only projection of a historical version.
-class _HistoryPreview extends StatefulWidget {
-  const _HistoryPreview({required this.note, required this.host});
-
-  final Note note;
-  final NoteEditorBlockHost host;
-
-  @override
-  State<_HistoryPreview> createState() => _HistoryPreviewState();
-}
-
-class _HistoryPreviewState extends State<_HistoryPreview> {
-  final _focus = FocusNode(canRequestFocus: false, skipTraversal: true);
-  final _scroll = ScrollController();
-  quill.QuillController? _controller;
-  @override
-  void initState() {
-    super.initState();
-    try {
-      _controller = quill.QuillController(
-        document: noteDocumentFromOps(
-          noteOperations(widget.note.contentDelta, widget.note.content),
-        ),
-        selection: const TextSelection.collapsed(offset: 0),
-        readOnly: true,
-      );
-    } on FormatException {
-      // Plain text remains readable for damaged historical documents.
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    _focus.dispose();
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = _controller;
-    if (controller == null) {
-      return Padding(
-        padding: EdgeInsets.symmetric(horizontal: noteEditorGutter(context)),
-        child: SelectableText(widget.note.content),
-      );
-    }
-    return quill.QuillEditor.basic(
-      controller: controller,
-      focusNode: _focus,
-      scrollController: _scroll,
-      config: noteEditorConfig(
-        widget.host,
-        margin: noteEditorGutter(context),
-        defaults: quill.DefaultStyles.getInstance(context),
-      ),
-    );
-  }
 }

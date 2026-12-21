@@ -7,6 +7,7 @@ class _MarketContents {
     this.entry, {
     Map<String, dynamic>? documents,
     CapabilityDraft? draft,
+    CapabilityCloudSync? cloud,
   }) {
     final record = entry.record;
     final version = record?.currentVersion;
@@ -82,6 +83,15 @@ class _MarketContents {
       }
     }
     if (!plugin) {
+      if (entry.kind == ExtensionKind.skill) {
+        references = _SkillFiles.fromPackage(
+          files,
+          '',
+          projection,
+          entry,
+          cloud,
+        );
+      }
       source = _marketField(draft?.content) != null
           ? draft!.content
           : _marketField(version?.content) != null
@@ -131,6 +141,9 @@ class _MarketContents {
       final root =
           _marketField(local?['root']) ??
           path ??
+          _marketField(
+            item['reference_root'],
+          )?.replaceFirst(RegExp(r'/$'), '') ??
           _marketField(local?['id']) ??
           id ??
           name ??
@@ -172,6 +185,13 @@ class _MarketContents {
         entry,
         data,
         releaseVersion,
+        references: _SkillFiles.fromPackage(
+          files,
+          '${data['root']}/',
+          data,
+          entry,
+          cloud,
+        ),
         personal:
             projection?['internal_mcp'] == true && data['name'] == 'operation',
       );
@@ -195,6 +215,7 @@ class _MarketContents {
   final requirements = <String, Map<String, dynamic>>{};
   final modules = <(String, String)>[];
   String? source;
+  _SkillFiles? references;
 
   bool get isEmpty =>
       skills.isEmpty &&
@@ -346,6 +367,7 @@ class _MarketSkill {
     this.data,
     Object? version, {
     required bool personal,
+    this.references,
   }) {
     final name = _detailText(data['name']);
     key = _marketField(data['id']) ?? _marketField(data['root']) ?? name;
@@ -458,6 +480,7 @@ class _MarketSkill {
   }
 
   final _MarketEntry plugin;
+  final _SkillFiles? references;
   final Map<String, dynamic> data;
   late final String key;
   late final String? source;
@@ -473,10 +496,12 @@ class _MarketSkill {
       onTap: () {
         final declarations = _skillDeclarations(context, source, tools.keys);
         Navigator.of(context).push<void>(
-          MaterialPageRoute(
+          _privateDetailRoute(
+            context,
             builder: (route) => _UnifiedDetailPage(
               entry: child,
               source: source,
+              references: references,
               tools: [
                 for (final t in tools.values)
                   _DetailRow.tool(
@@ -559,7 +584,8 @@ List<_DetailRow> _connectorRows(
           icon: 'mcp',
           presentation: entry.presentation,
           onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(
+            _privateDetailRoute(
+              context,
               builder: (_) => c == null || read == null || cloud == null
                   ? _UnifiedDetailPage(entry: entry, toolNotice: hint)
                   : _PluginMcpPage(entry: entry, read: read, cloud: cloud),

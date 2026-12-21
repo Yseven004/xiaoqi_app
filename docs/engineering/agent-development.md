@@ -1,5 +1,7 @@
 # π 的 Genkit Dart 架构与调试
 
+新增功能与扩展同步提供工具接口。参见[应用操作、权限和分组清单](app-actions.md)，优先复用业务服务和已有工具，验证手动操作与 π 可以交替完成。
+
 - For changes to Agent execution, tool loops, streaming, conversation state, cancellation/resumption, or branching, first read the project's `developing-genkit-dart` skill and verify both client/server lockfiles and the resolved SDK sources. Use the installed Dart version as the implementation authority; do not substitute another language's API or a newer version's documentation. If documentation redirects to another version, state that and inspect the matching published source.
 - Before implementation, record a capability mapping: **requirement → official API and version-specific source → existing integration → reuse / adapt / remove → concrete missing capability → state owner**. Not having found an API is not evidence that the SDK lacks it. Resolve uncertainties before implementing a replacement. Keep this mapping with the development plan and review the actual diff against it.
 - Ordinary chat must use the standard Genkit Agent model/tool loop and official message, stream, session, snapshot and branching contracts. Do not add mandatory classification, preparation, planner/executor or final-answer model stages merely to hide tool preambles, format output or normalize wording. Prompt text must not be used as a substitute for runtime state or protocol guarantees.

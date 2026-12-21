@@ -43,6 +43,7 @@ class AddChatNoteSheet extends StatefulWidget {
     required this.onNoteActions,
     required this.onCreateNote,
     this.active = true,
+    this.choosingTarget=false,
     this.expanded = false,
     this.scrollController,
     this.reloadToken = 0,
@@ -54,7 +55,7 @@ class AddChatNoteSheet extends StatefulWidget {
   });
   final int? taskId, bookId, initialNotebookId;
   final String bookName;
-  final bool active, expanded;
+  final bool active, expanded,choosingTarget;
   final int reloadToken;
   final ScrollController? scrollController;
   final VoidCallback? onClose, onToggleExpanded;
@@ -137,7 +138,7 @@ class _SheetState extends State<AddChatNoteSheet>
       setState(() {
         task = current;
         books = loaded.$1;
-        notes = loaded.$2;
+        notes=widget.choosingTarget?loaded.$2.where(acceptsChatExcerpt).toList():loaded.$2;
         previews = images;
         if (!books.any((b) => b.id == filter)) filter = null;
         if (selecting) selected.retainAll(visible.map((n) => n.id!));
@@ -416,7 +417,7 @@ class _SheetState extends State<AddChatNoteSheet>
                                           )
                                         else
                                           Expanded(child: _filter()),
-                                        if (OfficialToolScope.allows(
+                                        if (!widget.choosingTarget && OfficialToolScope.allows(
                                           context,
                                           noteEditorId,
                                         ))
@@ -555,7 +556,7 @@ class _SheetState extends State<AddChatNoteSheet>
                         dimension: _tablet ? 52 : 48,
                         child: FloatingActionButton(
                           heroTag: null,
-                          tooltip: '写笔记',
+                          tooltip: widget.choosingTarget?'新建笔记并记入':'写笔记',
                           onPressed: _create,
                           backgroundColor: const Color(0xff202020),
                           foregroundColor: Colors.white,
@@ -606,7 +607,7 @@ class _SheetState extends State<AddChatNoteSheet>
         ] else ...[
           LearningBack(onPressed: widget.onClose),
           Text(
-            '笔记',
+            widget.choosingTarget?'记入笔记':'笔记',
             style: TextStyle(
               fontSize: _tablet ? 21 : 18,
               fontWeight: FontWeight.bold,
@@ -863,7 +864,7 @@ class _SheetState extends State<AddChatNoteSheet>
           onTap: selecting
               ? toggle
               : () => _perform(() => widget.onOpenNote(n)),
-          onLongPress: !OfficialToolScope.allows(context, noteEditorId)
+          onLongPress: widget.choosingTarget||!OfficialToolScope.allows(context, noteEditorId)
               ? null
               : selecting
               ? toggle
@@ -972,7 +973,7 @@ class _SheetState extends State<AddChatNoteSheet>
                         ? const SizedBox.shrink()
                         : _preview(snapshot.data!),
                   ),
-                if (!selecting &&
+                if (!selecting && !widget.choosingTarget &&
                     OfficialToolScope.allows(context, noteEditorId))
                   IconButton(
                     tooltip: '笔记操作',

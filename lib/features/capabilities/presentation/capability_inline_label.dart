@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import 'package:pi_resources/note_templates.dart';
 import '../data/capability_cloud_sync.dart';
 import '../data/capability_models.dart';
 import '../data/capability_store.dart';
@@ -277,7 +278,9 @@ class _InstalledCapabilityInlineLabelState
       final art = snapshot.connectionState == ConnectionState.done
           ? snapshot.data
           : null;
-      final name =
+      final template=selectedBuiltinId(_selection)==superNotesId?
+          NoteTemplate.parse(_selection['note_template']):null;
+      final name =template?.tag??
           builtinSelectionIdentity(_selection)?.name ??
           _selection['display_name']?.toString() ??
           art?.name ??
