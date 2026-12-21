@@ -247,7 +247,12 @@ void main() {
 
     controller.clearCapabilities();
     controller.insertCapability(action);
-    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('图文笔记模板'), findsOneWidget);
+    await tester.tap(find.text('手绘图解'));
+    await tester.pumpAndSettle();
+    expect(find.text('图文笔记模板'), findsNothing);
+    expect(controller.noteTemplate?.name, 'diagram');
     expect(controller.messageText, isEmpty);
     expect(canSend(), isTrue);
     await tester.tap(sendButton);

@@ -252,6 +252,10 @@ class _ReadingCompanionComposerState extends State<ReadingCompanionComposer> {
               maintainState: true,
               child: SkillsPluginsComposerControls(
                 key: _controls,
+                tagController: switch (widget.controller) {
+                  CapabilityTagTextController controller => controller,
+                  _ => null,
+                },
                 isReadingSpace: true,
                 isReadingDiscussion: true,
                 isSignedIn: widget.signedIn,
