@@ -414,6 +414,94 @@ void main() {
   );
 
   test(
+    'plugin detail projects only the selected version and safe component fields',
+    () async {
+      final artifact = 'tenants/alice/capabilities/study/skills.zip';
+      store.putImmutable(artifact, {
+        'skills/review/SKILL.md': utf8.encode(content),
+      });
+      store.put('cap/alice/plugin-a', {
+        ...record(),
+        'id': 'plugin-a',
+        'kind': 'plugin',
+        'versions': [
+          {
+            'id': 'connectors-only',
+            'components': [
+              {
+                'type': 'mcp',
+                'name': 'local',
+                'command': 'do not expose',
+                'env': {'TOKEN': 'private'},
+              },
+            ],
+          },
+          {
+            'id': 'version-a',
+            'artifact_key': artifact,
+            'components': [
+              {
+                'type': 'skill',
+                'id': 'review',
+                'root': 'skills/review',
+                'name': '复习',
+                'has_scripts': true,
+              },
+              {
+                'type': 'mcp',
+                'name': 'course',
+                'url': 'https://secret.invalid',
+                'headers': {'Authorization': 'private'},
+              },
+              {'type': 'tool', 'name': 'search_notes', 'schema': 'private'},
+              {
+                'type': 'hook',
+                'name': 'save',
+                'status': 'unsupported',
+                'command': 'private',
+              },
+              {'type': 'mcp', 'name': 'https://secret.invalid'},
+              {'type': 'unknown', 'name': 'private'},
+            ],
+          },
+        ],
+      }, null);
+      const route = '/v1/capabilities/plugin-a/skill-documents';
+      final saved = store.get('cap/alice/plugin-a')!.value;
+      store.put('skill-market/study', {
+        'id': 'study',
+        'capability_id': 'plugin-a',
+        'owner_tenant': '_official-curated',
+        'record': saved,
+      }, null);
+      final public = await call(
+        'GET',
+        '/v1/capability-shares/market/plugin/study',
+      );
+      expect(public.$1, 200);
+      final (status, result) = await call('GET', route);
+      expect(public.$2['market_components'], result['market_components']);
+      expect(jsonEncode(public.$2), isNot(contains('secret.invalid')));
+      expect(status, 200);
+      expect(result['market_components'], [
+        {'type': 'mcp', 'name': 'course', 'remote': true},
+        {'type': 'tool', 'name': 'search_notes'},
+        {'type': 'hook', 'name': 'save', 'status': 'unsupported'},
+      ]);
+      expect(result['skills'].single['skill_content'], content);
+      expect(result['skills'].single['has_scripts'], isTrue);
+      expect(jsonEncode(result), isNot(contains('private')));
+      expect(jsonEncode(result), isNot(contains('secret.invalid')));
+      final old = (await call('GET', '$route?version_id=connectors-only')).$2;
+      expect(old['market_components'], [
+        {'type': 'mcp', 'name': 'local', 'remote': false},
+      ]);
+      expect(old, isNot(contains('skills')));
+      expect((await call('GET', route, tenant: 'bob')).$1, 404);
+    },
+  );
+
+  test(
     'public link reads only curated records and keeps MCP credentials private',
     () async {
       for (final (tenant, id) in [

@@ -197,10 +197,46 @@ Map<String, dynamic> capabilitySkillDocuments(
       (version['content'] as String).isNotEmpty) {
     return {'skill_content': version['content']};
   }
+  // Public detail, installed documents and read-only snapshots share this
+  // allowlist. Never project URLs, credentials, execution config or parameters.
+  final parts = (version['components'] as List? ?? const []).whereType<Map>();
+  final summary = <Map<String, Object>>[];
+  if (record['kind'] == 'plugin') {
+    for (final part in parts) {
+      final type = part['type'];
+      if (type is! String ||
+          !const {
+            'mcp',
+            'tool',
+            'agent',
+            'command',
+            'hook',
+            'ui',
+          }.contains(type)) {
+        continue;
+      }
+      final name = part['name'];
+      if (name is! String ||
+          name.isEmpty ||
+          name.length > 128 ||
+          name.contains(RegExp(r'[\\/:?&#=\x00-\x1f]')))
+        continue;
+      summary.add({
+        'type': type,
+        'name': name,
+        if (type == 'mcp') 'remote': part['url'] is String,
+        if (part['status'] == 'unsupported') 'status': 'unsupported',
+      });
+    }
+  }
+  final extra = <String, dynamic>{
+    if (summary.isNotEmpty) 'market_components': summary,
+    if (record['internal_mcp'] == true && record['kind'] == 'plugin')
+      'internal_mcp': true,
+  };
   final artifact = version['artifact_key'];
-  if (artifact is! String) return const {};
-  final components = (version['components'] as List? ?? const [])
-      .whereType<Map>()
+  if (artifact is! String) return extra;
+  final components = parts
       .where(
         (item) =>
             (item['type'] == null || item['type'] == 'skill') &&
@@ -215,7 +251,7 @@ Map<String, dynamic> capabilitySkillDocuments(
   final paths = record['kind'] == 'skill'
       ? const {'SKILL.md'}
       : components.map(path).toSet();
-  if (paths.isEmpty) return const {};
+  if (paths.isEmpty) return extra;
   final files = store.getImmutable(artifact, select: paths.contains);
   String? content(String path) {
     final bytes = files[path];
@@ -232,12 +268,14 @@ Map<String, dynamic> capabilitySkillDocuments(
     return source == null ? const {} : {'skill_content': source};
   }
   return {
+    ...extra,
     'skills': [
       for (final component in components)
         {
           'id': component['id'],
           'name': component['name'],
           'description': component['description'],
+          if (component['has_scripts'] == true) 'has_scripts': true,
           'skill_content': content(path(component)),
         },
     ],
