@@ -66,7 +66,7 @@ Future<void> writePng(WidgetTester tester, Key key, File target, {double ratio =
 
 Future<void> openPage(
   WidgetTester tester,
-  int id,
+  int? id,
   Size size, {
   ValueNotifier<Map<String, bool>>? tools,
 }) async {

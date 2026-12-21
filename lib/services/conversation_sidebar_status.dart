@@ -129,9 +129,8 @@ class ConversationSidebarStatusStore extends ChangeNotifier {
   static (AiConversationMessage?, AiConversationMessage?) _visibleTurn(
     AiConversationRecord record,
   ) {
-    final path = record.messages;
-    final question = path.where((node) => node.isUser).lastOrNull;
-    final last = path.lastOrNull;
+    final question = record.latestUserMessage;
+    final last = record.messages.lastOrNull;
     final answer =
         last != null && !last.isUser && last.parentMessageId == question?.id
         ? last

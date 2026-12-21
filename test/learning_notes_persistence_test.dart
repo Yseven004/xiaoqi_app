@@ -79,21 +79,23 @@ void main() {
           },
       ]),
     });
-    Future<String?> deliver(String id, {String account = owner}) =>
-        LearningNotesService.accept(
-          [update('new')],
-          capability: {'id': 'cached-$id', 'version_id': 'v1'},
-          conversationId: 'chat-1',
-          messageId: 'message-new',
-          owner: account,
-          isCurrent: () => true,
-        );
+    Future<({bool saved, String? error})?> deliver(
+      String id, {
+      String account = owner,
+    }) => LearningNotesService.accept(
+      [update('new')],
+      capability: {'id': 'cached-$id', 'version_id': 'v1'},
+      conversationId: 'chat-1',
+      messageId: 'message-new',
+      owner: account,
+      isCurrent: () => true,
+    );
     await service.enqueueLearningNotes(scope, [update('old')]);
     expect(await LearningNotesService.selected(null), isFalse);
     expect(await deliver(retired), isNull);
     expect(await deliver(active, account: 'bob@example.test'), isNull);
     expect(await db.query('notes'), isEmpty);
-    expect(await deliver(active), contains('已保存'));
+    expect(await deliver(active), (saved: true, error: null));
     expect(await deliver(active), isNull);
     expect(await db.query('notes'), hasLength(1));
     expect(await db.query('note_chat_sources'), hasLength(1));

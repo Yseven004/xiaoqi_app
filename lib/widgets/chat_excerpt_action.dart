@@ -8,6 +8,7 @@ import '../models/note_editor_document.dart';
 import '../services/database_service.dart';
 import 'add_chat_note_sheet.dart';
 import 'app_toast.dart';
+import 'note_write_feedback.dart';
 import 'companion_annotation_sheet.dart' show guardPrivateAnnotationContent;
 
 typedef ChatExcerptSnapshot = ({
@@ -175,61 +176,40 @@ class _ChatExcerptActionState extends State<ChatExcerptAction> {
         if (!owner.mounted) return;
         if (ask) {
           choice = await _choose(owner, task, choice?.notebook, account);
-          if (choice == null || !owner.mounted || !current()) return;
+          if (!owner.mounted || !current()) return;
+          if (choice == null) {
+            // The previous target may have changed while the chooser was open.
+            if (mounted) _refresh();
+            return;
+          }
           ask = false;
         }
+        final feedback = NoteFeedbackScope.read(owner);
+        final write = feedback?.beginExcerpt(input.conversationId);
         try {
-          final result = await _db.captureSelection(
-            request: input,
-            scope: saved.scope,
-            messageHash: snapshot.hash,
-            selectionStart: snapshot.start,
-            selectionEnd: snapshot.end,
-            taskId: task,
-            target: choice!.note,
-            createInNotebook: choice.notebook,
-            allowed: current,
-            originalOnly: plain,
-          );
-          if (!owner.mounted || !current()) return;
-          final messenger = ScaffoldMessenger.of(owner);
-          final name = noteListText(result.note).title;
+          NoteExcerptReceipt? receipt;
+          try {
+            final result = await _db.captureSelection(
+              request: input,
+              scope: saved.scope,
+              messageHash: snapshot.hash,
+              selectionStart: snapshot.start,
+              selectionEnd: snapshot.end,
+              taskId: task,
+              target: choice!.note,
+              createInNotebook: choice.notebook,
+              allowed: current,
+              originalOnly: plain,
+            );
+            if (!owner.mounted || !current()) return;
+            receipt = result;
+          } finally {
+            if (write != null) {
+              feedback!.finishExcerpt(write, receipt: receipt, task: task);
+            }
+          }
           if (mounted) _refresh();
           origin.onCaptured();
-          messenger.hideCurrentSnackBar();
-          messenger.showSnackBar(
-            SnackBar(
-              persist: MediaQuery.accessibleNavigationOf(owner),
-              duration: const Duration(seconds: 5),
-              content: Text(
-                result.replayed ? '这段已记入「$name」' : '已记入「$name」',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              action: result.replayed
-                  ? null
-                  : SnackBarAction(
-                      label: '撤销',
-                      onPressed: () async {
-                        bool allowed() =>
-                            account == _account.value &&
-                            owner.mounted &&
-                            OfficialToolScope.canUse(owner, noteEditorId);
-                        if (!owner.mounted || !allowed()) return;
-                        bool ok = false;
-                        try {
-                          ok = await _db.undoExcerpt(result, allowed: allowed, taskId: task);
-                        } catch (_) {
-                          /* Never replace an intervening change. */
-                        }
-                        if (ok && mounted && origin.taskId == widget.taskId) _refresh();
-                        if (owner.mounted && allowed()) {
-                          AppToast.show(owner, ok ? '已撤销' : '笔记已更改，未撤销');
-                        }
-                      },
-                    ),
-            ),
-          );
           return;
         } on NoteExcerptUnavailable {
           if (!owner.mounted || !current()) return;

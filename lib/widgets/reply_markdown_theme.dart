@@ -5,10 +5,45 @@ TextStyle replyBodyStyle(BuildContext context) => TextStyle(
   color: Theme.of(context).brightness == Brightness.dark
       ? Theme.of(context).colorScheme.onSurface
       : const Color(0xFF151515),
-  fontFamily: 'NotoSerifCJKSC',
   fontSize: 16,
   height: 1.65,
 );
+
+// The default list renderer paints its markers outside Flutter's selection
+// tree. Give each marker a real text run, keeping wrapped lines indented.
+Widget replyOrderedListItem(
+  BuildContext context,
+  String number,
+  Widget child,
+  GptMarkdownConfig config,
+) => _replyListItem('$number. ', child, config);
+
+Widget replyUnorderedListItem(
+  BuildContext context,
+  Widget child,
+  GptMarkdownConfig config,
+) => _replyListItem('• ', child, config);
+
+const replyListItemBoundary = #replyListItem;
+
+Widget _replyListItem(String marker, Widget child, GptMarkdownConfig config) =>
+    MetaData(
+      metaData: replyListItemBoundary,
+      child: Row(
+        textDirection: config.textDirection,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Text(
+            marker,
+            style: config.style,
+            textDirection: config.textDirection,
+          ),
+          const SizedBox(width: 4),
+          Expanded(child: child),
+        ],
+      ),
+    );
 
 const replyMarkdownStyle = GptMarkdownStyleSheet(
   heading: HeadingStyle(

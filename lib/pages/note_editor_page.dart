@@ -126,6 +126,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   NotePanel? _panel;
   bool _panelTitle=false;
   bool _panelHadKeyboard=false;
+  bool get _formatOpen => _panel?.isFormat == true;
   bool get _titleTarget=>_panel==null?_titleFocus.hasFocus:_panelTitle;
   bool get _editorActive=>!_readOnly && (_drawing || _panel!=null || _textRange ||
       _titleFocus.hasFocus || _editorFocus.hasFocus || _sideEditor!=null ||
@@ -152,7 +153,13 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   void _togglePanel(NotePanel next) {
     if(_readOnly || _drawing)return;
     _dismissFloatingBar();
-    if(_panel==next) {
+    if (next.isPalette) {
+      if (_formatOpen) {
+        setState(() => _panel = _panel == next ? NotePanel.format : next);
+      }
+      return;
+    }
+    if(_panel==next || (next == NotePanel.format && _formatOpen)) {
       final resume=_panelHadKeyboard;
       setState(()=>_panel=null);
       if(resume && (_titleFocus.hasFocus||_editorFocus.hasFocus||_sideEditor!=null||_cell?.cellAttributes!=null)){
@@ -207,8 +214,11 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   void _backFromEditor() {
-    if(_panel!=null){
+    if (_panel?.isPalette == true) {
+      setState(() => _panel = NotePanel.format);
+    } else if(_panel!=null){
       setState(()=>_panel=null);
+      _releaseEmptyInput();
     }else if(_drawing){
       unawaited(_doneEditing());
     }else{
@@ -218,6 +228,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   void _chooseColor(Color? color,bool background){
     if(_readOnly)return;
+    if (_panel?.isPalette == true) setState(() => _panel = NotePanel.format);
     final cell=_cell;
     if(cell!=null){
       cell.formatCell(background?'background':'color',color==null?'none':inkHex(color.toARGB32()));
@@ -237,7 +248,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if(controller==null)return;
     final value=color==null?null:inkHex(color.toARGB32());
     _withoutKeyboardRequest(controller,() {
-      controller.formatSelection(background?quill.BackgroundAttribute(value):quill.ColorAttribute(value));
+      controller.chooseColor(
+        background ? quill.BackgroundAttribute(value) : quill.ColorAttribute(value),
+      );
     });
   }
 
@@ -304,8 +317,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         panel:_panel,onPanel:_togglePanel,onDraw:_penEnabled?_drawOnPage:null,
         format:_sideEditor?.style??_activeFormat,sideText:_sideEditor!=null,
         cell:_cell?.cellAttributes,
-        title:_titleTarget,onFormat:_sideEditor?.format??_applyFormat,
-        attributes:_panel==NotePanel.format?controller.getSelectionStyle().attributes:const {},
+        title:_titleTarget,titleColor:_ink.paper.titleColor,
+        onFormat:_sideEditor?.format??_applyFormat,
+        attributes:_formatOpen?controller.getSelectionStyle().attributes:const {},
         onInline:_inlineStyle,onIndent:(more)=>_withoutKeyboardRequest(
           controller,()=>controller.indentSelection(more)),
         onColor:_chooseColor,
@@ -377,7 +391,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
               _selectedMediaFrames.remove(frame);
             }
           },
-    formattingCell:_panel==NotePanel.format&&_cell!=null,
+    formattingCell:_formatOpen&&_cell!=null,
     onGridSelection: readOnly
         ? null
         : (grid, selected) {
@@ -452,6 +466,17 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     super.dispose();
   }
 
+  void _releaseEmptyInput() {
+    final focus = FocusManager.instance.primaryFocus;
+    final context = focus?.context;
+    if (context?.findAncestorStateOfType<_NoteEditorPageState>() == this) {
+      final input = context?.findAncestorStateOfType<EditableTextState>();
+      if (input != null && input.widget.controller.text.isEmpty) focus?.unfocus();
+    }
+    if (_titleController.text.isEmpty) _titleFocus.unfocus();
+    if (_controller?.document.toPlainText().trim().isEmpty == true) _editorFocus.unfocus();
+  }
+
   @override
   void didChangeMetrics() {
     final next = View.of(context).viewInsets.bottom;
@@ -459,22 +484,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       if (_panel != null) {
         WidgetsBinding.instance.addPostFrameCallback((_)=>_revealCoveredCaret());
       }
-      final focus = FocusManager.instance.primaryFocus;
-      final focusedContext = focus?.context;
-      if (focusedContext?.findAncestorStateOfType<_NoteEditorPageState>() ==
-          this) {
-        final input = focusedContext
-            ?.findAncestorStateOfType<EditableTextState>();
-        if (input != null && input.widget.controller.text.isEmpty) {
-          focus?.unfocus();
-        }
-      }
-      if (_titleController.text.isEmpty) _titleFocus.unfocus();
-      final controller = _controller;
-      if (controller != null &&
-          controller.document.toPlainText().trim().isEmpty) {
-        _editorFocus.unfocus();
-      }
+      // Aa temporarily replaces the IME, even on the very first empty line.
+      if (!_formatOpen) _releaseEmptyInput();
     } else if (next > _keyboardInset && _editorFocus.hasPrimaryFocus) {
       // Measure after Scaffold has applied the new keyboard inset.
       WidgetsBinding.instance.addPostFrameCallback(
@@ -600,7 +611,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final controller = NoteEditorController(
       document: document,
       selection: const TextSelection.collapsed(offset: 0),
-      onReplaceText: _allowReplacement,
+      allowReplacement: _allowReplacement,
     );
     controller.readOnly = _readOnly;
     _controller = controller;
@@ -703,8 +714,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     _updateMediaCaret();
     final next = _computeActiveFormat(controller);
     final textRange=!controller.selection.isCollapsed && _selectedMedia.value==null;
-    if ((next != _activeFormat || _textRange!=textRange || _panel==NotePanel.format) && mounted) {
-      if ((textRange && !_textRange) || _panel==NotePanel.format) {
+    if ((next != _activeFormat || _textRange!=textRange || _formatOpen) && mounted) {
+      if ((textRange && !_textRange) || _formatOpen) {
         WidgetsBinding.instance.addPostFrameCallback((_)=>_revealCoveredCaret());
       }
       setState(() { _activeFormat = next; _textRange=textRange; });

@@ -1,12 +1,11 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:pi_resources/documents.dart';
 import 'package:shelf/shelf.dart';
 
 const _policy = {
   'content-security-policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'cache-control': 'public, max-age=0, must-revalidate',
@@ -23,20 +22,12 @@ Response agentDocumentResponse(String id) {
   );
   if (id == '$edition.css') return asset(_css, 'text/css; charset=utf-8');
   if (id == '$edition.js') return asset(_js, 'text/javascript; charset=utf-8');
-  if (const ['PiDoc-Regular.otf', 'PiDoc-Bold.otf', 'OFL.txt'].contains(id)) {
-    final file = File('pi_resources/fonts/$id');
-    if (!file.existsSync()) return Response.notFound('资源暂不可用');
-    return asset(
-      file.openRead(),
-      id.endsWith('otf') ? 'font/otf' : 'text/plain; charset=utf-8',
-    );
-  }
   final a = documents.where((x) => x.id == id).firstOrNull;
   final missing = id.isNotEmpty && a == null;
   final title = missing ? '未找到文章' : a?.heading ?? 'Agent 系统组件';
   final body = StringBuffer(
     '''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${_e(title)} · π</title><link rel="stylesheet" href="/docs/$edition.css"><script src="/docs/$edition.js" defer></script>
+<title>${_e(title)} · π</title><link rel="stylesheet" href="/docs/$edition.css?v=2"><script src="/docs/$edition.js" defer></script>
 <header><a href="/docs/">‹　Agent 系统组件</a><div><button class="js" id="night" aria-pressed="false">暗夜模式</button><span class="js sharing"><button id="share" aria-expanded="false" aria-controls="share-links">分享</button>
 <span id="share-links" hidden>${a == null ? '' : '<button data-copy="article">复制整篇链接</button><button data-copy="chapter">复制本节链接</button>'}<button data-copy="collection">复制合集链接</button></span></span><button class="js" id="print">打印</button></div></header>
 <div id="feedback" role="status"></div>''',
@@ -83,7 +74,7 @@ Response agentDocumentResponse(String id) {
         );
     }
     body.write(
-      '<footer><p><b>实现依据</b>　${_e(a.sources)}。</p><a href="/docs/">全部文档</a> · π · $edition　<a href="/docs/OFL.txt">字体许可</a></footer></article><nav aria-label="目录">$nav</nav></main>',
+      '<footer><p><b>实现依据</b>　${_e(a.sources)}。</p><a href="/docs/">全部文档</a> · π · $edition</footer></article><nav aria-label="目录">$nav</nav></main>',
     );
   }
   return Response(
@@ -94,8 +85,6 @@ Response agentDocumentResponse(String id) {
 }
 
 const _css = r'''
-@font-face{font-family:PiDoc;src:url(PiDoc-Regular.otf);font-display:swap}
-@font-face{font-family:PiDoc;src:url(PiDoc-Bold.otf);font-weight:700;font-display:swap}
 :root{color-scheme:light;--bg:white;--ink:#181a20;--muted:#637080;--link:#215ab4;--tint:#f2f4f7;--line:#dee3ea}
 :root.night{color-scheme:dark;--bg:#181b20;--ink:#eef2f7;--muted:#b0bdcc;--link:#90baff;--tint:#262b33;--line:#393f49}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.65 system-ui,sans-serif}
@@ -103,7 +92,7 @@ header{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-i
 header a,h2 a,li a{color:inherit;text-decoration:none}a{color:var(--link);text-underline-offset:.2em}a:hover{text-decoration:underline}
 main{max-width:800px;margin:54px auto 120px;padding:0 24px}
 .paper{max-width:1070px;display:grid;grid-template-columns:minmax(0,740px) minmax(170px,1fr);gap:68px}
-article{font:18px/1.98 PiDoc,serif;overflow-wrap:anywhere}
+article{font-size:18px;line-height:1.98;overflow-wrap:anywhere}
 h1,h2{line-height:1.4;scroll-margin-top:80px}h1{font-size:2em;margin:0 0 24px}h2{font-size:1.35em;margin:40px 0 12px}p{margin:0 0 16px}
 .source{text-decoration:none;white-space:nowrap}small,footer,figcaption{color:var(--muted);font:14px/1.75 system-ui,sans-serif}
 footer{margin-top:48px;border-top:1px solid var(--line);padding-top:18px;overflow-wrap:anywhere}nav{align-self:start;position:sticky;top:80px;padding:8px 0;max-height:88vh;overflow:auto}

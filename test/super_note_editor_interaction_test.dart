@@ -105,6 +105,249 @@ void main() {
     service.useDatabaseForTesting(null);
     await db.close();
   });
+  testWidgets('Aa caret colour survives keyboard, Chinese composition, newline and reset', (
+    t,
+  ) async {
+    await openPage(t, null, const Size(360, 804));
+    await bodyFocus(t);
+    keyboard(t);
+    await settle(t);
+    final controller = canvas(t).controller;
+    final focus = canvas(t).focusNode;
+
+    Future<void> showFormat() async {
+      await press(t, find.text('Aa'));
+      keyboard(t, 0);
+      await settle(t);
+      expect(focus.hasFocus, isTrue);
+      expect(find.text('Aa'), findsNothing);
+    }
+
+    Future<void> resume() async {
+      await press(t, label('关闭格式'));
+      keyboard(t);
+      await settle(t);
+      expect(focus.hasFocus, isTrue);
+    }
+
+    Future<void> input(String body, {TextRange composing = TextRange.empty}) async {
+      t.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: '$body\n',
+          selection: TextSelection.collapsed(offset: body.length),
+          composing: composing,
+        ),
+      );
+      await settle(t);
+      expect(controller.document.toPlainText(), '$body\n');
+    }
+
+    await showFormat();
+    final format = find.byType(NoteEditorBottomBar);
+    expect(t.getSize(format).height, inInclusiveRange(250, 285));
+    final styles = ['一级标题', '二级标题', '三级标题', '正文', '引用'];
+    final rows = [
+      styles,
+      ['粗体', '斜体', '下划线', '删除线', '行内代码'],
+      ['无序列表', '清单', '有序列表', '增加缩进', '减少缩进'],
+      ['左对齐', '居中', '右对齐', '高亮颜色', '文字颜色'],
+    ];
+    var lastRow = 0.0;
+    for (final row in rows) {
+      final centers = row.map((name) => t.getCenter(find.byTooltip(name))).toList();
+      expect(centers.first.dy, greaterThan(lastRow));
+      for (var i = 1; i < centers.length; i++) {
+        expect(centers[i].dx, greaterThan(centers[i - 1].dx));
+        expect(centers[i].dy, closeTo(centers.first.dy, 1));
+      }
+      lastRow = centers.first.dy;
+    }
+    await press(t, label('文字颜色'));
+    await press(t, label('文字蓝'));
+    expect(find.byTooltip('文字蓝'), findsNothing);
+    expect(controller.document.toPlainText(), '\n');
+    await press(t, label('高亮颜色'));
+    await press(t, label('高亮黄'));
+    await resume();
+    // Mobile IMEs can report the same insertion point on resuming input.
+    controller.updateSelection(controller.selection, quill.ChangeSource.local);
+    await settle(t);
+    await input('ni', composing: const TextRange(start: 0, end: 2));
+    await input('你');
+    await input('你好');
+    await input('你好\n');
+    await input('你好\n新');
+    for (final index in [0, 1, 3]) {
+      final attrs = controller.document.collectStyle(index, 1).attributes;
+      expect(attrs['color']?.value, '#194790', reason: '字色 @ $index');
+      expect(attrs['background']?.value, '#ffed92', reason: '高亮 @ $index');
+    }
+    await showFormat();
+    await press(t, label('文字颜色'));
+    await press(t, label('文字红'));
+    await resume();
+    await input('你好\n新字');
+    expect(controller.document.collectStyle(3, 1).toJson(), containsPair('color', '#194790'));
+    expect(controller.document.collectStyle(4, 1).toJson(), containsPair('color', '#ae312e'));
+    await showFormat();
+    await press(t, label('文字颜色'));
+    await press(t, label('清除颜色'));
+    await resume();
+    await input('你好\n新字色');
+    final end = controller.document.collectStyle(5, 1).attributes;
+    expect(end.containsKey('color'), isFalse);
+    expect(end['background']?.value, '#ffed92');
+
+    // Returning to the middle of blue text must not restore its colour
+    // after the user has explicitly cleared it.
+    controller.updateSelection(
+      const TextSelection.collapsed(offset: 1),
+      quill.ChangeSource.local,
+    );
+    await settle(t);
+    controller.replaceText(1, 0, '甲', const TextSelection.collapsed(offset: 2));
+    await settle(t);
+    final cleared = controller.document.collectStyle(1, 1).attributes;
+    expect(cleared.containsKey('color'), isFalse);
+    expect(cleared['background']?.value, '#ffed92');
+
+    // Colouring a selection also sets the next insertion colour.
+    controller.updateSelection(
+      const TextSelection(baseOffset: 0, extentOffset: 1),
+      quill.ChangeSource.local,
+    );
+    await settle(t);
+    await showFormat();
+    await press(t, label('文字颜色'));
+    await press(t, label('文字绿'));
+    await press(t, label('高亮颜色'));
+    await press(t, label('清除颜色'));
+    await resume();
+    controller.updateSelection(
+      const TextSelection.collapsed(offset: 2),
+      quill.ChangeSource.local,
+    );
+    await settle(t);
+    expect(controller.getSelectionStyle().attributes['color']?.value, '#185636');
+    expect(controller.getSelectionStyle().attributes.containsKey('background'), isFalse);
+    controller.replaceText(2, 0, 'pin', const TextSelection.collapsed(offset: 5));
+    controller.replaceText(2, 3, '拼', const TextSelection.collapsed(offset: 3));
+    controller.replaceText(3, 0, '\n\n乙', const TextSelection.collapsed(offset: 6));
+    await settle(t);
+    for (final offset in [0, 2, 5]) {
+      final attrs = controller.document.collectStyle(offset, 1).attributes;
+      expect(attrs['color']?.value, '#185636', reason: '字色 @ $offset');
+      expect(attrs.containsKey('background'), isFalse, reason: '高亮 @ $offset');
+    }
+    final untouched = controller.document.collectStyle(6, 1).attributes;
+    expect(untouched['color']?.value, '#194790');
+    expect(untouched['background']?.value, '#ffed92');
+    await press(t, label('完成编辑'));
+    await unmount(t);
+  });
+
+  test('Aa input colours survive deletion and undo, scoped to one editor', () {
+    NoteEditorController editor() {
+      final controller = NoteEditorController(
+        document: quill.Document.fromJson([
+          {'insert': '原文', 'attributes': {'bold': true}},
+          {'insert': '\n'},
+        ]),
+        selection: const TextSelection.collapsed(offset: 1),
+      );
+      addTearDown(controller.dispose);
+      return controller;
+    }
+
+    final first = editor();
+    first.chooseColor(quill.ColorAttribute('#ae312e'));
+    first.chooseColor(quill.BackgroundAttribute('#ffed92'));
+    expect(first.hasUndo, isFalse);
+    first.replaceText(1, 0, '新', const TextSelection.collapsed(offset: 2));
+    first.undo();
+    expect(first.document.toPlainText(), '原文\n');
+    first.redo();
+    expect(first.document.toPlainText(), '原新文\n');
+    first.replaceText(1, 1, '', const TextSelection.collapsed(offset: 1));
+    first.updateSelection(const TextSelection.collapsed(offset: 2), quill.ChangeSource.local);
+    first.replaceText(2, 0, '续写', const TextSelection.collapsed(offset: 4));
+    expect(first.document.collectStyle(2, 2).toJson(), {
+      'color': '#ae312e',
+      'background': '#ffed92',
+      'bold': true,
+    });
+    expect(first.document.collectStyle(0, 2).toJson(), {'bold': true});
+    final next = editor();
+    next.replaceText(1, 0, '新', const TextSelection.collapsed(offset: 2));
+    expect(next.document.collectStyle(1, 1).toJson(), {'bold': true});
+  });
+
+  testWidgets('Aa palette dismisses before format and never refocuses an empty note', (t) async {
+    await openPage(t, null, const Size(320, 620));
+    await bodyFocus(t);
+    keyboard(t);
+    await settle(t);
+    final focus = canvas(t).focusNode;
+    await press(t, find.text('Aa'));
+    keyboard(t, 0);
+    await settle(t);
+    for (final item in ['粗体', '文字颜色', '引用']) {
+      expect(t.getRect(label(item)).right, lessThanOrEqualTo(320));
+    }
+    await press(t, label('文字颜色'));
+    await press(t, label('高亮颜色'));
+    expect(label('文字红'), findsNothing);
+    expect(label('高亮黄'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await settle(t);
+    expect(label('高亮黄'), findsNothing);
+    expect(label('关闭格式'), findsOneWidget);
+    await press(t, label('文字颜色'));
+    await press(t, label('粗体'));
+    expect(label('文字红'), findsNothing);
+    expect(canvas(t).controller.getSelectionStyle().attributes['bold']?.value, true);
+    await t.binding.handlePopRoute();
+    await settle(t);
+    expect(focus.hasFocus, isFalse);
+    expect(find.byType(NoteEditorBottomBar), findsNothing);
+    await bodyFocus(t);
+    keyboard(t);
+    await settle(t);
+    keyboard(t, 0);
+    await settle(t);
+    expect(focus.hasFocus, isFalse);
+    await unmount(t);
+  });
+
+  testWidgets('Aa stays reachable at large font sizes and closes on permission loss', (t) async {
+    t.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final policy = ValueNotifier<Map<String, bool>>({...officialToolDefaults, noteEditorId: true});
+    addTearDown(policy.dispose);
+    await openPage(t, id, const Size(320, 640), tools: policy);
+    final controller = canvas(t).controller;
+    final before = controller.document.toDelta().toJson();
+    await bodyFocus(t);
+    keyboard(t);
+    await settle(t);
+    await press(t, find.text('Aa'));
+    keyboard(t, 0);
+    await settle(t);
+    await t.ensureVisible(label('引用'));
+    await settle(t);
+    expect(label('引用').hitTestable(), findsOneWidget);
+    await t.ensureVisible(label('文字颜色'));
+    await press(t, label('文字颜色'));
+    expect(label('文字蓝').hitTestable(), findsOneWidget);
+    expect(label('无序列表'), findsNothing);
+    policy.value = {...policy.value, noteEditorId: false};
+    await settle(t);
+    expect(find.byType(NoteEditorBottomBar), findsNothing);
+    expect(controller.readOnly, isTrue);
+    expect(controller.document.toDelta().toJson(), before);
+    await unmount(t);
+  });
+
   for (final size in [phone, tablet]) {
     for (final name in ['便签', '贴纸', '文本框', '公式', '重点框', '分隔线', '录音']) {
       testWidgets('add, modify and reopen $name @ $size', (t) async {
@@ -480,6 +723,8 @@ void main() {
       await settle(t);
       expect(find.byTooltip('有序列表'), findsNothing);
       for (final action in ['高亮黄', '居中', '文字红', '粗体']) {
+        if (action == '高亮黄') await press(t, label('高亮颜色'));
+        if (action == '文字红') await press(t, label('文字颜色'));
         await press(t, find.byTooltip(action));
       }
       await press(t, find.bySemanticsLabel('第 2 行操作'));
@@ -566,15 +811,34 @@ void main() {
       await press(t, find.text('Aa'));
       expect(find.byTooltip('有序列表'), findsOneWidget);
       expect(find.byTooltip('无序列表'), findsOneWidget);
-      expect(find.byTooltip('高亮黄'), findsOneWidget);
+      expect(find.text('Aa'), findsNothing);
+      expect(find.byTooltip('高亮黄'), findsNothing);
+      final bold = t.getRect(label('粗体'));
+      final code = t.getRect(label('行内代码'));
+      final inset = size == tablet ? 44.0 : 16.0;
+      expect(bold.left, closeTo(inset, 1));
+      expect(size.width - code.right, closeTo(inset, 1));
+      expect(bold.height, size == tablet ? 60 : 48);
       await snapshot(t, 'format');
+      final selection = canvas(t).controller.selection;
+      await press(t, label('文字颜色'));
+      await press(t, label('文字绿'));
+      expect(canvas(t).controller.selection, selection);
+      expect(canvas(t).controller.getSelectionStyle().attributes['color']?.value, '#185636');
+      expect(
+        canvas(t).controller.document.collectStyle(selection.end, 1).attributes['color']?.value,
+        isNot('#185636'),
+      );
+      await press(t, label('高亮颜色'));
       await press(t, find.byTooltip('高亮黄'));
+      expect(find.byTooltip('高亮黄'), findsNothing);
       expect(
         canvas(t).controller.document.toDelta().toJson().any(
           (op) => op['attributes']?['background'] == '#ffed92',
         ),
         true,
       );
+      await press(t, label('关闭格式'));
       await press(t, label('添加'));
       const names = [
         '图片',
@@ -608,6 +872,10 @@ void main() {
       expect(find.byType(NoteEditorCanvas), findsOneWidget);
       await unmount(t);
       await openPage(t, id, size);
+      expect(
+        canvas(t).controller.document.collectStyle(selection.start, 1).attributes['color']?.value,
+        '#185636',
+      );
       expect(
         canvas(t).controller.document.toDelta().toJson().any(
           (op) => op['attributes']?['background'] == '#ffed92',

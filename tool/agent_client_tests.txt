@@ -6,6 +6,7 @@ test/agent_usage_page_test.dart
 test/agent_usage_diagnostics_test.dart
 test/conversation_file_lookup_test.dart
 test/conversation_note_confirmation_test.dart
+test/note_write_feedback_test.dart
 test/capability_scope_history_test.dart
 test/capability_selection_test.dart
 test/agent_question_summary_test.dart

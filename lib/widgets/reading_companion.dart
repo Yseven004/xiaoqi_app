@@ -58,7 +58,7 @@ import 'pdf_page_canvas.dart'
     show horizontalPdfPageTarget, verticalPdfPageTarget, viewportPdfPageLayout;
 import 'reflow_document_pager.dart';
 import 'reading_companion_explanation.dart';
-import '../features/capabilities/presentation/skill_presentation.dart';
+import 'note_write_feedback.dart';
 import 'reader_annotation_plan.dart';
 import 'xiaoqi_document_block_view.dart';
 
@@ -1694,9 +1694,7 @@ class ReadingCompanionState extends State<ReadingCompanion>
                             if (widget.onOpenNotes case final openNotes?)
                               IconButton(
                                 tooltip: '笔记',
-                                icon: CapabilityArtwork(
-                                  catalogId: 'notes',
-                                  kind: 'plugin',
+                                icon: NotebookStatusIcon(
                                   size: phone ? 20 : 25.5,
                                 ),
                                 onPressed: openNotes,

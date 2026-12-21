@@ -7,7 +7,7 @@
 | 位置 | 本版行为 |
 | --- | --- |
 | 市场 → 我的 → 官方内置 → Agent 系统组件 | 19 篇文章逐行打开。9 篇原组件、6 篇独立机制、4 篇指南。总览在《能力运行时》，原常开开关换成右箭头。 |
-| 超级阅读器 | 进入文章默认连续滚动，菜单可选目录、左右翻页与字号。多页出现翻页按钮。支持暗夜模式和按账号、版本、文章恢复位置。只给技术文章和插图使用思源宋体子集。 |
+| 超级阅读器 | 进入文章默认连续滚动，菜单可选目录、左右翻页与字号。多页出现翻页按钮。支持暗夜模式和按账号、版本、文章恢复位置。技术文章和插图已于 12 月 21 日改为系统字体。 |
 | 分享 | 合集用 `/docs/`，文章用 `/docs/tools`，章节用 `/docs/tools#execution`。服务端返回匿名 HTML，使用本地样式、脚本和字体，外部参考由读者主动打开。 |
 | 用户 → 记忆系统、使用统计 | 编辑一份最多 2,000 字的设备文档。统计按日期和学习任务筛选，服务端先汇总再分页，页面不展示模型。账号切换丢弃过时结果。 |
 | 设置 | 找回邮箱、备份与恢复、版本与更新、退出登录。保留未绑定提示、资料恢复检查和取消操作。 |
@@ -48,14 +48,14 @@
 
 ## 资源和复现
 
-[思源宋体](https://github.com/adobe-fonts/source-han-serif)使用 Adobe CN SubsetOTF 2.003 的 Regular、Bold，按 [SIL OFL](../../xiaoqi_harness/genkit_server/pi_resources/fonts/OFL.txt)保留许可并为子集改名。原始文件名为 `SourceHanSerifCN-Regular.otf` 和 `SourceHanSerifCN-Bold.otf`，下列哈希用于核对原始字体。
+旧版使用 [思源宋体](https://github.com/adobe-fonts/source-han-serif) Adobe CN SubsetOTF 2.003 的 Regular、Bold，当时按 SIL OFL 保留许可并为子集改名。原始文件名为 `SourceHanSerifCN-Regular.otf` 和 `SourceHanSerifCN-Bold.otf`，下列哈希用于核对原始字体。
 
 | 字重 | 原始 SHA-256 |
 | --- | --- |
 | Regular | `3754EA669C530E2473354F8F6D9F79680A44D7E26EC7D00EEABEE4A7E0753C5D` |
 | Bold | `4EE555AE58B3D22F6A95C2C494F2C36B7CCCFC1D2224635F6461A03756F0E3C1` |
 
-修改正文后，用安装了 fonttools 的 Python 执行 [字体脚本](../../tool/subset_pi_docs.py)，传入含 Regular.otf、Bold.otf、OFL.txt 的目录。客户端与服务端运行镜像都从同一资源目录读取。发布工作流和指纹已包含资源目录。浏览器验证脚本使用本地 Playwright 和 Edge，在回环地址启动并关闭独立的文档服务。
+[2026-12-21 调整](2026-12-21-chat-reading-feedback.md)后，客户端和分享网页改用系统字体，文档专用字体、许可副本和子集生成脚本一并移除，后续修改正文无需生成字体。浏览器验证脚本使用本地 Playwright 和 Edge，在回环地址启动并关闭独立的文档服务。
 
 ## 继续验收和发布条件
 

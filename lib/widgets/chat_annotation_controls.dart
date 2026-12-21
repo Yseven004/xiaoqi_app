@@ -14,6 +14,7 @@ import 'annotation_sheet.dart';
 import 'app_toast.dart';
 import 'chat_annotated_markdown.dart';
 import 'learning_controls.dart' show isLearningTablet;
+import 'reply_markdown_theme.dart' show replyListItemBoundary;
 
 /// Keep source links selectable, with an explicit blue independent of theme.
 InlineSpan chatAnnotationLinkSpan(LinkBuildDetails link) {
@@ -1125,11 +1126,14 @@ class ChatAnnotationCountChip extends StatelessWidget {
         );
 }
 
-/// Measures the quote against the rendered paragraphs, in the root's coordinates.
-List<Rect> chatTextQuoteBoxes(RenderBox root, ChatAnnotation annotation) {
-  final paragraphs =
-      <({RenderParagraph box, String text, int start, int offset})>[];
-  var plain = '';
+typedef _ChatRun = ({RenderParagraph box, String text, int start, int offset});
+
+String _renderedChatText(
+  RenderObject root, {
+  List<_ChatRun>? paragraphs,
+  Set<int>? listBreaks,
+}) {
+  final plain = StringBuffer();
   void visit(RenderObject object) {
     if (object is RenderChatInlineAnnotationPin) return;
     if (object is RenderParagraph) {
@@ -1141,13 +1145,13 @@ List<Rect> chatTextQuoteBoxes(RenderBox root, ChatAnnotation annotation) {
         if (current is TextSpan) {
           final text = current.text ?? '';
           if (text.isNotEmpty) {
-            paragraphs.add((
+            paragraphs?.add((
               box: object,
               text: text,
               start: plain.length,
               offset: offset,
             ));
-            plain += text;
+            plain.write(text);
             offset += text.length;
           }
           current.children?.forEach(span);
@@ -1158,12 +1162,57 @@ List<Rect> chatTextQuoteBoxes(RenderBox root, ChatAnnotation annotation) {
       }
 
       span(object.text);
+    } else if (listBreaks != null &&
+        object is RenderMetaData &&
+        object.metaData == replyListItemBoundary) {
+      listBreaks.add(plain.length);
+      object.visitChildren(visit);
+      listBreaks.add(plain.length);
     } else {
       object.visitChildren(visit);
     }
   }
 
   visit(root);
+  return plain.toString();
+}
+
+/// SelectionArea joins distinct paragraphs without separators. Restore only
+/// real list boundaries on export, leaving selection and annotation offsets
+/// in Flutter's original coordinate space.
+String chatSelectionForExport(RenderObject root, String text, int? start) {
+  if (!text.contains('. ') && !text.contains('• ')) return text;
+  final breaks = <int>{};
+  final plain = _renderedChatText(root, listBreaks: breaks);
+  if (breaks.isEmpty) return text;
+  if (start == null ||
+      start < 0 ||
+      start > plain.length ||
+      !plain.startsWith(text, start)) {
+    start = plain.indexOf(text);
+    // Never guess where a repeated or partially rendered selection came from.
+    if (start < 0 || plain.indexOf(text, start + 1) != -1) return text;
+  }
+  final result = StringBuffer();
+  var last = 0;
+  for (final position in breaks) {
+    final at = position - start;
+    if (at <= 0 ||
+        at >= text.length ||
+        text[at - 1] == '\n' ||
+        text[at] == '\n') {
+      continue;
+    }
+    result.writeln(text.substring(last, at));
+    last = at;
+  }
+  return (result..write(text.substring(last))).toString();
+}
+
+/// Measures the quote against the rendered paragraphs, in the root's coordinates.
+List<Rect> chatTextQuoteBoxes(RenderBox root, ChatAnnotation annotation) {
+  final paragraphs = <_ChatRun>[];
+  final plain = _renderedChatText(root, paragraphs: paragraphs);
   final range = locateChatQuote(
     plain,
     annotation.quote,

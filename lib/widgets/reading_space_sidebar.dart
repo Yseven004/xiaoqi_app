@@ -242,6 +242,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
               record,
       ];
       final byId = <int, List<AiConversationRecord>>{};
+      final bookIds = {for (final item in allBooks) ?item.book.id};
       final byTitle = <String, int>{
         for (final item in allBooks)
           if (item.book.id != null && item.book.title.trim().isNotEmpty)
@@ -258,7 +259,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
           continue;
         }
         final id = record.bookId ?? byTitle[record.bookName.trim()];
-        if (id == null || !allBooks.any((item) => item.book.id == id)) {
+        if (id == null || !bookIds.contains(id)) {
           independent.add(record);
           continue;
         }
@@ -830,25 +831,7 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            ListView(
-              primary: false,
-              // The list scrolls behind the capsule. Only the last row needs clearance.
-              padding: EdgeInsets.fromLTRB(11, 0, 11, clearance + 12),
-              children: [
-                _buildQuickActions(),
-                if (_loading)
-                  _buildLoadingSkeleton()
-                else if (_error != null)
-                  _buildErrorState()
-                else if (_learningMode) ...[
-                  _buildLearningTasks(constraints.maxHeight - clearance),
-                  _buildCurrentConversationSection(),
-                ] else ...[
-                  _buildCompanionHistory(),
-                  _buildCurrentConversationSection(),
-                ],
-              ],
-            ),
+            _buildHistoryList(constraints.maxHeight - clearance, clearance),
             Positioned(
               left: inset,
               right: inset,
@@ -1355,17 +1338,21 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
     ];
   }
 
-  Widget _buildCompanionHistory() => _buildSection(
-    title: '伴读历史',
-    headerHeight: _phone ? 30 : 44,
-    children: [
-      for (final item in _books) _buildBookGroup(item),
-      if (_books.isEmpty)
-        _EmptyRow(text: '暂无伴读记录', icon: PhosphorIconsRegular.bookOpen),
-    ],
-  );
-
-  Widget _buildCurrentConversationSection() {
+  // Keep rows in the outer viewport. A Column containing an entire history
+  // mounts all its labels, status listeners and covers during the slide.
+  Widget _buildHistoryList(double availableHeight, double clearance) {
+    final padding = EdgeInsets.fromLTRB(11, 0, 11, clearance + 12);
+    final actions = _buildQuickActions();
+    if (_loading || _error != null) {
+      return ListView(
+        primary: false,
+        padding: padding,
+        children: [
+          actions,
+          _loading ? _buildLoadingSkeleton() : _buildErrorState(),
+        ],
+      );
+    }
     final bookId = _learningMode ? null : widget.currentBookId;
     final bookName = (_bookNamesById[bookId] ?? widget.currentBookTitle)
         .trim()
@@ -1380,22 +1367,54 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
         ? _independentConversations
         : _bookConversations[bookId] ?? const <AiConversationRecord>[];
     final selecting = _isSelectingConversationGroup(bookId);
-    return _buildSection(
-      title: title,
-      headerHeight: _phone ? 30 : 44,
-      topGap: _learningMode || _phone ? 0 : 13,
-      children: [
-        if (selecting) _buildSelectionHeader(),
-        if (records.isEmpty)
-          const _ChildTextRow(text: '暂无对话记录')
-        else
-          ..._buildDatedConversationRows(
-            records,
-            bookId: bookId,
-            groupTitle: title,
-          ),
-        if (selecting) _buildConversationSelectionActions(records),
+    final reserveMarker =
+        !_selectionMode &&
+        records.any((record) => record.id == widget.activeConversationId);
+    final leading = <Widget>[
+      actions,
+      if (_learningMode)
+        _buildLearningTasks(availableHeight)
+      else ...[
+        _buildSection(
+          title: '伴读历史',
+          headerHeight: _phone ? 30 : 44,
+          bottomPadding: 0,
+          children: const [],
+        ),
+        if (_books.isEmpty)
+          _EmptyRow(text: '暂无伴读记录', icon: PhosphorIconsRegular.bookOpen),
+        for (final item in _books)
+          Builder(builder: (_) => _buildBookGroup(item)),
+        const SizedBox(height: 5),
       ],
+      _buildSection(
+        title: title,
+        headerHeight: _phone ? 30 : 44,
+        topGap: _learningMode || _phone ? 0 : 13,
+        bottomPadding: 0,
+        children: const [],
+      ),
+      if (selecting) _buildSelectionHeader(),
+      if (records.isEmpty) const _ChildTextRow(text: '暂无对话记录'),
+    ];
+    return ListView.builder(
+      primary: false,
+      padding: padding.add(const EdgeInsets.only(bottom: 5)),
+      itemCount: leading.length + records.length + (selecting ? 1 : 0),
+      itemBuilder: (_, index) {
+        if (index < leading.length) return leading[index];
+        final row = index - leading.length;
+        if (row == records.length) {
+          return _buildConversationSelectionActions(records);
+        }
+        return _datedRow(
+          records,
+          row,
+          bookId,
+          title,
+          reserveMarker: reserveMarker,
+        );
+      },
     );
   }
 
@@ -1524,69 +1543,73 @@ class ReadingSpaceSidebarState extends State<ReadingSpaceSidebar> {
 
   Widget _buildConversationChildren(BookLibraryItem item) {
     final conversations = _bookConversations[item.book.id] ?? const [];
+    final reserveMarker =
+        !_selectionMode &&
+        conversations.any((record) => record.id == widget.activeConversationId);
     return _ChildList(
       children: [
         if (conversations.isEmpty)
           const _ChildTextRow(text: '暂无对话记录')
         else
-          ..._buildDatedConversationRows(
-            conversations,
-            bookId: item.book.id,
-            groupTitle: item.book.title,
-            compact: true,
-          ),
+          for (var i = 0; i < conversations.length; i++)
+            _datedRow(
+              conversations,
+              i,
+              item.book.id,
+              item.book.title,
+              compact: true,
+              reserveMarker: reserveMarker,
+            ),
         if (_isSelectingConversationGroup(item.book.id))
           _buildConversationSelectionActions(_selectionRecords),
       ],
     );
   }
 
-  List<Widget> _buildDatedConversationRows(
-    List<AiConversationRecord> source, {
+  Widget _datedRow(
+    List<AiConversationRecord> source,
+    int index,
     int? bookId,
-    required String groupTitle,
+    String groupTitle, {
+    required bool reserveMarker,
     bool compact = false,
   }) {
-    final children = <Widget>[];
-    final reserveMarker =
-        !_selectionMode &&
-        source.any((record) => record.id == widget.activeConversationId);
-    String? previousDate;
-    for (final record in source) {
-      final date = _conversationDateLabel(_historyDate(record));
-      if (date != previousDate) {
-        previousDate = date;
-        children.add(
-          Padding(
-            padding: EdgeInsets.fromLTRB(9, _phone ? 2 : 5, 8, 1),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 22),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  date,
-                  style: const TextStyle(
-                    color: _mutedInk,
-                    fontFamily: 'NotoSansCJKSC',
-                    fontSize: 12,
-                  ),
+    final record = source[index];
+    final date = _conversationDateLabel(_historyDate(record));
+    final row = _buildConversationRow(
+      record,
+      bookId: bookId,
+      groupTitle: groupTitle,
+      reserveMarker: reserveMarker,
+      compact: compact,
+    );
+    if (index > 0 &&
+        date == _conversationDateLabel(_historyDate(source[index - 1]))) {
+      return row;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(9, _phone ? 2 : 5, 8, 1),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 22),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                date,
+                style: const TextStyle(
+                  color: _mutedInk,
+                  fontFamily: 'NotoSansCJKSC',
+                  fontSize: 12,
                 ),
               ),
             ),
           ),
-        );
-      }
-      children.add(
-        _buildConversationRow(
-          record,
-          bookId: bookId,
-          groupTitle: groupTitle,
-          reserveMarker: reserveMarker,
-          compact: compact,
         ),
-      );
-    }
-    return children;
+        row,
+      ],
+    );
   }
 
   String _conversationDateLabel(DateTime dateTime) {

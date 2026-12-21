@@ -87,7 +87,6 @@ flutter:
     - shaders/companion_pdf_night.frag
     - shaders/pi_login_sky.frag
   assets:
-    - xiaoqi_harness/genkit_server/pi_resources/fonts/OFL.txt
     - assets/
     - assets/builtin_plugins/skill_creator/plugin.json
     - assets/builtin_plugins/skill_creator/skills/create-skill/SKILL.md
@@ -116,11 +115,6 @@ flutter:
     - assets/icons/editor/
     - assets/icons/note_format/
   fonts:
-    - family: PiDocumentSerif
-      fonts:
-        - asset: xiaoqi_harness/genkit_server/pi_resources/fonts/PiDoc-Regular.otf
-        - asset: xiaoqi_harness/genkit_server/pi_resources/fonts/PiDoc-Bold.otf
-          weight: 700
     - family: NotoSerifCJKSC
       fonts:
         - asset: assets/fonts/NotoSerifCJKsc-Regular.otf

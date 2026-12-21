@@ -1674,6 +1674,8 @@ class _ReportPageState extends State<_ReportPage>
                             builder: (body) => GptMarkdown(
                               body,
                               style: replyBodyStyle(context),
+                              orderedListBuilder: replyOrderedListItem,
+                              unOrderedListBuilder: replyUnorderedListItem,
                               styleSheet:
                                   Theme.of(context).brightness ==
                                       Brightness.dark

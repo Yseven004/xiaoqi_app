@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../features/study_notes/note_element.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:flutter_quill/quill_delta.dart' show Delta;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/study_notes/note_figure.dart';
@@ -70,10 +71,102 @@ class NoteEditorController extends quill.QuillController {
   NoteEditorController({
     required super.document,
     required super.selection,
-    super.onReplaceText,
+    this.allowReplacement,
   });
 
+  final bool Function(int, int, Object?)? allowReplacement;
   bool selectionWithoutIme = false;
+
+  // These choices belong to this editor, not to the character at the caret.
+  // Style.put retains an explicit null, so clearing wins over adjacent ink.
+  quill.Style _typingColors = const quill.Style();
+
+  void chooseColor(quill.Attribute<String?> attribute) {
+    _typingColors = _typingColors.put(attribute);
+    if (selection.isCollapsed) {
+      notifyListeners();
+    } else {
+      formatSelection(attribute);
+    }
+  }
+
+  @override
+  quill.Style getSelectionStyle() {
+    final style = super.getSelectionStyle();
+    return selection.isCollapsed ? style.mergeAll(_typingColors) : style;
+  }
+
+  @override
+  void replaceText(
+    int index,
+    int len,
+    Object? data,
+    TextSelection? textSelection, {
+    bool ignoreFocus = false,
+    bool shouldNotifyListeners = true,
+  }) {
+    // An insertion at a media edge can be redirected to another paragraph.
+    // Apply colour only in the replacement that actually inserts the text.
+    if (allowReplacement?.call(index, len, data) == false) return;
+    final typing =
+        _typingColors.isNotEmpty &&
+        data is String &&
+        data.isNotEmpty &&
+        data != '\n';
+    super.replaceText(
+      index,
+      len,
+      data,
+      textSelection,
+      ignoreFocus: ignoreFocus,
+      shouldNotifyListeners: !typing && shouldNotifyListeners,
+    );
+    if (!typing) return;
+
+    _applyTypingColors(index, data);
+    if (shouldNotifyListeners) {
+      ignoreFocusOnTextChange = ignoreFocus;
+      notifyListeners();
+      ignoreFocusOnTextChange = false;
+    }
+  }
+
+  // Quill's one-shot toggledStyle skips some IME replacements. Apply only
+  // the chosen attributes to inserted characters, never to line endings.
+  void _applyTypingColors(int index, String text) {
+    final inherited = document.collectStyle(index, text.length).attributes;
+    final colors = _typingColors.toJson()!;
+    // collectStyle reports common attributes only. In a mixed range a
+    // missing key does not guarantee that every character is uncoloured.
+    if (colors.entries.every(
+      (color) => inherited[color.key]?.value == color.value &&
+          (color.value != null || text.length == 1),
+    )) {
+      return;
+    }
+    final change = Delta();
+    var cursor = 0;
+    for (final run in RegExp(r'[^\n]+').allMatches(text)) {
+      change
+        ..retain(index + run.start - cursor)
+        ..retain(run.end - run.start, colors);
+      cursor = index + run.end;
+    }
+    if (change.isNotEmpty) document.compose(change, quill.ChangeSource.local);
+  }
+
+  @override
+  void updateSelection(TextSelection textSelection, quill.ChangeSource source) {
+    // Quill 11.5 clears pending inline attributes even when the keyboard just
+    // echoes the same caret. Preserve them across that echo, not a real move.
+    final pending = toggledStyle;
+    final sameCaret = source == quill.ChangeSource.local &&
+        selection.isCollapsed &&
+        textSelection.isCollapsed &&
+        selection.extentOffset == textSelection.extentOffset;
+    super.updateSelection(textSelection, source);
+    if (sameCaret && pending.isNotEmpty) toggledStyle = pending;
+  }
 
   // Quill clears its one-shot flag on the first request, but a selection
   // change and a subsequent handle drag can each request the keyboard again.

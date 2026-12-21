@@ -33,6 +33,24 @@ bool requestsNoteEdit(String text) {
   ).hasMatch(text);
 }
 
+bool isNoteContentWrite(Object? operation) =>
+    operation is Map &&
+    const {
+      'create',
+      'append',
+      'replace',
+      'merge',
+      'attach',
+      'format',
+      'draw',
+      'layout_media',
+      'edit_figure',
+      'edit_table',
+      'edit_element',
+      'edit_stroke',
+      'layout_figure',
+    }.contains(operation['action']);
+
 Future<Map<String, dynamic>> runConversationNoteAction({
   required BuildContext context,
   required Map<dynamic, dynamic> interrupt,

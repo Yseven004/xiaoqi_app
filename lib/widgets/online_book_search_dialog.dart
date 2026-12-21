@@ -25,6 +25,7 @@ import '../services/book_library_service.dart';
 import '../services/home_chat_model_preferences.dart';
 import '../services/online_book_import.dart';
 import 'reading_book_cloud_choice.dart';
+import 'reply_markdown_theme.dart';
 import '../services/online_book_search.dart';
 import '../services/online_book_search_suggestions.dart';
 import '../utils/isbn.dart';
@@ -686,6 +687,8 @@ class _OnlineBookSearchDialogState extends State<_OnlineBookSearchDialog>
                 : SelectionArea(
                     child: GptMarkdown(
                       text,
+                      orderedListBuilder: replyOrderedListItem,
+                      unOrderedListBuilder: replyUnorderedListItem,
                       style: const TextStyle(
                         color: BookFlowTheme.ink,
                         fontSize: 15,

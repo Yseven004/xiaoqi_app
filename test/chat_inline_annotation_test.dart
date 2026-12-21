@@ -5,6 +5,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:xiaoqi_app/models/chat_annotation.dart';
 import 'package:xiaoqi_app/widgets/chat_annotated_markdown.dart';
 import 'package:xiaoqi_app/widgets/chat_annotation_controls.dart';
+import 'package:xiaoqi_app/widgets/reply_markdown_theme.dart';
 
 void main() {
   Future<void> show(
@@ -12,6 +13,8 @@ void main() {
     String text,
     List<ChatAnnotation> annotations, {
     double width = 300,
+    ValueChanged<String>? onSelection,
+    bool streaming = false,
     void Function(ChatAnnotation, Offset)? onTap,
     void Function(String, String)? onLink,
   }) async {
@@ -30,14 +33,18 @@ void main() {
                 },
                 onTapAnnotation: onTap ?? (_, _) {},
                 child: SelectionArea(
+                  onSelectionChanged: (value) =>
+                      onSelection?.call(value?.plainText ?? ''),
                   child: Container(
                     key: const ValueKey('source'),
                     child: ChatAnnotatedMarkdown(
                       markdown: GptMarkdown(
                         text,
+                        orderedListBuilder: replyOrderedListItem,
+                        unOrderedListBuilder: replyUnorderedListItem,
                         style: const TextStyle(fontSize: 16, height: 1.55),
                         animation: GptMarkdownAnimation.none,
-                        isStreaming: false,
+                        isStreaming: streaming,
                         blockAnimation: GptMarkdownBlockAnimation.none,
                         useDollarSignsForLatex: false,
                         onLinkTap: onLink,
@@ -54,6 +61,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }
+
+  testWidgets('selection includes list markers in live and annotated replies', (
+    tester,
+  ) async {
+    const annotation = ChatAnnotation(id: 'a', quote: '标题');
+    for (final mode in ['live', 'complete', 'annotated']) {
+      var selected = '';
+      await show(
+        tester,
+        '1. **标题**\n2. 下一行\n\n- 重点',
+        mode == 'annotated' ? [annotation] : [],
+        streaming: mode == 'live',
+        onSelection: (text) => selected = text,
+      );
+      tester
+          .state<SelectionAreaState>(find.byType(SelectionArea))
+          .selectableRegion
+          .selectAll(SelectionChangedCause.keyboard);
+      await tester.pump();
+      expect(selected, contains('1. 标题'), reason: mode);
+      expect(selected, contains('2. 下一行'), reason: mode);
+      expect(selected, contains('• 重点'), reason: mode);
+      final root = tester.renderObject(find.byKey(const ValueKey('source')));
+      expect(
+        chatSelectionForExport(root, selected, 0),
+        '1. 标题\n2. 下一行\n• 重点',
+        reason: mode,
+      );
+      expect(chatSelectionForExport(root, '题2. 下', 4), '题\n2. 下');
+      expect(chatSelectionForExport(root, '2. 下一行', 5), '2. 下一行');
+      expect(
+        chatTextQuoteBoxes(
+          root as RenderBox,
+          const ChatAnnotation(id: 'marker', quote: '2. 下一行'),
+        ),
+        isNotEmpty,
+      );
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
 
   List<Rect> boxes(WidgetTester tester, ChatAnnotation annotation) {
     final root = tester.renderObject<RenderBox>(

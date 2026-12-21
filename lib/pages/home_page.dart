@@ -95,6 +95,7 @@ import 'pi_account_page.dart';
 import 'pi_profile_editor_page.dart';
 import 'package:pi_resources/note_templates.dart';
 import 'package:pi_resources/note_canvas.dart';
+import 'package:pi_resources/note_commands.dart' show noteDraftOnly;
 import '../services/agent_interrupts.dart';
 import '../services/agent_task_failure_notice.dart';
 import '../services/agent_memory_store.dart';
@@ -154,6 +155,7 @@ import '../widgets/pi_press_theme.dart' show PiPressTheme;
 import '../widgets/media_outline.dart';
 import '../widgets/online_book_search_dialog.dart';
 import '../widgets/reading_sidebar_host.dart';
+import '../widgets/note_write_feedback.dart';
 import '../widgets/reading_space_sidebar.dart';
 import '../widgets/reading_task_switcher.dart';
 import '../widgets/reading_companion.dart';
@@ -491,6 +493,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<Uri>? _capabilityLinks;
   final _openingCapabilityLinks = <(String, String, String)>{};
   final _sidebarStatus = ConversationSidebarStatusStore.instance;
+  final _noteFeedback = NoteWriteFeedback();
   final _composerController = CapabilityTagTextController();
   final _composerKey = GlobalKey<_HomeComposerState>();
   final _composerFocusNode = FocusNode();
@@ -905,6 +908,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _capabilityHeartbeatTimer?.cancel();
     _abortActiveAgentTurn?.call();
     _abortActiveAgentTurn = null;
+    _noteFeedback.dispose();
     _streamingReply.dispose();
     _streamingReadingEvidence.dispose();
     _agentStreamPresentation.dispose();
@@ -6099,6 +6103,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     var bookSearchId = recovery?['book_search_reference'] as String?;
     final backgroundStartedAt = DateTime.now();
     try {
+      if (isCurrent() &&
+          deviceOwner != null &&
+          allowNoteTools &&
+          cloud.emailSessionRevision.value == accountRevision &&
+          recovery == null &&
+          !noteDraftOnly(currentTurnText) &&
+          (nativeNotesEnabled ||
+              selectedTools(capability)
+                  .map(selectedBuiltinId)
+                  .contains(superNotesId) ||
+              (!question.isQuestionAnswer &&
+                  requestsNoteEdit(currentTurnText)))) {
+        _noteFeedback.beginAgent(generation, conversationId);
+      }
       genkit_client.AgentTurn<Map<String, dynamic>>? restoredTurn;
       var surfaceTurnMetadata = turnMetadata;
       final recoveryStatus = recovery?['status'] as String?;
@@ -6691,6 +6709,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               return null;
             }
             final command=AppCommand.parse(input['operation'] as Map);
+            if (command.action == AppAction.captureQuote) {
+              _noteFeedback.beginAgent(generation, conversationId);
+            }
             _agentStreamPresentation.value=_agentStreamPresentation.value
               .copyWith(currentStep:command.action.title);
             final result=await _appAction(command,operationId:'$taskId/${interrupt.ref}',
@@ -6699,6 +6720,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   !question.isQuestionAnswer && requestsNoteEdit(currentTurnText)?
                 history.where((m)=>!m.isUser && !m.isDeletedMarker).lastOrNull:null);
             if(!sameActionContext())return null;
+            if (command.action == AppAction.captureQuote) {
+              _noteFeedback.finishAgentExcerpt(generation, result);
+            }
             return interrupt.respond(result);
           }
           if (input['type'] == 'note_device_operation' &&
@@ -6720,6 +6744,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             }
             _agentStreamPresentation.value = _agentStreamPresentation.value
                 .copyWith(currentStep: '正在处理笔记操作');
+            final writing = isNoteContentWrite(input['operation']);
+            if (writing) _noteFeedback.beginAgent(generation, conversationId);
             final result = await runConversationNoteAction(
               context: context,
               interrupt: input,
@@ -6738,6 +6764,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   .where((attachment) => !attachment.isAnnotationExplanation),
             );
             if (!notesActive()) return null;
+            if (writing && result['status'] == 'saved') {
+              _noteFeedback.finishAgent(
+                generation,
+                saved: result['replayed'] != true,
+              );
+            } else if (const {
+              'cancelled',
+              'skipped',
+            }.contains(result['status'])) {
+              _noteFeedback.finishAgent(generation);
+            }
             return interrupt.respond(result);
           }
           if (input['type'] == 'capability_refresh') {
@@ -7065,10 +7102,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (sameActionContext()) _recheckTask(taskId);
         return null;
       }
+      final updates = response.state?['learning_notes'];
       if (nativeNotesEnabled &&
-          response.state?['learning_notes_task_id'] == taskId) {
+          response.state?['learning_notes_task_id'] == taskId &&
+          updates is List &&
+          updates.isNotEmpty) {
+        if (!sameActionContext()) return null;
+        _noteFeedback.beginAgent(generation, conversationId);
         final notice = await LearningNotesService.accept(
-          response.state?['learning_notes'],
+          updates,
           capability: capability,
           conversationId: conversationId,
           messageId: question.id,
@@ -7076,7 +7118,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           isCurrent: sameActionContext,
         );
         if (!sameActionContext()) return null;
-        if (notice != null && mounted) AppToast.show(context, notice);
+        _noteFeedback.finishAgent(generation, saved: notice?.saved == true);
+        if (notice?.error case final error?) {
+          if (mounted) AppToast.show(context, error);
+        }
       }
       final createdSkill =
           CreatedSkillReceipt.fromTaskArtifactMetadata(
@@ -7219,6 +7264,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         restoreQuestionSubmission: failedQuestionSubmission != null,
       );
     } finally {
+      _noteFeedback.finishAgent(generation);
       if (_isCurrentRequest(generation, conversationId)) {
         _abortActiveAgentTurn = null;
       }
@@ -8785,6 +8831,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   void _clearStreamingReply({bool keepPausedQuestion = false}) {
+    _noteFeedback.cancelAgent();
     if (!keepPausedQuestion || _agentClarification.value?.paused != true) {
       _clearAgentClarification();
     }
@@ -9306,6 +9353,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _activeCapabilityTaskId = taskId;
     if (!completedAtOpen) _leaseCapabilityTask(taskId);
     _clearStreamingReply();
+    if (!completedAtOpen &&
+        CapabilityCloudSync.instance.toolAvailable(noteEditorId) &&
+        selectedTools(message.capabilityMetadata)
+            .map(selectedBuiltinId)
+            .contains(superNotesId)) {
+      _noteFeedback.beginAgent(generation, record.id);
+    }
     _agentProcessDetails.addAll(
       _followUpReceipts(
         task['steering_receipts'],
@@ -9637,6 +9691,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final message = _conversation?.nodeById(messageId);
         final owner = await cloud.capabilityOwnerEmail;
         if (message != null && owner != null && isCurrent()) {
+          _noteFeedback.beginAgent(generation, conversationId);
           final notice = await LearningNotesService.accept(
             updates,
             capability: message.capabilityMetadata,
@@ -9645,8 +9700,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             owner: owner,
             isCurrent: isCurrent,
           );
-          if (notice != null && isCurrent() && mounted) {
-            AppToast.show(context, notice);
+          if (!isCurrent()) return;
+          _noteFeedback.finishAgent(generation, saved: notice?.saved == true);
+          if (notice?.error case final error?) {
+            if (mounted) AppToast.show(context, error);
           }
         }
       }
@@ -9766,6 +9823,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       }
     } finally {
+      _noteFeedback.finishAgent(generation);
       if (mounted && generation == _requestGeneration) {
         setState(() {
           _isGenerating = false;
@@ -10564,6 +10622,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
     if (replyParentId == null || conversationId == null) return;
     final stoppedGeneration = ++_requestGeneration;
+    _noteFeedback.cancelAgent();
     final pause = ReplyPauseIntent(conversationId, revision, stoppedGeneration);
     setState(() => _pendingPauses[replyParentId] = pause);
     _taskRecheck?.cancel();
@@ -10825,13 +10884,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         : '';
     try {
       await _showKeyboardStableDialog<void>(
-        (_) => NoteManagementPage(
-          asPanel: true,
-          initialBookId: bookId,
-          taskId: _readingCompanionOpen
-              ? _learningReaderTaskId ?? conversation?.learningTaskId
-              : conversation?.learningTaskId ?? _selectedLearningTask?.id,
-          initialBookName: bookName,
+        (_) => NoteFeedbackScope(
+          conversation: conversation?.id,
+          notifier: _noteFeedback,
+          child: NoteManagementPage(
+            asPanel: true,
+            initialBookId: bookId,
+            taskId: _readingCompanionOpen
+                ? _learningReaderTaskId ?? conversation?.learningTaskId
+                : conversation?.learningTaskId ?? _selectedLearningTask?.id,
+            initialBookName: bookName,
+          ),
         ),
         slideFromBottom: true,
         safeArea: false,
@@ -12099,6 +12162,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _onLearningAccountChanged() {
     if (!mounted) return;
+    _noteFeedback.reset();
     _releaseDeferredFollowUps();
     _readingPositions.navigation++;
     _readingPositions = ChatReadingMemory();
@@ -13232,7 +13296,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   SidebarConversationStatus? _sidebarStatusFor(AiConversationRecord stored) {
     final record = _conversation?.id == stored.id ? _conversation! : stored;
-    final question = record.messages.where((node) => node.isUser).lastOrNull;
+    final question = record.latestUserMessage;
     if (_stoppingTaskIds.contains(question?.agentTaskId)) {
       return SidebarConversationStatus.pausing;
     }
@@ -14031,7 +14095,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           !_showsAgentQuestion(_agentClarification.value),
       onOpen: _commitSidebarOpen,
       sidebarBuilder: _buildReadingSidebar,
-      child: _buildHomeCanvas(context),
+      child: NoteFeedbackScope(
+        conversation: _conversation?.id,
+        notifier: _noteFeedback,
+        child: _buildHomeCanvas(context),
+      ),
     );
   }
 
@@ -14636,11 +14704,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ?actions,
           IconButton(
             tooltip: '笔记',
-            icon: CapabilityArtwork(
-              catalogId: 'notes',
-              kind: 'plugin',
-              size: wide ? 25.5 : 22,
-            ),
+            icon: NotebookStatusIcon(size: wide ? 25.5 : 22),
             onPressed: () {
               _readingCompanionKey.currentState?.closeReaderPanelForBack();
               unawaited(_openNotesPanel());
@@ -14730,11 +14794,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                       width: 44,
                       height: 44,
                       child: Center(
-                        child: CapabilityArtwork(
-                          catalogId: 'notes',
-                          kind: 'plugin',
-                          size: _topBarIconSize,
-                        ),
+                        child: NotebookStatusIcon(size: _topBarIconSize),
                       ),
                     ),
                   ),
@@ -16424,6 +16484,8 @@ class _AgentProcessPanelState extends State<_AgentProcessPanel> {
                 padding: const EdgeInsets.only(left: 12, bottom: 6),
                 child: GptMarkdown(
                   processLine(row),
+                  orderedListBuilder: replyOrderedListItem,
+                  unOrderedListBuilder: replyUnorderedListItem,
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.45,
@@ -19936,6 +19998,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
     builder: (body) => GptMarkdown(
       linkKnownRepositories(body, sources),
       style: replyBodyStyle(context),
+      orderedListBuilder: replyOrderedListItem,
+      unOrderedListBuilder: replyUnorderedListItem,
       styleSheet: Theme.of(context).brightness == Brightness.dark
           ? const GptMarkdownStyleSheet()
           : replyMarkdownStyle,
@@ -20006,6 +20070,8 @@ class _ConversationMessagesState extends State<_ConversationMessages>
             layout.text,
             tableBuilder: layout.builder,
             style: replyBodyStyle(context),
+            orderedListBuilder: replyOrderedListItem,
+            unOrderedListBuilder: replyUnorderedListItem,
             styleSheet: dark
                 ? const GptMarkdownStyleSheet()
                 : replyMarkdownStyle,

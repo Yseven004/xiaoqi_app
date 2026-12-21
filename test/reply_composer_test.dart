@@ -19,7 +19,6 @@ void main() {
       const preview = bool.fromEnvironment('CAPTURE_PI_REPLY');
       if (preview) {
         for (final font in {
-          'NotoSerifCJKSC': 'assets/fonts/NotoSerifCJKsc-Regular.otf',
           'MaterialIcons': 'fonts/MaterialIcons-Regular.otf',
           'PiPreview': 'assets/fonts/NotoSansCJKsc-Regular.otf',
         }.entries) {

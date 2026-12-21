@@ -347,6 +347,8 @@ class _ReplyTableState extends State<ReplyTable> {
                   ? GptMarkdown(
                       value,
                       style: cellStyle,
+                      orderedListBuilder: config.orderedListBuilder,
+                      unOrderedListBuilder: config.unOrderedListBuilder,
                       textDirection: direction,
                       inlineLinkBuilder: config.inlineLinkBuilder,
                       inlineSourceTagBuilder: config.inlineSourceTagBuilder,

@@ -12,17 +12,19 @@ import 'package:xiaoqi_app/widgets/reflow_document_pager.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
-    const base = 'xiaoqi_harness/genkit_server/pi_resources/fonts/PiDoc';
-    await (FontLoader('PiDocumentSerif')
-          ..addFont(rootBundle.load('$base-Regular.otf'))
-          ..addFont(rootBundle.load('$base-Bold.otf')))
-        .load();
     await (FontLoader('NotoSansCJKSC')
           ..addFont(rootBundle.load('assets/fonts/NotoSansCJKsc-Regular.otf')))
         .load();
     await (FontLoader(
       'MaterialIcons',
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    await (FontLoader('packages/phosphoricons_flutter/PhosphorRegular')
+          ..addFont(
+            rootBundle.load(
+              'packages/phosphoricons_flutter/lib/fonts/Phosphor.ttf',
+            ),
+          ))
+        .load();
   });
   for (final width in [390, 1180]) {
     testWidgets('real document fonts, reader, navigation and share at $width', (

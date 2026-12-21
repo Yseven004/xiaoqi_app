@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:gpt_markdown/gpt_markdown.dart' show GptMarkdown;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -36,6 +37,20 @@ import 'package:xiaoqi_app/features/capabilities/presentation/capability_tag_tex
 import 'package:xiaoqi_app/widgets/composer_action_capsule.dart';
 
 const _canvas = ValueKey('image-border-regression');
+
+class _LongHistory extends AiConversationHistoryService {
+  _LongHistory(this.records);
+  final List<AiConversationRecord> records;
+
+  @override
+  Future<List<AiConversationRecord>> list({
+    int? bookId,
+    String bookName = '',
+    bool allBooks = false,
+    bool? companionMode,
+    String query = '',
+  }) async => records;
+}
 
 Future<File> _whiteImage(Directory root) async {
   final recorder = ui.PictureRecorder();
@@ -634,6 +649,131 @@ void main() {
       tester.getBottomLeft(tools.first).dy,
       lessThanOrEqualTo(tester.getTopLeft(image).dy),
     );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _settle(tester);
+  });
+
+  for (final companion in [false, true]) {
+    testWidgets('侧栏长历史只构建视口附近的会话 companion=$companion', (tester) async {
+      final now = DateTime.now();
+      final history = _LongHistory(
+        List.generate(160, (index) {
+          final date = now.subtract(Duration(minutes: index));
+          return AiConversationRecord(
+            id: 'history-$index',
+            title: '记录 $index',
+            createdAt: date,
+            updatedAt: date,
+            readingCompanion: companion,
+            messages: [
+              AiConversationMessage(text: '问题', isUser: true, createdAt: date),
+            ],
+          );
+        }),
+      );
+      final seen = <String>{};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReadingSpaceSidebar(
+            historyService: history,
+            companionMode: companion,
+            onNewConversation: () {},
+            onOpenBook: (_) {},
+            onOpenConversation: (_) {},
+            onOpenLibrary: () {},
+            onOpenExtensionMarket: () {},
+            onCreateLearningTask: () {},
+            statusForConversation: (record) {
+              seen.add(record.id);
+              return null;
+            },
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(seen.length, lessThan(40));
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(ListView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      for (var i = 0; i < 4 && find.text('记录 159').evaluate().isEmpty; i++) {
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pump();
+      }
+      expect(find.text('记录 159'), findsOneWidget);
+    });
+  }
+
+  testWidgets('长对话打开侧栏不重建回答和选区', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    final longText = List.generate(
+      50,
+      (i) =>
+          '### 原理 $i\n\n先列出最基本的事实，再从事实出发推导解决办法。\n\n1. **写清目标**\n2. 算出下限\n3. 重新设计',
+    ).join('\n\n');
+    await tester.runAsync(
+      () => AiConversationHistoryService.instance.save(
+        AiConversationRecord(
+          id: 'sidebar-long',
+          title: '长对话测试',
+          createdAt: now,
+          updatedAt: now,
+          messages: [
+            for (var i = 0; i < 40; ++i) ...[
+              AiConversationMessage(
+                text: '问题 $i',
+                isUser: true,
+                createdAt: now,
+              ),
+              AiConversationMessage(
+                text: i == 39 ? longText : '回答 $i',
+                isUser: false,
+                createdAt: now,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(const MaterialApp(home: HomePage()));
+    await _settle(tester);
+    final open = find.bySemanticsLabel('打开侧边栏').hitTestable().first;
+    await tester.tap(open);
+    await _settle(tester);
+    await tester.ensureVisible(find.text('长对话测试').first);
+    await tester.tap(find.text('长对话测试').first);
+    await _settle(tester);
+    await _settle(tester);
+    expect(find.byType(GptMarkdown), findsWidgets);
+    var rebuilds = 0;
+    final old = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, rebuilt) {
+      if (element.widget is GptMarkdown || element.widget is SelectionArea) {
+        rebuilds++;
+      }
+    };
+    try {
+      final center = tester.getCenter(open);
+      await tester.tapAt(center);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 55));
+      }
+      await _settle(tester);
+      expect(find.byType(ReadingSpaceSidebar), findsOneWidget);
+      expect(rebuilds, 0);
+    } finally {
+      debugOnRebuildDirtyWidget = old;
+    }
     await tester.pumpWidget(const SizedBox.shrink());
     await _settle(tester);
   });

@@ -20,6 +20,8 @@ void main() {
           contains("default-src 'none'"),
         );
         final html = await page.readAsString();
+        expect(html, contains('/docs/$edition.css?v=2'));
+        expect(html, isNot(contains('/docs/OFL.txt')));
         expect(html, contains(doc.abstract));
         expect(html, contains(const HtmlEscape().convert(doc.sources)));
         expect(html, isNot(contains('Authorization')));
@@ -61,13 +63,14 @@ void main() {
       ]);
       expect(practices['skills'], startsWith('---\nname: review-card\n'));
       expect(practices['mcp-tools']!.split('\n').map(jsonDecode).last['id'], 2);
-      for (final id in [
-        '$edition.js',
-        '$edition.css',
-        'PiDoc-Regular.otf',
-        'PiDoc-Bold.otf',
-        'OFL.txt',
-      ]) {
+      final css = await agentDocumentResponse('$edition.css').readAsString();
+      expect(css, contains('system-ui,sans-serif'));
+      expect(css, isNot(contains('@font-face')));
+      expect(css, isNot(contains('PiDoc')));
+      for (final id in ['PiDoc-Regular.otf', 'PiDoc-Bold.otf', 'OFL.txt']) {
+        expect(agentDocumentResponse(id).statusCode, 404);
+      }
+      for (final id in ['$edition.js', '$edition.css']) {
         final r = agentDocumentResponse(id);
         expect(r.statusCode, 200);
         expect((await r.read().expand((b) => b).length), greaterThan(100));

@@ -17,6 +17,7 @@ import 'companion_annotation_sheet.dart';
 import 'learning_art.dart';
 import 'media_outline.dart';
 import 'note_recycle_dialog.dart';
+import 'note_write_feedback.dart';
 import 'notebook_cover.dart';
 import 'notebook_editor_overlay.dart';
 
@@ -624,6 +625,8 @@ class _SheetState extends State<AddChatNoteSheet>
               ),
             ),
           ),
+          if (!widget.choosingTarget)
+            NoteExcerptUndoButton(task: widget.taskId, onUndone: _load),
           IconButton(
             tooltip: '搜索笔记',
             onPressed: () {

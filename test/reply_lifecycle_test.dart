@@ -758,7 +758,7 @@ void main() {
     final style = replyBodyStyle(
       tester.element(find.byType(ReplyActivityIcon)),
     );
-    expect(style.fontFamily, 'NotoSerifCJKSC');
+    expect(style.fontFamily, isNull);
     expect(style.color, const Color(0xff151515));
     expect(style.fontSize, 16);
     expect(style.height, 1.65);

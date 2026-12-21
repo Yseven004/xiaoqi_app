@@ -54,6 +54,8 @@ class ChatShareContent extends StatelessWidget {
           if (round.answer.isNotEmpty)
             GptMarkdown(
               round.answer,
+              orderedListBuilder: replyOrderedListItem,
+              unOrderedListBuilder: replyUnorderedListItem,
               animation: GptMarkdownAnimation.none,
               blockAnimation: GptMarkdownBlockAnimation.none,
               style: replyBodyStyle(

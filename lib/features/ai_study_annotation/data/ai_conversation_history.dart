@@ -630,7 +630,11 @@ class AiConversationRecord {
 
   /// The currently selected root-to-leaf path. Other answer versions and
   /// their continuations remain in [nodes].
-  List<AiConversationMessage> get messages {
+  // Both nodes and selectedChildren are immutable. A branch switch produces
+  // a new record, so status updates can reuse this path without walking it.
+  late final List<AiConversationMessage> messages = _visiblePath();
+
+  List<AiConversationMessage> _visiblePath() {
     if (nodes.isEmpty) return const [];
     final path = <AiConversationMessage>[];
     final visited = <String>{};
@@ -662,7 +666,7 @@ class AiConversationRecord {
       }
       parentKey = next.id;
     }
-    return path.toList(growable: false);
+    return List<AiConversationMessage>.unmodifiable(path);
   }
 
   AiConversationMessage? nodeById(String messageId) => _nodesById[messageId];
@@ -685,9 +689,8 @@ class AiConversationRecord {
     return active;
   }
 
-  AiConversationMessage? get latestUserMessage => messages
-      .where((message) => message.isUser && !message.isDeletedMarker)
-      .lastOrNull;
+  late final AiConversationMessage? latestUserMessage =
+      messages.reversed.where((message) => message.isUser).firstOrNull;
 
   String? get activeWorkId => latestUserMessage?.workId;
 

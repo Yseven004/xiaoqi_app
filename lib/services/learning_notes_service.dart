@@ -56,7 +56,7 @@ abstract final class LearningNotesService {
   static Future<List<Map<String, dynamic>>> topics(String owner) =>
       DatabaseService().learningNoteTopics(_scope(owner));
 
-  static Future<String?> accept(
+  static Future<({bool saved, String? error})?> accept(
     Object? raw, {
     required Map<String, Object?>? capability,
     required String conversationId,
@@ -98,10 +98,11 @@ abstract final class LearningNotesService {
       );
       if (!isCurrent()) return null;
       final error = await database.learningNoteError(scope, receipts);
-      if (error != null) return error;
-      return saved.isEmpty ? null : '已保存到「${saved.last.title}」';
+      if (!isCurrent()) return null;
+      if (error != null) return (saved: false, error: error);
+      return saved.isEmpty ? null : (saved: true, error: null);
     } on Object {
-      return '本次笔记未保存，原聊天和笔记已保留';
+      return (saved: false, error: '本次笔记未保存，原聊天和笔记已保留');
     }
   }
 }

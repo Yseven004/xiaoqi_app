@@ -173,7 +173,6 @@ class _DocumentState extends State<AgentDocumentPage> {
       _ => 18.0,
     };
     return original.copyWith(
-      fontFamily: 'PiDocumentSerif',
       fontSize: size * zoom,
       color: size == 13 ? ink.withValues(alpha: .72) : ink,
       height: size > 20 ? 1.42 : 1.85,

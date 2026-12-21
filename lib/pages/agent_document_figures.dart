@@ -66,7 +66,6 @@ class _Sequence extends CustomPainter {
           text: text,
           style: TextStyle(
             color: color,
-            fontFamily: 'PiDocumentSerif',
             fontSize: bold ? 19 : 17,
             fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
           ),

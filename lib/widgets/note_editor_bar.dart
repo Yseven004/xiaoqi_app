@@ -6,6 +6,9 @@ import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 import 'package:pi_resources/note_templates.dart' show notePalette, noteHighlights;
 import 'note_editor_host.dart';
 import '../features/study_notes/paper_icon.dart';
+import '../features/study_notes/note_layout.dart' show noteColor;
+
+part 'note_editor_format.dart';
 
 enum NoteEditorInsertAction {
   image('图片', PaperIcon.picture),
@@ -28,7 +31,15 @@ enum NoteEditorInsertAction {
 
 enum NoteEditorMoreAction { history, share, move, trash }
 
-enum NotePanel { format, add }
+enum NotePanel {
+  format,
+  add,
+  textColor,
+  highlight;
+
+  bool get isFormat => this != add;
+  bool get isPalette => this == textColor || this == highlight;
+}
 
 double _toolInset(BuildContext context) =>
     (notePageInset(context, MediaQuery.sizeOf(context).width) - 12).clamp(2.0, 40.0);
@@ -181,6 +192,7 @@ class NoteEditorBottomBar extends StatelessWidget {
     required this.onColor,
     required this.attributes,
     required this.title,
+    required this.titleColor,
     required this.sideText,
     required this.cell,
   });
@@ -196,11 +208,15 @@ class NoteEditorBottomBar extends StatelessWidget {
   final String? format;
   final Map<String, quill.Attribute> attributes;
   final bool title, sideText;
+  final int titleColor;
   final Map<String, dynamic>? cell;
 
   @override
   Widget build(BuildContext context) {
     final wide = !compactNoteEditor(context);
+    if (panel?.isFormat == true) {
+      return _NoteFormatPanel(this, wide: wide);
+    }
     Widget item(String label, Widget icon, VoidCallback? action, {bool selected = false}) =>
         SizedBox(
           width: 48,
@@ -271,7 +287,6 @@ class NoteEditorBottomBar extends StatelessWidget {
                       style: TextStyle(fontSize: 23, height: 1.1, color: noteEditorInk),
                     ),
                     () => onPanel(NotePanel.format),
-                    selected: panel == NotePanel.format,
                   ),
                   item(
                     '添加',
@@ -287,7 +302,7 @@ class NoteEditorBottomBar extends StatelessWidget {
               ),
             ),
           ),
-          if (panel != null)
+          if (panel == NotePanel.add)
             ConstrainedBox(
               // The outgoing IME and the incoming panel share the same strip.
               // Never briefly stack both on top of the selected line.
@@ -297,9 +312,7 @@ class NoteEditorBottomBar extends StatelessWidget {
                         .clamp(0, 260)
                         .toDouble(),
               ),
-              child: SingleChildScrollView(
-                child: panel == NotePanel.add ? _insert(context) : _format(context),
-              ),
+              child: SingleChildScrollView(child: _insert(context)),
             ),
         ],
       ),
@@ -350,177 +363,23 @@ class NoteEditorBottomBar extends StatelessWidget {
       ),
     ),
   );
-
-  Widget _format(BuildContext context) {
-    Widget row(List<Widget> items) => SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(mainAxisSize: MainAxisSize.min, children: items),
-    );
-    Widget tool(String label, Widget child, VoidCallback tap, {bool selected = false}) =>
-        Semantics(
-          selected: selected,
-          child: Tooltip(
-            message: label,
-            child: Material(
-              color: selected ? noteEditorMenuHighlight : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              child: InkWell(
-                onTap: tap,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                  child: Center(child: child),
-                ),
-              ),
-            ),
-          ),
-        );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!title) ...[
-            if (cell == null)
-              row([
-                for (final p in const [
-                  ('h1', '一级标题', 'H1'),
-                  ('h2', '二级标题', 'H2'),
-                  ('h3', '三级标题', 'H3'),
-                  ('plain', '正文', '正文'),
-                  ('quote', '引用', '引用'),
-                ])
-                  if (!sideText || p.$1 != 'quote')
-                    tool(
-                      p.$2,
-                      Text(p.$3, style: const TextStyle(fontSize: 16, color: noteEditorInk)),
-                      () => onFormat(p.$1),
-                      selected: (format ?? 'plain') == p.$1,
-                    ),
-                if (!sideText) ...[
-                  tool(
-                    '无序列表',
-                    const Icon(PhosphorIconsRegular.listBullets),
-                    () => onFormat(format == 'ul' ? 'plain' : 'ul'),
-                    selected: format == 'ul',
-                  ),
-                  tool(
-                    '有序列表',
-                    const Icon(PhosphorIconsRegular.listNumbers),
-                    () => onFormat(format == 'ol' ? 'plain' : 'ol'),
-                    selected: format == 'ol',
-                  ),
-                ],
-              ]),
-            if (!sideText) ...[
-              row([
-                for (final m in const [
-                  ('粗体', PhosphorIconsRegular.textB, quill.Attribute.bold),
-                  ('斜体', PhosphorIconsRegular.textItalic, quill.Attribute.italic),
-                  ('下划线', PhosphorIconsRegular.textUnderline, quill.Attribute.underline),
-                  (
-                    '删除线',
-                    PhosphorIconsRegular.textStrikethrough,
-                    quill.Attribute.strikeThrough,
-                  ),
-                  ('行内代码', PhosphorIconsRegular.code, quill.Attribute.inlineCode),
-                  ('左对齐', PhosphorIconsRegular.textAlignLeft, quill.Attribute.leftAlignment),
-                  (
-                    '居中',
-                    PhosphorIconsRegular.textAlignCenter,
-                    quill.Attribute.centerAlignment,
-                  ),
-                  ('右对齐', PhosphorIconsRegular.textAlignRight, quill.Attribute.rightAlignment),
-                ])
-                  if (cell == null || m.$3 != quill.Attribute.inlineCode)
-                    tool(
-                      m.$1,
-                      Icon(m.$2, size: 20, color: noteEditorInk),
-                      () => onInline(m.$3),
-                      selected: cell != null
-                          ? cell![m.$3.key] == (m.$3.value ?? 'left')
-                          : attributes[m.$3.key]?.value == m.$3.value,
-                    ),
-              ]),
-            ],
-          ],
-          if (!sideText)
-            for (final highlight in [false, if (!title) true])
-              row([
-                SizedBox(
-                  width: 46,
-                  child: Text(
-                    highlight
-                        ? '高亮'
-                        : title
-                        ? '标题'
-                        : '文字',
-                    style: const TextStyle(fontSize: 13, color: noteEditorMuted),
-                  ),
-                ),
-                tool(
-                  '清除颜色',
-                  const Icon(PhosphorIconsRegular.prohibit, size: 19),
-                  () => onColor(null, highlight),
-                ),
-                for (final (index, key) in [
-                  highlight ? 'yellow' : 'ink',
-                  'green',
-                  'blue',
-                  'violet',
-                  'red',
-                ].indexed)
-                  tool(
-                    (highlight
-                            ? '高亮'
-                            : title
-                            ? '标题'
-                            : '文字') +
-                        (highlight
-                            ? const ['黄', '绿', '蓝', '紫', '红']
-                            : const ['黑', '绿', '蓝', '紫', '红'])[index],
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Color((highlight ? noteHighlights : notePalette)[key]!),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.black12),
-                      ),
-                      child: const SizedBox.square(dimension: 22),
-                    ),
-                    () => onColor(
-                      Color((highlight ? noteHighlights : notePalette)[key]!),
-                      highlight,
-                    ),
-                  ),
-                if (cell == null && !title && !highlight)
-                  tool(
-                    '减少缩进',
-                    const Icon(PhosphorIconsRegular.textOutdent, size: 20),
-                    () => onIndent(false),
-                  ),
-                if (cell == null && !title && highlight)
-                  tool(
-                    '增加缩进',
-                    const Icon(PhosphorIconsRegular.textIndent, size: 20),
-                    () => onIndent(true),
-                  ),
-              ]),
-        ],
-      ),
-    );
-  }
 }
 
 class _ChecklistIcon extends CustomPainter {
-  const _ChecklistIcon();
+  const _ChecklistIcon({this.color = noteEditorInk, this.background = Colors.white});
+  final Color color;
+  final Color background;
   @override
   void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 25, size.height / 24);
     final p = Paint()
-      ..color = noteEditorInk
+      ..color = color
       ..strokeCap = StrokeCap.round
       ..strokeWidth = 1.7;
     canvas.drawCircle(const Offset(5.3, 5.8), 4.65, p);
     p
-      ..color = Colors.white
+      ..color = background
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.3;
     canvas.drawPath(
@@ -531,14 +390,15 @@ class _ChecklistIcon extends CustomPainter {
       p,
     );
     p
-      ..color = noteEditorInk
+      ..color = color
       ..strokeWidth = 1.7;
     canvas.drawCircle(const Offset(5.3, 18.1), 3.95, p);
     for (final y in [5.8, 18.1]) {
       canvas.drawLine(Offset(14, y), Offset(24, y), p);
     }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_ChecklistIcon old) => false;
+  bool shouldRepaint(_ChecklistIcon old) => old.color != color || old.background != background;
 }

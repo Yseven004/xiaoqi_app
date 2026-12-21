@@ -55,6 +55,19 @@ class ChatMessageSelectionState extends State<ChatMessageSelection> {
   late final _handles = _ChatHandles(_choosingNote, materialTextSelectionHandleControls);
   late final _iosHandles = _ChatHandles(_choosingNote, cupertinoTextSelectionHandleControls);
   String _selectedText = '';
+  String? _exportText;
+
+  String _selectionForExport() {
+    final root = _selectionAreaKey.currentContext?.findRenderObject();
+    if (widget.message.isUser || root == null) return _selectedText;
+    return _exportText ??= chatSelectionForExport(
+      root,
+      _selectedText,
+      _selectionListener.registered
+          ? _selectionListener.selection.range?.startOffset
+          : null,
+    );
+  }
   bool _hasSelection = false;
   ChatAnnotation? _annotationDraft;
 
@@ -122,7 +135,7 @@ class ChatMessageSelectionState extends State<ChatMessageSelection> {
                           messageId: widget.message.id,
                           kind: ChatNoteCaptureKind.selection,
                           capturedAt: DateTime.now(),
-                          text: _selectedText,
+                          text: _selectionForExport(),
                         ),
                         start: range?.startOffset,
                         end: range?.endOffset,
@@ -165,7 +178,7 @@ class ChatMessageSelectionState extends State<ChatMessageSelection> {
               );
             },
             onCopy: () {
-              final selectedText = _selectedText;
+              final selectedText = _selectionForExport();
               region.hideToolbar();
               region.clearSelection();
               unawaited(widget.onCopySelectedText(selectedText));
@@ -200,6 +213,7 @@ class ChatMessageSelectionState extends State<ChatMessageSelection> {
           },
           contextMenuBuilder: _buildContextMenu,
           onSelectionChanged: (content) {
+            _exportText = null;
             _selectedText = content?.plainText ?? '';
             final hasSelection = _selectedText.isNotEmpty;
             if (_hasSelection == hasSelection) return;

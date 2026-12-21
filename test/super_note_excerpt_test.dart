@@ -16,6 +16,7 @@ import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/note_editor_backend.dart';
 import 'package:xiaoqi_app/widgets/chat_excerpt_action.dart';
 import 'package:xiaoqi_app/widgets/chat_message_selection.dart';
+import 'package:xiaoqi_app/widgets/note_write_feedback.dart';
 import 'package:xiaoqi_app/features/ai_study_annotation/data/ai_conversation_history.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/official_tool_scope.dart';
 import 'super_note_render_test.dart' show writePng, windowKey, lab, loadFonts;
@@ -454,9 +455,26 @@ void main() {
     );
     int complete = 0;
     String text = '摘录甲';
+    final feedback = NoteWriteFeedback();
+    addTearDown(feedback.dispose);
+    var refreshes = 0;
     await tester.pumpWidget(
       MaterialApp(
+        builder: (_, child) => NoteFeedbackScope(
+          conversation: 'one',
+          notifier: feedback,
+          child: child!,
+        ),
         home: Scaffold(
+          appBar: AppBar(
+            actions: [
+              const NotebookStatusIcon(size: 22),
+              NoteExcerptUndoButton(
+                task: null,
+                onUndone: () => refreshes++,
+              ),
+            ],
+          ),
           body: Center(
             child: Builder(
               builder: (owner) => MessageSelectionActionCard(
@@ -485,8 +503,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(complete, 1);
     expect((await last())!.content, '旧内容\n摘录甲');
-    await tester.tap(find.text('撤销'));
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
+    final undo = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.undo_rounded),
+    ).onPressed!;
+    undo();
+    undo();
     await tester.pumpAndSettle();
+    expect(refreshes, 1);
+    expect(find.byTooltip('撤销上次摘录'), findsNothing);
     expect((await last())!.content, '旧内容');
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();

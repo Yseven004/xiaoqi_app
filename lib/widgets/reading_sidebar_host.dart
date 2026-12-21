@@ -258,16 +258,13 @@ class ReadingSidebarHostState extends State<ReadingSidebarHost>
         final p = _progress.value;
         // Lift peaks midway. Both resting surfaces stay pixel-aligned.
         final lift = reduced || p == 1 ? 0.0 : math.sin(math.pi * p);
-        final scale = 1 - .009 * lift;
         final radius = BorderRadius.horizontal(
           left: Radius.circular(27.0 * (1 - math.pow(1 - p, 2.4))),
         );
-        return Transform(
-          alignment: Alignment.centerLeft,
-          transform: Matrix4.identity()
-            ..translateByDouble(width * p, 0, 0, 1)
-            ..scaleByDouble(scale, scale, 1, 1)
-            ..setEntry(3, 0, lift * .000012),
+        // Translate the cached chat layer. Changing scale and perspective on
+        // every frame invalidates the raster cache for long, rich answers.
+        return Transform.translate(
+          offset: Offset(width * p, 0),
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: radius,
