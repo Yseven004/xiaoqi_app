@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:genkit/genkit.dart' show Genkit, ToolResult;
 import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/context_compression.dart';
+import 'package:pi_resources/note_templates.dart';
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_capability_tools.dart';
 import 'package:xiaoqi_genkit_server/src/builtin_capability_skills.dart';
@@ -173,6 +174,34 @@ void main() {
       }
     },
   );
+
+  test('only the chosen note template is staged with its editable source and preview', ()async{
+    for(final t in [null,...NoteTemplate.values]){
+      final staged=await stageBuiltinCapabilitySkills(Directory('${root.path}/${t?.name??"free"}'),
+        enabledIds:[superNotesId],editorTools:true,noteTemplate:t);
+      final base='$staged/$superNotesId';
+      final guide=File('$base/SKILL.md').readAsStringSync();
+      for (final path in ['guides/学科排版.md','guides/绘图与批注.md','guides/色彩与字体.md',
+          'cases/优秀案例.md','cases/错误与修正.md']) {
+        expect(guide,contains(path));
+        final chapter=File('$base/$path').readAsStringSync();
+        expect(chapter.length,greaterThan(140));
+        expect(guide, isNot(contains(chapter)));
+      }
+      if(t==null){
+        expect(Directory('$base/examples').existsSync(),isFalse);
+        expect(guide,contains('自由设计'));
+      }else{
+        final filename='$base/${t.examplePath}';
+        expect(Directory('$base/examples').listSync(),hasLength(2));
+        final example=jsonDecode(File('$filename.json').readAsStringSync());
+        expect(example['blocks'],noteExamples[t]);
+        expect(File('$filename.png').readAsBytesSync().take(4),[137,80,78,71]);
+        expect(guide,contains('${t.examplePath}.json'));
+        expect(guide,contains('${t.examplePath}.png'));
+      }
+    }
+  });
 
   test('disabled built-ins are not staged for Genkit discovery', () async {
     final settings = BuiltinSkillPreferences(store, 'tenant-a', 'account-a');

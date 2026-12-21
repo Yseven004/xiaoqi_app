@@ -18,6 +18,9 @@ import 'package:genkit/genkit.dart'
         ToolRequest,
         ToolRequestPart,
         ToolResponsePart;
+import 'package:pi_resources/app_actions.dart';
+import 'package:pi_resources/note_templates.dart';
+import 'package:xiaoqi_genkit_server/src/note_visual_review.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_evaluation.dart';
@@ -33,10 +36,23 @@ import 'package:xiaoqi_genkit_server/src/turn_contract.dart';
 
 class _StreamingRuntime
     implements
+        NotePageInspector,
         XiaoqiAgentRuntime,
         XiaoqiStreamingAgentRuntime,
         XiaoqiTaskNetworkController {
   _StreamingRuntime();
+  int proofCalls=0;
+  @override
+  Future<Map<String,Object?>> inspectNotePage({
+    required String tenantId,required String taskId,required String png,
+    required CancellationToken cancellation,NoteTemplate? template,
+    String? circle,String? part,bool partial=false,
+  })async{
+    proofCalls++;
+    expect(template,NoteTemplate.diagram);
+    expect(circle,'花药');
+    return {'status':'checked','partial':partial};
+  }
 
   bool interruptFirstTurn = false;
   Message? pendingFirstMessage;
@@ -3035,6 +3051,126 @@ void main() {
       expect(calls.last.metadata!.containsKey('pendingOutput'), isTrue);
     },
   );
+
+  test('note proof requires this device, an active authorized note call, bounded PNG, matching ref and remaining quota',()async{
+    const taskId='proof-pending';
+    const operation={'action':'create','title':'花','note_template':'diagram',
+      'blocks':[{'kind':'figure','figure':'lily','circle':'花药'}]};
+    runtime.pendingFirstMessage=Message(role:Role.model,content:[
+      ToolRequestPart(toolRequest:ToolRequest(name:'manage_notes',ref:'proof',input:operation),
+        metadata:{'interrupt':{'type':'note_device_operation','note_proof':1,'operation':operation}}),
+    ]);
+    final conversation=ownerAgent.chat();
+    final first=await conversation.send(message:Message(role:Role.user,content:[TextPart(text:'做笔记，红圈画出花药')],
+      metadata:{'xiaoqi_agent_turn':{'task_id':taskId,'device_note_tools':true,
+        'note_editor_protocol':1,'note_canvas_protocol':1}}));
+    expect(first.finishReason,AgentFinishReason.interrupted);
+    expect(runtime.lastRequest!['note_canvas_protocol'],1);
+    final image=base64Encode(File('pi_resources/note_examples/diagram-v1.png').readAsBytesSync());
+    final client=HttpClient();
+    addTearDown(()=>client.close(force:true));
+    Future<int> post({String token=ownerToken,Map<String,dynamic> patch=const {}})async{
+      final req=await client.postUrl(Uri.parse('http://127.0.0.1:${server.port}/v1/agent/tasks/$taskId/note-proof'));
+      req.headers.set('authorization','Bearer $token');
+      req.headers.set('x-xiaoqi-contract',apiContractVersion);
+      req.headers.contentType=ContentType.json;
+      req.add(utf8.encode(jsonEncode({'ref':'proof','png':image,...patch})));
+      final response=await req.close();
+      final payload=await utf8.decodeStream(response);
+      expect(payload, isNot(contains(image.substring(0,50))));
+      return response.statusCode;
+    }
+    addDevice('second','personal','second-device',account:'owner-device');
+    expect(await post(token:otherTenantToken),403);
+    expect(await post(token:'second'),403);
+    expect(await post(patch:{'ref':'different'}),409);
+    expect(await post(patch:{'prompt':'其他指令'}),400);
+    expect(await post(patch:{'png':base64Encode([1,2])}),400);
+    expect(runtime.proofCalls,0);
+    expect(await post(),200);
+    expect(await post(patch:{'partial':true}),200);
+    expect(await post(),429);
+    expect(runtime.proofCalls,2);
+    expect(jsonEncode(store.get('task/personal/$taskId')!.value),isNot(contains(image.substring(0,30))));
+    await conversation.resume(respond:[first.interrupts.single.respond({'status':'saved'})]);
+    expect(await post(),403);
+    expect(runtime.proofCalls,2);
+  });
+
+  test('app protocol claims a private session even with note tools off',()async{
+    const operation={'area':'tasks','action':'pinTask','args':{'id':9,'enabled':true}};
+    const taskId='app-private-resume';
+    runtime.pendingFirstMessage=Message(role:Role.model,content:[
+      ToolRequestPart(
+        toolRequest:ToolRequest(name:appActionTool,ref:'pin',input:operation),
+        metadata:{'interrupt':{'type':appActionInterrupt,'operation':operation,'version':appActionsVersion}},
+      ),
+    ]);
+    final first=await ownerAgent.chat().send(message:Message(
+      role:Role.user,content:[TextPart(text:'置顶英语任务')],
+      metadata:{'xiaoqi_agent_turn':{'task_id':taskId,'app_tools_protocol':appActionsVersion}},
+    ));
+    const taskPath='task/personal/$taskId';
+    expect(first.finishReason,AgentFinishReason.interrupted);
+    expect(runtime.lastRequest!['app_tools_protocol'],appActionsVersion);
+    expect(runtime.lastRequest!['device_note_tools'],isNot(true));
+    final account=sha256.convert(utf8.encode('owner-device@example.com')).toString();
+    expect(store.get(taskPath)!.value['annotation_account'],account);
+    expect(CloudSessionStore(store).annotationSessionOwner('personal',first.sessionId!),account);
+    const sharedTenantToken='same-tenant-other-app-account';
+    addDevice(sharedTenantToken,'personal','same-tenant-another-user');
+    final stranger=remoteAgent<Map<String,dynamic>>(
+      url:'http://127.0.0.1:${server.port}/v1/agent/chat',
+      headers:()async=>{'authorization':'Bearer $sharedTenantToken','x-xiaoqi-contract':apiContractVersion},
+    );
+    addTearDown(stranger.close);
+    final reply=first.interrupts.single.respond({'status':'updated','id':9});
+    for(final client in [otherTenantAgent,stranger]){
+      await expectLater(client.chat(snapshotId:first.snapshotId).resume(respond:[reply]),throwsA(anything));
+      await expectLater(client.chat(snapshotId:first.snapshotId).send(message:userMessage('换一个任务','stranger-branch')),throwsA(anything));
+    }
+    expect(runtime.turnCount,1);
+    expect(store.get(taskPath)!.value['status'],'waiting_for_user');
+    final result=await ownerAgent.chat(snapshotId:first.snapshotId).resume(respond:[reply]);
+    expect(result.text,'你好');
+    expect(runtime.lastRespond!.single.toolResponse.name,appActionTool);
+    expect(runtime.lastRespond!.single.toolResponse.ref,'pin');
+    expect(runtime.lastRespond!.single.toolResponse.output,{'status':'updated','id':9});
+    expect(store.get(taskPath)!.value['status'],'completed');
+    await expectLater(ownerAgent.chat(snapshotId:first.snapshotId).resume(respond:[reply]),throwsA(anything));
+    expect(runtime.turnCount,2);
+    final next=await ownerAgent.chat(snapshotId:result.snapshotId).send(message:userMessage('分支只读','app-branch'));
+    expect(next.sessionId,result.sessionId);
+    expect(store.get(taskPath)!.value['status'],'completed');
+    expect(store.get('task/personal/app-branch')!.value['annotation_account'],account);
+  });
+
+  test('app and note replies stay correlated across a rejected partial batch',()async{
+    const tasks={'area':'tasks','action':'listTasks','args':<String,dynamic>{}};
+    const note={'action':'read','note_id':5};
+    runtime.pendingFirstMessage=Message(role:Role.model,content:[
+      ToolRequestPart(toolRequest:ToolRequest(name:appActionTool,ref:'list',input:tasks),
+        metadata:{'interrupt':{'type':appActionInterrupt,'operation':tasks,'version':appActionsVersion}}),
+      ToolRequestPart(toolRequest:ToolRequest(name:'manage_notes',ref:'read',input:note),
+        metadata:{'interrupt':{'type':'note_device_operation','operation':note}}),
+    ]);
+    final first=await ownerAgent.chat().send(message:Message(
+      role:Role.user,content:[TextPart(text:'核对任务与笔记')],
+      metadata:{'xiaoqi_agent_turn':{'task_id':'app-mixed-refs','app_tools_protocol':appActionsVersion,
+        'device_note_tools':true}},
+    ));
+    expect(first.interrupts,hasLength(2));
+    final app=first.interrupts.first.respond({'status':'ok','items':[]});
+    final cancelled=first.interrupts.last.respond({'status':'cancelled'});
+    for(final batch in [[app],[cancelled, cancelled],[app,app,cancelled]]){
+      await expectLater(ownerAgent.chat(snapshotId:first.snapshotId).resume(respond:batch),throwsA(anything));
+      expect(runtime.turnCount,1);
+    }
+    await ownerAgent.chat(snapshotId:first.snapshotId).resume(respond:[app,cancelled]);
+    expect(runtime.turnCount,2);
+    expect(runtime.lastRespond!.map((r)=>r.toolResponse.ref),['list','read']);
+    expect(runtime.lastRespond!.last.toolResponse.output,{'status':'cancelled'});
+  });
 
   test(
     'a normal signed-in chat resumes a private device note operation',

@@ -4,6 +4,7 @@ import 'package:genkit/experimental_client.dart' show AgentInterrupt;
 import 'package:genkit/genkit.dart'
     show Part, ToolRequestPart, ToolResponsePart;
 
+import 'app_actions.dart';
 import 'memory.dart' show memoryTools;
 
 class ToolBatchException extends FormatException {
@@ -58,6 +59,16 @@ bool _validQuestions(Object? questions, {bool allowLegacy = true}) {
   );
 }
 
+bool _appIdentity(Object? input, Object? operation) {
+  if (input is! Map || operation is! Map) return false;
+  try {
+    return AppCommand.parse(input).canonical ==
+        AppCommand.parse(operation).canonical;
+  } on FormatException {
+    return false;
+  }
+}
+
 /// Only server-generated interrupt data describes the device operation.
 /// Original model arguments alone never authorize a device or external action.
 List<ToolRequestPart> pendingToolRequests(List<ToolRequestPart> requests) {
@@ -83,6 +94,10 @@ List<ToolRequestPart> pendingToolRequests(List<ToolRequestPart> requests) {
     final type = data['type'];
     final operation = data['operation'];
     final valid = switch (type) {
+      appActionInterrupt =>
+        name == appActionTool &&
+            data['version'] == appActionsVersion &&
+            _appIdentity(input, operation),
       'note_device_operation' =>
         operation is Map &&
             _hasText(operation['action']) &&
@@ -131,6 +146,7 @@ void checkToolReply(ToolRequestPart part, Part reply) {
   final data = part.metadata!['interrupt'];
   final type = data is Map ? data['type'] : null;
   final respond =
+      type == appActionInterrupt ||
       type == 'note_device_operation' ||
       type == 'memory_device_operation' ||
       type == 'user_questions' ||

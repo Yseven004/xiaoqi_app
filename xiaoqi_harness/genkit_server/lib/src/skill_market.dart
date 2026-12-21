@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:pi_resources/skill_reference.dart';
 import 'package:characters/characters.dart';
 import 'package:pi_resources/builtin_catalog.dart'
     show retiredOfficialPackageIds;
@@ -185,6 +186,8 @@ Map<String, dynamic> capabilitySkillDocuments(
   CloudStore store,
   Map record, {
   String? versionId,
+  bool installedDirectory = false,
+  String? reference,
 }) {
   final wanted = versionId ?? record['current_version_id'];
   final version = (record['versions'] as List? ?? const [])
@@ -192,10 +195,10 @@ Map<String, dynamic> capabilitySkillDocuments(
       .where((item) => item['id'] == wanted)
       .firstOrNull;
   if (version == null) return const {};
-  if (record['kind'] == 'skill' &&
-      version['content'] is String &&
-      (version['content'] as String).isNotEmpty) {
-    return {'skill_content': version['content']};
+  final inline = record['kind']=='skill' && version['content'] is String &&
+      (version['content'] as String).isNotEmpty ? displaySkillText(version['content'] as String) : null;
+  if (inline != null && (!installedDirectory || version['artifact_key'] is! String)) {
+    return reference==null ? {'skill_content': inline} : const {};
   }
   // Public detail, installed documents and read-only snapshots share this
   // allowlist. Never project URLs, credentials, execution config or parameters.
@@ -252,20 +255,50 @@ Map<String, dynamic> capabilitySkillDocuments(
       ? const {'SKILL.md'}
       : components.map(path).toSet();
   if (paths.isEmpty) return extra;
-  final files = store.getImmutable(artifact, select: paths.contains);
+  // Only list names and lengths for an authenticated installation. A preview
+  // decompresses one file, after checking the exact version and skill root.
+  // Marketplace listings and shared snapshots never inherit private files.
+  final directory=<String,Map<String,int>>{};
+  if (reference!=null && !installedDirectory) return const {};
+  final roots = paths.map((path)=>path.substring(0,path.length-'SKILL.md'.length))
+      .where((root)=>root.isEmpty||canDisplaySkillReference('docs/${root}index.md'))
+      .toList()..sort((a,b)=>b.length.compareTo(a.length));
+  final files = store.getImmutable(artifact, includeFile: (file,size){
+    if(paths.contains(file)) return reference==null;
+    if(!installedDirectory || (reference!=null && file!=reference))return false;
+    final root=roots.where(file.startsWith).firstOrNull;
+    if(root==null)return false;
+    final relative=file.substring(root.length);
+    if(!canDisplaySkillReference(relative))return false;
+    (directory[root]??={})[relative]=size;
+    return reference!=null && size>=0 &&
+        size<=(isSkillRaster(relative)?maxSkillImageBytes:maxSkillTextBytes);
+  });
+  if(reference!=null){
+    final data=files[reference];
+    if(data==null)return const {};
+    if(isSkillRaster(reference))return {'image_base64':base64Encode(data)};
+    final body=readSkillReferenceText(data);
+    return body==null?const {}:{'text':body};
+  }
+  Map<String,Object> index(String skill){
+    final root=skill.substring(0,skill.length-'SKILL.md'.length);
+    if(directory[root]==null)return const {};
+    return {'directory':directory[root]!, 'reference_root':root};
+  }
   String? content(String path) {
     final bytes = files[path];
     if (bytes == null || bytes.isEmpty) return null;
     try {
-      return utf8.decode(bytes);
+      return displaySkillText(utf8.decode(bytes));
     } on FormatException {
       return null;
     }
   }
 
   if (record['kind'] == 'skill') {
-    final source = content('SKILL.md');
-    return source == null ? const {} : {'skill_content': source};
+    final source = inline ?? content('SKILL.md');
+    return source == null ? const {} : {'skill_content': source, ...index('SKILL.md')};
   }
   return {
     ...extra,
@@ -273,8 +306,9 @@ Map<String, dynamic> capabilitySkillDocuments(
       for (final component in components)
         {
           'id': component['id'],
-          'name': component['name'],
-          'description': component['description'],
+          'name': component['name'] is String ? displaySkillText(component['name'] as String) : null,
+          'description': component['description'] is String ? displaySkillText(component['description'] as String) : null,
+          ...index(path(component)),
           if (component['has_scripts'] == true) 'has_scripts': true,
           'skill_content': content(path(component)),
         },

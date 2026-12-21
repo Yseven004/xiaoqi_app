@@ -9,6 +9,10 @@ import 'package:genkit/genkit.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:schemantic/schemantic.dart';
+import 'package:pi_resources/note_templates.dart';
+import 'package:pi_resources/note_canvas.dart';
+import 'package:pi_resources/app_actions.dart';
+import 'package:pi_resources/tool_interrupts.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:uuid/uuid.dart';
 import 'package:xiaoqi_genkit_server/src/api.dart';
@@ -108,6 +112,30 @@ Future<void> main() async {
 
   final genkit = Genkit(isDevEnv: true, promptDir: null);
   registerAgentEvaluators(genkit);
+  // Keep the image and fixture credentials out of the Flow input and trace.
+  // Only Flutter's isolated note tests write this exact file pattern.
+  genkit.defineFlow<Map<String,dynamic>,Map<String,dynamic>,void,void>(
+    name:'xiaoqi_note_proof',fn:(input,ctx)async{
+      String name(String key){
+        final value=input[key];
+        if(value is! String||!RegExp(r'^[A-Za-z0-9_-]{1,108}$').hasMatch(value)){
+          throw const FormatException('无效的隔离测试编号');
+        }
+        return value;
+      }
+      final root=Directory('../../build/super_notes_lab').resolveSymbolicLinksSync();
+      final file=File(p.join(root,name('run'),name('sample'),'proof-${name('attempt')}.png'));
+      final path=await file.resolveSymbolicLinks();
+      if(!p.isWithin(root,path)||!p.equals(p.normalize(file.absolute.path),path)||
+          await file.length()>2400000)throw const FormatException('无效的隔离检查页');
+      final response=await http.post(Uri.parse('http://127.0.0.1:${server.port}/v1/agent/tasks/${name('task_id')}/note-proof'),
+        headers:{'authorization':'Bearer $annotationToken','x-xiaoqi-contract':apiContractVersion,
+          'content-type':'application/json'},
+        body:jsonEncode({'ref':input['ref'],'partial':input['partial']==true,
+          'png':base64Encode(await file.readAsBytes())})).timeout(const Duration(seconds:23));
+      final result=jsonDecode(response.body) as Map;
+      return {'http':response.statusCode,...Map<String,dynamic>.from(result)};
+    });
   // Only the local DevTools harness can seed this synthetic long conversation.
   genkit.defineFlow<Map<String, dynamic>, Map<String, dynamic>, void, void>(
     name: 'pi_context_retention',
@@ -412,6 +440,8 @@ Future<void> main() async {
             'description': '提交的可见能力标签，按界面顺序提供。',
           },
           'capability': {'type': 'object'},
+          'device_fixture': {'type':'boolean','description':'隔离的已登录设备，等待真实客户端回执。'},
+          'device_replies': {'type':'object','description':'设备实际执行的结果，按工具引用编号提交。'},
           'cancel_after_ms': {
             'type': 'integer',
             'minimum': 500,
@@ -550,6 +580,12 @@ Future<void> main() async {
               'work_goal': messageText.trim(),
               'capability_scope_operation': 'replace',
               if (input['capability'] is Map) 'capability': input['capability'],
+              if (input['device_fixture']==true) ...{
+                'app_tools_protocol':appActionsVersion,
+                'device_note_tools':true,
+                'note_editor_protocol':noteEditorProtocol,
+        'note_canvas_protocol': noteCanvasProtocol,
+              },
               if (messageText.trim().isEmpty && labels.isNotEmpty)
                 'intent_mode': 'capability_only',
               'model_id': _nonEmpty(input['model_id'])
@@ -592,7 +628,8 @@ Future<void> main() async {
         ],
         metadata: metadata,
       );
-      final annotationRun = turnMetadata.containsKey('annotation_groups');
+      final deviceRun = input['device_fixture']==true;
+      final annotationRun = deviceRun || turnMetadata.containsKey('annotation_groups');
       final chat = (annotationRun ? annotationAgent : agent).chat(
         snapshotId: snapshotId,
         sessionId: operation == 'new' && _nonEmpty(input['session_id'])
@@ -603,10 +640,34 @@ Future<void> main() async {
           store.get('task/$_devTenantId/$taskId')?.value['scope_operations']
               as Map? ??
           const {};
-      final turn = chat.sendStream(
+      final replies = input['device_replies'];
+      final responses = <ToolResponsePart>[];
+      if (replies!=null) {
+        if (!deviceRun || !isResume || replies is! Map || snapshotId==null) {
+          throw const FormatException('只有隔离设备可以提交笔记回执');
+        }
+        final saved = await CloudSessionStore(store).getSnapshot(snapshotId:snapshotId,
+          context:{'tenant_id':_devTenantId,'_annotation_account':
+              sha256.convert(utf8.encode(_annotationFixtureEmail)).toString()});
+        final last = saved?.state?.messages?.lastOrNull;
+        final pending = pendingToolRequests(
+          last?.content.map((part)=>part.toolRequestPart).whereType<ToolRequestPart>().toList() ?? const []);
+        if (pending.isEmpty || replies.length!=pending.length) {
+          throw const FormatException('请提交当前批次的全部设备回执');
+        }
+        for(final part in pending) {
+          final interrupt=AgentInterrupt(part);
+          if (!const {'note_device_operation',appActionInterrupt}.contains(part.metadata?['interrupt']?['type']) ||
+              replies[interrupt.ref] is! Map) {
+            throw const FormatException('设备回执没有匹配当前操作');
+          }
+          responses.add(interrupt.respond(replies[interrupt.ref]));
+        }
+      }
+      final turn = responses.isEmpty ? chat.sendStream(
         message: message,
         cancel: flowContext.cancel,
-      );
+      ) : chat.resumeStream(respond:responses, cancel:flowContext.cancel);
       final partialText = StringBuffer();
       final partialReasoning = StringBuffer();
       final rawCancelAfter = input['cancel_after_ms'];
@@ -708,6 +769,12 @@ Future<void> main() async {
           },
           'operation': operation,
           'finish_reason': response.finishReason.value,
+          if (deviceRun && response.interrupts.isNotEmpty)
+            'device_requests': [
+              for (final part in pendingToolRequests(response.toolRequests))
+                {'name':part.toolRequest.name, 'ref':part.toolRequest.ref,
+                 'input':part.metadata?['interrupt']},
+            ],
           'task_status': taskStatus,
           'text': finalText,
           'reasoning': finalReasoning,
@@ -729,11 +796,13 @@ Future<void> main() async {
               id: taskId,
             ),
         };
-        if ((response.finishReason.value == 'aborted' ||
+        if (((deviceRun && response.interrupts.isNotEmpty) ||
+                response.finishReason.value == 'aborted' ||
                 taskStatus == 'paused') &&
             resultSnapshotId != null) {
           result['resume_input'] = {
             'operation': 'resume',
+            if (deviceRun) 'device_fixture':true,
             'message': '',
             'snapshot_id': resultSnapshotId,
             'turn_metadata': turnMetadata,

@@ -68,10 +68,15 @@ import 'account_profile.dart';
 import 'app_homepage.dart';
 import 'agent_documents.dart';
 import 'agent_runtime.dart';
+import 'note_device_tools.dart' show manageNotesTool, noteDeviceInterrupt;
+import 'note_visual_review.dart';
+import 'package:pi_resources/note_canvas.dart';
+import 'package:pi_resources/note_templates.dart';
 import 'agent_tool_protocol.dart';
 import 'device_memory_context.dart';
 import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/memory.dart';
+import 'package:pi_resources/app_actions.dart';
 import 'package:pi_resources/tool_interrupts.dart';
 import 'beta_auth.dart';
 import 'task_delivery_retention.dart';
@@ -523,6 +528,7 @@ class XiaoqiApi {
   late final GenkitRouter _agentRouter;
   late final Agent<Map<String, dynamic>> _remoteAgent;
   final _controllers = <String, CancellationController>{};
+  final _noteReviewers=<String,CancellationController>{};
   final _liveSteeringSequences = <String, int>{};
   final _restartCandidates = <String>{};
   final _restarting = <String>{};
@@ -1612,6 +1618,8 @@ class XiaoqiApi {
         (request, id) =>
             _authenticated(request, (device) => _getTask(device, id)),
       )
+      ..post('/v1/agent/tasks/<id>/note-proof',
+        (request,id)=>_authenticated(request,(device)=>_inspectNoteProof(request,device,id)))
       ..get(
         '/v1/agent/tasks/<id>/events',
         (request, id) => _authenticated(
@@ -2898,6 +2906,7 @@ class XiaoqiApi {
       final privateDeviceTools =
           annotationAccount != null &&
           (context['_memory_tools'] == memoryVersion ||
+              config['app_tools_protocol'] == appActionsVersion ||
               config['device_note_tools'] == true ||
               config['device_file_lookup'] == true);
       final rawReadingVersion = config['reading_companion_version'];
@@ -4773,6 +4782,7 @@ class XiaoqiApi {
     'capability_approval',
     'capability_refresh',
     'capability_mcp_setup',
+    appActionInterrupt,
     'note_device_operation',
     'memory_device_operation',
   };
@@ -6620,6 +6630,77 @@ class XiaoqiApi {
     ).hasFinalTaskSnapshot(device.tenant, session, snapshot);
   }
 
+  /// The active Genkit interrupt is the capability. No arbitrary prompt, URL,
+  /// task switch or user-supplied template is accepted on this route.
+  Future<Response> _inspectNoteProof(Request request,_Device device,String id)async{
+    final account=device.annotationAccount;
+    if(account==null)return _error('请先登录个人账号',403);
+    final Object active=runtime;
+    if(active is! NotePageInspector)return _error('暂不能复查图片',503);
+    final cancellation=CancellationController();
+    final key='task/${device.tenant}/$id';
+    bool permitted(Map? task)=>task!=null&&task['remote_agent_turn']==true&&
+      task['status']=='waiting_for_user'&&task['interrupt_type']==noteDeviceInterrupt&&
+      task['cancel_requested']!=true&&task['background_read_only']!=true&&
+      task['device_id']==device.value['device_id']&&_ownsObservation(device,task)&&
+      _officialTools.enabled(noteEditorId)&&_officialTools.enabled(superNotesId)&&
+      BuiltinSkillPreferences(store,device.tenant,account).enabled(superNotesId)&&
+      _deviceForKey(device.key)?.annotationAccount==account;
+    try{
+      _safeId(id,'任务 ID');
+      final initial=store.get(key)?.value;
+      final snapshotId=initial?['agent_snapshot_id'];
+      if(!permitted(initial)||snapshotId is! String)return _error('当前没有待复查的笔记',403);
+      final data=await _body(request,3210000);
+      final ref=data['ref'],png=data['png'];
+      if(data.keys.any((k)=>!const {'ref','png','partial'}.contains(k))||
+          ref is! String||ref.isEmpty||ref.length>200||png is! String||png.length>3200000||
+          data.containsKey('partial')&&data['partial'] is! bool)return _error('页面格式无效',400);
+      final snapshot=await CloudSessionStore(store).getSnapshot(snapshotId:snapshotId,
+        context:{'tenant_id':device.tenant,'_annotation_account':account});
+      final message=snapshot?.state?.messages?.lastOrNull;
+      if(message==null||snapshot?.sessionId!=initial?['agent_session_id']){
+        return _error('对话已变化',409);
+      }
+      final pending=pendingToolRequests(messageToolCalls(message))
+        .where((p)=>p.toolRequest.ref==ref&&p.toolRequest.name==manageNotesTool);
+      if(pending.length!=1)return _error('操作已变化',409);
+      final interrupt=pending.single.metadata?['interrupt'];
+      if(interrupt is! Map||interrupt['type']!=noteDeviceInterrupt||
+          interrupt['note_proof']!=noteCanvasProtocol)return _error('未获准复查页面',403);
+      final op=interrupt['operation'];
+      if(op is! Map)return _error('笔记操作无效',400);
+      final part=op['action']=='inspect_layout'?op['part']:null;
+      if(!needsNoteProof(op)&&part is! String)return _error('无需复查这项操作',403);
+      if(part!=null)checkNoteCanvas(op);
+      NoteVisualReview.validatePage(base64Decode(png));
+      final doc=store.get(key);
+      if(doc==null||!permitted(doc.value)||doc.value['agent_snapshot_id']!=snapshotId||
+          _noteReviewers.containsKey(key))return _error('页面已变化或正在复查',409);
+      final proofId=ToolExecution.digest([snapshotId,ref]);
+      final used=doc.value['_note_proof_id']==proofId?doc.value['_note_proof_count'] as int:0;
+      if(used>=(part==null?2:1))return _error('本次页面检查已结束',429);
+      store.put(key,{...doc.value,'_note_proof_id':proofId,'_note_proof_count':used+1},doc.revision);
+      _noteReviewers[key]=cancellation;
+      final circle=(op['blocks'] as List? ?? const []).whereType<Map>()
+        .where((b)=>b['figure']=='lily').map((b)=>b['circle']).whereType<String>().firstOrNull;
+      final result=await active.inspectNotePage(tenantId:device.tenant,taskId:id,png:png,
+        cancellation:cancellation.token,template:NoteTemplate.parse(op['note_template']),
+        circle:circle,part:part as String?,partial:data['partial']==true)
+        .timeout(const Duration(seconds:18),onTimeout:(){
+          cancellation.cancel('笔记复查超时');return NoteVisualReview.unavailable;
+        });
+      final current=store.get(key)?.value;
+      if(!permitted(current)||current?['agent_snapshot_id']!=snapshotId)return _error('操作已结束',409);
+      return _json(result);
+    }on FormatException{return _error('笔记页面无效',400);}
+    on RevisionConflict{return _error('操作已变化',409);}
+    on Object{return _error('图片复查未完成',503);}
+    finally{
+      if(identical(_noteReviewers[key],cancellation))_noteReviewers.remove(key);
+    }
+  }
+
   Future<Response> _getTask(_Device device, String id) async {
     try {
       final taskId = _safeId(id, '任务 ID');
@@ -6789,6 +6870,7 @@ class XiaoqiApi {
           'awaiting_network_permission',
           'paused',
         }.contains(current.value['status']);
+        _noteReviewers[key]?.cancel('笔记操作已停止');
         final nextStatus =
             remoteAgentTurn &&
                 current.value['status'] != 'pausing' &&
@@ -7443,6 +7525,8 @@ class XiaoqiApi {
         store,
         saved.value,
         versionId: version,
+        installedDirectory: request.url.queryParameters['directory']=='1',
+        reference: request.url.queryParameters['reference'],
       );
       return documents.isEmpty
           ? _error('此版本没有可查看的技能源码', 404)

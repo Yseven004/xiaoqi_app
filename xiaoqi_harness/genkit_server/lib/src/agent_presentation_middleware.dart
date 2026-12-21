@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:genkit/genkit.dart';
+import 'package:http/http.dart' show ClientException;
 import 'package:uuid/uuid.dart';
 
 import 'capability_display_names.dart';
@@ -36,6 +37,25 @@ String sanitizeAssistantText(String text) {
   return sanitized;
 }
 
+// Only a single acknowledged device write can be followed by a model-only
+// transport retry. Never retry a tool request, approval or an ambiguous batch.
+String? _acknowledgedNoteWrite(List<Message> messages) {
+  if(messages.length<3||messages.last.role!=Role.tool)return null;
+  final previous=messages[messages.length-2];
+  if(previous.role!=Role.model||messages.last.content.length!=1)return null;
+  final calls=previous.content.where((part)=>part.isToolRequest).toList();
+  if(calls.length!=1)return null;
+  final call=calls.single.toolRequestPart!.toolRequest;
+  if(call.name!='manage_notes'||call.ref==null||call.ref!.isEmpty)return null;
+  final action=call.input;
+  if(action is! Map||!const {'append','create','format','draw'}.contains(action['action']))return null;
+  final response=messages.last.content.single.toJson()['toolResponse'];
+  if(response is! Map||response['name']!=call.name||response['ref']!=call.ref)return null;
+  final saved=response['output'];
+  if(saved is! Map||saved['status']!='saved'||saved['note'] is! Map||saved['note']['id'] is! int)return null;
+  return action['action'] as String;
+}
+
 /// Projects public prose and tool events without changing private model history.
 class AgentPresentationMiddleware extends GenerateMiddleware {
   AgentPresentationMiddleware({
@@ -44,11 +64,13 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     this.allowToolCalls = true,
     this.displayNames = const CapabilityDisplayNames.empty(),
     this.toolProtocolFallback,
+    this.repairNoteArguments=false,
   });
 
   final bool preparing;
   final void Function(Map<String, Object?> event) onEvent;
   final bool allowToolCalls;
+  final bool repairNoteArguments;
   final CapabilityDisplayNames displayNames;
   // Book search reads its durable result to recover from malformed model I/O.
   final String Function()? toolProtocolFallback;
@@ -71,9 +93,26 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     final publicMessageId = const Uuid().v4();
     int? firstTokenMs;
     final published = StringBuffer();
+    var streamedAction=false;
+    String? acknowledgedAction;
     final guardToolProtocol = toolProtocolFallback != null;
     final declaredTools =
         request.tools?.map((tool) => tool.name).toSet() ?? const <String>{};
+    final noteTurn=repairNoteArguments&&declaredTools.contains('manage_notes');
+    // A rejected teaching draft has not crossed the device boundary. That
+    // server-side check is the sole tool response safe to retry past. Any
+    // actual device receipt, mixed outcome, missing ref or unknown tool blocks
+    // regeneration even if a later draft was rejected.
+    final hadReceipt=noteTurn&&request.messages.reversed
+        .takeWhile((m)=>m.role!=Role.user)
+        .where((m)=>m.role==Role.tool)
+        .any((m)=>m.content.isEmpty||m.content.any((part){
+          final reply=part.toJson()['toolResponse'];
+          if(reply is! Map||reply['name']!='manage_notes'||
+              reply['ref'] is! String||(reply['ref'] as String).isEmpty)return true;
+          final output=reply['output'];
+          return output is! Map||output['ok']!=false||output['status']!='needs_revision';
+        }));
     final canCallTools =
         allowToolCalls && request.toolChoice != ToolChoice.none;
     late ModelToolProtocolBuffer textBuffer;
@@ -84,6 +123,11 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
         for (final part in chunk.content) {
           if (context.cancel?.isCancelled == true) return;
           if (part.isReasoning) continue;
+          // A tool must not escape a retried model step before the complete
+          // message has been checked against the acknowledged operation.
+          if(acknowledgedAction!=null && part.isToolRequest)continue;
+          if(noteTurn && part.isToolRequest && !declaredTools.contains(part.toolRequestPart?.toolRequest.name))continue;
+          if (part.isToolRequest) streamedAction=true;
           if (part.isToolRequest && (!allowToolCalls || guardToolProtocol)) {
             continue;
           }
@@ -131,7 +175,44 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
     for (var attempt = 0; attempt < 2; attempt++) {
       textBuffer = ModelToolProtocolBuffer();
       nameBuffer = displayNames.buffer();
-      response = await next(modelRequest, wrapped);
+      try {
+        response = await next(modelRequest, wrapped);
+      } on GenkitException catch (error) {
+        // The streaming adapter wraps a broken HTTP response in GenkitException.
+        // Retry just the model continuation with the same receipt in its
+        // original SDK messages. Never reopen an interrupt or repeat a write.
+        if(attempt==0 && noteTurn && !streamedAction && published.isEmpty &&
+            context.cancel?.isCancelled!=true && error.cause is ClientException &&
+            error.message.startsWith('Error in streaming:')) {
+          if(hadReceipt) {
+            acknowledgedAction=_acknowledgedNoteWrite(request.messages);
+            if(acknowledgedAction==null)rethrow;
+          }
+          continue;
+        }
+        // genkit_openai decodes function.arguments before dispatch. A
+        // malformed JSON object is recoverable only while this model step
+        // has emitted neither a public answer nor an actionable request.
+        final cause=error.cause;
+        if(attempt!=0 || !repairNoteArguments || !canCallTools || hadReceipt ||
+            !declaredTools.contains('manage_notes') || streamedAction ||
+            published.isNotEmpty || context.cancel?.isCancelled==true ||
+            cause is! FormatException || !error.message.startsWith('OpenAI API error: FormatException:') ||
+            cause.source is! String || !(cause.source as String).trimLeft().startsWith('{')) {
+          rethrow;
+        }
+        // Preserve SDK messages verbatim, never echo failed arguments.
+        modelRequest=ModelRequest.fromJson({
+          ...request.toJson(),
+          'messages':[
+            ...request.messages.map((m)=>m.toJson()),
+            Message(role:Role.system,content:[TextPart(
+              text:'上一步参数未能解析，尚未调用工具。请用本轮声明的原生工具重新提交合法 JSON，字符串中的双引号和换行须转义。'
+            )]).toJson(),
+          ],
+        });
+        continue;
+      }
       final tail = nameBuffer.add(textBuffer.finish()) + nameBuffer.finish();
       final rawText =
           response.message?.content
@@ -143,9 +224,18 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
           .map((part) => part.toolRequestPart?.toolRequest.name)
           .nonNulls
           .toList();
+      if(acknowledgedAction!=null && response.message?.content.any((part){
+        final call=part.toolRequestPart?.toolRequest;
+        final args=call?.input;
+        return call?.name=='manage_notes' && (args is! Map||args['action']==acknowledgedAction||
+          const {'create','append'}.contains(args['action']));
+      })==true) {
+        throw const FormatException('笔记已保存。为避免重复写入，请打开笔记核对。');
+      }
       final unexpectedCall =
           toolNames.isNotEmpty &&
           (!allowToolCalls ||
+              (noteTurn && toolNames.any((n)=>!declaredTools.contains(n))) ||
               (guardToolProtocol &&
                   (!canCallTools ||
                       toolNames.length > 1 ||
@@ -154,6 +244,7 @@ class AgentPresentationMiddleware extends GenerateMiddleware {
           containsModelToolProtocol(rawText) ||
           unexpectedCall) {
         if (attempt == 0 &&
+            !(noteTurn&&unexpectedCall&&(hadReceipt||streamedAction)) &&
             published.isEmpty &&
             (!guardToolProtocol ||
                 (canCallTools &&

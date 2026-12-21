@@ -1,10 +1,120 @@
 import 'package:genkit/genkit.dart';
+import 'package:http/http.dart' show ClientException;
 import 'package:test/test.dart';
 import 'package:xiaoqi_genkit_server/src/agent_presentation_middleware.dart';
 
 import 'package:xiaoqi_genkit_server/src/capability_display_names.dart';
 
 void main() {
+  test('a broken note stream retries only the read of the model response',()async{
+    for(final scenario in ['first','saved','duplicate','append','mixed','changed','unknown','partial','unavailable','cancelled','ordinary','again']){
+      final sent=ToolRequestPart(toolRequest:ToolRequest(name:'manage_notes',ref:'r0',input:{'action':'create'}));
+      final reply=ToolResponsePart(toolResponse:ToolResponse(
+        name:'manage_notes',ref:scenario=='changed'?'r1':'r0',
+        output:{'note':{'id':22},'status':scenario=='unknown'?'unverified':'saved'},
+      ));
+      final messages=[
+        Message(role:Role.user,content:[TextPart(text:'排成复习笔记')]),
+        if(scenario!='first')...[
+          Message(role:Role.model,content:[sent]),
+          Message(role:Role.tool,content:[reply,if(scenario=='mixed')reply]),
+        ],
+      ];
+      final middleware=AgentPresentationMiddleware(preparing:false,
+        onEvent:(_){},repairNoteArguments:scenario!='ordinary');
+      final sentChunks=<ModelResponseChunk>[];
+      final request=ModelRequest(messages:messages,
+        tools:[ToolDefinition(name:'manage_notes',description:'note')]);
+      final cancellation=CancellationController();
+      var steps=0;
+      final result=middleware.model(request,ActionFnArg<ModelResponseChunk,ModelRequest,void>(
+        sendChunk:sentChunks.add,cancel:cancellation.token),(r,ctx)async{
+          expect(r,same(request));
+          if(++steps==1||scenario=='again'){
+            if(scenario=='cancelled')cancellation.cancel();
+            if(scenario=='partial')ctx.sendChunk(ModelResponseChunk(content:[TextPart(text:'收到了笔记的回执。'*40)]));
+            throw GenkitException(scenario=='unavailable'?'Bad request':'Error in streaming: client',
+                cause:ClientException('Connection closed while receiving data'));
+          }
+          if(scenario=='duplicate'||scenario=='append'){
+            final repeated=ToolRequestPart(toolRequest:ToolRequest(name:'manage_notes',ref:'new',
+                input:{'action':scenario=='append'?'append':'create'}));
+            ctx.sendChunk(ModelResponseChunk(content:[repeated]));
+            return ModelResponse(finishReason:FinishReason.stop,message:Message(role:Role.model,content:[repeated]));
+          }
+          return ModelResponse(finishReason:FinishReason.stop,message:Message(role:Role.model,content:[TextPart(text:'好')]));
+        });
+      if(['saved','first'].contains(scenario)){
+        expect((await result).message!.content.single.text,'好');
+      }else if(['duplicate','append'].contains(scenario)){
+        await expectLater(result,throwsFormatException);
+      }else{
+        await expectLater(result,throwsA(isA<GenkitException>()),reason:scenario);
+      }
+      expect(steps,['first','saved','duplicate','append','again'].contains(scenario)?2:1,reason:scenario);
+      expect(sentChunks.expand((c)=>c.content).any((p)=>p.isToolRequest),isFalse);
+    }
+  });
+  test('an undeclared tool name is neither dispatched nor guessed; one clean model retry',()async{
+    final middleware=AgentPresentationMiddleware(preparing:false,onEvent:(_){},repairNoteArguments:true);
+    var attempts=0;
+    final chunks=<ModelResponseChunk>[];
+    final response=await middleware.model(ModelRequest(
+      messages:[Message(role:Role.user,content:[TextPart(text:'学习笔记')])],
+      tools:[ToolDefinition(name:'manage_notes',description:'note')]),
+      ActionFnArg<ModelResponseChunk,ModelRequest,void>(sendChunk:chunks.add),(request,ctx)async{
+        attempts++;
+        final part=ToolRequestPart(toolRequest:ToolRequest(name:attempts==1?'manag_notes':'manage_notes',
+          ref:'ref$attempts',input:{'action':attempts==1?'replace':'create'}));
+        ctx.sendChunk(ModelResponseChunk(content:[part]));
+        return ModelResponse(finishReason:FinishReason.stop,message:Message(role:Role.model,content:[part]));
+      });
+    expect(attempts,2);
+    expect(chunks.expand((c)=>c.content).single.toolRequestPart!.toolRequest.ref,'ref2');
+    expect(response.message!.content.single.toolRequestPart!.toolRequest.input,{'action':'create'});
+  });
+  test('note argument JSON can be regenerated once before dispatch only',()async{
+    for(final scenario in ['empty','published','tool','receipt','provider','second','draft','mixed','cancel','other','noRef']){
+      int calls=0;
+      final middleware=AgentPresentationMiddleware(preparing:false,
+        onEvent:(_){},repairNoteArguments:true);
+      final result=middleware.model(ModelRequest(
+        tools:[ToolDefinition(name:'manage_notes',description:'note')],
+        messages:[Message(role:Role.user,content:[TextPart(text:'整理笔记')]),
+          if(scenario=='mixed')Message(role:Role.tool,content:[ToolResponsePart(
+            toolResponse:ToolResponse(name:'manage_notes',ref:'first',output:{'status':'saved'}))]),
+          if(const ['draft','mixed','cancel','other','noRef'].contains(scenario))
+            Message(role:Role.tool,content:[ToolResponsePart(toolResponse:ToolResponse(
+              name:scenario=='other'?'unknown':'manage_notes',ref:scenario=='noRef'?null:'draft',
+              output:{'ok':false,'status':scenario=='cancel'?'cancelled':'needs_revision'},
+            ))]),
+          if(scenario=='receipt')Message(role:Role.tool,content:[TextPart(text:'saved')])],
+      ),ActionFnArg<ModelResponseChunk,ModelRequest,void>(sendChunk:(_){}),(request,context)async{
+        calls++;
+        if(scenario=='published'){
+          context.sendChunk(ModelResponseChunk(content:[TextPart(text:'正在整理笔记，保留原文。'*20)]));
+        }
+        if(scenario=='tool'){
+          context.sendChunk(ModelResponseChunk(content:[ToolRequestPart(
+            toolRequest:ToolRequest(name:'manage_notes',input:{'action':'create'}))]));
+        }
+        if(calls==1 || scenario=='second') {
+          if(scenario=='provider')throw GenkitException('unexpected provider error');
+          throw GenkitException('OpenAI API error: FormatException: invalid data',
+              cause:const FormatException('invalid data','{"not-logged":}',13));
+        }
+        expect(request.toJson().toString(),isNot(contains('not-logged')));
+        return ModelResponse(finishReason:FinishReason.stop,
+          message:Message(role:Role.model,content:[TextPart(text:'ok')]));
+      });
+      if(scenario=='empty'||scenario=='draft'){
+        await result;
+      }else{
+        await expectLater(result,throwsA(isA<GenkitException>()),reason:scenario);
+      }
+      expect(calls,const ['empty','draft','second'].contains(scenario)?2:1,reason:scenario);
+    }
+  });
   test(
     'declined, cancelled and unexecuted calls retain their outcome and ref',
     () async {

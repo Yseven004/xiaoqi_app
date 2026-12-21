@@ -62,6 +62,7 @@ COPY --from=build /probe/bundle/lib/ /app/lib/
 COPY --from=build /web-probe/bundle/bin/verify_web_tools /app/bin/verify_web_tools
 COPY --from=build /stdio-probe/bundle/bin/verify_stdio_runtime /app/bin/verify_stdio_runtime
 COPY genkit_server/pi_resources/fonts/ /app/pi_resources/fonts/
+COPY genkit_server/pi_resources/note_examples/ /app/pi_resources/note_examples/
 COPY genkit_server/bin/docker_worker.py /app/docker_worker.py
 COPY genkit_server/bin/prepare_dependencies.py /app/prepare_dependencies.py
 COPY genkit_server/bin/book_markitdown.py /app/book_markitdown.py

@@ -87,10 +87,16 @@ import 'agent_capability_catalog.dart';
 import 'agent_capability_operations.dart';
 import 'agent_capability_tools.dart';
 import 'builtin_capability_skills.dart';
+import 'package:pi_resources/app_actions.dart';
+import 'app_device_tools.dart';
 import 'note_device_tools.dart';
+import 'note_visual_review.dart';
+import 'note_review.dart';
 import 'memory_device_tools.dart';
 import 'package:pi_resources/builtin_catalog.dart';
 import 'package:pi_resources/capability_selection.dart';
+import 'package:pi_resources/note_templates.dart';
+import 'package:pi_resources/note_canvas.dart';
 import 'package:pi_resources/output_format_request.dart';
 import 'package:pi_resources/memory.dart';
 
@@ -1207,6 +1213,7 @@ class _McpAppInvocation {
 /// Keeps Genkit's experimental Agent API behind one small server-side boundary.
 class GenkitXiaoqiAgentRuntime
     implements
+        NotePageInspector,
         XiaoqiAgentRuntime,
         XiaoqiStreamingAgentRuntime,
         XiaoqiTaskNetworkController {
@@ -1416,6 +1423,59 @@ class GenkitXiaoqiAgentRuntime
         clarification: '任务识别服务暂时未返回有效结果。这次没有继续操作，请稍后重试。',
       );
     }
+  }
+
+  /// The device task and pending tool request are verified by the API.
+  /// This is a bounded, read-only model call, never another agent turn.
+  @override
+  Future<Map<String,Object?>> inspectNotePage({
+    required String tenantId,required String taskId,required String png,
+    required CancellationToken cancellation,NoteTemplate? template,
+    String? circle,String? part,bool partial=false,
+  })async{
+    final selection=_deepSeekSelection;
+    final key=Platform.environment[selection.keyName]??'';
+    final trace=Platform.environment['XIAOQI_CAPTURE_TRACES']=='1'||
+      Platform.environment['GENKIT_ENV']=='dev'||
+      (Platform.environment['GENKIT_TELEMETRY_SERVER']??'').isNotEmpty;
+    if(key.isEmpty||Platform.environment['XIAOQI_NOTE_VISION']=='0'||
+        trace&&tenantId!='genkit-devtools')return NoteVisualReview.unavailable;
+    String? reference;
+    if(template!=null&&part==null){
+      final file=File(p.join('pi_resources','note_examples','${p.basename(template.examplePath)}.png'));
+      try{
+        if(await file.length()<600000)reference=base64Encode(await file.readAsBytes());
+      }on FileSystemException{ /* Explicitly report absence of comparison. */ }
+    }
+    final example=reference;
+    return TaskModelClient.run(store:store,tenantId:tenantId,taskId:taskId,
+      cancellation:cancellation,limits:codeExecutor.limits,operation:()async{
+        final ai=Genkit(isDevEnv:false,promptDir:null,plugins:[
+          selection.agentPlugin(key,modelInfo:ModelInfo(supports:{'media':true,'tools':false})),
+        ]);
+        MediaPart image(String data)=>MediaPart(media:Media(
+          url:'data:image/png;base64,$data',contentType:'image/png'));
+        try{
+          final result=await ai.generate(
+            model:openAI.model(selection.modelId,namespace:selection.namespace),
+            // This short, literal observation must fit the page-check timeout.
+            // The locked DeepSeek adapter maps none to thinking.disabled.
+            config:OpenAIChatOptions(reasoningEffort:'none',maxTokens:1024,temperature:0),
+            use:[_modelBudget(selection.modelId).register(ai,'note_vision_budget')],
+            system:NoteVisualReview.system,
+            messages:[Message(role:Role.user,content:[
+              TextPart(text:NoteVisualReview.prompt(part:part,template:template,reference:example!=null,partial:partial)),
+              image(png),if(example!=null)image(example),
+            ])],
+            toolNames:const [],maxTurns:1,outputFormat:'json',cancel:cancellation);
+          cancellation.throwIfCancelled();
+          if(result.finishReason!=FinishReason.stop)return NoteVisualReview.unavailable;
+          return NoteVisualReview.parse(result.text,part:part,circle:circle,reference:example!=null);
+        }on Object{
+          cancellation.throwIfCancelled();
+          return NoteVisualReview.unavailable;
+        }
+      });
   }
 
   Future<String> _inspectImage(
@@ -2735,13 +2795,27 @@ class GenkitXiaoqiAgentRuntime
     final hasAnnotationImages = request['annotation_groups'] != null;
     final hasOnlySubmittedItems =
         hasCurrentTurnText && latestUserText.trim().isEmpty;
+    // The editor is itself the drawing surface. A diagram inside a note
+    // has no separate image-delivery slot. A stand-alone file or a source
+    // photograph still needs normal visual routing and its permissions.
+    final editorTools = request['note_editor_protocol'] == noteEditorProtocol;
+    final canvasTools = editorTools && request['note_canvas_protocol'] == noteCanvasProtocol;
+    final inlineNoteArt = editorTools &&
+        request['device_note_tools'] == true &&
+        selectedBuiltins.length == 1 &&
+        selectedBuiltins.contains(superNotesId) &&
+        originalSelections.isEmpty &&
+        originalMcp.isEmpty &&
+        !hasAnnotationImages &&
+        !imageGenerationSelected &&
+        isInlineNoteArt(latestUserText,canvas:canvasTools);
     final needsSpecialIntentRouting =
         !hasOnlySubmittedItems &&
         ((!hasAnnotationImages &&
                 taskMaterials.any((item) => item['kind'] == 'image')) ||
             request['current_action'] != null ||
             request['target_artifact_id'] != null ||
-            needsVisualIntentRouting(
+            !inlineNoteArt && needsVisualIntentRouting(
               latestUserText,
               hasAnnotationImages: hasAnnotationImages,
               selectedSkills: selectedSkills.explicitIds
@@ -3475,11 +3549,20 @@ class GenkitXiaoqiAgentRuntime
         appInvocation == null &&
         turnContract.permitsWorkspace &&
         enabledBuiltins.isNotEmpty;
+    final noteTag = selectedTools(rawCapability)
+        .where((t) => selectedBuiltinId(t) == superNotesId).firstOrNull;
+    final noteTemplate = editorTools
+        ? requestedNoteTemplate(noteTag?['note_template'], latestUserText)
+        : null;
     final builtinSkillsPath = builtinSkillsAllowed
         ? await stageBuiltinCapabilitySkills(
             stagedSkills.directory,
             enabledIds: enabledBuiltins,
             query: latestUserText,
+            editorTools: editorTools,
+            canvasTools: canvasTools,
+            drawingEnabled: official.enabled(drawingBoardId),
+            noteTemplate: noteTemplate,
           )
         : null;
     final loadedSkills = <String>{};
@@ -3598,6 +3681,8 @@ class GenkitXiaoqiAgentRuntime
         await preloadSkill(id, builtinSkillsPath, {
           'capability_id': id,
           'capability_name': builtinCapabilitySkills[id]!.name,
+          if (id == superNotesId && noteTemplate != null)
+            'note_example': noteTemplate.examplePath,
         });
       }
     }
@@ -7448,6 +7533,15 @@ class GenkitXiaoqiAgentRuntime
           (artifact) =>
               artifact['media_type']?.toString().startsWith('image/') == true,
         );
+    final deviceAppActions = request['app_tools_protocol']==appActionsVersion &&
+        request['remote_agent']==true && annotationAccount!=null &&
+        appInvocation==null && !readingDiscussion && modalBookSearchId==null &&
+        turnContract.permitsWorkspace &&
+        !const {'cancel','clarify'}.contains(turnContract.mode);
+    if(deviceAppActions){
+      registerAppDeviceTools(ai,enabled:(id)=>official.enabled(id) &&
+          (!builtinAgentCatalog.containsKey(id) || builtinPreferences.enabled(id)));
+    }
     if (canManageNotes() || canSetNoteCover()) {
       registerNoteDeviceTools(
         ai,
@@ -7457,6 +7551,31 @@ class GenkitXiaoqiAgentRuntime
             .whereType<String>()
             .toSet(),
         userText: originalUserText,
+        editorTools: editorTools,
+        canvasTools: canvasTools,
+        noteTemplate: noteTemplate,
+        inspectStudyDraft: !editorTools ? null : (prompt) async {
+          cancellation.throwIfCancelled();
+          try {
+            final result=await ai.generate(
+              model:openAI.model(selection.modelId,namespace:selection.namespace),
+              system:NoteReview.system, use:[modelGuard],prompt:prompt,
+              toolNames:const [],maxTurns:1,outputFormat:'json',
+              config:OpenAIChatOptions(temperature:0,maxTokens:4096,
+                reasoningEffort:selection.namespace=='deepseek'?
+                    (NoteReview.needsReasoning(prompt)?'low':'none'):null),
+              cancel:cancellation,
+            );
+            cancellation.throwIfCancelled();
+            if(result.finishReason==FinishReason.stop)return result.text;
+          }on Object{
+            cancellation.throwIfCancelled();
+          }
+          // A provider lacking structured output must not drop the user's
+          // note. Structural and source checks still apply.
+          return '';
+        },
+        canDraw:()=>official.enabled(drawingBoardId),
         canManageNotes: () => canManageNotes(loaded: true),
         canSetNoteCover: canSetNoteCover,
       );
@@ -7633,6 +7752,7 @@ class GenkitXiaoqiAgentRuntime
                 ...mcpToolNames,
                 if (nativeNotesEnabled) 'append_learning_notes',
                 if (memoryToolsAvailable) ...memoryTools.keys,
+                if (deviceAppActions) appActionTool,
                 if (canManageNotes()) manageNotesTool,
                 if (canSetNoteCover()) setNotebookCoverTool,
                 if (pluginCommands.entries.values.any(
@@ -8260,6 +8380,7 @@ class GenkitXiaoqiAgentRuntime
       system.write('\n用户明确要求委派伴读查证时，调用 $delegation。');
     }
     final displayNames = CapabilityDisplayNames([
+      if(deviceAppActions) (appActionTool,appActionName),
       if (builtinSkillsAllowed) ...[
         for (final id in enabledBuiltins) (id, builtinAgentCatalog[id]!.name),
         for (final owner in AgentCapabilityTools.skillByTool.entries)
@@ -8291,6 +8412,7 @@ class GenkitXiaoqiAgentRuntime
         preparing: false,
         onEvent: onProcessEvent,
         displayNames: displayNames,
+        repairNoteArguments: editorTools && noteTag!=null,
         toolProtocolFallback: modalBookSearchId == null
             ? null
             : bookSearchProtocolFallback,

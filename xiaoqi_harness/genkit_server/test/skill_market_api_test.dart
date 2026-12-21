@@ -414,6 +414,50 @@ void main() {
   );
 
   test(
+    'only installed version exposes its own filtered skill directory on demand',
+    () async {
+      const key = 'tenants/alice/capabilities/paper/review.zip';
+      store.putImmutable(key, {
+        'skills/one/SKILL.md': utf8.encode('$content\napi_key: do-not-copy'),
+        'skills/one/guides/sample.md': utf8.encode('example\nAuthorization: Bearer never-copy\nabc'),
+        'skills/one/examples/sample.json': utf8.encode('{"type":"cornell"}'),
+        'skills/one/guides/auth.txt': utf8.encode('private'),
+        'skills/one/assets/preview.png': [137,80,78,71],
+        'skills/one/settings.json': utf8.encode('private'),
+        'skills/two/guides/other.md': utf8.encode('private'),
+        'skills/one/guides/.env': utf8.encode('private'),
+      });
+      store.put('cap/alice/plugin-a', {
+        ...record(),'id':'plugin-a','kind':'plugin',
+        'versions': [
+          {'id':'version-a','artifact_key':key,'components':[
+            {'type':'skill','id':'one','name':'One','root':'skills/one'},
+          ]}
+        ]
+      }, null);
+      const route = '/v1/capabilities/plugin-a/skill-documents';
+      const query = '$route?version_id=version-a&directory=1';
+      final public = (await call('GET',route)).$2;
+      expect(jsonEncode(public), isNot(contains('do-not-copy')));
+      expect(jsonEncode(public),isNot(contains('directory')));
+      final listing = (await call('GET',query)).$2;
+      final skill = (listing['skills'] as List).single as Map;
+      expect(skill['reference_root'],'skills/one/');
+      expect((skill['directory'] as Map).keys,unorderedEquals(['guides/sample.md','examples/sample.json','assets/preview.png']));
+      expect(jsonEncode(listing), isNot(contains('never-copy')));
+      const file = 'skills/one/guides/sample.md';
+      final guide=await call('GET','$query&reference=$file');
+      expect(guide.$1,200);
+      expect(guide.$2['text'],'example\n[已隐藏]\nabc');
+      expect((await call('GET','$query&reference=$file',tenant:'bob')).$1,404);
+      expect((await call('GET','$route?reference=$file')).$1,404);
+      for(final other in ['skills/two/guides/other.md','skills/one/guides/auth.txt','skills/one/settings.json','skills/one/guides/.env','skills/one/SKILL.md','skills/one/guides/../SKILL.md']){
+        expect((await call('GET','$query&reference=$other')).$1,404);
+      }
+    },
+  );
+
+  test(
     'plugin detail projects only the selected version and safe component fields',
     () async {
       final artifact = 'tenants/alice/capabilities/study/skills.zip';

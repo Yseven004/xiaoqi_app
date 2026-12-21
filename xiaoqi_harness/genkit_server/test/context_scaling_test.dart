@@ -18,8 +18,9 @@ class _MeasuredStore extends CloudStore {
   Map<String, List<int>> getImmutable(
     String key, {
     bool Function(String)? select,
+    bool Function(String path, int size)? includeFile,
   }) {
-    final result = super.getImmutable(key, select: select);
+    final result = super.getImmutable(key, select: select, includeFile: includeFile);
     inflated.addAll(result.keys);
     return result;
   }

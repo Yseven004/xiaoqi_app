@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart';
+import 'package:pi_resources/skill_reference.dart';
 import 'package:yaml/yaml.dart';
 
 import 'skill_market.dart';
@@ -176,7 +177,7 @@ class CapabilityShares {
       if (source is! String || _skillHeader(source) == null) {
         throw const FormatException('请先补齐 SKILL.md 中的 name、description 和正文');
       }
-      return {'skill_content': source};
+      return {'skill_content': displaySkillText(source)};
     }
     final files = draft[serverOwned ? 'files' : 'skill_sources'];
     if (files is! Map) return const {};
@@ -196,7 +197,7 @@ class CapabilityShares {
       }
       final info = _skillHeader(source);
       if (info == null) continue;
-      skills.add({'id': path, 'name': info.$1, 'description': info.$2, 'skill_content': source});
+      skills.add({'id': path, 'name': displaySkillText(info.$1), 'description': displaySkillText(info.$2), 'skill_content': displaySkillText(source)});
     }
     return skills.isEmpty ? const {} : {'skills': skills};
   }
