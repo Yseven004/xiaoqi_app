@@ -192,12 +192,14 @@ class LearningSearch extends StatelessWidget {
     this.onChanged,
     this.outlined = false,
     this.onClear,
+    this.expandClearTarget = false,
     this.textInputAction,
     this.fillColor,
   });
 
   final bool outlined;
   final VoidCallback? onClear;
+  final bool expandClearTarget;
   final TextInputAction? textInputAction;
   final Color? fillColor;
   final TextEditingController controller;
@@ -206,65 +208,97 @@ class LearningSearch extends StatelessWidget {
   final ValueChanged<String>? onChanged;
 
   @override
-  Widget build(BuildContext context) => TextField(
-    textInputAction: textInputAction,
-    controller: controller,
-    focusNode: focusNode,
-    onTapOutside: (_) => focusNode.unfocus(),
-    onChanged: onChanged,
-    style: TextStyle(
-      fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
-      color: const Color(0xff191919),
-    ),
-    decoration: InputDecoration(
-      isDense: true,
-      hintText: hint,
-      hintStyle: TextStyle(
-        fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
-        color: const Color(0xff707070),
-      ),
-      contentPadding: outlined
-          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
-          : const EdgeInsets.fromLTRB(0, 10, 12, 10),
-      suffixIcon: onClear == null || controller.text.isEmpty
-          ? null
-          : IconButton(
-              tooltip: '清除搜索',
-              onPressed: onClear,
-              icon: const LearningGlyph(Mark.close, size: 14),
-            ),
-      prefixIconConstraints: isLearningTablet(context)
-          ? const BoxConstraints(minWidth: 52, minHeight: 48)
-          : BoxConstraints(
-              minWidth: outlined ? 36 : 40,
-              minHeight: LearningPhone.searchHeight,
-            ),
-      prefixIcon: const Center(
-        widthFactor: 1,
-        heightFactor: 1,
-        child: LearningGlyph(Mark.search, color: Color(0xff595959)),
-      ),
-      filled: true,
-      fillColor:
-          fillColor ?? (outlined ? Colors.white : const Color(0xfff4f4f4)),
-      enabledBorder: outlined
-          ? OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: Color(0xffdedee0)),
-            )
-          : null,
-      focusedBorder: outlined
-          ? OutlineInputBorder(
-              borderRadius: BorderRadius.circular(10),
-              borderSide: const BorderSide(color: Color(0xffa8a8ab)),
-            )
-          : null,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide.none,
-      ),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final clear = onClear == null || controller.text.isEmpty
+        ? null
+        : IconButton(
+            tooltip: '清除搜索',
+            onPressed: onClear,
+            style: expandClearTarget
+                ? IconButton.styleFrom(
+                    minimumSize: const Size.square(kMinInteractiveDimension),
+                  )
+                : null,
+            icon: const LearningGlyph(Mark.close, size: 14),
+          );
+    final padding = outlined
+        ? const EdgeInsets.symmetric(horizontal: 12, vertical: 7)
+        : const EdgeInsets.fromLTRB(0, 10, 12, 10);
+    if (!expandClearTarget) return _field(context, padding, clear);
+
+    // Keep the border and the list below it stationary when the clear button
+    // appears. Its touch target uses the space on either side of the field.
+    const inset = (kMinInteractiveDimension - LearningPhone.searchHeight) / 2;
+    return Stack(
+      alignment: AlignmentDirectional.centerEnd,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: inset),
+          child: _field(
+            context,
+            clear == null
+                ? padding
+                : padding.copyWith(right: kMinInteractiveDimension),
+            null,
+          ),
+        ),
+        ?clear,
+      ],
+    );
+  }
+
+  Widget _field(BuildContext context, EdgeInsets padding, Widget? suffix) =>
+      TextField(
+        textInputAction: textInputAction,
+        controller: controller,
+        focusNode: focusNode,
+        onTapOutside: (_) => focusNode.unfocus(),
+        onChanged: onChanged,
+        style: TextStyle(
+          fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
+          color: const Color(0xff191919),
+        ),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: hint,
+          hintStyle: TextStyle(
+            fontSize: isLearningTablet(context) ? 18 : LearningPhone.body,
+            color: const Color(0xff707070),
+          ),
+          contentPadding: padding,
+          suffixIcon: suffix,
+          prefixIconConstraints: isLearningTablet(context)
+              ? const BoxConstraints(minWidth: 52, minHeight: 48)
+              : BoxConstraints(
+                  minWidth: outlined ? 36 : 40,
+                  minHeight: LearningPhone.searchHeight,
+                ),
+          prefixIcon: const Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: LearningGlyph(Mark.search, color: Color(0xff595959)),
+          ),
+          filled: true,
+          fillColor:
+              fillColor ?? (outlined ? Colors.white : const Color(0xfff4f4f4)),
+          enabledBorder: outlined
+              ? OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xffdedee0)),
+                )
+              : null,
+          focusedBorder: outlined
+              ? OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xffa8a8ab)),
+                )
+              : null,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      );
 }
 
 Future<T?> showLearningSheet<T>({

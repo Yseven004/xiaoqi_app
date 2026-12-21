@@ -16,10 +16,23 @@ String? _officialConnector(Uri uri) {
 }
 
 const _githubExamples = [
-  "阅读 github/github-mcp-server 的 README，用三句话说明这个项目的用途。",
-  "查看 flutter/flutter 最近 5 次提交，按主题归类，保留提交链接。",
-  "看看 dart-lang/sdk 的顶层目录，告诉我编译器和运行时的代码分别在哪里。",
+  "我刚学 Python，读一下 TheAlgorithms/Python 的项目说明，告诉我怎么找排序的例题。",
+  "帮我看看 flutter/flutter 最近 5 次提交，用初学者能懂的话讲讲改了什么。",
+  "我要学二分查找，帮我在 TheAlgorithms/Python 里找到对应的示例文件。",
 ];
+
+// Exact read actions only. A substring like "search" also occurs in write operations.
+(String, String)? _studyReadTool(String name) => switch (name
+    .toLowerCase()
+    .replaceAll('-', '_')) {
+  'search_doc' ||
+  'search_docs' ||
+  'search_documents' => ('按关键词查找已获授权的文档', '帮我搜索标题中有「读书会」的文档，列出相关结果。'),
+  'list_calendars' ||
+  'list_calendar' => ('列出可以查看的日历', '帮我列出可以查看的日历，我想找上课和考试安排。'),
+  'list_projects' || 'list_project' => ('列出有权查看的项目', '我在找小组作业，帮我按名称列出能查看的项目。'),
+  _ => null,
+};
 
 List<String> _connectionExamples(
   McpConnectionRecord connection,
@@ -37,24 +50,21 @@ List<String> _connectionExamples(
     final examples = [
       if (names.contains('get_file_contents')) _githubExamples[0],
       if (names.contains('list_commits')) _githubExamples[1],
-      if (names.contains('get_file_contents')) _githubExamples[2],
+      if (names.contains('search_code')) _githubExamples[2],
     ];
+    if (names.contains('search_repositories') && examples.length < 3) {
+      examples.add('帮我找介绍排序算法的 Python 教学仓库，先列出项目名称。');
+    }
+    if (names.contains('list_branches') && examples.length < 3) {
+      examples.add('帮我列出这个课程仓库的分支，我想找本周实验用的版本。');
+    }
     if (examples.isNotEmpty) return examples;
   }
-  final examples = <String>{};
-  for (final tool in tools) {
-    final name = tool['name']?.toString().toLowerCase() ?? '';
-    if (name.contains('search') && name.contains('doc')) {
-      examples.add('帮我搜索标题中有「读书会」的文档，列出相关结果。');
-    }
-    if (name.contains('list') && name.contains('calendar')) {
-      examples.add('列出我可以查看的日历。');
-    }
-    if (name.contains('list') && name.contains('project')) {
-      examples.add('列出我可以查看的项目，按名称排序。');
-    }
-  }
-  if (examples.isEmpty) examples.add('介绍一下这个连接目前可以帮我做什么，并举一个例子。');
+  final examples = <String>{
+    for (final name in names)
+      if (_studyReadTool(name) case final read?) read.$2,
+  };
+  if (examples.isEmpty) examples.add('我在准备下周的课堂展示，能用这个工具做什么？请举个例子。');
   return examples.take(3).toList();
 }
 

@@ -2,8 +2,9 @@ part of 'extension_market_page.dart';
 
 enum _BuiltinAction { chat, read, find, scan, draw, convert, notes }
 
-const _readMaterial = ('read_task_material', '读取本次任务的附件和可用材料');
-const _writeDraft = ('write_task_text_file', '写出本次任务的 Markdown 草稿文件');
+const _manageNotes = ('manage_notes', '查找、续写、合并和整理学习笔记');
+const _noteCover = ('set_notebook_cover', '把你在聊天中选定的图片设为笔记本封面');
+const _writeVisualization = ('write_task_text_file', '把图解保存成可打开的文件');
 const _findBook = ('find_book_material', '按书名、作者、ISBN 或版次查找电子书');
 const _inspectBook = ('inspect_book_source', '核对电子书来源、版本和文件入口');
 
@@ -17,6 +18,7 @@ class _BuiltinCapability {
     this.kind = ExtensionKind.skill,
     this.action = _BuiltinAction.chat,
     this.tools = const [],
+    this.modules = const [],
     this.skills = const [],
     this.website,
     this.upstream,
@@ -31,7 +33,7 @@ class _BuiltinCapability {
   final ExtensionKind kind;
   final _BuiltinAction action;
   final List<String> examples, skills;
-  final List<(String, String)> tools;
+  final List<(String, String)> tools, modules;
 
   List<String> get chatExamples => examples;
 
@@ -98,18 +100,18 @@ const _builtinPlugins = <_BuiltinCapability>[
     notesDetailName,
     examples: [
       '帮我记下一个读书方法。每读完一章，合上书，凭记忆写下三个要点。',
-      '帮我列一份两天一夜的露营清单，按用途分类，存成笔记。',
+      '把这节生物课的笔记整理成「重点概念」和「易错点」，方便我考前复习。',
       '帮我把几条关于「时间管理」的笔记合成一篇，先让我看看找到了哪些。',
     ],
     introduction:
-        '聊天时，遇到想留下的内容，直接说一句「帮我记下来」。一句灵感可以原样记下，一段长对话也可以请 π 提炼重点，整理成提纲或清单。保存前，你可以修改标题，选择要存入的笔记本。\n\n'
-        '1. 找到旧笔记，接着写\n忘了笔记的标题也没关系，告诉 π 你还记得的内容就行。例如「找到那份露营清单，帮我在照明用品里加上头灯和备用电池」。\n\n'
+        '在聊天里，用「对话笔记」整理课堂重点，用「创建可视化」把难懂的关系画成图。点开下面的技能，可以分别查看示例和工具。\n\n'
+        '1. 找到旧笔记，接着写\n忘了笔记的标题也没关系，告诉 π 你还记得的内容就行。例如「找到那份生物课笔记，把光合作用的反应式补到重点概念里」。\n\n'
         '2. 整理零散的笔记\n读同一本书时，摘抄、感想和疑问可能分散在好几条笔记里。你可以让 π 把它们合成一篇读书笔记，按章节整理，再把还想深入了解的问题列在最后。\n\n'
-        '3. 让笔记图文并茂\n聊天中生成的图片、表格和可视化图表，都可以让 π 插入笔记的指定位置。例如将每周的训练记录整理成表格，插在训练计划下面，方便日后查看。',
+        '3. 用图片区分笔记本\n先在聊天里选定一张图片，再告诉 π 要把它设为哪个笔记本的封面。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.chat,
     skills: [notesDetailId, noteVisualizationSkillId],
-    tools: [('manage_notes', '查找、整理和保存笔记')],
+    tools: [_noteCover],
   ),
   _BuiltinCapability(
     'reading-companion',
@@ -122,24 +124,32 @@ const _builtinPlugins = <_BuiltinCapability>[
       '根据我选的这段话出一道思考题，等我回答后再讲解。',
     ],
     introduction:
-        '从知识库打开 EPUB 电子书或 PDF 文档，即可开始阅读。阅读器会自动保存阅读进度，下次打开时，随时接着读。\n\n'
-        '1. 自定义阅读体验\n自由切换明暗主题、上下滑动和左右翻页。阅读 EPUB 或重排后的 PDF 时，还可以调整字号、行距、页面边距，体验仿真翻页，找到适合自己的阅读方式。\n\n'
+        '从知识库打开课本或讲义。PDF 上的字太小时，可以试试重排正文，再放大字号。看公式和插图时可切回原页。\n\n'
+        '1. 调整版面\n阅读 EPUB 或重排后的 PDF 时，可以调整字号、行距和页边距。扫描页的文字如果无法提取，重排效果会受影响。\n\n'
         '2. 随手记录阅读心得\n遇到喜欢的段落，可以划线、添加批注，也可以通过图片和录音记录自己的想法。还支持将批注加入笔记库，方便日后整理和回顾。\n\n'
-        '3. 轻松阅读外文书籍\n开启连续翻译，翻页时自动翻译新的内容。遇到需要仔细推敲的句子，可以随时切换回原文，进行对照阅读。\n\n'
+        '3. 对照外文课本\n确认开启联网翻译后，翻页时会继续翻译新的内容。遇到需要仔细推敲的句子，可以随时切换回原文，进行对照阅读。\n\n'
         '4. AI 智能伴读\n阅读过程中遇到难以理解的内容，选中原文即可让 π 结合上下文进行讲解。你还可以围绕书中的观点展开讨论、查找相关章节，或回到原文核对出处。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.read,
-    tools: [_readMaterial],
+    modules: [
+      ('电子书解析引擎', '读取 EPUB 的目录、章节和正文，按老师指定的章节预习。'),
+      ('PDF 阅读与重排', '保留讲义原页，也可以把能提取的正文重新排成适合小屏阅读的版面。'),
+      ('排版与分页引擎', '阅读 EPUB 或重排后的 PDF 时，可调字号、行距和翻页方式。'),
+      ('划线与批注', '在原文旁记下疑问，复习时回到对应段落。'),
+      ('阅读进度', '按书籍记录阅读位置，下次打开接着读。'),
+      ('连续翻译', '确认后联网翻译当前阅读内容，翻页时继续翻译，可随时切回原文。'),
+      ('AI 伴读', '选中没看懂的段落，联网请 π 结合上下文讲解。'),
+    ],
   ),
   _BuiltinCapability(
     createSkillId,
     createSkillDisplayName,
-    '告诉 π 你想做什么，把任何想法变成能反复使用的插件/技能以及MCP。',
+    createSkillSummary,
     '工具创作',
     examples: [
       '做一个书摘复习工具。每条书摘生成一道问题，答案单独放在最后。',
-      '帮我做一个读书会报名统计工具。先用示例数据试算人数，再告诉我接入报名表需要什么。',
-      '我有一份图书借阅系统的接口说明。帮我创建一个仅供 π 使用的 MCP 服务，能查到期日就行。先告诉我需要提供什么。',
+      '做个小组作业分工表，我填上组员和任务，就能看出谁还没分到任务。',
+      '帮我做个算总评成绩的小工具，平时成绩占 40%，期末成绩占 60%。',
     ],
     introduction:
         '比如你每次做读书卡都要整理原文、写下感想、设计问题。把这套做法告诉 π，下次就能直接用。\n\n'
@@ -148,7 +158,10 @@ const _builtinPlugins = <_BuiltinCapability>[
         '3. 试用、保存和修改\n通过检查后，先看工具用示例资料做出了什么。以后想调整，直接告诉 π。修改通过检查后自动生效，也可以撤销。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.chat,
-    tools: [_writeDraft, ('save_private_skill', '保存个人技能')],
+    tools: [
+      ('save_private_skill', '保存或更新自己做的技能'),
+      ('personal_tool', '查找、制作和试用自己的小工具'),
+    ],
   ),
   _BuiltinCapability(
     'notes',
@@ -167,6 +180,13 @@ const _builtinPlugins = <_BuiltinCapability>[
         '3. 回看以前的内容\n修改了几轮之后，可以打开历史版本，查看原来是怎么写的。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.notes,
+    modules: [
+      ('图文编辑', '把课堂板书、解题过程和图解放在同一页，随时补写。'),
+      ('笔记本与检索', '按学科整理笔记，输入关键词找回例题。'),
+      ('批注管理', '查看阅读时留下的批注，补上自己的理解。'),
+      ('历史版本', '对照修改前的读书报告，找回删去的段落。'),
+      ('PDF 导出', '把整理好的笔记导出为文件，方便打印复习。'),
+    ],
   ),
   _BuiltinCapability(
     'online-book-search',
@@ -187,7 +207,10 @@ const _builtinPlugins = <_BuiltinCapability>[
     action: _BuiltinAction.find,
     version: '1.0.3',
     skills: ['online-book-search-workflow'],
-    tools: [_findBook, _inspectBook],
+    modules: [
+      ('版本筛选', '对照作者、译者和版次，确认与课程书目一致。'),
+      ('知识库导入', '核对来源和格式，选择可以获取的电子书再导入。'),
+    ],
   ),
   _BuiltinCapability(
     'isbn-scanner',
@@ -195,7 +218,7 @@ const _builtinPlugins = <_BuiltinCapability>[
     '扫一扫书背的条码，把纸质书的信息录入知识库。',
     '资料导入',
     examples: [
-      '给家里的纸质书建目录时，扫描书背，核对书名后添加。',
+      '整理新学期的课本时，扫描书背，核对书名后加入知识库。',
       '书背条码被贴纸遮住时，翻到版权页，手动输入 ISBN。',
       '同一本书有好几个版本时，分别扫码，对照版权页核对出版社和版次。',
     ],
@@ -205,6 +228,11 @@ const _builtinPlugins = <_BuiltinCapability>[
         '2. 核对后再添加\n对照手中的书检查书名、作者和出版社等信息，确认后再加入知识库。扫码添加的是书目信息，电子版正文可另行导入。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.scan,
+    modules: [
+      ('条码识别', '允许使用相机后，扫描课本背面的 ISBN 条码。'),
+      ('手动录入与校验', '条码模糊时输入 10 位或 13 位 ISBN，检查书号是否有效。'),
+      ('书目信息查询', '联网查询书名、作者和出版社，核对后保存书目，不含电子书正文。'),
+    ],
   ),
   _BuiltinCapability(
     'drawing-board',
@@ -212,17 +240,22 @@ const _builtinPlugins = <_BuiltinCapability>[
     '随手画草图、标注图片，把想法画给 π 看。',
     '绘图和标注',
     examples: [
-      '在平面图上画出书桌和窗户的位置，再问 π 怎样摆放书架。',
-      '打开应用截图，圈出两个按钮，说明想把它们移到哪里。',
-      '在空白画板上画出从地铁口到书店的路线，标上路口名称后保存。',
+      '在几何题的照片上圈出看不懂的辅助线，问 π 为什么这样画。',
+      '用箭头标出电路图里的电流方向，再请 π 帮我检查。',
+      '画出水循环的过程，标上蒸发、凝结和降水，保存好用来复习。',
     ],
     introduction:
         '遇到很难用文字描述的位置或形状，可以先画下来，再把图带进对话。\n\n'
-        '1. 从空白画板开始\n画出房间布局、路线或页面草图，用简单的线条说明各部分的位置。\n\n'
+        '1. 从空白画板开始\n画出斜面上的小车，用箭头标出重力和支持力的方向。\n\n'
         '2. 直接在图片上标重点\n打开一张照片或截图，圈出需要讨论的区域。比如在一道几何题里，标出自己没看懂的辅助线。\n\n'
         '3. 保存或带入聊天\n画好后可以保存，也可以带着这张图继续提问，让 π 知道你指的是哪里。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.draw,
+    modules: [
+      ('手写画板', '画出受力方向、几何辅助线或实验装置。'),
+      ('图片标注', '在题目照片上圈出容易看错的条件。'),
+      ('保存与提问', '保存画稿，或把标注后的图片带进聊天提问。'),
+    ],
   ),
   _BuiltinCapability(
     'markitdown',
@@ -235,11 +268,16 @@ const _builtinPlugins = <_BuiltinCapability>[
       '把 Excel 里的读书清单转成 Markdown，预览时核对书名和作者是否一一对应。',
     ],
     introduction:
-        '需要摘录讲义或整理文档时，可以把其中能提取的文字转成方便编辑的 Markdown 文件。\n\n'
+        '想把课件整理成复习提纲时，联网上传讲义，把能提取的文字转成可编辑的 Markdown 文件。仅上传你有权分享的材料。\n\n'
         '1. 选择文档\n从设备选择 PDF、DOCX、PPTX 或 XLSX 文件，上传后进行转换。适合处理有文字内容的讲义、报告和演示文稿。\n\n'
         '2. 预览并保存\n先检查标题、段落和表格的转换效果。长文档只预览开头，保存后可以查看完整结果。',
     kind: ExtensionKind.plugin,
     action: _BuiltinAction.convert,
+    modules: [
+      ('文件选择', '从设备选择 PDF、DOCX、PPTX 或 XLSX 格式的课程材料。'),
+      ('文档转换引擎', '将文件上传到服务器，把能提取的文字和表格转换成 Markdown。'),
+      ('预览与导出', '先核对讲义开头的转换效果，再保存完整的 .md 文件。'),
+    ],
     website: 'https://github.com/microsoft/markitdown',
     upstream: 'MarkItDown',
     developer: 'Microsoft',
@@ -253,12 +291,29 @@ final _builtinSkills = <_BuiltinCapability>[
     browserOperationName,
     browserOperationIntro,
     '网页浏览',
-    examples: ['打开这个网站，展开课程目录。', '帮我找一下 Flutter 官网，截下首页。'],
+    examples: [
+      '展开这门公开课的目录，截下第三章。',
+      '查查北大校历，期末考试周是哪几天？',
+      '截下《Hello 算法》里的二分查找示意图。',
+    ],
     introduction:
         '直接告诉 π 要看哪个网页。π 可以在独立浏览器里点击、翻页、查看动态内容，也能截取首屏、整页或指定区域并附上来源。仅浏览公开内容，不代为登录或提交表单。',
     website: 'https://github.com/microsoft/playwright-mcp',
     upstream: 'Playwright MCP',
-    tools: [('browser_action', '浏览、操作公开页面并截图')],
+    // Display the Playwright tools available through the single on-demand action.
+    tools: [
+      ('browser_navigate', '打开指定的公开网页'),
+      ('browser_snapshot', '读取页面文字，找到链接和按钮'),
+      ('browser_click', '点击链接或展开课程目录'),
+      ('browser_hover', '把鼠标移到菜单上，查看隐藏选项'),
+      ('browser_select_option', '在下拉菜单里选择学期或科目'),
+      ('browser_type', '在搜索框里输入公开关键词'),
+      ('browser_press_key', '上下翻页，跳到页首或页尾，或退出菜单'),
+      ('browser_wait_for', '等待网页加载新内容'),
+      ('browser_navigate_back', '返回上一页'),
+      ('browser_tabs', '查看或切换已打开的标签页'),
+      ('browser_take_screenshot', '截取当前画面、整张网页或指定区域'),
+    ],
   ),
   _BuiltinCapability(
     findSkillsId,
@@ -266,14 +321,14 @@ final _builtinSkills = <_BuiltinCapability>[
     findSkillsIntro,
     '扩展发现',
     examples: [
-      '帮我找能整理 Zotero 文献的工具，列出各自需要的权限。',
-      '我想把课程讲义转成 Markdown，看看现有工具里哪个合适。',
-      '我想让 π 查项目的提交记录，帮我找合适的连接器，告诉我怎么授权。',
+      '写课程论文要整理参考文献，帮我找个能按作者和年份分类的工具。',
+      '我想把老师发的课件转成能编辑的文字，有什么工具可以用？',
+      '我想把英语错题做成复习卡，帮我找找有没有现成的工具。',
     ],
     introduction:
         '不知道要搜什么工具名时，直接描述想做的事就可以。\n\n'
         '1. 从任务出发查找\nπ 会先看已有工具和市场里的选项。如果还没找到合适的，你也可以允许 π 联网查找公开项目。\n\n'
-        '2. 看懂各自的区别\nπ 会说明工具来自哪里、能做什么，以及是否需要登录或额外授权。只想比较时，可以先看结果，再决定装哪个。',
+        '2. 看懂各自的区别\nπ 会说明工具来自哪里、能做什么，以及是否需要登录或额外授权。查找不会自动安装。看过结果后，再决定是否安装。',
     website: 'https://www.skills.sh/vercel-labs/skills/find-skills',
     upstream: findSkillsName,
     developer: 'Vercel Labs（上游），第七世界（适配）',
@@ -290,16 +345,19 @@ final _builtinSkills = <_BuiltinCapability>[
     skillInstallerIntro,
     '扩展管理',
     examples: [
-      '列出我装过的插件，把已停用的单独列出来。',
+      '复习英语时能用上哪些已安装的插件？把停用的单独列出来。',
       '检查我的技能有没有新版本，先告诉我有哪些变化，暂时不要更新。',
       '帮我找出已停用的翻译技能，等我选好再启用。',
     ],
     introduction:
         '想知道自己装过哪些工具，或者想暂时停用其中一个，直接告诉 π。\n\n'
         '1. 查看安装状态\n查看已安装的插件和技能，了解哪些正在使用、哪些已经停用。也可以只检查更新，保留当前版本。\n\n'
-        '2. 管理指定的工具\n说出工具名称和要做的操作，就可以安装、启用、停用、更新或卸载。出现重名时，先选定具体的工具。',
+        '2. 管理指定的工具\n说出工具名称和要做的操作，就可以安装、启用、停用、更新或卸载。重名时先选定具体条目。需要连接课程资料库时，按提示完成授权。',
     sourceAsset: 'assets/builtin_plugins/market_documents/skill-installer.md',
-    tools: [('manage_personal_capability', '查询和管理本人的扩展安装')],
+    tools: [
+      ('manage_personal_capability', '查看、安装、更新或停用自己的插件和技能'),
+      ('connect_capability_mcp', '连接外部服务，按提示完成授权'),
+    ],
   ),
   _BuiltinCapability(
     memorySkill,
@@ -309,7 +367,7 @@ final _builtinSkills = <_BuiltinCapability>[
     version: memoryVersion,
     examples: const ['以后我学经济学时，术语第一次出现请附上英文。', '我有哪些交流偏好？', '请忘掉我之前设置的称呼。'],
     introduction:
-        '在「用户 → 记忆系统」直接编辑整份记忆，也可以在聊天里请 π 更新。\n\n1. 按需查阅\n开启远程使用后，本机先判断是否有相关内容，确实需要时才按范围查阅。\n\n2. 自由编辑\n全篇最多 2,000 字。选中文字可调整适用范围和有效期。\n\n3. 保留控制权\n自动更新与远程使用分别控制。关闭技能不会清空本机文档。遗忘记忆不会删除聊天记录。',
+        '想让 π 讲英语阅读题时先给提示、再讲答案，可以把这个偏好记下来。整篇课堂讲义请存进笔记。你也可以在「用户 → 记忆系统」查看和编辑偏好。\n\n1. 按需查阅\n开启远程使用后，本机先判断是否有相关内容，确实需要时才按范围查阅。\n\n2. 自由编辑\n全篇最多 2,000 字。选中文字可调整适用范围和有效期。\n\n3. 保留控制权\n自动更新与远程使用分别控制。关闭技能不会清空本机文档。遗忘记忆不会删除聊天记录。',
     tools: [for (final e in memoryTools.entries) (e.key, e.value.summary)],
   ),
   _BuiltinCapability(
@@ -319,6 +377,10 @@ final _builtinSkills = <_BuiltinCapability>[
     '对话管理',
     version: compressionVersion,
     introduction: compressionGuide,
+    examples: [
+      '和 π 复习了多个章节后，先在快捷操作里查看上下文占用。',
+      '长对话里还有题没讲完时，等 π 回复结束，再点「上下文压缩」。',
+    ],
   ),
 ];
 
@@ -350,27 +412,28 @@ const _builtinPluginSkills = <_BuiltinCapability>[
     '笔记管理',
     examples: [
       '找出提到「间隔复习」的笔记，先把标题列给我。',
-      '帮我记下周末采购清单，牛奶、燕麦和鸡蛋各买一份。',
-      '找到我的「旅行清单」，在证件一栏补上护照和驾照。如果有重名笔记，先让我选。',
+      '帮我记下周末作业，背诵《出师表》、订正数学试卷、预习英语第三课。',
+      '找到我的「数学错题」，把这道题加到「一元二次方程」下面。',
     ],
     introduction:
-        '告诉 π 要记录什么、放到哪里。已有相同主题的笔记时，可以直接接着写。\n\n'
+        '告诉 π 要记录什么、放到哪个笔记本。比如上完生物课，把课堂提问补进上周的光合作用笔记，复习时就能一起查到。\n\n'
         '1. 找到要改的那一条\n用标题或正文关键词查找笔记。遇到相似的记录，可以先看标题再决定改哪条。\n\n'
         '2. 把新内容放对地方\n把一段话追加到已有笔记，或将几条相关记录合并。新建、首次续写或合并时，可先核对目标。',
-    tools: [('manage_notes', '查找、整理和保存笔记')],
+    tools: [_manageNotes],
   ),
   _BuiltinCapability(
     noteVisualizationSkillId,
     noteVisualizationDisplayName,
     '把文字、步骤或数据整理成容易看懂的图。',
     '图解',
+    tools: [_writeVisualization],
     examples: [
       '画一张水循环示意图，用箭头标出蒸发、凝结和降水。',
       '把一到三月读完的 2 本、5 本、3 本书画成柱状图。',
       '画一张流程图，展示图书从借出到归还的过程，标出到期前续借的分支。',
     ],
     introduction:
-        '当一段文字里有很多关系、顺序或数字，可以让 π 画出来，先在聊天里查看，再决定是否放入笔记。\n\n'
+        '把课本里的概念、实验步骤或一组数据发给 π。生成的图解会写入任务文件，可以在聊天里打开预览，核对后再放进笔记。\n\n'
         '1. 用图讲清关系\n梳理一个概念的组成，或把事情的先后顺序画成流程图。比如用一张图解释水从海洋到云层再落回地面的过程。\n\n'
         '2. 看过再调整\n可以让 π 改标签、补充说明或简化画面，确认后再把图放到笔记的指定段落。',
   ),
@@ -529,14 +592,8 @@ class _BuiltinDetailPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final entry = item.entry;
-    if (!cloud.toolAvailable(item.id)) {
-      return _UnifiedDetailPage(
-        entry: entry,
-        disabled: true,
-        version: item.version ?? '随应用',
-      );
-    }
-    final share = onCopyLink;
+    final disabled = !cloud.toolAvailable(item.id);
+    final share = disabled ? null : onCopyLink;
     final unavailable = item.unavailableLabel(cloud.builtinSkillSettings.value);
     final definitions = switch (item.id) {
       memorySkill => memoryTools,
@@ -544,14 +601,19 @@ class _BuiltinDetailPage extends StatelessWidget {
     };
     return _UnifiedDetailPage(
       entry: entry,
-      editableCloud: cloud,
-      actionLabel: item.id == compressionSkill
+      disabled: disabled,
+      editableCloud: disabled ? null : cloud,
+      actionLabel: disabled || item.id == compressionSkill
           ? null
           : unavailable ?? item.button,
-      onAction: unavailable == null && item.id != compressionSkill
+      onAction: !disabled && unavailable == null && item.id != compressionSkill
           ? () => _use(context)
           : null,
-      onExample: unavailable != null || entry.examples.isEmpty
+      onExample:
+          disabled ||
+              item.id == compressionSkill ||
+              unavailable != null ||
+              entry.examples.isEmpty
           ? null
           : (example) => _use(context, example),
       projectLabel: item.upstream,
@@ -565,7 +627,7 @@ class _BuiltinDetailPage extends StatelessWidget {
       menuActions: [
         if (share != null) _DetailMenuAction.copyLink(() => share(entry)),
       ],
-      onDeveloper: item.developer == marketOfficialDeveloper
+      onDeveloper: !disabled && item.developer == marketOfficialDeveloper
           ? () => _follow(
               context,
               Navigator.of(context).push(
@@ -578,12 +640,10 @@ class _BuiltinDetailPage extends StatelessWidget {
           : null,
       skills: [
         for (final id in item.skills)
-          if (_builtinById[id] case final skill?
-              when cloud.toolAvailable(id) ||
-                  officialToolDefaults.containsKey(id))
+          if (_builtinById[id] case final skill?)
             _DetailRow(
               name: skill.name,
-              disabled: !cloud.toolAvailable(id),
+              disabled: !disabled && !cloud.toolAvailable(id),
               icon: 'skill',
               description: skill.description,
               presentation: skill.entry.presentation,
@@ -593,12 +653,18 @@ class _BuiltinDetailPage extends StatelessWidget {
               ),
             ),
       ],
+      modules: item.modules,
       tools: [
         for (final (tool, description) in item.tools)
           _DetailRow.tool(
             context,
             {'name': tool, 'description': description},
-            provider: item.name,
+            provider: switch (tool) {
+              'write_task_text_file' || 'web_search' => 'π 通用工具',
+              'manage_notes' => superNotesName,
+              _ when item.id == browserOperationId => 'Playwright MCP',
+              _ => item.name,
+            },
             read: definitions == null
                 ? null
                 : () async => {

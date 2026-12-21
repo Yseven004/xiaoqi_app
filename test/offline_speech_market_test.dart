@@ -165,6 +165,9 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       await tapText(OfflineSpeechPlugin.title);
+      for (final name in ['引擎与组件', '离线语音识别引擎', '中文语音模型', '语音转文字']) {
+        expect(find.text(name), findsOneWidget);
+      }
       await tapText('去语音输入');
       expect(request?.nativeAction, ExtensionNativeAction.voiceInput);
       expect(request?.selection, isEmpty);

@@ -93,6 +93,7 @@ class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
             ?widget.record?.source['curated_capability_id'],
       },
     );
+    final contents = _MarketContents(entry, draft: draft);
     return Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -103,10 +104,17 @@ class _MarketAuthoringPageState extends State<_MarketAuthoringPage> {
           projectLabel: info['project_label']?.toString(),
           actionLabel: '返回编辑',
           onAction: () => Navigator.pop(routeContext, false),
-          skills: isPlugin
-              ? _detailPluginSkills(routeContext, entry, files: draft.files)
-              : const [],
-          source: isPlugin ? null : draft.content,
+          skills: contents.skillRows(routeContext),
+          connectors: _connectorRows(routeContext, contents),
+          modules: contents.modules,
+          declarations: _skillDeclarations(
+            routeContext,
+            contents.source,
+            contents.tools.keys,
+          ),
+          tools: contents.toolRows(routeContext),
+          requirements: contents.requirementRows(routeContext),
+          source: contents.source,
           topAction: _previewSaveButton(
             '保存到我的${isPlugin ? '插件' : '技能'}',
             () => Navigator.pop(routeContext, true),
@@ -984,8 +992,10 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
         'asset_path': ?marketPresentationAsset(display),
       };
     }
-    _tools = connection?.tools ?? const [];
-    _toolCount = connection?.isReady == true ? connection?.toolCount : null;
+    _tools = connection?.isUsable == true ? connection!.tools : const [];
+    _toolCount = connection?.isUsable == true
+        ? connection!.toolCount ?? _tools.length
+        : null;
     _fields.restore(connection?.presentation ?? const {});
   }
 
@@ -1176,11 +1186,13 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
       toolCount: _toolCount,
       tools: _tools,
     );
+    final entry = _MarketEntry.fromMcp(null, connection);
+    final partial = (_toolCount ?? 0) > _tools.length;
     final save = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (routeContext) => _UnifiedDetailPage(
-          entry: _MarketEntry.fromMcp(null, connection),
+          entry: entry,
           pageTitle: 'MCP 预览',
           actionLabel: '返回编辑',
           onAction: () => Navigator.pop(routeContext, false),
@@ -1190,10 +1202,15 @@ class _McpConnectionPageState extends State<_McpConnectionPage> {
           ),
           status: _toolCount == null ? '待连接' : '已连接',
           connected: _toolCount != null,
-          tools: [
-            for (final tool in _tools)
-              _DetailRow.tool(routeContext, tool, provider: _name.text.trim()),
-          ],
+          tools: _mcpRows(routeContext, entry, _tools, null),
+          discoveredTools: _tools,
+          toolPreview: true,
+          previewNote: partial
+              ? '这里只预览 ${_tools.length} 项。保存后可在 MCP 详情查看全部 $_toolCount 项。'
+              : '本次连接检查返回的工具，实际可用范围取决于授权。',
+          toolNotice: _toolCount == null
+              ? '测试连接后可预览工具。'
+              : _mcpNotice(connection),
         ),
       ),
     );

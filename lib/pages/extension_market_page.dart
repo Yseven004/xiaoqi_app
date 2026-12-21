@@ -39,6 +39,7 @@ import '../widgets/pi_activity.dart';
 import 'agent_platform_page.dart';
 
 part 'extension_market_details.dart';
+part 'extension_market_contents.dart';
 part 'extension_market_dialogs.dart';
 part 'extension_market_connect.dart';
 part 'extension_market_auth_ui.dart';
@@ -332,7 +333,11 @@ class _MarketEntry {
       published?['description'],
       catalog?.description,
     ]) {
-      final content = _marketField(raw);
+      final original = _marketField(raw);
+      if (original == null) continue;
+      final content = _marketField(
+        marketTaskCopy(original)?.introduction ?? original,
+      );
       if (content != null && normalizeMarketSummary(content) != short) {
         // The catalog generates these blank lines between provenance fields.
         return curated is String
@@ -367,17 +372,17 @@ class _MarketEntry {
 
   factory _MarketEntry.fromDraft(CapabilityDraft draft) {
     final isSkill = draft.kind == CapabilityKind.skill;
-    final description = normalizeMarketSummary(
-      _marketField(draft.presentation['short_description']) ??
-          draft.description,
-    );
     return _MarketEntry(
       id: draft.id,
       name:
           _marketField(draft.presentation['title']) ??
           _marketField(draft.name) ??
           (isSkill ? '未命名技能' : '未命名插件'),
-      description: description.isEmpty ? '暂未提供简介' : description,
+      description: marketIntro(
+        draft.description,
+        shortDescription: draft.presentation['short_description'],
+      ),
+      introduction: draft.description,
       kind: isSkill ? ExtensionKind.skill : ExtensionKind.plugin,
       draft: draft,
     );
@@ -586,7 +591,8 @@ class _MarketEntry {
           : _marketField(data['project_label']),
       examples: isGithub ? _githubExamples : _marketExamples(data['examples']),
       introduction: isGithub
-          ? "连接 GitHub 后，可以让 π 阅读你有权访问的仓库。当前连接为只读。\n\n1. 了解一个项目\n让 π 阅读项目说明和目录，了解项目能做什么、从哪里开始看，以及主要文件放在哪里。\n\n2. 梳理近期改动\n指定仓库和时间范围，让 π 按功能归纳提交记录，再挑出你想深入了解的改动。"
+          ? '把课程仓库的地址和要解决的问题发给 π。这个连接只读访问已获授权的内容，不能代你提交作业。\n\n'
+              '先在下方核对工具清单。例如，有文件读取权限时，可以请 π 从项目说明里整理实验步骤。有提交记录读取权限时，可以按日期回顾小组改动。'
           : null,
       category: 'MCP 连接器',
       aliases: const ['MCP', 'MCP连接器', '连接器'],
@@ -1774,6 +1780,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             final showEnabledStatus = enabled && !widget.canReturnToComposer;
             return _UnifiedDetailPage(
               entry: _offlineSpeechEntry,
+              modules: const [
+                ('离线语音识别引擎', '由应用内置的 sherpa-onnx 在本机处理录音。'),
+                ('中文语音模型', '首次联网下载 Zipformer 模型，在这台设备上启用后可离线使用。'),
+                ('语音转文字', '允许使用麦克风后，按住说出课堂问题，核对文字再发送。'),
+              ],
               editableCloud: _cloud,
               actionLabel: !installed
                   ? _offlineSpeech.error == null
@@ -1896,14 +1907,32 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     );
   }
 
+  Future<void> _pushDetailRoute(Route<void> route) async {
+    final navigator = Navigator.of(context);
+    final market = ModalRoute.of(context);
+    final session = _cloud.emailSessionRevision;
+    // Tool and document pages can be stacked above the account's detail.
+    void closeDetails() {
+      if (route.isActive && market != null && market.isActive) {
+        navigator.popUntil((current) => current == market);
+      }
+    }
+
+    session.addListener(closeDetails);
+    try {
+      await navigator.push(route);
+    } finally {
+      session.removeListener(closeDetails);
+    }
+  }
+
   Future<void> _pushDetails({
     _MarketEntry? entry,
     Future<_MarketEntry> Function()? loadEntry,
     bool readOnly = false,
   }) async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
+    await _pushDetailRoute(
+      MaterialPageRoute<void>(
         builder: (detailContext) {
           Widget build(_MarketEntry item) => _MarketDetailPage(
             cloud: _cloud,
@@ -2468,45 +2497,66 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     },
   );
 
-  Widget _groupHeader(_MarketGroup group, {required bool more}) =>
-      ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                _groupTitle(group),
-                style: TextStyle(
-                  fontSize: _sectionSize,
-                  fontWeight: FontWeight.w700,
-                ),
+  Widget _previewGroup(
+    _MarketGroup group, {
+    required bool more,
+    required double headerHeight,
+    required Widget contents,
+  }) {
+    final targetHeight = math.max(headerHeight, kMinInteractiveDimension);
+    final header = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Container(
+            height: headerHeight,
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              _groupTitle(group),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: _sectionSize,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            if (more)
-              TextButton(
-                style: PiPressTheme.buttonStyle(
-                  TextButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    foregroundColor: marketMuted,
-                  ),
-                ),
-                onPressed: () => _showGroup(group),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '查看全部',
-                      style: TextStyle(
-                        fontSize: _phone ? LearningPhone.label : 15,
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, size: _phone ? 16 : 18),
-                  ],
-                ),
-              ),
-          ],
+          ),
         ),
-      );
+        if (more)
+          TextButton(
+            style: PiPressTheme.buttonStyle(
+              TextButton.styleFrom(
+                minimumSize: Size(64, targetHeight),
+                padding: EdgeInsets.only(bottom: targetHeight - headerHeight),
+                foregroundColor: marketMuted,
+              ),
+            ),
+            onPressed: () => _showGroup(group),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '查看全部',
+                  style: TextStyle(fontSize: _phone ? LearningPhone.label : 15),
+                ),
+                Icon(Icons.chevron_right_rounded, size: _phone ? 16 : 18),
+              ],
+            ),
+          ),
+      ],
+    );
+    // Only the visible heading reserves space. Hit-test the list first so a
+    // switch, link or row always owns its taps, including at its upper edge.
+    return Stack(
+      children: [
+        header,
+        Padding(
+          padding: EdgeInsets.only(top: headerHeight),
+          child: contents,
+        ),
+      ],
+    );
+  }
 
   Widget _emptyLibrary({bool market = false, double height = 0}) =>
       ConstrainedBox(
@@ -2571,7 +2621,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     if (groups.isEmpty) return _emptyLibrary(height: height);
     final scaler = MediaQuery.textScalerOf(context);
     final layout = MarketCatalogLayout.resolve(context);
-    final header = math.max(48.0, scaler.scale(_sectionSize) * 1.5 + 12);
+    final groupGap = _phone ? 6.0 : 16.0;
+    final header = math.max(
+      _phone ? 26.0 : kMinInteractiveDimension,
+      scaler.scale(_sectionSize) * 1.5 + (_phone ? 0 : 12),
+    );
     final row =
         math.max(
           layout.rowHeight,
@@ -2580,15 +2634,15 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
               scaler.scale(layout.caption) * 1.3,
         ) +
         1;
-    final rows = math.max(
-      groups.length,
-      ((height - header * groups.length - 16 * (groups.length - 1) - 8) / row)
-          .floor(),
-    );
     final capacities = {
       for (final group in groups)
         group: math.max(1, (counts[group]! / columns).ceil()),
     };
+    final available = height - groupGap * (groups.length - 1) - 8;
+    final rows = math.max(
+      groups.length,
+      ((available - header * groups.length) / row).floor(),
+    );
     // Reserve one whole row for each section, then share unused space.
     final limits = {for (final group in groups) group: 1};
     var remaining = rows - groups.length;
@@ -2606,19 +2660,22 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final group in groups) ...[
-          if (group != groups.first) const SizedBox(height: 16),
-          _groupHeader(group, more: counts[group]! > limits[group]! * columns),
-          if (group == _MarketGroup.agent)
-            AgentSystemComponents(
-              query: _searchQuery,
-              cloud: _cloud,
-              limit: limits[group]! * columns,
-            )
-          else
-            _list(
-              entries[group]!.take(limits[group]! * columns).toList(),
-              inMarket: _officialSelected,
-            ),
+          if (group != groups.first) SizedBox(height: groupGap),
+          _previewGroup(
+            group,
+            more: counts[group]! > limits[group]! * columns,
+            headerHeight: header,
+            contents: group == _MarketGroup.agent
+                ? AgentSystemComponents(
+                    query: _searchQuery,
+                    cloud: _cloud,
+                    limit: limits[group]! * columns,
+                  )
+                : _list(
+                    entries[group]!.take(limits[group]! * columns).toList(),
+                    inMarket: _officialSelected,
+                  ),
+          ),
         ],
       ],
     );
@@ -2769,6 +2826,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           focusNode: _searchFocus,
           hint: _fullGroup == _MarketGroup.agent ? '搜索组件' : '搜索$_label',
           outlined: true,
+          expandClearTarget: true,
           onClear: _clearSearch,
         )
       : TextField(
@@ -2847,6 +2905,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
 
   Widget _scopeTab(_MarketScope scope) {
     final selected = _scope == scope;
+    final labelWidth = 2 * MediaQuery.textScalerOf(context).scale(17);
     return Semantics(
       selected: selected,
       button: true,
@@ -2861,7 +2920,11 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
           if (scope == _MarketScope.mine) unawaited(_loadBuiltinSettings());
         },
         child: ConstrainedBox(
-          constraints: BoxConstraints(minWidth: _phone ? 48 : 0),
+          constraints: BoxConstraints(
+            minWidth: _phone
+                ? math.max(kMinInteractiveDimension, labelWidth + 14)
+                : 0,
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2892,10 +2955,17 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
     );
   }
 
-  Widget _categoryStrip() {
+  Widget _categoryStrip(double width) {
     final inMarket = _scope == _MarketScope.market;
     final secondary = _officialSelected;
     final notice = _refreshNotice;
+    const helpLabel = '在工具弹窗显示';
+    final scaler = MediaQuery.textScalerOf(context);
+    // Keep both filters readable when system text is enlarged. Allow for
+    // the two chips' padding, their gap, and the trailing help icon.
+    final filtersWidth = 6 * scaler.scale(LearningPhone.label) + 48 + 6;
+    final helpWidth = helpLabel.length * scaler.scale(12) + 4 + 13;
+    final compactHelp = _phone && filtersWidth + 8 + helpWidth > width;
     return Row(
       children: [
         Expanded(
@@ -2938,6 +3008,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             ),
           ),
         ),
+        if (!inMarket && _phone) const SizedBox(width: 8),
         if (!inMarket)
           Tooltip(
             textStyle: _phone
@@ -2955,17 +3026,22 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
             message: '关闭显示开关后，工具会从快捷菜单、工具搜索和相关扩展界面隐藏。\nπ 仍可使用已授权的工具。',
             child: SizedBox(
               height: 48,
+              width: compactHelp ? kMinInteractiveDimension : null,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Text(
-                    '在工具弹窗显示',
-                    style: TextStyle(fontSize: 12, color: marketMuted),
-                  ),
-                  const SizedBox(width: 4),
+                  if (!compactHelp) ...[
+                    const Text(
+                      helpLabel,
+                      style: TextStyle(fontSize: 12, color: marketMuted),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   Icon(
                     Icons.info_outline_rounded,
-                    size: _phone ? 13 : 15,
+                    semanticLabel: compactHelp ? helpLabel : null,
+                    size: compactHelp ? 18 : _phone ? 13 : 15,
                     color: marketMuted,
                   ),
                 ],
@@ -3207,10 +3283,6 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                   constraints: const BoxConstraints(maxWidth: 1040),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final showBuiltins =
-                          _scope == _MarketScope.mine &&
-                          _officialSelected &&
-                          _fullGroup == null;
                       final inset = _phone
                           ? LearningPhone.gutter
                           : (constraints.maxWidth <= 600 ? 20.0 : 32.0);
@@ -3226,7 +3298,7 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                               inset,
                               _phone ? 0 : 14,
                               inset,
-                              _phone ? (showBuiltins ? 0 : 6) : 10,
+                              _phone ? 0 : 10,
                             ),
                             sliver: SliverToBoxAdapter(
                               child: Column(
@@ -3257,11 +3329,13 @@ class _ExtensionMarketPageState extends State<ExtensionMarketPage> {
                                     ],
                                     _scopeTabs(),
                                   ],
-                                  SizedBox(height: _phone ? 8 : 12),
+                                  SizedBox(height: _phone ? 4 : 12),
                                   _searchField(),
                                   if (_fullGroup == null) ...[
-                                    const SizedBox(height: 8),
-                                    _categoryStrip(),
+                                    if (!_phone) const SizedBox(height: 8),
+                                    _categoryStrip(
+                                      constraints.maxWidth - 2 * inset,
+                                    ),
                                   ],
                                 ],
                               ),

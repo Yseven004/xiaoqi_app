@@ -13,6 +13,7 @@ import 'package:xiaoqi_app/config/release.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_cloud_sync.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_models.dart';
 import 'package:xiaoqi_app/features/capabilities/data/capability_store.dart';
+import 'package:xiaoqi_app/features/capabilities/presentation/market_authoring_ui.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/market_ui.dart';
 import 'package:xiaoqi_app/features/capabilities/presentation/skill_presentation.dart';
 import 'package:xiaoqi_app/pages/extension_market_page.dart';
@@ -43,6 +44,7 @@ Future<void> _open(
   ValueChanged<ExtensionChatRequest?>? returned,
   Size size = const Size(740, 960),
   Uri? coldReturn,
+  CapabilityShareLink? shareLink,
   Map<String, dynamic>? pendingLogin,
   String? pendingAttemptId,
   List<String>? launchedUrls,
@@ -106,7 +108,7 @@ Future<void> _open(
     );
   }
   final page = coldReturn == null
-      ? ExtensionMarketPage(cloud: cloud)
+      ? ExtensionMarketPage(cloud: cloud, shareLink: shareLink)
       : (await marketForMcpReturn(coldReturn, cloud: cloud))!;
   final app = MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -854,6 +856,18 @@ void main() {
       expect(find.text('停用'), findsOneWidget);
       expect(find.text('操作示例'), findsNothing);
       expect(find.text('去知识库扫描'), findsNothing);
+      if (name == '网上找书') {
+        expect(find.text('版本筛选'), findsOneWidget);
+        expect(find.text('知识库导入'), findsOneWidget);
+        expect(find.text('find_book_material'), findsNothing);
+        expect(find.text('inspect_book_source'), findsNothing);
+        await _tap(tester, find.text('找书流程'));
+        expect(find.text('find_book_material'), findsOneWidget);
+        expect(find.text('inspect_book_source'), findsOneWidget);
+        expect(find.text('在聊天中使用'), findsNothing);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
     }
@@ -886,7 +900,7 @@ void main() {
           ('ISBN 扫描器', 16.0, 22.0),
           ('扫一扫书背的条码', 11.5, 14.0),
           ('操作示例', 14.0, 19.0),
-          ('给家里的纸质书建目录时', 12.0, 15.0),
+          ('整理新学期的课本时', 12.0, 15.0),
           ('整理书架时', 12.5, 15.0),
           ('去知识库扫描', 13.0, 17.0),
         ]) {
@@ -980,7 +994,12 @@ void main() {
       await _tap(tester, find.text('我的'));
       await _tap(tester, find.text('官方内置'));
       await _tap(tester, find.text('超级笔记'));
-      const prompt = '帮我列一份两天一夜的露营清单，按用途分类，存成笔记。';
+      expect(find.text('manage_notes'), findsNothing);
+      expect(find.text('set_notebook_cover'), findsOneWidget);
+      expect(find.text('write_task_text_file'), findsNothing);
+      expect(find.text('对话笔记'), findsOneWidget);
+      expect(find.text('创建可视化'), findsOneWidget);
+      const prompt = '把这节生物课的笔记整理成「重点概念」和「易错点」，方便我考前复习。';
       expect(find.text('在聊天中使用'), findsOneWidget);
       final pill = find
           .ancestor(of: find.text(prompt), matching: find.byType(InkWell))
@@ -1847,6 +1866,8 @@ void main() {
       );
       await _tap(tester, find.text('我的'));
       await _tap(tester, find.text('云文档'));
+      expect(find.text('打开连接设置'), findsOneWidget);
+      expect(find.text('在聊天中使用'), findsNothing);
       await _tap(tester, find.byTooltip('更多操作'));
       await _tap(tester, find.text('连接设置'));
       expect(find.text('带入聊天'), findsNothing);
@@ -2499,6 +2520,163 @@ void main() {
     },
   );
 
+  testWidgets('插件读取关联 MCP 的完整授权清单，失败可重试，未授权连接不读取', (tester) async {
+    final reads = <String>[];
+    final names = [
+      for (var i = 1; i <= 7; i++)
+        {'name': 'course_$i', 'description': '查看第 $i 章的讲义'},
+    ];
+    await _open(
+      tester,
+      respond: (request) {
+        final path = request.url.path;
+        if (path.endsWith('/tools')) {
+          reads.add(path);
+          if (reads.length == 1) return {'_status': 503};
+          if (request.url.queryParameters['name'] == 'course_7') {
+            // Some connectors return multiple entries even for a named read.
+            return {
+              'tools': [
+                names.first,
+                {
+                  ...names.last,
+                  'inputSchema': {
+                    'properties': {
+                      'chapter': {'type': 'integer'},
+                    },
+                  },
+                },
+              ],
+            };
+          }
+          return {'tools': names};
+        }
+        return switch (path) {
+          '/v1/capabilities' => {
+            'items': [
+              {
+                ..._skill,
+                'kind': 'plugin',
+                'name': '课堂资料',
+                'compatibility': {
+                  'components': [
+                    {'type': 'mcp', 'name': '课程目录', 'url': pending['url']},
+                    {'type': 'mcp', 'url': 'https://unconnected.example/mcp'},
+                  ],
+                },
+                'versions': [
+                  {
+                    'id': 'v1',
+                    'capability_release': {
+                      'required_tools': [
+                        'manage_notes',
+                        'write_task_text_file',
+                      ],
+                    },
+                    'components': [
+                      {
+                        'type': 'tool',
+                        'name': 'manage_notes',
+                        'description': '整理课堂笔记',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          '/v1/mcp/connections' => {
+            'items': [
+              {
+                ...pending,
+                'status': 'ready',
+                'tool_count': names.length,
+                'tools': names.take(5).toList(),
+              },
+              {
+                ...pending,
+                'id': 'unconnected',
+                'url': 'https://unconnected.example/mcp',
+              },
+              {
+                ...pending,
+                'id': 'unrelated',
+                'url': 'https://others.example/mcp',
+                'status': 'ready',
+                'tool_count': 8,
+              },
+            ],
+          },
+          _ => null,
+        };
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('课堂资料'));
+    expect(reads, isEmpty);
+    expect(find.text('course_5'), findsNothing);
+    expect(find.text('插件自带工具'), findsOneWidget);
+    expect(find.text('运行所需的工具'), findsOneWidget);
+    expect(find.text('manage_notes'), findsOneWidget);
+    expect(find.text('整理课堂笔记'), findsOneWidget);
+    expect(find.text('write_task_text_file'), findsOneWidget);
+    await _tap(tester, find.text('课程目录 · 云文档'));
+    expect(find.text('course_5'), findsOneWidget);
+    expect(find.text('course_6'), findsNothing);
+    await _tap(tester, find.text('工具清单暂未加载完整，点此重试'));
+    expect(reads, List.filled(2, '/v1/mcp/connections/pending/tools'));
+    expect(find.text('manage_notes'), findsNothing);
+    expect(find.text('write_task_text_file'), findsNothing);
+    for (final tool in names) {
+      expect(find.text(tool['name']!), findsOneWidget);
+      expect(find.text(tool['description']!), findsOneWidget);
+    }
+    expect(find.text('工具清单暂未加载完整，点此重试'), findsNothing);
+    await _tap(tester, find.text('course_7'));
+    expect(find.textContaining('chapter'), findsOneWidget);
+    expect(find.text('查看第 1 章的讲义'), findsNothing);
+  });
+
+  testWidgets('技能按当前版本列出工具，保留用户示例，不重复展示', (tester) async {
+    await _open(
+      tester,
+      respond: (request) => request.url.path == '/v1/capabilities'
+          ? {
+              'items': [
+                {
+                  ..._skill,
+                  'source': {
+                    'capability_release': {
+                      'required_tools': ['generate_image'],
+                    },
+                  },
+                  'versions': [
+                    {
+                      'id': 'v1',
+                      'content': '# 复习卡',
+                      'capability_release': {
+                        'required_tools': [
+                          'manage_notes',
+                          'manage_notes',
+                          'read_skill_resource',
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('技能'));
+    await _tap(tester, find.text('书摘复习卡'));
+    expect(find.text('选一句话做一道题。'), findsOneWidget);
+    expect(find.text('manage_notes'), findsOneWidget);
+    expect(find.text('read_skill_resource'), findsOneWidget);
+    expect(find.text('generate_image'), findsNothing);
+  });
+
   testWidgets('浏览器操作隐藏后仍能从市场带入聊天，不需要连接 MCP', (tester) async {
     ExtensionChatRequest? returned;
     final writes = <String>[];
@@ -2539,6 +2717,49 @@ void main() {
     );
     await _tap(tester, find.text('浏览器操作'));
     expect(find.text('已停用'), findsNothing);
+    expect(find.textContaining('公开课'), findsOneWidget);
+    expect(find.textContaining('期末考试周'), findsOneWidget);
+    expect(find.text('browser_action'), findsNothing);
+    expect(find.text('capture_webpage'), findsNothing);
+    const tools = {
+      'browser_navigate': '打开指定的公开网页',
+      'browser_snapshot': '读取页面文字，找到链接和按钮',
+      'browser_click': '点击链接或展开课程目录',
+      'browser_hover': '把鼠标移到菜单上，查看隐藏选项',
+      'browser_select_option': '在下拉菜单里选择学期或科目',
+      'browser_type': '在搜索框里输入公开关键词',
+      'browser_press_key': '上下翻页，跳到页首或页尾，或退出菜单',
+      'browser_wait_for': '等待网页加载新内容',
+      'browser_navigate_back': '返回上一页',
+      'browser_tabs': '查看或切换已打开的标签页',
+      'browser_take_screenshot': '截取当前画面、整张网页或指定区域',
+    };
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final width in [740.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 840);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      await tester.pumpAndSettle();
+      expect(find.text('共 11 项'), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'^browser_')),
+        findsNWidgets(tools.length),
+      );
+      for (final entry in tools.entries) {
+        for (final text in [entry.key, entry.value]) {
+          final row = find.text(text);
+          expect(row, findsOneWidget);
+          expect(
+            tester.renderObject<RenderParagraph>(row).didExceedMaxLines,
+            isFalse,
+          );
+        }
+      }
+    }
+    await _tap(tester, find.text('browser_take_screenshot'));
+    expect(find.text('工具详情'), findsOneWidget);
+    expect(find.text('用途'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await _tap(tester, find.text('在聊天中使用'));
     expect(returned?.selection['id'], browserOperationId);
     expect(writes, isEmpty);
@@ -2716,5 +2937,891 @@ void main() {
     expect(requests.last, {'digest': 'checked', 'confirm_original': true});
     expect(find.text('已提交审核'), findsOneWidget);
     expect(find.text('已发布到市场'), findsNothing);
+  });
+
+  for (final size in [const Size(390, 844), const Size(740, 960)]) {
+    for (final path in ['对话笔记', '创建可视化', '直接进入创建可视化']) {
+      testWidgets('$path 从正确层级查看工具和返回 $size', (tester) async {
+        await _open(
+          tester,
+          size: size,
+          respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+              ? {
+                  'settings': {
+                    'conversation-notes': true,
+                    'note-visualize': true,
+                  },
+                }
+              : null,
+        );
+        await _tap(tester, find.text('我的'));
+        await _tap(tester, find.text('官方内置'));
+        if (path.startsWith('直接')) {
+          await _tap(tester, find.text('技能'));
+          await tester.enterText(find.byType(TextField), '创建可视化');
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.pumpAndSettle();
+          await _tap(tester, find.widgetWithText(InkWell, '创建可视化').last);
+        } else {
+          await _tap(tester, find.text('超级笔记'));
+          expect(find.text('包含的技能'), findsOneWidget);
+          expect(find.text('manage_notes'), findsNothing);
+          expect(find.text('write_task_text_file'), findsNothing);
+          expect(find.text('set_notebook_cover'), findsOneWidget);
+          await _tap(tester, find.text(path));
+        }
+        expect(find.text('技能详情'), findsOneWidget);
+        expect(find.text('详细介绍'), findsOneWidget);
+        expect(find.text('使用的工具'), findsOneWidget);
+        expect(find.text('set_notebook_cover'), findsNothing);
+        final tools = path == '对话笔记'
+            ? ['manage_notes']
+            : ['write_task_text_file'];
+        for (final t in tools) {
+          final finder = find.text(t);
+          expect(finder, findsOneWidget);
+          await _tap(tester, finder);
+          expect(find.text('工具详情'), findsOneWidget);
+          expect(find.text(path == '对话笔记' ? '超级笔记' : 'π 通用工具'), findsOneWidget);
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text(path.startsWith('直接') ? '市场' : '插件详情'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('导入技能显示自己的详情、原文、声明和示例，插件独立显示依赖和 MCP', (tester) async {
+    final source =
+        '---\nname: class-review\ndescription: 制作复习卡\nallowed-tools: read_skill_resource, search_notes\nexamples: ["用这节课的讲义出三道复习题。"]\n---\n根据讲义生成问题。';
+    await _open(
+      tester,
+      respond: (r) => r.url.path == '/v1/capabilities'
+          ? {
+              'items': [
+                {
+                  ..._skill,
+                  'name': '课堂复习插件',
+                  'kind': 'plugin',
+                  'versions': [
+                    {
+                      'id': 'v1',
+                      'files': {
+                        'skills/class-review/SKILL.md': base64Encode(
+                          utf8.encode(source),
+                        ),
+                      },
+                      'capability_release': {
+                        'required_tools': ['write_task_text_file'],
+                      },
+                      'components': [
+                        {
+                          'type': 'skill',
+                          'root': 'skills/class-review',
+                          'name': 'class-review',
+                          'display_name': '随堂复习卡',
+                        },
+                        {
+                          'type': 'mcp',
+                          'name': '实验数据',
+                          'root': '',
+                          'status': 'supported',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('课堂复习插件'));
+    expect(find.text('write_task_text_file'), findsOneWidget);
+    expect(find.text('运行所需的工具'), findsOneWidget);
+    expect(find.text('插件自带工具'), findsNothing);
+    expect(find.text('实验数据'), findsOneWidget);
+    await _tap(tester, find.text('实验数据'));
+    expect(find.text('MCP 详情'), findsOneWidget);
+    expect(find.textContaining('随插件运行'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('随堂复习卡'));
+    expect(find.text('技能详情'), findsOneWidget);
+    expect(find.text('技能声明可使用的工具'), findsOneWidget);
+    expect(find.text('read_skill_resource'), findsOneWidget);
+    expect(find.text('search_notes'), findsOneWidget);
+    expect(find.text('write_task_text_file'), findsNothing);
+    expect(find.text('用这节课的讲义出三道复习题。'), findsOneWidget);
+    expect(find.textContaining('SKILL.md'), findsWidgets);
+    expect(find.text('使用的工具'), findsNothing);
+  });
+  testWidgets('超级阅读列出七个实际组件，不把附件通用工具当作插件工具', (tester) async {
+    await _open(tester);
+    for (final item in ['我的', '官方内置', '超级阅读插件']) {
+      await _tap(tester, find.text(item));
+    }
+    expect(find.text('共 7 项'), findsOneWidget);
+    expect(find.text('read_task_material'), findsNothing);
+    expect(find.text('引擎与组件'), findsOneWidget);
+    expect(find.text('电子书解析引擎'), findsOneWidget);
+    expect(find.text('排版与分页引擎'), findsOneWidget);
+    for (final name in ['PDF 阅读与重排', '划线与批注', '阅读进度', '连续翻译', 'AI 伴读']) {
+      expect(find.text(name), findsOneWidget);
+    }
+  });
+  testWidgets('不同 MCP 的同名工具各自可查，父页不混列', (tester) async {
+    final reads = <String>[];
+    await _open(
+      tester,
+      respond: (r) {
+        if (r.url.path.endsWith('/tools')) {
+          reads.add(r.url.path);
+          return {
+            'tools': [
+              {'name': 'search', 'description': '搜索课程'},
+            ],
+          };
+        }
+        return switch (r.url.path) {
+          '/v1/capabilities' => {
+            'items': [
+              {
+                ..._skill,
+                'name': '课程资源插件',
+                'kind': 'plugin',
+                'compatibility': {
+                  'components': [
+                    for (final i in [1, 2])
+                      {
+                        'type': 'mcp',
+                        'name': '资源库$i',
+                        'url': 'https://test$i.example/mcp',
+                      },
+                  ],
+                },
+                'versions': [
+                  {
+                    'id': 'v1',
+                    'components': [
+                      for (final i in [1, 2])
+                        {
+                          'type': 'mcp',
+                          'name': '资源库$i',
+                          'url': 'https://test$i.example/mcp',
+                        },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          '/v1/mcp/connections' => {
+            'items': [
+              for (final i in [1, 2])
+                {
+                  'id': 'connection-$i',
+                  'name': '资源库$i',
+                  'url': 'https://test$i.example/mcp',
+                  'auth_mode': 'none',
+                  'status': 'ready',
+                  'revision': 1,
+                  'tool_count': 1,
+                  'tools': [
+                    {'name': 'search', 'description': '搜索课程'},
+                  ],
+                },
+            ],
+          },
+          _ => null,
+        };
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('课程资源插件'));
+    expect(find.text('search'), findsNothing);
+    expect(reads, isEmpty);
+    for (final i in [1, 2]) {
+      await _tap(tester, find.text('资源库$i'));
+      expect(find.text('search'), findsOneWidget);
+      expect(reads.last, '/v1/mcp/connections/connection-$i/tools');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    expect(reads, hasLength(2));
+  });
+  testWidgets('创建工具只列出两项直属工具', (tester) async {
+    await _open(tester);
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    await _tap(tester, find.text('创建工具'));
+    expect(find.text('write_task_text_file'), findsNothing);
+    expect(find.text('save_private_skill'), findsOneWidget);
+    expect(find.text('personal_tool'), findsOneWidget);
+    await _tap(tester, find.text('personal_tool'));
+    expect(find.text('提供方'), findsOneWidget);
+    expect(find.text('创建工具'), findsOneWidget);
+  });
+
+  for (final item in [
+    ('笔记编辑器', ['图文编辑', '笔记本与检索', '批注管理', '历史版本', 'PDF 导出']),
+    ('绘图', ['手写画板', '图片标注', '保存与提问']),
+    ('MarkItDown', ['文件选择', '文档转换引擎', '预览与导出']),
+    ('ISBN 扫描器', ['条码识别', '手动录入与校验', '书目信息查询']),
+  ]) {
+    testWidgets('${item.$1} 列出完整组件与学生能直接操作的示例', (tester) async {
+      await _open(
+        tester,
+        respond: (r) => r.url.path == '/v1/builtin-skill-settings'
+            ? {
+                'settings': {'create-skill': true},
+                'official_tools': {
+                  ...officialToolDefaults,
+                  isbnScannerId: true,
+                },
+                'official_revision': 1,
+              }
+            : null,
+      );
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await tester.enterText(find.byType(TextField), item.$1);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.widgetWithText(InkWell, item.$1).last);
+      expect(find.text('操作示例'), findsOneWidget);
+      expect(find.text('引擎与组件'), findsOneWidget);
+      expect(find.text('插件自带工具'), findsNothing);
+      for (final name in item.$2) {
+        expect(find.text(name), findsOneWidget);
+      }
+    });
+  }
+  for (final item in [
+    (
+      'Find Skills',
+      ['search_capability_market', 'web_search', 'inspect_github_capability'],
+    ),
+    (
+      'Skill Installer',
+      ['manage_personal_capability', 'connect_capability_mcp'],
+    ),
+    ('上下文压缩', <String>[]),
+  ]) {
+    testWidgets('${item.$1} 按实际操作列工具和示例', (tester) async {
+      await _open(tester);
+      await _tap(tester, find.text('我的'));
+      await _tap(tester, find.text('官方内置'));
+      await _tap(tester, find.text('技能'));
+      await tester.enterText(find.byType(TextField), item.$1);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.widgetWithText(InkWell, item.$1).last);
+      expect(find.text(item.$2.isEmpty ? '操作示例' : '使用示例'), findsOneWidget);
+      expect(
+        find.text('使用的工具'),
+        item.$2.isEmpty ? findsNothing : findsOneWidget,
+      );
+      for (final name in item.$2) {
+        expect(find.text(name), findsOneWidget);
+      }
+    });
+  }
+
+  testWidgets('GitHub 未连接时只显示五项只读预览，查看不发起连接', (tester) async {
+    final reads = <String>[];
+    await _open(
+      tester,
+      respond: (r) {
+        if (r.method != 'GET' || r.url.path.endsWith('/tools')) {
+          reads.add(r.url.path);
+        }
+        return r.url.path == '/v1/mcp/catalog'
+            ? {
+                'items': [github],
+              }
+            : null;
+      },
+    );
+    await _tap(tester, find.text('GitHub MCP'));
+    expect(find.text('支持的工具'), findsOneWidget);
+    expect(find.text('连接后以实际授权的工具为准'), findsOneWidget);
+    for (final key in [
+      'search_repositories',
+      'get_file_contents',
+      'list_branches',
+      'list_commits',
+      'search_code',
+    ]) {
+      expect(find.text(key), findsOneWidget);
+    }
+    expect(reads, isEmpty);
+  });
+  testWidgets('已授权的 GitHub 只显示授权示例，退出账号时关闭工具详情', (tester) async {
+    const tool = {'name': 'get_file_contents', 'description': 'Read a file'};
+    final connection = {
+      ...pending,
+      'status': 'ready',
+      'name': github['name'],
+      'url': github['url'],
+      'catalog_id': github['id'],
+      'tool_count': 1,
+      'tools': [tool],
+    };
+    await _open(
+      tester,
+      respond: (r) => switch (r.url.path) {
+        '/v1/mcp/catalog' => {
+          'items': [github],
+        },
+        '/v1/mcp/connections' => {
+          'items': [connection],
+        },
+        '/v1/mcp/connections/pending/tools' => {
+          'tools': [tool],
+        },
+        _ => null,
+      },
+    );
+    final cloud = tester
+        .widget<ExtensionMarketPage>(find.byType(ExtensionMarketPage))
+        .cloud!;
+    await _tap(tester, find.text('GitHub MCP'));
+    expect(find.text('支持的工具'), findsNothing);
+    expect(find.text('get_file_contents'), findsOneWidget);
+    expect(find.text('search_code'), findsNothing);
+    expect(find.textContaining('我要学二分查找'), findsNothing);
+    expect(find.textContaining('查看实验说明'), findsOneWidget);
+    await _tap(tester, find.text('get_file_contents'));
+    expect(find.text('Read a file'), findsOneWidget);
+    await cloud.signOut();
+    await tester.pumpAndSettle();
+    expect(find.text('Read a file'), findsNothing);
+    expect(find.text('工具详情'), findsNothing);
+    expect(find.byType(ExtensionMarketPage), findsOneWidget);
+  });
+
+  testWidgets('个人分享仅使用公开快照，查看子技能和 MCP 不带入本机的授权', (tester) async {
+    final reads = <String>[];
+    await _open(
+      tester,
+      shareLink: CapabilityShareLink.parse(
+        Uri.parse('xiaoqi://capability/personal/plugin/classroom'),
+      ),
+      respond: (r) {
+        if (r.url.path.endsWith('/tools') ||
+            r.url.path.endsWith('/skill-documents')) {
+          reads.add(r.url.path);
+        }
+        if (r.url.path == '/v1/capability-shares/classroom') {
+          return {
+            'kind': 'plugin',
+            'name': '物理复习',
+            'description': '用讲义练习',
+            'market_components': [
+              {'type': 'mcp', 'name': '实验室', 'remote': true},
+              {'type': 'command', 'name': 'review', 'status': 'unsupported'},
+            ],
+            'skills': [
+              {
+                'id': 'skill-1',
+                'name': '实验练习',
+                'skill_content': '# 复习',
+                'description': '提炼知识点',
+                'has_scripts': true,
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+    expect(find.text('物理复习'), findsWidgets);
+    expect(find.text('插件命令 · 当前版本不支持'), findsOneWidget);
+    await _tap(tester, find.text('实验练习'));
+    expect(find.text('技能详情'), findsOneWidget);
+    expect(find.text('技能脚本'), findsOneWidget);
+    expect(find.text('当前版本没有提供工具清单。'), findsOneWidget);
+    expect(find.text('在聊天中使用'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('实验室'));
+    expect(find.text('MCP 详情'), findsOneWidget);
+    expect(find.text('在聊天中使用'), findsNothing);
+    expect(reads, isEmpty);
+  });
+
+  test('市场优先采用作者简介，生成的用途不能补写未声明的答案顺序', () {
+    const raw = '当用户想复习单词时调用：为每个单词生成一道选择题。输入 words 列表，返回题目。';
+    expect(marketIntro(raw, shortDescription: '考考我今天的单词'), '考考我今天的单词');
+    expect(marketIntro(raw), '复习单词');
+    expect(marketTaskCopy(raw)?.introduction, '为每个单词生成一道选择题。');
+    expect(marketIntro('输入 PDF 页码，回到讲义对应位置。'), '输入 PDF 页码，回到讲义对应位置。');
+    expect(marketIntro('参数说明：excerpts[]，返回 questions'), '暂未提供简介');
+    final long = '📚' * 40;
+    expect(marketIntro(long), '${'📚' * 23}…');
+  });
+
+  testWidgets('手机市场和我的共用分类间距，插件和技能的标题及首项始终对齐', (tester) async {
+    await _open(
+      tester,
+      size: const Size(360, 804),
+      respond: (request) => switch (request.url.path) {
+        '/v1/mcp/catalog' => {
+          'items': [github],
+        },
+        '/v1/capabilities' => {
+          'items': [
+            {
+              ..._skill,
+              'id': 'book',
+              'name': '读书练习',
+              'kind': 'plugin',
+              'origin': 'local',
+            },
+            {..._skill, 'origin': 'github'},
+          ],
+        },
+        _ => null,
+      },
+    );
+    Rect category(String label) {
+      final rect = tester.getRect(find.widgetWithText(TextButton, label));
+      final search = tester.getRect(find.byType(TextField));
+      expect(rect.top - search.bottom, closeTo(4, .5));
+      expect(rect.height, greaterThanOrEqualTo(48));
+      return rect;
+    }
+
+    final featured = category('新品推荐');
+    final row = tester.getRect(find.byType(MarketCatalogRow).first);
+    expect(row.top - featured.bottom, closeTo(0, 1));
+    expect(row.height, greaterThanOrEqualTo(64));
+    await _tap(tester, find.text('我的'));
+    for (final label in ['我的插件', '我的技能']) {
+      if (label == '我的技能') await _tap(tester, find.text('技能'));
+      final personal = category('个人');
+      final title = tester.getCenter(find.text(label));
+      final start = tester.getTopLeft(find.byType(MarketCatalogRow).first);
+      expect(title.dy - personal.bottom, closeTo(13, 1));
+      expect(start.dy - title.dy, closeTo(13, 1));
+    }
+    await _tap(tester, find.text('官方内置'));
+    final official = category('官方内置');
+    final first = find.byType(MarketCatalogRow).first;
+    final skillY = tester.getTopLeft(first).dy;
+    final titleY = tester.getCenter(find.text('内置技能')).dy;
+    expect(skillY - official.bottom, closeTo(26, .5));
+    expect(find.text('查看全部'), findsNothing);
+
+    await _tap(tester, find.text('插件'));
+    expect(find.text('查看全部'), findsNWidgets(2));
+    expect(tester.getCenter(find.text('内置插件')).dy, closeTo(titleY, .5));
+    expect(tester.getTopLeft(first).dy, closeTo(skillY, .5));
+    expect(tester.getCenter(find.text('查看全部').first).dy, closeTo(titleY, 1));
+    final more = find.widgetWithText(TextButton, '查看全部');
+    expect(tester.getSize(more.first).height, greaterThanOrEqualTo(48));
+    final component = find.byKey(const ValueKey('agent-component-skills'));
+    final componentTitle = tester.getCenter(find.text('Agent 系统组件'));
+    expect(tester.getTopLeft(component).dy - componentTitle.dy, closeTo(13, 1));
+    await _tap(tester, find.text('查看全部').last);
+    expect(find.text('内置插件'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '超级笔记');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('查看全部'), findsNothing);
+    expect(tester.getTopLeft(first).dy, closeTo(skillY, .5));
+    expect(
+      tester.getSize(find.byTooltip('清除搜索')).height,
+      greaterThanOrEqualTo(48),
+    );
+    await _tap(tester, find.byTooltip('清除搜索'));
+    expect(tester.getTopLeft(first).dy, closeTo(skillY, .5));
+  });
+
+  testWidgets('分组展开入口与首项可分别点击，放大字体后仍对齐', (tester) async {
+    await _open(
+      tester,
+      size: const Size(360, 756),
+      respond: (request) => request.url.path == '/v1/builtin-skill-settings'
+          ? {
+              'settings': {'conversation-notes': true},
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('官方内置'));
+    final toggle = find.byType(MarketRowSwitch).first;
+    final before = tester.widget<MarketRowSwitch>(toggle).value;
+    await tester.tapAt(tester.getRect(toggle).topCenter + const Offset(0, 2));
+    await tester.pumpAndSettle();
+    expect(tester.widget<MarketRowSwitch>(toggle).value, !before);
+    expect(find.text('内置插件'), findsOneWidget);
+    expect(find.text('Agent 系统组件'), findsOneWidget);
+    await _tap(tester, find.text('查看全部').first);
+    expect(find.text('Agent 系统组件'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    await tester.pumpAndSettle();
+    final first = find.byType(MarketCatalogRow).first;
+    final rowY = tester.getTopLeft(first).dy;
+    final titleY = tester.getCenter(find.text('内置插件')).dy;
+    expect(find.text('在工具弹窗显示'), findsNothing);
+    final info = find.byIcon(Icons.info_outline_rounded);
+    expect(tester.widget<Icon>(info).semanticLabel, '在工具弹窗显示');
+    expect(
+      tester.getTopRight(find.text('官方内置')).dx,
+      lessThan(tester.getTopLeft(info).dx),
+    );
+    await _tap(tester, find.text('技能'));
+    expect(tester.getCenter(find.text('内置技能')).dy, closeTo(titleY, .5));
+    expect(tester.getTopLeft(first).dy, closeTo(rowY, .5));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('创建工具的长说明只展示学习用途，点进单项才显示工具和原文', (tester) async {
+    const raw =
+        '当用户想把已有书摘变成自测复习题时调用：为每条书摘生成一道补全填空题（挖空原文末尾的关键片段），题目在前、答案单独放在最后。输入 excerpts 列表（每项为书摘文本，或含 text 和可选 source 的对象），返回 count、questions 与 answers 两部分；纯本地规则生成，不调用外部模型，因此不评价回答质量。';
+    const operation = {
+      'type': 'skill',
+      'root': 'skills/operation',
+      'name': 'operation',
+      'id': 'practice',
+      'description': raw,
+    };
+    Map<String, dynamic>? reader(http.Request r) => switch (r.url.path) {
+      '/v1/capabilities' => {
+        'items': [
+          {
+            ..._skill,
+            'name': '书摘复习',
+            'kind': 'plugin',
+            'origin': 'local',
+            'description': raw,
+            'versions': [
+              {
+                'id': 'v1',
+                'components': [operation],
+              },
+            ],
+            'presentation': {
+              'title': '书摘复习',
+              'icon_asset': 'plugs',
+              'introduction': raw,
+              'examples': [
+                '把这两条书摘各出一道填空题。',
+                '用书摘给我出 5 道题，答案放在最后。',
+                '先让我做题，再给我看答案。',
+              ],
+            },
+          },
+        ],
+      },
+      '/v1/capabilities/review/skill-documents' => {
+        'internal_mcp': true,
+        'skills': [
+          {...operation, 'skill_content': '# 书摘练习原文'},
+        ],
+      },
+      _ => null,
+    };
+
+    await _open(tester, size: const Size(360, 804), respond: reader);
+    await _tap(tester, find.text('我的'));
+    const summary = '把书摘变成填空题，答案放在最后';
+    expect(find.text(summary), findsOneWidget);
+    await _tap(tester, find.text('书摘复习'));
+    expect(find.text(summary), findsOneWidget);
+    expect(find.textContaining('先自己作答'), findsWidgets);
+    expect(find.textContaining('excerpts'), findsNothing);
+    expect(find.text('operation'), findsNothing);
+    expect(find.text('personal_tool'), findsNothing);
+    final skill = find.text('书摘填空练习');
+    final purpose = find.text('每条书摘出一道题，答案集中列在最后');
+    expect(tester.widget<Text>(skill).maxLines, 1);
+    expect(tester.widget<Text>(purpose).maxLines, 1);
+    expect(
+      tester.getSize(find.widgetWithText(InkWell, '书摘填空练习').last).height,
+      inInclusiveRange(48, 54),
+    );
+    await _tap(tester, skill);
+    expect(find.text('技能详情'), findsOneWidget);
+    expect(find.text('personal_tool'), findsOneWidget);
+    expect(find.textContaining('SKILL.md'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('包含的技能'), findsOneWidget);
+    expect(find.text('personal_tool'), findsNothing);
+  });
+
+  testWidgets('旧包没有个人工具标识时仍隐藏 operation，保留自定义文案和长技能详情', (tester) async {
+    const original =
+        '从讲义中找出每章容易混淆的概念并用课堂里的例子解释它们的区别。\n'
+        '逐项列出容易出错的地方，最后整理出一张带页码的对照表，方便回到讲义里核对。';
+    await _open(
+      tester,
+      size: const Size(320, 740),
+      respond: (request) => request.url.path.endsWith('/skill-documents')
+          ? {
+              'skills': [
+                {
+                  'name': 'operation',
+                  'id': null,
+                  'description': original,
+                  'skill_content': '# 讲义对照',
+                },
+              ],
+            }
+          : request.url.path == '/v1/capabilities'
+          ? {
+              'items': [
+                {
+                  ..._skill,
+                  'name': '讲义对照',
+                  'kind': 'plugin',
+                  'origin': 'github',
+                  'presentation': {
+                    'short_description': '对比概念',
+                    'introduction': '用我的课堂讲义复习。',
+                  },
+                  'versions': [
+                    {
+                      'id': 'v1',
+                      'components': [
+                        {
+                          'type': 'skill',
+                          'name': 'operation',
+                          'root': 'skills/operation',
+                          'description': original,
+                          'required_tools': ['read_handout'],
+                        },
+                        {
+                          'type': 'skill',
+                          'name': 'review',
+                          'display_name': '核对页码',
+                          'root': 'skills/review',
+                          'description': '当用户需要核对页码时调用：对比教材目录。输入 page 列表，返回编号。',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }
+          : null,
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('讲义对照'));
+    expect(find.text('对比概念'), findsOneWidget);
+    expect(find.text('用我的课堂讲义复习。'), findsWidgets);
+    expect(find.text('operation'), findsNothing);
+    expect(find.textContaining('输入 page'), findsNothing);
+    expect(find.text('核对页码'), findsOneWidget);
+    expect(find.text('对比教材目录。'), findsOneWidget);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final scale in [1.0, 1.6]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpAndSettle();
+      final text = tester.widget<Text>(find.textContaining('从讲义中找出'));
+      expect(text.maxLines, 1);
+      expect(text.overflow, TextOverflow.ellipsis);
+      expect(tester.takeException(), isNull);
+    }
+    await _tap(tester, find.textContaining('从讲义中找出'));
+    expect(find.text('技能详情'), findsOneWidget);
+    expect(find.text('read_handout'), findsOneWidget);
+    expect(find.textContaining('SKILL.md'), findsWidgets);
+    expect(find.text('personal_tool'), findsNothing);
+    await _tap(tester, find.text('显示更多'));
+    expect(find.text(original), findsWidgets);
+  });
+
+  testWidgets('多版本安装只读所选版本，用户的操作技能显示真实名称和工具', (tester) async {
+    final queries = <String?>[];
+    await _open(
+      tester,
+      respond: (r) {
+        if (r.url.path.endsWith('/skill-documents')) {
+          queries.add(r.url.queryParameters['version_id']);
+          return {
+            'internal_mcp': true,
+            'skills': [
+              {
+                'name': 'operation',
+                'id': 'practice',
+                'description': '把实验数据换算成米',
+                'skill_content': '# 算长度',
+              },
+            ],
+          };
+        }
+        if (r.url.path == '/v1/capabilities') {
+          return {
+            'items': [
+              {
+                ..._skill,
+                'name': '单位换算',
+                'kind': 'plugin',
+                'source': {
+                  'capability_release': {
+                    'required_tools': ['stale_tool'],
+                  },
+                },
+                'compatibility': {
+                  'components': [
+                    {'type': 'mcp', 'name': '旧服务'},
+                  ],
+                },
+                'versions': [
+                  {'id': 'v1'},
+                  {
+                    'id': 'v2',
+                    'components': [
+                      {'type': 'tool', 'name': 'newer_tool'},
+                    ],
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('单位换算'));
+    expect(queries, ['v1']);
+    expect(find.text('旧服务'), findsNothing);
+    expect(find.text('stale_tool'), findsNothing);
+    expect(find.text('newer_tool'), findsNothing);
+    expect(find.text('operation'), findsNothing);
+    expect(find.text('personal_tool'), findsNothing);
+    await _tap(tester, find.widgetWithText(InkWell, '单位换算').last);
+    expect(find.text('personal_tool'), findsOneWidget);
+  });
+
+  testWidgets('一个地址的多个连接逐一分开，未授权、停用和空清单均不读取', (tester) async {
+    final reads = <String>[];
+    const url = 'https://courses.example/mcp';
+    await _open(
+      tester,
+      respond: (r) {
+        if (r.url.path.endsWith('/tools')) {
+          reads.add(r.url.path);
+          return {
+            'tools': [
+              {'name': 'list_courses', 'description': '查看授权的课程'},
+            ],
+          };
+        }
+        return switch (r.url.path) {
+          '/v1/capabilities' => {
+            'items': [
+              {
+                ..._skill,
+                'kind': 'plugin',
+                'name': '课程指南',
+                'versions': [
+                  {
+                    'id': 'v1',
+                    'components': [
+                      {'type': 'mcp', 'url': url, 'name': '课程资源'},
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          '/v1/mcp/connections' => {
+            'items': [
+              for (final name in ['实验课', '研讨课', '自习课', '公开课', '选修课'])
+                {
+                  ...pending,
+                  'name': name,
+                  'url': url,
+                  'id':
+                      'course-${['实验课', '研讨课', '自习课', '公开课', '选修课'].indexOf(name)}',
+                  'status': name == '自习课' ? 'needs_login' : 'ready',
+                  'enabled': name != '研讨课',
+                  'tool_count': name == '公开课' ? 0 : 1,
+                  'tools': [
+                    {'name': 'stale_tool', 'description': '旧清单'},
+                  ],
+                },
+            ],
+          },
+          _ => null,
+        };
+      },
+    );
+    await _tap(tester, find.text('我的'));
+    await _tap(tester, find.text('课程指南'));
+    expect(reads, isEmpty);
+    for (final pair in [
+      ('研讨课', '连接已停用，重新启用后可查看工具'),
+      ('自习课', '需要授权后才能查看工具'),
+      ('公开课', '服务未提供工具'),
+    ]) {
+      await _tap(tester, find.text('课程资源 · ${pair.$1}'));
+      expect(find.text(pair.$2), findsWidgets);
+      expect(find.text('stale_tool'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    expect(reads, isEmpty);
+    await _tap(tester, find.text('课程资源 · 选修课'));
+    expect(find.text('list_courses'), findsOneWidget);
+    expect(reads, ['/v1/mcp/connections/course-4/tools']);
+  });
+
+  testWidgets('旧版笔记包只在对应版本列出修改同名图解前的文件查询', (tester) async {
+    await _open(
+      tester,
+      shareLink: CapabilityShareLink.parse(
+        Uri.parse('xiaoqi://capability/personal/plugin/oldnotes'),
+      ),
+      respond: (r) {
+        if (r.url.path == '/v1/capability-shares/oldnotes') {
+          return {
+            'kind': 'plugin',
+            'name': '早期笔记插件',
+            'description': '做笔记',
+            'curated_capability_id': 'conversation-notes',
+            'capability_release': {
+              'version': '1.0.0',
+              'required_tools': ['manage_notes', 'write_task_text_file'],
+            },
+            'skills': [
+              {
+                'id': 'first',
+                'name': 'conversation-notes',
+                'skill_content': '# 记笔记',
+              },
+              {
+                'id': 'second',
+                'name': 'note-visualize',
+                'skill_content': '# 理解图解',
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+    expect(find.text('write_task_text_file'), findsNothing);
+    expect(find.text('list_task_files'), findsNothing);
+    expect(find.text('manage_notes'), findsNothing);
+    await _tap(tester, find.text('创建可视化'));
+    expect(find.text('list_task_files'), findsOneWidget);
+    expect(find.text('write_task_text_file'), findsOneWidget);
+    expect(find.text('manage_notes'), findsNothing);
   });
 }

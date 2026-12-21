@@ -12,7 +12,9 @@ String normalizeMarketSummary(String value) =>
     value.trim().replaceAll(RegExp(r'\s+'), ' ');
 
 String marketRecordIntro(CapabilityRecord record) => marketIntro(
-  record.description,
+  record.description.trim().isEmpty
+      ? record.presentation['introduction']?.toString() ?? ''
+      : record.description,
   shortDescription: record.presentation['short_description'],
   curatedId: record.source['curated_capability_id'],
 );
@@ -31,6 +33,61 @@ String marketMcpIntro(
   shortDescription: connection?.presentation['short_description'],
 );
 
+// Generated packages can reuse their tool instructions as the public
+// description. Read only the task here. Never write this back to SKILL.md.
+typedef MarketTaskCopy = ({
+  String summary,
+  String introduction,
+  String? skillName,
+  String? skillPurpose,
+});
+
+final _invocation = RegExp(
+  r'^当(?:用户)?(?:想要|想|希望|需要)?(.{1,120}?)时(?:调用|使用|触发)(?:此工具|该工具|此技能|该技能)?[：:，,。.\s]*',
+);
+final _parameters = RegExp(
+  r'(?:^|[。；;，,\n])\s*(?:(?:输入参数|输出参数|参数说明|返回值)\s*[:：]|'
+  r'(?:输入|输出|返回|参数)(?:\s*[:：])?\s*`?[a-z_]\w+(?=\s*(?:列表|数组|对象|字段|参数|[（(、,，:：`]|$))|'
+  r'(?:[Ii]nputs?|[Oo]utputs?|[Rr]eturns?|[Pp]arameters?)\s*:)',
+);
+final _exercise = RegExp(
+  r'^为?每([条段个句])([\u4e00-\u9fff]{1,8}?)生成一道(?:补全)?(填空|选择|判断|问答)题',
+);
+
+MarketTaskCopy? marketTaskCopy(String source) {
+  final text = source.trim();
+  final trigger = _invocation.firstMatch(text);
+  final action = text.substring(trigger?.end ?? 0);
+  final fields = _parameters.firstMatch(action);
+  if (trigger == null && fields == null) return null;
+  final end = fields?.start ?? action.length;
+  final task = action
+      .substring(0, action.startsWith('。', end) ? end + 1 : end)
+      .trim();
+  final intent = trigger?[1]?.trim();
+  final purpose = intent ?? task;
+  // Only describe the exercise and answer order if the author specified both.
+  final exercise = _exercise.firstMatch(task);
+  if (exercise != null &&
+      RegExp(r'(?:^|[，。；、\s])答案(?:单独|统一|集中)?(?:放|列)在最后').hasMatch(task)) {
+    final unit = exercise[1]!;
+    final material = exercise[2]!;
+    final type = exercise[3]!;
+    return (
+      summary: '把$material变成$type题，答案放在最后',
+      introduction: '粘贴几$unit$material，每$unit生成一道$type题。先自己作答，再对照最后的答案复习。',
+      skillName: '$material$type练习',
+      skillPurpose: '每$unit$material出一道题，答案集中列在最后',
+    );
+  }
+  return (
+    summary: purpose,
+    introduction: task.isEmpty ? purpose : task,
+    skillName: null,
+    skillPurpose: null,
+  );
+}
+
 String marketIntro(
   String source, {
   Object? curatedId,
@@ -43,7 +100,9 @@ String marketIntro(
     return supplied;
   }
   if (curatedId == superNotesId) return superNotesIntro;
-  final text = normalizeMarketSummary(source);
+  final text = normalizeMarketSummary(
+    marketTaskCopy(source)?.summary ?? source,
+  );
   if (text.isEmpty) return '暂未提供简介';
   if (text.characters.length <= marketSummaryLimit) return text;
   final end = RegExp(r'[。！？；，]|[.!?,;](?=\s|$)').firstMatch(text)?.start;
@@ -53,7 +112,7 @@ String marketIntro(
       return '$firstPhrase。';
     }
   }
-  return '查看详情了解用途';
+  return '${text.characters.take(marketSummaryLimit - 1)}…';
 }
 
 const _inputFill = Color(0xFFEDF0F3);

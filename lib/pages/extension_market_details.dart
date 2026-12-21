@@ -65,6 +65,8 @@ class _MarketDetailPage extends StatefulWidget {
 class _MarketDetailPageState extends State<_MarketDetailPage>
     with WidgetsBindingObserver {
   late _MarketEntry _entry = widget.entry;
+  late final int _session;
+  bool get _sameAccount => _session == widget.cloud.emailSessionRevision.value;
   bool _busy = false;
   Future<Map<String, dynamic>>? _documents;
   Future<List<Map<String, dynamic>>>? _discoveredTools;
@@ -72,6 +74,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   @override
   void initState() {
     super.initState();
+    _session = widget.cloud.emailSessionRevision.value;
     WidgetsBinding.instance.addObserver(this);
     _documents = _readDocuments();
     _discoveredTools = _readMcpTools();
@@ -94,13 +97,13 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
   }
 
   Future<void> _perform(Future<void> Function(_MarketEntry) operation) async {
-    if (_busy || widget.readOnly) return;
+    if (!mounted || !_sameAccount || _busy || widget.readOnly) return;
     setState(() => _busy = true);
     try {
       await operation(_entry);
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       final next = await widget.refresh();
-      if (!mounted) return;
+      if (!mounted || !_sameAccount) return;
       if (next == null) {
         Navigator.pop(context);
       } else {
@@ -116,14 +119,14 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
         });
       }
     } catch (_) {
-      if (mounted) AppToast.show(context, '操作未完成，请重试');
+      if (mounted && _sameAccount) AppToast.show(context, '操作未完成，请重试');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _sameAccount) setState(() => _busy = false);
     }
   }
 
   Future<void> _use([String prompt = '']) async {
-    if (_busy) return;
+    if (!mounted || !_sameAccount || _busy) return;
     if (_entry.awaitingSync) {
       if (widget.onEdit case final edit? when _entry.hasNewerDraft) {
         await _perform(edit);
@@ -147,9 +150,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     if (!_entry.installed && !_entry.builtIn && _entry.connection == null) {
       final prepare = widget.prepareInstall;
       if (prepare != null && !await prepare(_entry)) return;
-      if (!mounted || _busy) return;
+      if (!mounted || !_sameAccount || _busy) return;
       await _perform(widget.onInstall);
-      if (!mounted || (_entry.connection == null && !_entry.installed)) return;
+      if (!mounted || !_sameAccount) return;
+      if (_entry.connection == null && !_entry.installed) return;
       if (prompt.isEmpty) return;
     }
     if (_entry.connection != null && !_entry.connectionReady) return;
@@ -194,7 +198,7 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     _ => '未连接',
   };
 
-  List<_DetailMenuAction> _menuActions() {
+  List<_DetailMenuAction> _menuActions(_MarketContents contents) {
     final copy = widget.onCopyLink;
     final edit = widget.onEdit;
     final check = widget.onCheckUpdate;
@@ -227,10 +231,9 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
           versions != null)
         _DetailMenuAction('版本管理', 'history', () => _perform(versions)),
       if (_entry.installed && pluginConnection != null)
-        for (final component in _detailMaps(
-          _entry.record?.compatibility['components'],
-        ))
-          if (component['type'] == 'mcp' && component['url'] is String)
+        for (final component in contents.connectors)
+          if (component['status'] != 'unsupported' &&
+              component['url'] is String)
             _DetailMenuAction(
               '连接设置 · ${component['name'] ?? 'MCP'}',
               'gear',
@@ -302,67 +305,10 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
 
   Future<List<Map<String, dynamic>>>? _readMcpTools() {
     final read = widget.readMcpTools;
-    if (read == null || widget.readOnly || !_entry.connectionReady) return null;
+    if (widget.readOnly || !_entry.connectionReady || read == null) return null;
     final tools = read(_entry.connection!.id);
     tools.ignore();
     return tools;
-  }
-
-  Iterable<Map<String, dynamic>> _tools(
-    List<Map<String, dynamic>> components,
-  ) sync* {
-    if (_entry.kind == ExtensionKind.mcp) {
-      if (_entry.connectionReady) yield* _entry.connection!.tools;
-      return;
-    }
-    final record = _entry.record;
-    final direct = record == null
-        ? _detailMaps(_entry.publication?['tools'])
-        : components.where((part) => part['type'] == 'tool');
-    yield* direct;
-    final curated =
-        record?.source['curated_capability_id'] ??
-        _entry.publication?['curated_capability_id'];
-    final release =
-        record?.source['capability_release'] ??
-        _entry.publication?['capability_release'];
-    final requiredTools = release is Map ? release['required_tools'] : null;
-    if (curated is String && requiredTools is List) {
-      final seen = direct.map((tool) => tool['name']).toSet();
-      for (final name in requiredTools.whereType<String>()) {
-        if (seen.add(name)) {
-          yield {'name': name, 'description': _declaredToolPurposes[name]};
-        }
-      }
-    }
-    if (record == null ||
-        _entry.kind != ExtensionKind.plugin ||
-        widget.readOnly) {
-      return;
-    }
-    final dependencies = _detailMaps(record.compatibility['components']);
-    final urls = {
-      for (final dependency in dependencies)
-        if (dependency['type'] == 'mcp' && dependency['url'] is String)
-          dependency['url'],
-    };
-    if (urls.isEmpty) return;
-    for (final connection
-        in widget.availableConnections?.call() ??
-            const <McpConnectionRecord>[]) {
-      if (!connection.enabled ||
-          !connection.isReady ||
-          !urls.contains(connection.url)) {
-        continue;
-      }
-      for (final tool in connection.tools) {
-        yield {
-          ...tool,
-          'provider': connection.name,
-          'connection_id': connection.id,
-        };
-      }
-    }
   }
 
   @override
@@ -380,11 +326,11 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
         failed:
             snapshot.connectionState == ConnectionState.done &&
             snapshot.hasError,
-        mcpTools:
-            _entry.connectionReady &&
-                tools.connectionState == ConnectionState.done
+        mcpTools: tools.connectionState == ConnectionState.done
             ? tools.data
             : null,
+        toolsFailed:
+            tools.connectionState == ConnectionState.done && tools.hasError,
       ),
     ),
   );
@@ -394,18 +340,27 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
     required bool reading,
     required bool failed,
     List<Map<String, dynamic>>? mcpTools,
+    required bool toolsFailed,
   }) {
     final readOnly = widget.readOnly;
-    final version = _entry.record?.currentVersion;
-    final components = version?.components ?? const <Map<String, dynamic>>[];
+    final contents = _MarketContents(_entry, documents: docs);
     final isPlugin = _entry.kind == ExtensionKind.plugin;
     final isMcp = _entry.kind == ExtensionKind.mcp;
-    final toolCount = mcpTools?.length ?? _entry.connection?.toolCount;
+    final needsCheck = _entry.connectionReady && mcpTools?.isEmpty == true;
     final githubToolPreview =
         isMcp &&
-        !_entry.connectionReady &&
-        (_entry.catalog?.id ?? _entry.connection?.catalogId) ==
-            'github-repositories-readonly';
+        _entry.connection == null &&
+        (_entry.catalog?.id ?? _entry.publication?['id']) == _githubCatalogId;
+    final declarations = _skillDeclarations(
+      context,
+      contents.source,
+      contents.tools.keys,
+    );
+    final connections =
+        !readOnly &&
+        isPlugin &&
+        !_entry.awaitingSync &&
+        _entry.record?.enabled == true;
     return _UnifiedDetailPage(
       entry: _entry,
       editableCloud: readOnly || !_entry.installed || _entry.awaitingSync
@@ -435,38 +390,53 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
               onChanged: () => _perform((_) async {}),
             )
           : null,
-      actionLabel: readOnly ? null : _actionLabel,
-      onAction: readOnly ? null : _use,
+      actionLabel: readOnly
+          ? null
+          : needsCheck
+          ? '打开连接设置'
+          : _actionLabel,
+      onAction: readOnly
+          ? null
+          : needsCheck
+          ? () => _perform(widget.onManage)
+          : _use,
       onExample:
           readOnly ||
+              needsCheck ||
               _busy ||
               _entry.awaitingSync ||
               _entry.connection?.enabled == false ||
               _entry.record?.enabled == false
           ? null
           : _use,
-      menuActions: readOnly ? const [] : _menuActions(),
+      menuActions: readOnly ? const [] : _menuActions(contents),
       status: readOnly
           ? null
           : _entry.awaitingSync
           ? widget.syncIssue(_entry)?.message ?? '尚未同步'
           : isMcp
-          ? _status
+          ? (needsCheck ? '请检查连接' : _status)
           : null,
-      connected: _entry.connectionReady,
+      connected: _entry.connectionReady && mcpTools?.isEmpty != true,
       working: _busy && ModalRoute.isCurrentOf(context) == true,
-      skills: isPlugin
-          ? _detailPluginSkills(
-              context,
-              _entry,
-              files: version?.files ?? const {},
-              components: components,
-              projectedSkills: docs?['skills'],
-            )
-          : const [],
+      skills: contents.skillRows(context),
+      connectors: _connectorRows(
+        context,
+        contents,
+        connections: connections
+            ? widget.availableConnections?.call() ?? const []
+            : const [],
+        read: connections ? widget.readMcpTools : null,
+        cloud: connections ? widget.cloud : null,
+      ),
+      modules: contents.modules,
+      requirements: reading ? const [] : contents.requirementRows(context),
+      declarations: declarations,
       readingDocuments: reading,
       retryDocuments: failed
-          ? () => setState(() => _documents = _readDocuments())
+          ? () => setState(() {
+              _documents = _readDocuments();
+            })
           : null,
       tools: [
         if (githubToolPreview)
@@ -475,44 +445,33 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
               'name': name,
               'description': description,
             }, provider: _entry.name)
+        else if (isMcp && !readOnly)
+          ..._mcpRows(context, _entry, mcpTools, widget.readMcpTools)
         else
-          for (final tool in mcpTools ?? _tools(components))
-            if (_detailText(tool['name']).isNotEmpty) _toolRow(tool),
+          ...contents.toolRows(context),
       ],
       toolPreview: githubToolPreview,
-      discoveredTools: mcpTools,
-      toolNotice: isMcp && !readOnly
-          ? (switch ((_entry.connectionReady, toolCount)) {
-              (false, _) => '连接后可查看服务提供的工具',
-              (true, final count?) when count > 0 =>
-                '已发现 $count 个工具。测试连接可读取工具清单',
-              (true, _) => '服务未提供工具',
+      discoveredTools: isMcp ? mcpTools : null,
+      retryTools: toolsFailed || _incompleteCatalog(_entry.connection, mcpTools)
+          ? () => setState(() {
+              _discoveredTools = _readMcpTools();
             })
           : null,
-      source: _entry.kind != ExtensionKind.skill
-          ? null
-          : (_detailText(version?.content).isNotEmpty
-                ? version!.content
-                : docs?['skill_content'] as String? ??
-                      (_entry.record == null
-                          ? (_entry.publication?['skill_content'] as String?)
-                          : null)),
-    );
-  }
-
-  _DetailRow _toolRow(Map<String, dynamic> tool) {
-    final read = widget.readMcpTools;
-    final id = _entry.connection?.id ?? tool['connection_id'] as String?;
-    return _DetailRow.tool(
-      context,
-      tool,
-      provider: _marketField(tool['provider']) ?? _entry.name,
-      read: read == null || id == null || widget.readOnly
-          ? null
-          : () async => (await read(
-              id,
-              toolName: _detailText(tool['name']),
-            )).firstOrNull,
+      toolNotice: switch (_entry.kind) {
+        ExtensionKind.mcp when readOnly => '分享内容不包含个人授权的工具清单。',
+        ExtensionKind.mcp => _mcpNotice(_entry.connection, mcpTools),
+        ExtensionKind.skill
+            when !reading &&
+                !failed &&
+                declarations.isEmpty &&
+                contents.tools.isEmpty &&
+                contents.source == null =>
+          '当前版本没有提供工具清单。',
+        ExtensionKind.plugin when !reading && !failed && contents.isEmpty =>
+          '当前版本没有提供插件组成清单。',
+        _ => null,
+      },
+      source: contents.source,
     );
   }
 }
@@ -520,17 +479,19 @@ class _MarketDetailPageState extends State<_MarketDetailPage>
 // Display preview mirrors the verified repo read-only catalog configured in
 // McpConnectionService. The connected account's discovery remains authoritative.
 const _githubReadOnlyTools = [
-  ('search_repositories', '搜索仓库'),
-  ('get_file_contents', '读取文件'),
-  ('list_branches', '列出分支'),
-  ('list_commits', '列出提交'),
-  ('search_code', '搜索代码'),
+  ('search_repositories', '按课程关键词搜索有权查看的仓库'),
+  ('get_file_contents', '查看实验说明、目录或指定文件的内容'),
+  ('list_branches', '查看分支，找到小组练习使用的版本'),
+  ('list_commits', '列出提交记录，了解项目最近改了什么'),
+  ('search_code', '按关键词搜索代码，定位算法示例'),
 ];
 
 const _declaredToolPurposes = {
   'append_learning_notes': '新建学习笔记或向指定笔记续写',
   'manage_notes': '查找和管理学习空间笔记',
   'write_task_text_file': '写入本次任务的文本文件',
+  'list_task_files': '修改图解前，查看本次任务已有的文件和版本',
+  'read_task_file': '读取本次任务中选定的材料',
   'read_skill_resource': '读取技能包内的资源',
   'execute_skill_script': '执行技能包已授权的脚本',
   'set_task_deliverables': '登记本次任务的交付文件',
@@ -546,111 +507,14 @@ Iterable<Map<String, dynamic>> _detailMaps(Object? value) sync* {
 
 String _detailText(Object? input) => input is String ? input.trim() : '';
 
-List<_DetailRow> _detailPluginSkills(
-  BuildContext context,
-  _MarketEntry plugin, {
-  Map<String, String> files = const {},
-  List<Map<String, dynamic>> components = const [],
-  Object? projectedSkills,
-}) {
-  final installed = <Map<String, dynamic>>[];
-  for (final file in files.entries) {
-    if (!file.key.endsWith('/SKILL.md')) continue;
-    try {
-      final source = utf8.decode(base64Decode(file.value));
-      final yaml = _skillHeader.firstMatch(source)?.group(1);
-      Map? header;
-      if (yaml != null) {
-        try {
-          final parsed = loadYaml(yaml);
-          if (parsed is Map) header = parsed;
-        } on YamlException {
-          // The document reader can still show invalid front matter verbatim.
-        }
-      }
-      final name = header is Map ? _detailText(header['name']) : '';
-      final root = file.key.substring(0, file.key.length - '/SKILL.md'.length);
-      final component = components
-          .where((value) => value['root'] == root)
-          .firstOrNull;
-      final key = name.isNotEmpty ? name : root.split('/').last;
-      installed.add({
-        'id': key,
-        'root': root,
-        'name': component?['display_name'] ?? key,
-        'description': header?['description'],
-        'skill_content': source,
-      });
-    } on FormatException {
-      continue;
-    }
-  }
-  final skills = installed.isEmpty
-      ? _detailMaps(
-          projectedSkills ??
-              (plugin.record == null ? (plugin.publication?['skills']) : null),
-        )
-      : installed;
-  return [
-    for (final skill in skills)
-      if (_detailText(skill['name']).isNotEmpty ||
-          _detailText(skill['id']).isNotEmpty)
-        _nestedSkillRow(context, skill, plugin),
-  ];
-}
-
-_DetailRow _nestedSkillRow(
-  BuildContext context,
-  Map<String, dynamic> data,
-  _MarketEntry plugin,
-) {
-  final key = _detailText(data['id']).isEmpty
-      ? _detailText(data['name'])
-      : _detailText(data['id']);
-  final name = _detailText(data['name']);
-  final curatedId =
-      plugin.record?.source['curated_capability_id'] ??
-      plugin.publication?['curated_capability_id'];
-  final knownSkill =
-      marketComponentCatalogId(curatedId, _detailText(data['root'])) ??
-      marketComponentCatalogId(curatedId, key) ??
-      marketComponentCatalogId(curatedId, name);
-  final asset = marketCatalogIconPath(knownSkill);
-  final presentation = {'asset_path': ?asset};
-  final title = switch (knownSkill) {
-    'conversation-notes-skill' => '对话笔记',
-    noteVisualizationSkillId => noteVisualizationDisplayName,
-    _ => name.isEmpty ? key : name,
-  };
-  final source = data['skill_content'];
-  return _DetailRow(
-    name: title,
-    description: knownSkill == noteVisualizationSkillId
-        ? noteVisualizationSummary
-        : _detailText(data['description']),
-    icon: 'skill',
-    presentation: presentation,
-    onTap: () =>
-        _openSkillSource(context, source: source is String ? source : null),
-  );
-}
-
 final _skillHeader = RegExp(
   r'^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)',
 );
 
 Object? _skillExamples(String? source) {
-  if (source == null) return null;
-  final header = _skillHeader.firstMatch(source)?.group(1);
-  if (header == null) return null;
-  try {
-    final value = loadYaml(header);
-    if (value is! Map) return null;
-    final metadata = value['metadata'];
-    return value['examples'] ?? (metadata is Map ? metadata['examples'] : null);
-  } on YamlException {
-    return null;
-  }
+  final value = _skillMetadata(source);
+  final metadata = value?['metadata'];
+  return value?['examples'] ?? (metadata is Map ? metadata['examples'] : null);
 }
 
 class _DetailMenuAction {
@@ -792,7 +656,7 @@ class _DetailRow {
     this.description = '',
     this.presentation = const {},
     this.onTap,
-    this.monospace = false,
+    this.isTool = false,
     this.disabled = false,
   });
 
@@ -803,9 +667,10 @@ class _DetailRow {
     Future<Map<String, dynamic>?> Function()? read,
   }) => _DetailRow(
     name: _detailText(tool['name']),
-    description: _detailText(tool['description']),
+    description:
+        _marketField(tool['purpose']) ?? _detailText(tool['description']),
     icon: 'tool',
-    monospace: true,
+    isTool: true,
     onTap: () =>
         showExtensionToolDetails(context, tool, provider: provider, read: read),
   );
@@ -813,36 +678,60 @@ class _DetailRow {
   final String name, description, icon;
   final Map<String, dynamic> presentation;
   final VoidCallback? onTap;
-  final bool monospace, disabled;
+  final bool isTool, disabled;
+
+  int? get descriptionLines => switch (icon) {
+    'skill' => 1,
+    'tool' => 3,
+    _ => null,
+  };
 }
 
 const _detailGroupColor = Color(0xFFF1F2F4);
 
 class _DetailSection extends StatelessWidget {
-  const _DetailSection(this.label, this.child);
+  const _DetailSection(this.label, this.child, {this.itemCount});
+  final int? itemCount;
   final String label;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final phone = !isLearningTablet(context);
+    final count =
+        itemCount ??
+        (child is _DetailList ? (child as _DetailList).rows.length : 0);
     return Padding(
-      padding: EdgeInsets.only(bottom: phone ? 14 : 20),
+      padding: EdgeInsets.only(bottom: phone ? 12 : 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(
-            header: true,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: phone ? LearningPhone.body : 19,
-                height: 1.3,
-                fontWeight: FontWeight.w700,
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: phone ? LearningPhone.body : 19,
+                      height: 1.3,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               ),
-            ),
+              if (count > 5)
+                Text(
+                  '共 $count 项',
+                  style: TextStyle(
+                    color: marketMuted,
+                    fontSize: phone ? LearningPhone.caption : 14,
+                  ),
+                ),
+            ],
           ),
-          SizedBox(height: phone ? 7 : 10),
+          SizedBox(height: phone ? 6 : 10),
           child,
         ],
       ),
@@ -961,7 +850,8 @@ class _DetailListState extends State<_DetailList> {
   Widget _row(_DetailRow row) => InkWell(
     onTap: row.onTap,
     borderRadius: BorderRadius.circular(12),
-    child: Padding(
+    child: Container(
+      constraints: BoxConstraints(minHeight: row.onTap == null ? 0 : 48),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       child: Row(
         children: [
@@ -976,21 +866,33 @@ class _DetailListState extends State<_DetailList> {
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                marketToolName(
-                  row.name,
-                  TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: _name,
-                    height: 1.3,
-                    fontFamily: row.monospace ? 'monospace' : null,
+                if (row.isTool)
+                  Text(
+                    row.name,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: _name,
+                      height: 1.3,
+                      fontFamily: 'monospace',
+                    ),
+                  )
+                else
+                  marketToolName(
+                    row.name,
+                    TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: _name,
+                      height: 1.3,
+                    ),
+                    disabled: row.disabled,
                   ),
-                  disabled: row.disabled,
-                ),
                 if (row.description.isNotEmpty)
                   Text(
                     row.description,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: row.descriptionLines,
+                    overflow: row.descriptionLines == null
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: _caption,
                       height: 1.3,
@@ -1000,6 +902,10 @@ class _DetailListState extends State<_DetailList> {
               ],
             ),
           ),
+          if (row.onTap != null) ...[
+            const SizedBox(width: 8),
+            marketIcon('caret-right', size: 16, color: marketMuted),
+          ],
         ],
       ),
     ),
@@ -1020,17 +926,26 @@ class _DetailListState extends State<_DetailList> {
         padding: const EdgeInsets.all(6),
         child: rows.length > 5
             ? SizedBox(
-                height: 5 * rowHeight,
+                height:
+                    5 *
+                    math.max(rowHeight, rows.first.onTap == null ? 0.0 : 48.0),
                 child: Scrollbar(
                   controller: _scroll,
                   thumbVisibility: true,
-                  child: ListView.builder(
-                    primary: false,
-                    controller: _scroll,
-                    itemExtent: rowHeight,
-                    itemCount: rows.length,
-                    itemBuilder: (_, i) => _row(rows[i]),
-                  ),
+                  child: rows.length > 32
+                      ? ListView.builder(
+                          primary: false,
+                          controller: _scroll,
+                          itemCount: rows.length,
+                          itemBuilder: (_, i) => _row(rows[i]),
+                        )
+                      : SingleChildScrollView(
+                          primary: false,
+                          controller: _scroll,
+                          child: Column(
+                            children: [for (final row in rows) _row(row)],
+                          ),
+                        ),
                 ),
               )
             : Column(children: [for (final row in rows) _row(row)]),
@@ -1046,6 +961,8 @@ Future<void> showExtensionToolDetails(
   Future<Map<String, dynamic>?> Function()? read,
 }) {
   final details = read?.call();
+  // The response can fail before the new route builds its FutureBuilder.
+  details?.ignore();
   final theme = marketTheme(context);
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
@@ -1058,7 +975,12 @@ Future<void> showExtensionToolDetails(
           final requiredFields = schema is Map && schema['required'] is List
               ? (schema['required'] as List).whereType<String>().toSet()
               : const <String>{};
-          final description = _detailText(full['description']);
+          final description =
+              _marketField(full['description']) ??
+              _detailText(tool['description']);
+          final purpose =
+              _marketField(tool['purpose']) ??
+              _marketField(tool['description']);
           return Theme(
             data: theme,
             child: Scaffold(
@@ -1091,12 +1013,19 @@ Future<void> showExtensionToolDetails(
                             ),
                           ],
                         ),
-                        if (description.isNotEmpty) ...[
+                        if (purpose != null || description.isNotEmpty) ...[
                           const SizedBox(height: 20),
-                          _DetailSection('用途', SelectableText(description)),
+                          _DetailSection(
+                            '用途',
+                            SelectableText(purpose ?? description),
+                          ),
+                          if (description.isNotEmpty &&
+                              purpose != null &&
+                              description != purpose)
+                            _DetailSection('工具原文', SelectableText(description)),
                         ],
                         if (provider != null && provider.trim().isNotEmpty)
-                          _DetailSection('所属能力', Text(provider)),
+                          _DetailSection('提供方', Text(provider)),
                         if (details != null &&
                             snapshot.connectionState != ConnectionState.done)
                           const _DetailSection(
@@ -1300,8 +1229,13 @@ class _UnifiedDetailPage extends StatefulWidget {
     this.onAction,
     this.onExample,
     this.skills = const [],
+    this.connectors = const [],
+    this.modules = const [],
+    this.requirements = const [],
+    this.declarations = const [],
     this.tools = const [],
     this.toolPreview = false,
+    this.previewNote,
     this.discoveredTools,
     this.toolNotice,
     this.source,
@@ -1317,6 +1251,7 @@ class _UnifiedDetailPage extends StatefulWidget {
     this.onDeveloper,
     this.readingDocuments = false,
     this.retryDocuments,
+    this.retryTools,
   });
 
   final _MarketEntry entry;
@@ -1333,13 +1268,15 @@ class _UnifiedDetailPage extends StatefulWidget {
       pageTitle,
       toolNotice;
   final VoidCallback? onAction;
-  final VoidCallback? onDeveloper, retryDocuments;
+  final VoidCallback? onDeveloper, retryDocuments, retryTools;
   final void Function(String)? onExample;
-  final List<_DetailRow> skills, tools;
+  final List<_DetailRow> skills, tools, connectors, requirements, declarations;
+  final List<(String, String)> modules;
   final List<Map<String, dynamic>>? discoveredTools;
   final List<_DetailMenuAction> menuActions;
   final Widget? topAction;
   final Widget? uiPermissions;
+  final String? previewNote;
   final bool working, connected, readingDocuments, toolPreview;
 
   @override
@@ -1457,6 +1394,11 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
       _exampleSlots.where((example) => example.isNotEmpty).toList();
 
   List<String> _examplesFor(_MarketEntry entry) {
+    if (entry.kind == ExtensionKind.mcp &&
+        entry.connection != null &&
+        !entry.connectionReady) {
+      return const [];
+    }
     if (entry.connectionReady) {
       final tools = widget.discoveredTools ?? entry.connection!.tools;
       if (tools.isEmpty) return const [];
@@ -1565,7 +1507,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
     final phone = !isLearningTablet(context);
     final prompts = widget.disabled ? const <String>[] : _examples;
     final introduction = widget.disabled
-        ? '该工具已由管理员停用，重新启用后即可使用。'
+        ? ['该工具已由管理员停用，重新启用后即可使用。', ?_entry.detailIntroduction].join('\n\n')
         : _entry.detailIntroduction;
     return Theme(
       data: PiPressTheme.data(marketTheme(context)),
@@ -1595,7 +1537,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           _identity(phone),
-                          SizedBox(height: phone ? 14 : 22),
+                          SizedBox(height: phone ? 12 : 22),
                           ?widget.uiPermissions,
                           ?widget.packageRequirements,
                           if (prompts.isNotEmpty)
@@ -1616,10 +1558,32 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                           if (widget.skills.isNotEmpty)
                             _DetailSection('包含的技能', _DetailList(widget.skills)),
                           if (widget.readingDocuments &&
+                              widget.skills.isEmpty &&
                               _entry.kind == ExtensionKind.plugin)
                             const _DetailSection(
                               '包含的技能',
                               _SkillSourcePlaceholder(),
+                            ),
+                          if (widget.connectors.isNotEmpty)
+                            _DetailSection(
+                              '包含的 MCP',
+                              _DetailList(widget.connectors),
+                            ),
+                          if (widget.modules.isNotEmpty)
+                            _DetailSection(
+                              '引擎与组件',
+                              _DetailList([
+                                for (final (name, purpose) in widget.modules)
+                                  _DetailRow(
+                                    name: name,
+                                    description: purpose,
+                                    icon: 'module',
+                                    presentation: const {
+                                      'asset_path':
+                                          'assets/icons/capabilities/apps.svg',
+                                    },
+                                  ),
+                              ]),
                             ),
                           if (widget.tools.isNotEmpty)
                             _DetailSection(
@@ -1627,6 +1591,8 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                   ? '支持的工具'
                                   : _mcp
                                   ? '包含的工具'
+                                  : _entry.kind == ExtensionKind.plugin
+                                  ? '插件自带工具'
                                   : '使用的工具',
                               widget.toolPreview
                                   ? Column(
@@ -1634,7 +1600,7 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                           CrossAxisAlignment.stretch,
                                       children: [
                                         Text(
-                                          '连接后以实际授权的工具为准',
+                                          widget.previewNote ?? '连接后以实际授权的工具为准',
                                           style: TextStyle(
                                             color: marketMuted,
                                             fontSize: phone
@@ -1647,10 +1613,15 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                       ],
                                     )
                                   : _DetailList(widget.tools),
+                              itemCount: widget.tools.length,
                             )
                           else if (widget.toolNotice case final notice?)
                             _DetailSection(
-                              '包含的工具',
+                              switch (_entry.kind) {
+                                ExtensionKind.mcp => '包含的工具',
+                                ExtensionKind.plugin => '插件组成',
+                                ExtensionKind.skill => '使用的工具',
+                              },
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                   vertical: 5,
@@ -1659,6 +1630,24 @@ class _UnifiedDetailPageState extends State<_UnifiedDetailPage>
                                   notice,
                                   style: const TextStyle(color: marketMuted),
                                 ),
+                              ),
+                            ),
+                          if (widget.requirements.isNotEmpty)
+                            _DetailSection(
+                              '运行所需的工具',
+                              _DetailList(widget.requirements),
+                            ),
+                          if (widget.declarations.isNotEmpty)
+                            _DetailSection(
+                              '技能声明可使用的工具',
+                              _DetailList(widget.declarations),
+                            ),
+                          if (widget.retryTools case final retry?)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: retry,
+                                child: const Text('工具清单暂未加载完整，点此重试'),
                               ),
                             ),
                           if ((widget.source?.trim().isNotEmpty ?? false) ||
@@ -1895,6 +1884,7 @@ String _exampleLabel(_MarketEntry entry) =>
       'isbn-scanner',
       'markitdown',
       OfflineSpeechPlugin.id,
+      compressionSkill,
     }.contains(entry.artworkCatalogId)
     ? '操作示例'
     : '使用示例';

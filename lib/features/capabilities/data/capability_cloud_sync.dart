@@ -2591,19 +2591,23 @@ class CapabilityCloudSync {
     String id, {
     String? versionId,
   }) async {
+    final session = _emailSessionRevision.value;
     final token = await _requireToken();
     await _requireMarketDetails();
+    _checkCapabilitySession(session);
     final uri =
         Uri.parse(
           '$_baseUrl/capabilities/${Uri.encodeComponent(id)}/skill-documents',
         ).replace(
           queryParameters: versionId == null ? null : {'version_id': versionId},
         );
-    return _checked(
+    final documents = _checked(
       await _client
           .get(uri, headers: _headers(token))
           .timeout(const Duration(seconds: 20)),
     );
+    _checkCapabilitySession(session);
+    return documents;
   }
 
   Future<List<Map<String, dynamic>>> listChatShares() async {
@@ -3223,8 +3227,10 @@ class CapabilityCloudSync {
     String id, {
     String? toolName,
   }) async {
+    final session = _emailSessionRevision.value;
     final token = await _requireToken();
     await _requireMarketDetails();
+    _checkCapabilitySession(session);
     final uri = Uri.parse(
       '$_baseUrl/mcp/connections/${Uri.encodeComponent(id)}/tools',
     ).replace(queryParameters: toolName == null ? null : {'name': toolName});
@@ -3233,6 +3239,7 @@ class CapabilityCloudSync {
           .get(uri, headers: _headers(token))
           .timeout(const Duration(seconds: 20)),
     );
+    _checkCapabilitySession(session);
     return (result['tools'] as List? ?? const [])
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
