@@ -2333,6 +2333,7 @@ class GenkitXiaoqiAgentRuntime
           !hasOutput &&
           response.finishReason == FinishReason.failed &&
           (transport is SocketException || transport is TimeoutException)) {
+        AgentTurnObservation.step(()=>{'kind':'fallback','degraded':true});
         _logAgentRuntime('selection_transport_fallback', taskId, const {});
         text = sanitizeAssistantText(_selectionQuestion(messages.last));
       } else if (!const {

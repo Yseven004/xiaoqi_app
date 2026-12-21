@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'dart:math' show Random;
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -140,6 +142,38 @@ class LearningSpaceStore {
   static const _links = 'learning_knowledge_materials';
   static const _pendingWechat = 'learning_space.pending_wechat_import';
   static const _lastWechatReturn = 'learning_space.last_wechat_return';
+
+  static final directoryRevision = ValueNotifier<int>(0);
+  Future<String> usageSource() async {
+    await checkAccount();
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'usage.learning-source.$scope';
+    final existing = prefs.getString(key);
+    if (existing != null) return existing;
+    final random = Random.secure();
+    final id = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    await checkAccount();
+    if (!await prefs.setString(key, id)) throw StateError('无法保存本机目录标识');
+    await checkAccount();
+    return id;
+  }
+
+  Future<Map<String, Object>> usageDirectory() async {
+    final source = await usageSource();
+    final d = await taskDirectory();
+    return {
+      'source': source,
+      'active': {
+        for (final item in d.tasks)
+          if (item.title.trim().isNotEmpty && item.title.length <= 150)
+            item.id.toString(): item.title,
+      },
+      'removed': d.removedIds.toList(),
+    };
+  }
 
   final Database _db;
   final String scope;
@@ -401,6 +435,7 @@ class LearningSpaceStore {
       await batch.commit(noResult: true);
       await checkAccount();
     });
+    if(removed)directoryRevision.value++;
   }
 
   Future<LearningTask> createTask(

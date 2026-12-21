@@ -14,6 +14,7 @@ import 'package:http/http.dart' as http;
 import '../../../config/api_config.dart';
 import '../../../services/task_artifact_image_cache.dart';
 import '../../../services/agent_memory_http.dart';
+import '../../../services/learning_space_store.dart';
 import 'capability_models.dart';
 import 'capability_store.dart';
 
@@ -280,7 +281,9 @@ class CapabilityCloudSync {
   ValueListenable<int> get emailSessionRevision => _emailSessionRevision;
   CapabilityCloudSync._()
     : _client = http.Client(),
-      _imageCache = TaskArtifactImageCache();
+      _imageCache = TaskArtifactImageCache() {
+    LearningSpaceStore.directoryRevision.addListener(_syncUsageDirectory);
+  }
 
   @visibleForTesting
   CapabilityCloudSync.forTesting(
@@ -2719,6 +2722,7 @@ class CapabilityCloudSync {
   bool _supportsBackgroundRead = false;
   bool _supportsAgentObservability = false;
   bool _supportsUsage = false;
+  bool _supportsTrace = false;
   bool _supportsDeviceMemory = false;
   bool _supportsMemoryTools = false;
   Future<void>? _contractVerification;
@@ -2770,6 +2774,7 @@ class CapabilityCloudSync {
     _supportsBackgroundRead = health['agent_background_read_v1'] == true;
     _supportsAgentObservability = health['agent_observability_v1'] == true;
     _supportsUsage = health['agent_usage_v2'] == true;
+    _supportsTrace = health['agent_usage_trace_v1'] == true;
     _supportsDeviceMemory = health['agent_device_memory_v1'] == true;
     _supportsMemoryTools =
         health['agent_memory_tools'] == memoryProtocolVersion;
@@ -2916,6 +2921,53 @@ class CapabilityCloudSync {
     return records.where((r) => !r.isDeleted).toList();
   }
 
+  // Out-of-band measurements only. They never enter Genkit tool replies.
+  Future<void> recordUsageTimings(
+    String task,
+    String? snapshot,
+    List<Map<String, Object>> events,
+  ) async {
+    if (!_supportsTrace || snapshot == null || events.isEmpty) return;
+    final revision = _emailSessionRevision.value;
+    try {
+      final token = await _requireToken();
+      _checkCapabilitySession(revision);
+      if (!_supportsTrace) return;
+      await _usageRequest(token, {
+        'timing': {'task': task, 'snapshot': snapshot, 'events': events},
+      });
+    } on Object {
+      // Offline clients still have server receipt/wait timing.
+    }
+  }
+
+  Future<void> _syncUsageDirectory() async {
+    try {
+      final revision = _emailSessionRevision.value;
+      if (!await hasLocalEmailSession) return;
+      final token = await _requireToken();
+      if (!_supportsTrace) return;
+      _checkCapabilitySession(revision);
+      final directory = await (await LearningSpaceStore.open())
+          .usageDirectory();
+      _checkCapabilitySession(revision);
+      await _usageRequest(token, {'directory': directory, 'sync_only': true});
+    } on Object {
+      // Local removal is authoritative. Resend the directory on next visit.
+    }
+  }
+
+  Future<Map<String, dynamic>> _usageRequest(String token, Map body) async =>
+      _checked(
+        await _client
+            .post(
+              Uri.parse('$_baseUrl/agent/usage'),
+              headers: _headers(token),
+              body: jsonEncode(body),
+            )
+            .timeout(const Duration(seconds: 20)),
+      );
+
   Future<Map<String, dynamic>> personalUsage(
     Map<String, String> filters,
   ) async {
@@ -2923,6 +2975,35 @@ class CapabilityCloudSync {
     final token = await _requireToken();
     _checkCapabilitySession(session);
     if (!_supportsUsage) return {'supported': false};
+    if (_supportsTrace) {
+      Map? directory;
+      if (!filters.containsKey('scope') &&
+          !filters.containsKey('detail') &&
+          !filters.containsKey('cursor')) {
+        try {
+          directory = await (await LearningSpaceStore.open()).usageDirectory();
+        } on Object {
+          /* No unverified historical names when local storage is unavailable. */
+        }
+      }
+      _checkCapabilitySession(session);
+      final data = await _usageRequest(token, {
+        'filters': filters,
+        'directory': ?directory,
+      });
+      _checkCapabilitySession(session);
+      if (directory == null &&
+          !filters.containsKey('scope') &&
+          !filters.containsKey('detail') &&
+          !filters.containsKey('cursor')) {
+        data['options'] = <String, String>{};
+        data['directory_missing'] = true;
+      }
+      return data;
+    }
+    if (filters.containsKey('scope') || filters.containsKey('detail')) {
+      throw StateError('服务暂不支持任务诊断');
+    }
     final data = _checked(
       await _client
           .get(
@@ -2934,7 +3015,17 @@ class CapabilityCloudSync {
           .timeout(const Duration(seconds: 20)),
     );
     _checkCapabilitySession(session);
-    return data['v'] == 2 ? data : {'supported': false};
+    // The rollback server only knows historical labels. Do not present stale
+    // titles as live directory entries.
+    if (data['v'] != 2) return {'supported': false};
+    return {
+      ...data,
+      'options': <String, String>{},
+      'items': [
+        for (final row in (data['items'] as List).whereType<Map>())
+          {...row, 'title': '对话任务'},
+      ],
+    };
   }
 
   Future<Map<String, dynamic>> agentObservability() async {

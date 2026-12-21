@@ -2,6 +2,8 @@ test/notebook_cover_test.dart
 test/agent_memory_store_test.dart
 test/conversation_notes_store_test.dart
 test/agent_interrupts_test.dart
+test/agent_usage_page_test.dart
+test/agent_usage_diagnostics_test.dart
 test/conversation_file_lookup_test.dart
 test/conversation_note_confirmation_test.dart
 test/capability_scope_history_test.dart

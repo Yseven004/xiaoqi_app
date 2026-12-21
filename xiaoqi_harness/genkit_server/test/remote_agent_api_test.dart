@@ -1582,6 +1582,48 @@ void main() {
     },
   );
 
+  test('diagnostics load the exact authorized snapshot after delivery cleanup', () async {
+    const id = 'usage-joined-task';
+    const other = 'another-user';
+    addDevice(other, 'personal', 'other');
+    await ownerAgent.chat().send(message: userMessage('折纸步骤', id));
+    final doc = store.get('task/personal/$id')!;
+    final expected = doc.value['result'];
+    expect(expected, isNotNull);
+    store.put('task/personal/$id', {
+      ...doc.value,
+      'delivery_removed_at': 100,
+      'events': [],
+    }..remove('result'), doc.revision);
+    final http = HttpClient();
+    addTearDown(() => http.close(force:true));
+    Future<Map> query(String token, Map filters, [int status = 200]) async {
+      final request = await http.postUrl(
+        Uri.parse('http://127.0.0.1:${server.port}/v1/agent/usage'),
+      );
+      request.headers
+        ..set('authorization', 'Bearer $token')
+        ..set('x-xiaoqi-contract', apiContractVersion)
+        ..contentType = ContentType.json;
+      request.write(jsonEncode({'filters':filters}));
+      final response = await request.close();
+      expect(response.statusCode, status);
+      return jsonDecode(await response.transform(utf8.decoder).join()) as Map;
+    }
+    final summary = await query(ownerToken, {});
+    expect(summary['v'],3);
+    expect(jsonEncode(summary), isNot(contains('折纸步骤')));
+    final ref = summary['items'].single['key'];
+    final detail = await query(ownerToken, {'detail':ref});
+    expect(detail['question'],'折纸步骤');
+    expect(detail['reply'],expected);
+    expect(jsonEncode(detail),isNot(contains('test-model')));
+    await query(other, {'detail':ref,'export':'1'},403);
+    await query(ownerToken, {'scope':'all'},403);
+    await query(otherTenantToken, {'detail':ref},403);
+    expect(store.get('task/personal/$id')!.revision,doc.revision+1);
+  });
+
   Future<Map<String, dynamic>> readTask(
     String taskId, {
     String token = ownerToken,

@@ -97,6 +97,8 @@ import 'history_context.dart';
 import 'package:pi_resources/context_compression.dart';
 import 'agent_turn_observation.dart';
 import 'agent_usage.dart';
+import 'usage_trace.dart';
+import 'usage_dashboard.dart';
 import 'agent_background.dart';
 import 'model_limits.dart';
 import 'code_execution_service.dart';
@@ -607,6 +609,7 @@ class XiaoqiApi {
           'official_tools_v1': true,
           'agent_observability_v1': true,
           'agent_usage_v2': true,
+          'agent_usage_trace_v1': true,
           'agent_device_memory_v1': true,
           'agent_memory_tools': memoryVersion,
           'agent_background_read_v1': true,
@@ -1591,6 +1594,11 @@ class XiaoqiApi {
           }
         }),
       )
+      ..post(
+        '/v1/agent/usage',
+        (request) =>
+            _authenticated(request, (device) => _diagnostics(request, device)),
+      )
       ..get(
         '/v1/agent/observability',
         (request) => _authenticated(request, (device) async {
@@ -1606,6 +1614,7 @@ class XiaoqiApi {
                 ),
                 q,
                 DateTime.now().millisecondsSinceEpoch,
+                directory: _dashboard(device).legacyDirectory(),
               ),
             );
           } on FormatException {
@@ -2016,6 +2025,60 @@ class XiaoqiApi {
     }
   }
 
+  UsageDashboard _dashboard(_Device d) => UsageDashboard(
+    store,
+    tenant: d.tenant,
+    device: d.value['device_id'] as String? ?? '',
+    account: d.annotationAccount,
+    deviceKey: d.key,
+    owner: d.betaAccount?['role'] == 'owner',
+  );
+
+  Future<Response> _diagnostics(Request request, _Device initial) async {
+    try {
+      final body = await _body(request, 512 * 1024);
+      final device = _deviceForKey(initial.key);
+      if (device == null ||
+          device.annotationAccount != initial.annotationAccount)
+        return _error('请重新登录', 401);
+      if (body['timing'] case final Map timing) {
+        final id = timing['task'];
+        if (id is! String || id.length > 160 || id.contains('/'))
+          throw const FormatException();
+        final key = 'task/${device.tenant}/$id';
+        final current = store.get(key);
+        if (current == null ||
+            !_ownsObservation(device, current.value) ||
+            current.value['_recovery_device_id'] != device.value['device_id'])
+          throw const UsageDenied();
+        final next = applyDeviceTiming(current.value, timing);
+        if (!identical(next, current.value))
+          store.put(key, next, current.revision);
+        return _json({'v': 3});
+      }
+      final board = _dashboard(device);
+      if (body['directory'] case final Map data) board.sync(data);
+      if (body['sync_only'] == true) return _json({'v': 3});
+      final q = body['filters'];
+      if (q is! Map || q.values.any((v) => v is! String || v.length > 128))
+        throw const FormatException();
+      final result = await board.query(
+        Map<String, String>.from(q),
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      final current = _deviceForKey(device.key);
+      if (current == null ||
+          device.annotationAccount != current.annotationAccount ||
+          device.betaAccount?['role'] != current.betaAccount?['role'])
+        throw const UsageDenied();
+      return _json(result);
+    } on UsageDenied {
+      return _error('无权查看或记录已不存在', 403);
+    } on FormatException {
+      return _error('统计范围已变化，请重新读取', 400);
+    }
+  }
+
   Response _usageSummary(_Device device) {
     final states = <String, int>{};
     final samples = <Map>[];
@@ -2246,6 +2309,12 @@ class XiaoqiApi {
       sessionId: sessionId,
       requestId: requestId,
       checkAuthority: check,
+      onStep: (step) => _mutateTask(
+        key,
+        (v) => v['observability']?['request_id'] == requestId
+            ? withUsageEvent(v, step)
+            : v,
+      ),
       latestSteeringSequence: () => _liveSteeringSequences[key] ?? 0,
       checkRoute: (readOnly) {
         _mutateTask(
@@ -3603,7 +3672,9 @@ class XiaoqiApi {
                   DateTime.now().millisecondsSinceEpoch,
                   learningId: learningTask,
                   title: cleanConfig['learning_task_title'],
-                  device: context['device_id'],
+                  device:
+                      usageSource(cleanConfig['usage_source']) ??
+                      context['device_id'],
                 ),
                 'status': 'running',
                 'duration_ms': null,
@@ -3731,6 +3802,32 @@ class XiaoqiApi {
 
         void addProcessEvent(Map<String, Object?> rawEvent) {
           if (isPrivateProcessRow(rawEvent)) return;
+          if (rawEvent['type'] == 'tool_succeeded' &&
+              rawEvent['fallback_reason'] != null) {
+            AgentTurnObservation.step(
+              () => {
+                'kind': 'fallback',
+                'degraded': true,
+                'tool': publicToolName(rawEvent['tool']?.toString() ?? ''),
+              },
+            );
+          }
+          if (rawEvent['source'] == 'host_preload' &&
+              const {
+                'tool_succeeded',
+                'tool_failed',
+              }.contains(rawEvent['type'])) {
+            AgentTurnObservation.step(
+              () => {
+                'kind': 'skill',
+                'tool': 'use_skill',
+                if (builtinCapabilitySkills[rawEvent['capability_id']]
+                    case final skill?)
+                  'label': skill.name,
+                if (rawEvent['type'] == 'tool_failed') 'fault': 'tool',
+              },
+            );
+          }
           if (rawEvent['type'] == 'image_generation_started' ||
               (rawEvent['tool'] == 'generate_image' &&
                   const {
@@ -4011,9 +4108,52 @@ class XiaoqiApi {
               store.get(executionKey)!.value['observability']['request_id']
                   as String,
             );
-            result = await observation.run(
-              () async =>
-                  (activeRuntime as XiaoqiStreamingAgentRuntime).runAgentTurn(
+            result = await observation.run(() async {
+              AgentTurnObservation.step(
+                () => {
+                  'kind': hasResumeAction ? 'resume' : 'start',
+                  if (!hasResumeAction && turnContext.parentSnapshotId != null)
+                    'parent': usageDigest(
+                      turnContext.parentSnapshotId,
+                    ).substring(0, 10),
+                  if (materials is List) 'materials': materials.length,
+                  if (cleanConfig['selected_capabilities'] is List)
+                    'selections':
+                        (cleanConfig['selected_capabilities'] as List).length,
+                  if (input.resume?.respond != null)
+                    'received': input.resume!.respond!.length,
+                  if (hasResumeAction)
+                    'expected': messages.lastOrNull?.content
+                        .where(
+                          (p) => p.isToolRequest && needsToolReply(p.metadata),
+                        )
+                        .length,
+                },
+              );
+              for (final part
+                  in input.resume?.respond ?? const <ToolResponsePart>[]) {
+                AgentTurnObservation.step(() {
+                  final r = part.toolResponse;
+                  return {
+                    'kind': 'device',
+                    ...usageRequest(r.name, r.ref, null),
+                    ...usageResult(r.output),
+                  };
+                });
+              }
+              for (final part
+                  in input.resume?.restart ?? const <ToolRequestPart>[]) {
+                AgentTurnObservation.step(() {
+                  final r = part.toolRequest;
+                  return {
+                    'kind': 'decision',
+                    ...usageRequest(r.name, r.ref, r.input),
+                    'output': technical(part.metadata?['resumed']),
+                  };
+                });
+              }
+              return (activeRuntime as XiaoqiStreamingAgentRuntime)
+                  .runAgentTurn(
                     tenantId: tenantId,
                     taskId: taskId,
                     request: {
@@ -4067,8 +4207,8 @@ class XiaoqiApi {
                       'type': 'image_generation_started',
                       'tool': 'generate_image',
                     }),
-                  ),
-            );
+                  );
+            });
             if (!executionCancellation.isCancelled)
               observation.checkAuthority();
           } else {
@@ -4374,6 +4514,30 @@ class XiaoqiApi {
           );
         }
         session.setMessages(resultMessages);
+        if (finalTaskStatus == 'partially_completed' ||
+            finalTaskStatus == 'failed') {
+          final cause = partialImage
+              ? 'image_missing'
+              : result.extensionEvidenceMissing
+              ? 'unverified'
+              : problemLimitReached
+              ? 'attempt_limit'
+              : result.finishReason == AgentFinishReason.length
+              ? 'length'
+              : result.finishReason == AgentFinishReason.blocked
+              ? 'blocked'
+              : null;
+          if (cause != null) {
+            try {
+              _mutateTask(
+                taskKey,
+                (v) => withUsageEvent(v, {'kind': 'delivery', 'fault': cause}),
+              );
+            } on Object {
+              /* Delivery does not depend on the optional projection. */
+            }
+          }
+        }
         _setRemoteAgentTaskStatus(
           tenantId,
           taskId,

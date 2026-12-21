@@ -5396,6 +5396,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final resumesBookTask = resumeTaskId != null && associatedBookId != null;
     var learningTaskId = conversation?.learningTaskId;
     String? usageTaskTitle;
+    String? usageSource;
     final resumesLearningTask = resumeTaskId != null && learningTaskId != null;
     final hasExplanationImages = question.annotations.any(
       (annotation) => annotation.explanationImageIds.isNotEmpty,
@@ -5514,6 +5515,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         activeTaskStore != null &&
         learningTaskId != null) {
       try {
+        try {
+          usageSource = await activeTaskStore.usageSource();
+        } on Object {
+          // Usage linkage cannot prevent sending a learning task.
+        }
         usageTaskTitle = (await activeTaskStore.tasks())
             .where((task) => task.id == learningTaskId)
             .firstOrNull
@@ -5816,6 +5822,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       'materials': materials,
       if (learningTaskId != null) 'learning_task_id': learningTaskId,
       'learning_task_title': ?usageTaskTitle,
+      'usage_source': ?usageSource,
       if (readingContext.isNotEmpty) 'reading_context': readingContext,
       if (readingMaterialIssues.isNotEmpty)
         'reading_material_issues': readingMaterialIssues,
@@ -6998,13 +7005,29 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
         }
 
+        final timings = <Map<String, Object>>[];
         final replies = await collectAgentReplies(
           response.toolRequests,
           collector: replyCollector,
           isCurrent: () => mounted && sameActionContext(),
-          handle: handleInterrupt,
+          handle: (interrupt, input) async {
+            final clock = Stopwatch()..start();
+            final part = await handleInterrupt(interrupt, input);
+            if (part != null && interrupt.ref != null) {
+              timings.add({
+                'ref': interrupt.ref!,
+                'name': interrupt.name,
+                'elapsed': clock.elapsedMilliseconds,
+                'at': DateTime.now().millisecondsSinceEpoch,
+              });
+            }
+            return part;
+          },
         );
         if (replies == null || !mounted || !sameActionContext()) return null;
+        unawaited(cloud.recordUsageTimings(
+          taskId, response.snapshotId ?? chat.snapshotId, timings,
+        ));
         turn = chat.resumeStream(
           respond: replies.respond.isEmpty ? null : replies.respond,
           restart: replies.restart.isEmpty ? null : replies.restart,

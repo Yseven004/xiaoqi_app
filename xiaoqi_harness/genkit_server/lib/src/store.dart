@@ -216,6 +216,52 @@ class CloudStore {
     }
   }
 
+  /// Account-bound, metadata-only projection. Never read messages, tool inputs
+  /// or attachment bodies to paginate usage. Anonymous legacy rows require
+  /// the same device, even when the caller is an owner.
+  Iterable<Map<String, dynamic>> diagnosticRecords(
+    String tenant,
+    String? account,
+    String? device,
+  ) sync* {
+    final prefix = 'task/$tenant/';
+    final rows = _db.select(
+      r"""
+      SELECT key, json_extract(document,'$.observability') AS metrics,
+        json_extract(document,'$.status') AS status,
+        json_extract(document,'$._usage_index') AS idx,
+        json_extract(document,'$.created_at') AS created,
+        json_extract(document,'$.task_id') AS id,
+        json_extract(document,'$.agent_session_id') AS session,
+        json_extract(document,'$.partial_reason') AS partial,
+        json_extract(document,'$.remote_agent_turn') AS agent
+      FROM documents WHERE key>=? AND key<?
+        AND json_extract(document,'$.tenant_id')=?
+        AND (json_extract(document,'$.annotation_account') IS NULL OR json_extract(document,'$.annotation_account')=?)
+        AND (json_extract(document,'$._request_account')=? OR
+             (json_extract(document,'$._request_account') IS NULL AND json_extract(document,'$.device_id')=?))
+    """,
+      [prefix, '$prefix\uffff', tenant, account, account, device],
+    );
+    for (final r in rows) {
+      if (r['id'] is! String || r['key'] != '$prefix${r['id']}') continue;
+      final metrics = r['metrics'] is String
+          ? jsonDecode(r['metrics'] as String)
+          : null;
+      yield {
+        if (metrics is Map) ...Map<String, dynamic>.from(metrics),
+        'task_id': r['id'],
+        'session_id': r['session'],
+        'status': r['status'],
+        if (r['idx'] != null) 'idx': jsonDecode(r['idx'] as String),
+        if (r['created'] is num)
+          'created_ms': (r['created'] as num).toInt() * 1000,
+        if (r['partial'] != null) 'partial': r['partial'],
+        'category': r['agent'] == 1 ? '对话任务' : '任务执行',
+      };
+    }
+  }
+
   StoredDocument put(
     String key,
     Map<String, dynamic> value,

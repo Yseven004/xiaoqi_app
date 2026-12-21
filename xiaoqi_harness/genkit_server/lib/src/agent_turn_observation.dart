@@ -13,7 +13,18 @@ class AgentTurnObservation {
     required this.checkRoute,
     required this.checkAuthority,
     this.latestSteeringSequence,
+    this.onStep,
   });
+
+  final void Function(Map<String, dynamic>)? onStep;
+  static void step(Map<String, dynamic> Function() build) {
+    try {
+      final callback = current?.onStep;
+      if (callback != null) callback(build());
+    } on Object {
+      // Diagnostic projection must never interrupt or retry a business call.
+    }
+  }
 
   final String? taskId;
   final String sessionId, requestId;

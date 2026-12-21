@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
+import 'usage_trace.dart';
 
 /// Only task-local observations. No prompts, model names or provider errors.
 Map<String, dynamic> beginUsage(
@@ -57,8 +58,10 @@ Map<String, dynamic> finishUsage(Map metrics, String status, int now) {
 Map<String, dynamic> usageSummary(
   Iterable<Map> source,
   Map<String, String> query,
-  int now,
-) {
+  int now, {
+  Map<String, String>? directory,
+  bool diagnostics = false,
+}) {
   final start = int.tryParse(query['from'] ?? '') ?? 0;
   final until = min(int.tryParse(query['until'] ?? '') ?? now + 1, now + 1);
   final filter = query['learning'];
@@ -68,10 +71,12 @@ Map<String, dynamic> usageSummary(
   var missing = 0;
   for (final s in source) {
     final key = s['learning_key'] as String? ?? 'none';
-    final name =
-        (s['learning_title'] as String?) ??
-        (key == 'none' ? '未关联学习任务' : '学习任务');
-    if (key != 'none') options[key] = name;
+    final title = directory == null
+        ? s['learning_title'] as String?
+        : directory[key];
+    final name = title ?? (key == 'none' ? '未关联学习任务' : '学习任务');
+    if (key != 'none' && (directory == null || title != null))
+      options[key] = name;
     if (filter != null && key != filter) continue;
     final runs = (s['periods'] as List? ?? []).whereType<Map>().toList();
     final legacy = runs.isEmpty || s['legacy'] == true;
@@ -101,8 +106,14 @@ Map<String, dynamic> usageSummary(
         }
       }
     }
-    if (runs.isEmpty && start == 0 && !query.containsKey('until')) {
-      recent = s['started_at_ms'] as int? ?? 0;
+    if (runs.isEmpty) {
+      final at = s['started_at_ms'] as int? ?? s['created_ms'] as int?;
+      if (start == 0 && !query.containsKey('until')) {
+        recent = at ?? 0;
+      } else if (diagnostics && at != null && at >= start && at < until) {
+        recent = at;
+        status = s['status']?.toString() ?? status;
+      }
     }
     if (recent == null) continue;
     if (until > now) status = s['status']?.toString() ?? status;
@@ -145,6 +156,19 @@ Map<String, dynamic> usageSummary(
         row['${side}_samples'] = totals.length;
       }
     }
+    if (diagnostics) {
+      row['key'] = s['key'];
+      row['account'] = s['account'];
+      if (title != null) row['learning'] = title;
+      if (s['removed'] == true) row['removed'] = true;
+      if (calls.isEmpty && s['model_calls'] == null) row.remove('count');
+      final applicable =
+          until > now ||
+          runs.isEmpty ||
+          runs.last['end'] != null && runs.last['end'] < until;
+      if (!applicable) row.remove('failure');
+      row.addAll(usageFacts(row, applicable ? s : {'category': s['category']}));
+    }
     list.add(row);
   }
   list.sort((a, b) {
@@ -155,7 +179,7 @@ Map<String, dynamic> usageSummary(
       ? 0
       : list.indexWhere((m) => m['key'] == cursor) + 1;
   if (cursor != null && from == 0) throw const FormatException('统计已变化，请刷新');
-  final slice = list.skip(from).take(20).toList();
+  final slice = diagnostics ? list : list.skip(from).take(20).toList();
   final states = <String, int>{};
   final totals = <String, num>{};
   for (final row in list) {

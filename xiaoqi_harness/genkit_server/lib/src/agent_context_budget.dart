@@ -5,6 +5,7 @@ import 'package:genkit/genkit.dart';
 
 import 'model_limits.dart';
 import 'agent_turn_observation.dart';
+import 'usage_trace.dart';
 
 class ModelContextLimitExceeded extends GenkitException {
   static const code = 'model_context_limit';
@@ -138,8 +139,37 @@ class AgentContextBudget extends GenerateMiddleware {
     )
     next,
   ) async {
-    AgentTurnObservation.current?.checkTool(request.toolRequest.name);
-    return next(request, ctx);
+    final t = request.toolRequest;
+    AgentTurnObservation.current?.checkTool(t.name);
+    final clock = Stopwatch()..start();
+    try {
+      final result = await next(request, ctx);
+      AgentTurnObservation.step(() {
+        final data = result is ToolInterruptResult ? result.data : null;
+        final op = data is Map && data['operation'] is Map
+            ? data['operation']
+            : t.input;
+        return {
+          'kind': result is ToolInterruptResult ? 'wait' : 'tool',
+          ...usageRequest(t.name, t.ref, op),
+          'target': usageTarget(t.name, op),
+          if (result is ToolResponseResult) ...usageResult(result.output),
+          'ms': clock.elapsedMilliseconds,
+        };
+      });
+      return result;
+    } catch (error) {
+      AgentTurnObservation.step(
+        () => {
+          'kind': 'tool',
+          ...usageRequest(t.name, t.ref, t.input),
+          'target': usageTarget(t.name, t.input),
+          'fault': exceptionKind(error.runtimeType),
+          'ms': clock.elapsedMilliseconds,
+        },
+      );
+      rethrow;
+    }
   }
 
   @override
@@ -166,6 +196,14 @@ class AgentContextBudget extends GenerateMiddleware {
     try {
       response = await next(request, context);
     } catch (error) {
+      AgentTurnObservation.step(
+        () => modelEvidence(
+          request,
+          null,
+          clock.elapsedMilliseconds,
+          error: error,
+        ),
+      );
       report?.call({
         'model_id': modelId,
         'status': 'failed',
@@ -176,6 +214,9 @@ class AgentContextBudget extends GenerateMiddleware {
       ModelContextLimitExceeded.check(error);
       rethrow;
     }
+    AgentTurnObservation.step(
+      () => modelEvidence(request, response, clock.elapsedMilliseconds),
+    );
     final actual = response.usage?.inputTokens;
     if (actual != null && actual > 0 && rawEstimate > 0) {
       _usageScale = math.max(1.0, actual / rawEstimate);
