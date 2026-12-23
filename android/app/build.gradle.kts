@@ -15,11 +15,15 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
-// `--target-platform` controls Flutter's AOT architectures, but third-party
-// Android plugins still ship native libraries for every ABI. Map the requested
-// Flutter target platforms to an NDK ABI filter so a release update package is
-// genuinely arm64-only, while debug / `flutter run` can still target x86_64
-// emulators. An unqualified release task defaults to arm64-v8a.
+// `--target-platform` controls Flutter's AOT architectures, but a bare
+// `flutter build apk` may request architectures beyond the project policy, and
+// third-party Android plugins ship native libraries for every ABI. These NDK
+// filters encode the project ABI policy by build mode:
+//   release / profile -> arm64-v8a only
+//   debug             -> arm64-v8a + x86_64
+// `flutter run` targets the connected device and may still build only that
+// device's ABI (Flutter resolves this before Gradle); a dual-ABI debug package
+// comes from `flutter build apk --debug`.
 val targetPlatformAbis = (project.findProperty("target-platform") as? String)
     .orEmpty()
     .split(",")
@@ -31,13 +35,32 @@ val targetPlatformAbis = (project.findProperty("target-platform") as? String)
             else -> null
         }
     }
-val isReleaseTask = gradle.startParameter.taskNames.any {
-    it.contains("Release", ignoreCase = true)
-}
-val targetAbis = when {
-    targetPlatformAbis.isNotEmpty() -> targetPlatformAbis
-    isReleaseTask -> listOf("arm64-v8a")
-    else -> emptyList()
+val taskNames = gradle.startParameter.taskNames
+val isReleaseBuild = taskNames.any { it.contains("Release", ignoreCase = true) }
+val isProfileBuild = taskNames.any { it.contains("Profile", ignoreCase = true) }
+val isDebugBuild = taskNames.any { it.contains("Debug", ignoreCase = true) }
+val requestedAbis = targetPlatformAbis.toSet()
+val dualDebugAbis = listOf("arm64-v8a", "x86_64")
+val targetAbis: List<String> = when {
+    isReleaseBuild || isProfileBuild -> {
+        if (requestedAbis.isNotEmpty() && "arm64-v8a" !in requestedAbis) {
+            throw GradleException(
+                "Release and profile builds only allow arm64-v8a. " +
+                    "Use --target-platform android-arm64.",
+            )
+        }
+        listOf("arm64-v8a")
+    }
+    isDebugBuild -> {
+        if (requestedAbis.isEmpty() || requestedAbis.containsAll(dualDebugAbis)) {
+            dualDebugAbis
+        } else {
+            // `flutter run` asks for just the connected device ABI. Keep that
+            // target instead of adding a Flutter engine that was not built.
+            targetPlatformAbis
+        }
+    }
+    else -> targetPlatformAbis
 }
 
 extensions.configure<ApplicationExtension> {
@@ -97,6 +120,13 @@ extensions.configure<ApplicationExtension> {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             resValue("string", "app_name", "π 调试")
+        }
+        getByName("profile") {
+            // Profile is a local performance build. Keep it installable next
+            // to the release and debug apps instead of colliding with the
+            // release package while using the debug signing key.
+            applicationIdSuffix = ".profile"
+            resValue("string", "app_name", "π 性能")
         }
         release {
             // A release build must never fall back to the Android debug key.

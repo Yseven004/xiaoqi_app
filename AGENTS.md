@@ -11,7 +11,7 @@
 ## 开发与验证
 
 - Windows 开发诊断在根目录运行 `./devcheck.ps1`。仓库状态、源码检索和可选工具检查分开执行。Flutter 使用 `./flutterw.cmd` 和项目锁定的 SDK，运行客户端用 `./flutterw.cmd run`。仅排查服务端 Agent 时使用 `./tools/start_genkit_devtools.ps1`、隔离身份和真实业务 Flow 检查调用与追踪。
-- Android 位图素材统一使用高质量 WebP（默认 q92，保留透明通道；细密教学图/线稿可用无损 WebP），不要为界面新增大型 PNG；历史大图已由 `tools/convert_png_assets.py` 转换。Android 正式更新包必须用 `--target-platform android-arm64`；`android/app/build.gradle.kts` 会将该参数映射为 NDK `abiFilters`，连第三方插件也只带 arm64-v8a，并压缩原生库；debug / `flutter run` 按目标设备保留模拟器 x86_64 与真机 arm64，保证两边都能调试，不能因为发布瘦身移除模拟器支持。
+- Android 位图素材统一使用高质量 WebP（默认 q92，保留透明通道；细密教学图/线稿可用无损 WebP），不要为界面新增大型 PNG；历史大图已由 `tools/convert_png_assets.py` 转换。Android 的 ABI 规则：release / profile 的 APK 固定只含 arm64-v8a；debug 的 APK 固定只含 arm64-v8a + x86_64。`android/app/build.gradle.kts` 按构建模式设置 NDK `abiFilters` 并压缩原生库；正式发布和真机性能验证仍显式用 `--target-platform android-arm64`，避免 Flutter 额外做被过滤 ABI 的 AOT 编译。`flutter run` 由 Flutter 按当前连接设备只构建一个 ABI；要双 ABI 的 debug 包用 `flutter build apk --debug`；不要因发布瘦身移除模拟器支持。
 - 保持账号隔离、资料授权、工具版本、用户历史与书籍关联。外部操作结果不明时先核实，避免重复执行。第三方密钥仅在服务端私有环境使用，不进入客户端、仓库、日志、追踪或回复。
 - 根据改动的实际风险选择验证。分别说明本地实现、自动化、同状态视觉对比、真机和线上验证结果，指出未验证部分。变更 Agent 时说明能力映射、例外和受影响的恢复、分支、工具身份验证结果。
 - 仅客户端、文档或测试修改无需部署，默认留在本地供用户真机验收。生产服务端、部署运行时或两端 API 契约发生实际变化时，由 Agent 按发布要求完成相关检查和 `xiaoqi_harness/deploy/deploy_current.ps1`，失败时保护现有健康服务并报告阻塞。开发交付中注明 `server deployed and verified` 或 `server deployment not needed` 及原因。
