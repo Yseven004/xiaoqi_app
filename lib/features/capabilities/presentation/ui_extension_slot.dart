@@ -54,9 +54,6 @@ class UiExtensionEntry {
       (
         'schema',
         'host.card',
-        'reader.toolbar' ||
-            'reader.overlay' ||
-            'reader.sidebar' ||
             'workspace.panel' ||
             'chat.action' ||
             'chat.message' ||

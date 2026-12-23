@@ -26,7 +26,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../config/agent_surface_theme.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
-import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../models/book_source.dart';
 import '../models/companion_source_range.dart';
 import '../models/page_annotation.dart';
@@ -7628,29 +7627,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                               child: ColoredBox(color: Color(0x333B82F6)),
                             ),
                           ),
-                      Positioned(
-                        top: readingCompanionToolbarHeight(context) + 4,
-                        right: 8,
-                        child: IgnorePointer(
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: math.min(
-                                260.0,
-                                MediaQuery.sizeOf(context).width * .65,
-                              ),
-                              maxHeight:
-                                  MediaQuery.sizeOf(context).height * .23,
-                            ),
-                            child: const SingleChildScrollView(
-                              primary: false,
-                              child: UiExtensionSlot(
-                                slot: 'reader.overlay',
-                                renderer: 'schema',
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -7902,15 +7878,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                         ? Builder(builder: _outlinePanel!)
                         : Column(
                             children: [
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: availableHeight * .2,
-                                ),
-                                child: SingleChildScrollView(
-                                  primary: false,
-                                  child: UiExtensionSlot(slot: 'reader.sidebar'),
-                                ),
-                              ),
                               Expanded(
                                 child: Builder(builder: widget.annotationList),
                               ),
@@ -8278,29 +8245,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     final pdfLoad = _isCompanionPdf(_source)
         ? _selectablePdfReference.resolveListenable()
         : null;
-    final directory = context
-        .dependOnInheritedWidgetOfExactType<UiExtensionDirectory>();
-    final hasExtensions =
-        directory?.entries.any((e) => e.slot == 'reader.toolbar') ?? false;
-    final extension = !_inkEditing && hasExtensions
-        ? IconButton(
-            tooltip: '阅读器扩展',
-            onPressed: () => showAnnotationSheet<void>(
-              context,
-              builder: (sheet) => SingleChildScrollView(
-                child: UiExtensionSlot(
-                  slot: 'reader.toolbar',
-                  nativeBuilder: (_, entry, _) => ListTile(
-                    title: Text(entry.title),
-                    subtitle: const Text('选中原文后，在 AI 菜单中使用'),
-                    onTap: () => Navigator.pop(sheet),
-                  ),
-                ),
-              ),
-            ),
-            icon: const Icon(Icons.extension_outlined, size: 20),
-          )
-        : null;
     final switcher = !_inkEditing && !sourceLoading
         ? Material(
             type: MaterialType.transparency,
@@ -8379,10 +8323,10 @@ class _CompanionDocumentState extends State<_CompanionDocument>
               ),
             ],
           );
-    return widget.toolbarBuilder?.call(context, switcher, extension, actions) ??
+    return widget.toolbarBuilder?.call(context, switcher, null, actions) ??
         ReadingCompanionToolbar(
           formats: switcher,
-          leading: [?extension],
+          leading: const [],
           trailing: [?actions],
         );
   }

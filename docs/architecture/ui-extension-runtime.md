@@ -52,13 +52,10 @@
 | --- | --- | --- |
 | `chat.message` | 助手消息内容下方 | 展示授权的声明式卡片 |
 | `chat.action` | 主对话输入区上方 | 打开本插件面板，或将本插件的当前版本插入聊天输入框 |
-| `reader.toolbar` | 阅读器工具入口及选区操作菜单 | 展示卡片或以当前选区启动批注 |
-| `reader.overlay` | 正文原有绘制层 | 只读卡片、在宿主计算出的选区矩形上绘制预览 |
-| `reader.sidebar` | 阅读器批注面板 | 卡片、本书批注的操作入口 |
 | `workspace.panel` | 知识库入口页和插件专属面板 | 声明式卡片、原生操作和隔离 Web 界面 |
 | `task.status` | 正在准备或执行的对话任务 | 在卡片上显示当前任务步骤 |
 
-`native` 选择宿主编译时注册的组件。v1 包含 `host.action` 及三个 `reader.annotation.*` 组件。`schema` 使用受约束的 `host.card`；原有对话 A2UI 表单继续使用项目锁定的官方渲染器。`web` 使用 `web.view` 和归档内的 HTML。服务端对 HTML 元素与属性做白名单规范化，支持折叠区域、核对框及声明过的按钮。Android 和 iOS 复用 WebView 宿主，Windows 使用 WebView2。未知组件、版本、权限、动作和任意远程页面 URL 无法注册。
+`native` 选择宿主编译时注册的组件，v1 包含 `host.action`。`schema` 使用受约束的 `host.card`；原有对话 A2UI 表单继续使用项目锁定的官方渲染器。`web` 使用 `web.view` 和归档内的 HTML。服务端对 HTML 元素与属性做白名单规范化，支持折叠区域、核对框及声明过的按钮。Android 和 iOS 复用 WebView 宿主，Windows 使用 WebView2。未知组件、版本、权限、动作和任意远程页面 URL 无法注册。
 
 ### 授权、隔离与状态
 

@@ -65,14 +65,11 @@ void main() {
   });
 
   testWidgets(
-    'all seven host slots render authorized components on a phone and open only their workspace',
+    'all host slots render authorized components on a phone and open only their workspace',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(320, 680));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const slots = [
-        'reader.toolbar',
-        'reader.overlay',
-        'reader.sidebar',
         'chat.action',
         'chat.message',
         'workspace.panel',
