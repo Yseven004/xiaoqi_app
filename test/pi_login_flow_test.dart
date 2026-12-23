@@ -111,6 +111,15 @@ void main() {
       await pump();
     }
 
+    Future<void> acceptTerms() async {
+      final target = find.byKey(const ValueKey('pi-login-terms'));
+      expect(target, findsOneWidget);
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await pump();
+    }
+
     Future<void> settings() async {
       expect(find.byType(HomePage), findsOneWidget);
       tester.widget<HomePage>(find.byType(HomePage)).onOpenAccount!();
@@ -150,6 +159,7 @@ void main() {
     await tap('退出');
     loggedOut();
     expect(attempts, 2);
+    await acceptTerms();
     await tap('输入邀请码');
     await tester.enterText(find.byType(TextField), ' TEST-INVITE ');
     await tap('进入 π');
@@ -161,6 +171,7 @@ void main() {
     expect(find.textContaining('还没绑定邮箱'), findsOneWidget);
     await tap('退出');
     loggedOut();
+    await acceptTerms();
     await tap('用邮箱登录');
     await tester.enterText(find.byType(TextField), 'example@example.com');
     await tap('获取验证码');
@@ -176,6 +187,7 @@ void main() {
     loggedOut();
     // Only a staged archive needs the cold-start screen.
     revoked = false;
+    await acceptTerms();
     await tap('输入邀请码');
     await tester.enterText(find.byType(TextField), 'TEST-INVITE');
     await tap('进入 π');

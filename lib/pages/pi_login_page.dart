@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/app_toast.dart';
 import '../widgets/login_input_focus.dart';
 import '../widgets/pi_login_form.dart';
-import '../widgets/pi_login_scene.dart';
+import '../widgets/pi_login_home.dart';
+import '../widgets/pi_login_style.dart';
+import '../widgets/pi_press_theme.dart';
 
 class PiLoginPage extends StatefulWidget {
   const PiLoginPage({
@@ -26,6 +29,8 @@ class PiLoginPage extends StatefulWidget {
 class _PiLoginPageState extends State<PiLoginPage> {
   final _entryFocus = FocusNode(debugLabel: '邀请码入口');
   bool _presenting = false;
+  bool _accepted = false;
+  bool _termsError = false;
 
   @override
   void dispose() {
@@ -33,8 +38,21 @@ class _PiLoginPageState extends State<PiLoginPage> {
     super.dispose();
   }
 
+  void _setAccepted(bool value) {
+    setState(() {
+      _accepted = value;
+      _termsError = false;
+    });
+  }
+
+  bool _ensureAccepted() {
+    if (_accepted) return true;
+    setState(() => _termsError = true);
+    return false;
+  }
+
   Future<void> _openInvite() async {
-    if (_presenting) return;
+    if (_presenting || !_ensureAccepted()) return;
     setState(() => _presenting = true);
     try {
       final authenticated = await showPiLoginForm(
@@ -55,7 +73,7 @@ class _PiLoginPageState extends State<PiLoginPage> {
   }
 
   Future<void> _openEmailRecovery() async {
-    if (_presenting) return;
+    if (_presenting || !_ensureAccepted()) return;
     setState(() => _presenting = true);
     try {
       await widget.openEmailRecovery();
@@ -64,18 +82,38 @@ class _PiLoginPageState extends State<PiLoginPage> {
     }
   }
 
+  void _showAgreementPending(String title) {
+    AppToast.show(
+      context,
+      '$title页面准备中，稍后开放',
+      duration: const Duration(milliseconds: 1600),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark,
-      child: Scaffold(
-        backgroundColor: const Color(0xffabd7f6),
-        resizeToAvoidBottomInset: false,
-        body: PiLoginScene(
-          paused: _presenting,
-          inviteFocus: _entryFocus,
-          onInvite: _openInvite,
-          onEmail: _openEmailRecovery,
+    return PiPressTheme(
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: const SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: Brightness.dark,
+          statusBarBrightness: Brightness.light,
+          systemNavigationBarColor: PiLoginPalette.paper,
+          systemNavigationBarIconBrightness: Brightness.dark,
+        ),
+        child: Scaffold(
+          backgroundColor: PiLoginPalette.paper,
+          resizeToAvoidBottomInset: false,
+          body: PiLoginHome(
+            accepted: _accepted,
+            onAcceptedChanged: _setAccepted,
+            termsError: _termsError,
+            onInvite: _openInvite,
+            onEmail: _openEmailRecovery,
+            onOpenTerms: () => _showAgreementPending('《用户协议》'),
+            onOpenPrivacy: () => _showAgreementPending('《隐私政策》'),
+            inviteFocus: _entryFocus,
+          ),
         ),
       ),
     );
@@ -142,15 +180,21 @@ class _InviteDialogState extends State<_InviteDialog>
   @override
   Widget build(BuildContext context) => PiLoginForm(
     title: '开通内测',
+    kicker: 'Invite Only',
+    doodleAsset: 'assets/login/pi_login_note_happy.svg',
     detail: '使用收到的一次性邀请码，开通 π 账号。',
     busy: _submitting,
     action: _submitting ? '正在开通…' : '进入 π',
     onSubmit: _submitting ? null : _submit,
     fields: [
-      TextField(
+      const SizedBox(height: 19),
+      PiLoginNoteField(
+        key: const ValueKey('pi-login-invite-field'),
+        fieldKey: const ValueKey('pi-login-invite-code'),
+        label: '邀请码',
+        hint: '输入收到的邀请码',
         controller: _code,
         focusNode: _codeFocus,
-        onTapOutside: (_) => _codeFocus.unfocus(),
         readOnly: _submitting,
         enableSuggestions: false,
         autocorrect: false,
@@ -160,13 +204,12 @@ class _InviteDialogState extends State<_InviteDialog>
         onChanged: (_) {
           if (_error != null) setState(() => _error = null);
         },
-        decoration: InputDecoration(
-          labelText: '邀请码',
-          hintText: '输入收到的邀请码',
-          errorText: _error,
-          errorMaxLines: 4,
-        ),
+        hasError: _error != null,
       ),
+      if (_error != null) ...[
+        const SizedBox(height: 9),
+        PiLoginMessage(message: _error!, isError: true),
+      ],
     ],
   );
 }

@@ -1,91 +1,248 @@
 import 'dart:async';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xiaoqi_app/pages/pi_login_page.dart';
 
-void main() {
-  Future<void> open(
-    WidgetTester tester, {
-    Size size = const Size(390, 844),
-    double scale = 1,
-    bool reduced = true,
-    GlobalKey? imageKey,
-    Future<void> Function(String)? redeem,
-    Future<void> Function()? email,
-    VoidCallback? success,
-  }) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = size;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            disableAnimations: reduced,
-            textScaler: TextScaler.linear(scale),
-          ),
-          child: child!,
+const _inviteKey = ValueKey('pi-login-invite');
+const _emailKey = ValueKey('pi-login-email');
+const _termsKey = ValueKey('pi-login-terms');
+const _termsError = '请先阅读并同意《用户协议》和《隐私政策》';
+
+Future<void> _open(
+  WidgetTester tester, {
+  Size size = const Size(390, 844),
+  double scale = 1,
+  bool reduced = true,
+  Future<void> Function(String)? redeem,
+  Future<void> Function()? email,
+  VoidCallback? success,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          disableAnimations: reduced,
+          textScaler: TextScaler.linear(scale),
         ),
-        home: RepaintBoundary(
-          key: imageKey,
-          child: PiLoginPage(
-            redeemInvite: redeem ?? (_) async {},
-            openEmailRecovery: email ?? () async {},
-            onAuthenticated: success ?? () {},
-          ),
+        child: child!,
+      ),
+      home: KeyedSubtree(
+        key: UniqueKey(),
+        child: PiLoginPage(
+          redeemInvite: redeem ?? (_) async {},
+          openEmailRecovery: email ?? () async {},
+          onAuthenticated: success ?? () {},
         ),
       ),
-    );
-    await tester.pump();
-  }
+    ),
+  );
+  await tester.pump();
+}
 
-  testWidgets('两种入口即时可用，保持居中、可读屏，减少动态时停止绘制', (tester) async {
-    var email = 0;
-    await open(
+Future<void> _acceptTerms(WidgetTester tester) async {
+  final checkbox = find.byKey(_termsKey);
+  await tester.ensureVisible(checkbox);
+  await tester.pump();
+  await tester.tap(checkbox);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openInvite(WidgetTester tester) async {
+  await _acceptTerms(tester);
+  await tester.ensureVisible(find.byKey(_inviteKey));
+  await tester.pump();
+  await tester.tap(find.byKey(_inviteKey));
+  await tester.pumpAndSettle();
+  expect(find.text('开通内测'), findsOneWidget);
+}
+
+void main() {
+  testWidgets('邀请码主入口、邮箱次级入口和协议行；未勾选不打开表单', (tester) async {
+    var emails = 0;
+    await _open(
       tester,
       email: () async {
-        email++;
+        emails++;
       },
     );
-    final primary = find.widgetWithText(TextButton, '输入邀请码');
-    final secondary = find.widgetWithText(TextButton, '用邮箱登录');
-    expect(find.byType(TextButton), findsNWidgets(2));
+    final primary = find.widgetWithText(FilledButton, '输入邀请码');
+    final emailEntry = find.widgetWithText(TextButton, '用邮箱登录');
+    expect(primary, findsOneWidget);
+    expect(emailEntry, findsOneWidget);
     expect(find.byType(Icon), findsNothing);
     expect(find.byType(TextField), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.bySemanticsLabel('π'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+    expect(
+      (tester.widget<Image>(find.byType(Image)).image as AssetImage).assetName,
+      'assets/login/pi_login_world.webp',
+    );
     expect(tester.getCenter(primary).dx, closeTo(195, 1));
-    expect(tester.getCenter(secondary).dx, closeTo(195, 1));
+    expect(tester.getCenter(emailEntry).dx, closeTo(195, 1));
     expect(
       tester.getCenter(primary).dy,
-      lessThan(tester.getCenter(secondary).dy),
+      lessThan(tester.getCenter(emailEntry).dy),
     );
+    // Phone controls keep the established size; only tablet controls changed.
+    expect(tester.getSize(primary).width, closeTo(320, .5));
+    expect(tester.getSize(primary).height, closeTo(52, .5));
     expect(tester.getSize(primary).height, greaterThanOrEqualTo(48));
-    expect(tester.getSize(secondary).height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(emailEntry).height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(find.byKey(_termsKey)).height, greaterThanOrEqualTo(48));
+    final checkboxRect = tester.getRect(find.byKey(_termsKey));
+    final termsTextRect = tester.getRect(find.text('我已阅读并同意'));
+    expect(
+      termsTextRect.left - (checkboxRect.center.dx + 7.5),
+      closeTo(7, .6),
+      reason: 'The visible circle and agreement text keep the design 7 dp gap.',
+    );
+    final linkStyle = DefaultTextStyle.of(
+      tester.element(find.text('《用户协议》')),
+    ).style;
+    expect(linkStyle.decoration, isNot(TextDecoration.underline));
+    expect(linkStyle.fontWeight, FontWeight.w600);
+    expect(linkStyle.color, const Color(0xFF24211D));
     expect(tester.testTextInput.isVisible, isFalse);
-    await tester.tap(secondary);
+
+    final primaryRect = tester.getRect(primary);
+    final emailRect = tester.getRect(emailEntry);
+    await tester.tap(find.byKey(_inviteKey));
     await tester.pumpAndSettle();
-    expect(email, 1);
-    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(find.text(_termsError), findsOneWidget);
+    expect(find.text('开通内测'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(emails, 0);
+    expect(tester.testTextInput.isVisible, isFalse);
+    // The validation slot is reserved, so showing the message must not push
+    // the primary action or the email entry upward.
+    expect(tester.getRect(primary), primaryRect);
+    expect(tester.getRect(emailEntry), emailRect);
+    final errorRect = tester.getRect(find.text(_termsError));
+    expect(
+      errorRect.top - termsTextRect.bottom,
+      inInclusiveRange(2, 9),
+      reason: 'The agreement hint stays attached to the sentence above it.',
+    );
+    expect(
+      tester.widget<Text>(find.text(_termsError)).style?.fontSize,
+      tester.widget<Text>(find.text('我已阅读并同意')).style?.fontSize,
+      reason: 'Agreement copy and its hint use the same type size.',
+    );
     await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
     await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+
+    await _acceptTerms(tester);
+    expect(find.text(_termsError), findsNothing);
+    expect(tester.getRect(primary), primaryRect);
+    expect(tester.getRect(emailEntry), emailRect);
+    await tester.tap(find.byKey(_emailKey));
+    await tester.pumpAndSettle();
+    expect(emails, 1);
+
+    await tester.tap(find.byKey(_inviteKey));
+    await tester.pumpAndSettle();
+    expect(find.text('开通内测'), findsOneWidget);
+    expect(find.text('邀请码'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('登录页是静态插画：减少动态与普通模式都没有持续动画', (tester) async {
+    await _open(tester, reduced: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('平板竖屏与横屏使用各自整屏画布，并收小平板按钮', (tester) async {
+    for (final spec in [
+      (
+        size: const Size(800, 1280),
+        asset: 'assets/login/pi_login_tablet_world.webp',
+        width: 448.0,
+        height: 60.0,
+        landscape: false,
+      ),
+      (
+        size: const Size(1200, 1920),
+        asset: 'assets/login/pi_login_tablet_world.webp',
+        width: 448 * 1.35,
+        height: 60 * 1.35,
+        landscape: false,
+      ),
+      (
+        size: const Size(1280, 800),
+        asset: 'assets/login/pi_login_landscape_world.webp',
+        width: 448.0,
+        height: 60.0,
+        landscape: true,
+      ),
+      (
+        size: const Size(1728, 1080),
+        asset: 'assets/login/pi_login_landscape_world.webp',
+        width: 448 * 1.35,
+        height: 60 * 1.35,
+        landscape: true,
+      ),
+    ]) {
+      await _open(tester, size: spec.size);
+      final primary = find.widgetWithText(FilledButton, '输入邀请码');
+      final image = find.byType(Image);
+      expect(image, findsOneWidget);
+      expect(
+        (tester.widget<Image>(image).image as AssetImage).assetName,
+        spec.asset,
+      );
+      expect(tester.getCenter(primary).dx, closeTo(spec.size.width / 2, 1));
+      expect(tester.getCenter(image).dx, closeTo(spec.size.width / 2, 1));
+      expect(tester.getSize(image), spec.size);
+      expect(tester.getSize(primary).width, closeTo(spec.width, .6));
+      expect(tester.getSize(primary).height, closeTo(spec.height, .6));
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('用邮箱登录'), findsOneWidget);
+      expect(find.byKey(_termsKey), findsOneWidget);
+      expect(find.text(_termsError), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await _acceptTerms(tester);
+      await tester.ensureVisible(find.byKey(_inviteKey));
+      await tester.pump();
+      await tester.tap(find.byKey(_inviteKey));
+      await tester.pumpAndSettle();
+      expect(find.text('开通内测'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('窄屏、大字、横屏、平板的表单可取消，返回不弹键盘', (tester) async {
     for (final size in [
+      const Size(390, 844),
       const Size(320, 568),
       const Size(568, 320),
       const Size(800, 1280),
+      const Size(1280, 800),
     ]) {
-      await open(tester, size: size, scale: 2.1);
-      final primary = find.text('输入邀请码');
+      await _open(tester, size: size, scale: 2.1);
+      await _acceptTerms(tester);
+      final primary = find.byKey(_inviteKey);
       await tester.ensureVisible(primary);
+      await tester.pump();
       await tester.tap(primary);
       await tester.pumpAndSettle();
+      expect(find.text('开通内测'), findsOneWidget);
       expect(tester.testTextInput.isVisible, isFalse);
       await tester.ensureVisible(find.text('取消'));
       await tester.pumpAndSettle();
@@ -101,7 +258,7 @@ void main() {
     final received = <String>[];
     final pending = Completer<void>();
     var entered = 0;
-    await open(
+    await _open(
       tester,
       redeem: (value) async {
         received.add(value);
@@ -112,8 +269,7 @@ void main() {
         entered++;
       },
     );
-    await tester.tap(find.text('输入邀请码'));
-    await tester.pumpAndSettle();
+    await _openInvite(tester);
     final input = find.byType(TextField);
     final node = tester.widget<TextField>(input).focusNode!;
     await tester.tap(input);
@@ -155,77 +311,5 @@ void main() {
     expect(received, ['TEST-INVITE', 'TEST-INVITE']);
     expect(entered, 1);
     expect(input, findsNothing);
-  });
-
-  testWidgets('Flutter 实时云雾正常加载，轻点后局部消散、手势取消后复原，休眠不推进', (tester) async {
-    final key = GlobalKey();
-    await open(tester, reduced: false, imageKey: key);
-    // Decoding through the engine happens outside the simulated test clock.
-    for (int i = 0; i < 100 && tester.any(find.byType(Image)); i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 30)),
-      );
-      await tester.pump();
-    }
-    expect(
-      find.byType(Image),
-      findsNothing,
-      reason: 'The static poster should hand off to the live shader.',
-    );
-    final boundary =
-        key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-    Future<Uint8List> pixels() async => (await tester.runAsync(() async {
-      final image = await boundary.toImage(pixelRatio: .5);
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      image.dispose();
-      return bytes!.buffer.asUint8List();
-    }))!;
-    await tester.pump(const Duration(milliseconds: 50));
-    final drag = await tester.startGesture(
-      const Offset(52, 275),
-      kind: ui.PointerDeviceKind.mouse,
-    );
-    await tester.pump(const Duration(milliseconds: 120));
-    await drag.moveTo(const Offset(140, 260));
-    await drag.cancel();
-    await tester.tapAt(const Offset(92, 276));
-    await tester.pump(const Duration(milliseconds: 460));
-    final after = await pixels();
-    await tester.pump(const Duration(seconds: 20));
-    final recovered = await pixels();
-    // Compare the same phase of the cloud cycle with and without the impulse.
-    int sum(Uint8List bytes) {
-      var red = 0;
-      for (int y = 127; y < 146; y++) {
-        for (int x = 38; x < 59; x++) {
-          red += bytes[(y * 195 + x) * 4];
-        }
-      }
-      return red;
-    }
-
-    expect(sum(recovered) - sum(after), greaterThan(399 * 6));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await tester.pump(const Duration(seconds: 7));
-    expect(await pixels(), orderedEquals(recovered));
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 6));
-    final light = await pixels();
-    expect(
-      light[4 * (54 * 195 + 23)],
-      greaterThan(recovered[4 * (54 * 195 + 23)]),
-    );
-    await tester.tap(find.text('输入邀请码'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 310));
-    expect(find.byType(TextField), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 310));
-    await tester.pump(const Duration(milliseconds: 220));
-    expect(find.byType(TextField), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-    expect(tester.takeException(), isNull);
   });
 }

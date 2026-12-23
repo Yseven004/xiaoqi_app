@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>π 登录世界 · 设计提案 03</title>
+<style>
+@font-face{font-family:'WenKai';src:url('../../../assets/fonts/LXGWWenKai-Regular.ttf') format('truetype');font-display:block}
+@font-face{font-family:'NotoCJK';src:url('../../../assets/fonts/NotoSansCJKsc-Regular.otf') format('opentype');font-display:block}
+:root{--ink:#24211d;--soft:#6a6257;--paper:#f3eee3;--blue:#517398;--coral:#e9897c;--pink:#f5bdc8;--butter:#f7de9b;--mint:#bfe7d7;--sky:#c4dff6;--lilac:#d3c4f0}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#ded7c9}
+body{font-family:'NotoCJK','Microsoft YaHei',sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+.board{position:relative;width:2000px;height:1400px;overflow:hidden;background:var(--paper);isolation:isolate}
+.board::before{content:"";position:absolute;inset:0;z-index:0;opacity:.5;
+  background-image:linear-gradient(rgba(124,157,190,.22) 1px,transparent 1px),linear-gradient(90deg,rgba(124,157,190,.22) 1px,transparent 1px);
+  background-size:40px 40px;
+  -webkit-mask-image:radial-gradient(ellipse 85% 80% at 50% 45%,#000 20%,transparent 100%);
+  mask-image:radial-gradient(ellipse 85% 80% at 50% 45%,#000 20%,transparent 100%)}
+.board::after{content:"";position:absolute;inset:0;z-index:30;pointer-events:none;opacity:.5;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='220' height='220' filter='url(%23n)' opacity='.22'/></svg>");
+  background-size:300px 300px}
+.b-crop{position:absolute;inset:0;z-index:20;pointer-events:none}
+.b-crop svg{width:100%;height:100%;display:block}
+.pi-glyph{font-family:'WenKai','NotoSerif',serif;letter-spacing:0;font-size:.94em;display:inline-block}
+
+.b-head{position:absolute;left:74px;top:48px;z-index:3}
+.b-kicker{font-family:'Ink Free','Segoe Print',cursive;font-size:16px;letter-spacing:2.2px;color:var(--blue);text-transform:uppercase}
+.b-title{margin:6px 0 0;font-family:'WenKai','KaiTi',serif;font-weight:400;font-size:64px;line-height:1.12;letter-spacing:1.5px}
+.b-sub{margin:10px 0 0;font-family:'WenKai','KaiTi',serif;font-size:19px;line-height:1.6;color:rgba(36,33,29,.64);letter-spacing:.4px}
+.b-meta{position:absolute;right:72px;top:58px;text-align:right;font-family:'Ink Free','Segoe Print',cursive;font-size:13px;line-height:1.9;letter-spacing:1.1px;color:rgba(36,33,29,.52);z-index:3}
+.b-meta b{display:block;font-family:'WenKai',serif;font-size:17px;font-weight:400;color:rgba(36,33,29,.82);letter-spacing:.6px;margin-bottom:2px}
+
+.phones{position:absolute;left:70px;top:230px;z-index:4;display:flex;gap:28px}
+.phone{width:300px}
+.phone-frame{width:300px;height:649px;border-radius:28px;overflow:hidden;background:#fffefc;border:1px solid rgba(36,33,29,.28);box-shadow:0 22px 42px rgba(66,47,27,.17),0 3px 0 rgba(36,33,29,.08);position:relative}
+.phone-frame img{display:block;width:100%;height:100%;object-fit:cover}
+.phone-label{display:flex;gap:10px;align-items:flex-start;margin-top:14px;padding:0 3px}
+.phone-label .num{font-family:'Ink Free','Segoe Print',cursive;font-size:23px;line-height:1;color:var(--coral);margin-top:2px}
+.phone-label .name{margin:0;font-family:'WenKai','KaiTi',serif;font-size:19px;font-weight:400;letter-spacing:.5px}
+.phone-label .desc{margin:4px 0 0;font-size:11.5px;line-height:1.6;color:rgba(36,33,29,.62);letter-spacing:.05px}
+
+.arts{position:absolute;left:1416px;top:228px;width:520px;z-index:4}
+.art{margin-bottom:18px}
+.art img{display:block;width:480px;height:320px;border-radius:10px;border:1.2px solid rgba(36,33,29,.42);box-shadow:0 12px 24px rgba(66,47,27,.13);background:#fffdf5}
+.art-cap{display:flex;align-items:baseline;justify-content:space-between;width:480px;margin-top:7px;padding:0 2px}
+.art-cap b{font-family:'WenKai','KaiTi',serif;font-size:15px;font-weight:400;letter-spacing:.4px;color:rgba(36,33,29,.86)}
+.art-cap span{font-family:'Ink Free','Segoe Print',cursive;font-size:11px;letter-spacing:1px;color:rgba(36,33,29,.46)}
+
+.notes{position:absolute;left:74px;right:72px;top:1036px;z-index:5;border-top:1.4px solid rgba(36,33,29,.35);padding-top:20px;display:grid;grid-template-columns:1.18fr .92fr .92fr;gap:52px}
+.note-col h3{margin:0 0 9px;font-family:'WenKai','KaiTi',serif;font-size:18px;font-weight:400;letter-spacing:.7px;display:flex;align-items:center;gap:9px}
+.note-col h3 em{font-family:'Ink Free','Segoe Print',cursive;font-style:normal;font-size:12px;letter-spacing:1.4px;color:var(--blue)}
+.note-col ul{margin:0;padding:0;list-style:none}
+.note-col li{position:relative;padding-left:17px;margin-bottom:7px;font-size:12.5px;line-height:1.65;color:rgba(36,33,29,.73);letter-spacing:.03px}
+.note-col li::before{content:"";position:absolute;left:1px;top:7px;width:7px;height:7px;border-radius:50%;background:var(--coral);opacity:.8}
+.note-col li b{font-weight:500;color:rgba(36,33,29,.92)}
+.note-col li.warn::before{background:var(--butter);border:1px solid rgba(36,33,29,.5)}
+.palette-mini{display:flex;align-items:center;gap:10px;margin-top:10px;font-family:'Ink Free','Segoe Print',cursive;font-size:10.5px;letter-spacing:1px;color:rgba(36,33,29,.43)}
+.palette-mini i{display:inline-block;width:18px;height:18px;border-radius:50%;border:1.1px solid var(--ink);box-shadow:0 1px 0 rgba(36,33,29,.08)}
+.b-foot{position:absolute;left:74px;right:72px;bottom:28px;z-index:5;display:flex;align-items:center;justify-content:space-between;font-family:'Ink Free','Segoe Print',cursive;font-size:12px;letter-spacing:1.2px;color:rgba(36,33,29,.4)}
+.b-foot .cn{font-family:'WenKai',serif;font-size:12px;letter-spacing:.8px}
+</style>
+</head>
+<body>
+<div class="board">
+  <div class="b-head">
+    <div class="b-kicker"><span class="pi-glyph">π</span> / Login World — Proposal 03</div>
+    <h1 class="b-title">坐标纸上的云朵朋友</h1>
+    <p class="b-sub">登录页、邮箱验证与角色设定 / 设计提案</p>
+  </div>
+  <div class="b-meta"><b>π · 登录视觉</b>HAND-DRAWN · COORDINATE PAPER · STATIC<br>DEC 2026</div>
+
+  <div class="phones">
+    <div class="phone">
+      <div class="phone-frame"><img src="screens/01-login.png" alt="登录首页"></div>
+      <div class="phone-label">
+        <span class="num">01</span>
+        <div>
+          <h2 class="name">登录首页</h2>
+          <p class="desc">输入邀请码是黑色主按钮；邮箱登录回到下方圆形图标。π 下移居中，工具完整留在纸内。</p>
+        </div>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="phone-frame"><img src="screens/02-invite.png" alt="开通内测 · 输入邀请码"></div>
+      <div class="phone-label">
+        <span class="num">02</span>
+        <div>
+          <h2 class="name">开通内测</h2>
+          <p class="desc">输入一次性邀请码，进入 π。草稿纸便签和胶带延续首页的手感。</p>
+        </div>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="phone-frame"><img src="screens/03-email.png" alt="用邮箱登录 · 输入邮箱"></div>
+      <div class="phone-label">
+        <span class="num">03</span>
+        <div>
+          <h2 class="name">用邮箱登录</h2>
+          <p class="desc">次要入口：输入已绑定邮箱，获取验证码。</p>
+        </div>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="phone-frame"><img src="screens/04-code.png" alt="用邮箱登录 · 输入验证码"></div>
+      <div class="phone-label">
+        <span class="num">04</span>
+        <div>
+          <h2 class="name">输入验证码</h2>
+          <p class="desc">六格验证码，保留「重新发送 39s」和原来的提示文案。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="arts">
+    <div class="art">
+      <img src="screens/character-sheet.png" alt="π 角色设定稿">
+      <div class="art-cap"><b>角色设定 · 手绘 π / 坐标系</b><span>PAGE 01 / 02</span></div>
+    </div>
+    <div class="art">
+      <img src="screens/line-sheet.png" alt="π 线稿设计稿">
+      <div class="art-cap"><b>线稿设计 · Front / Back / Detail</b><span>PAGE 02 / 02</span></div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note-col">
+      <h3>本轮调整 <em>CHANGES</em></h3>
+      <ul>
+        <li><b>π 改成扁平手绘。</b>奶油白、黑描边、两颗豆豆眼、没有嘴；不再使用像素画和立体光影。</li>
+        <li><b>设定图放进坐标系。</b>登录首屏也加了「手绘描边」「豆豆眼」虚线定位；线稿页拆出背面、眼睛和轮廓。</li>
+        <li><b>入口层级改回邀请码。</b>黑色主按钮是「输入邀请码」；「用邮箱登录」回到下方圆形小图标。</li>
+        <li><b>π 下移，工具留在纸内。</b>铅笔橡皮更靠近主体；所有插画元素都不再伸出屏幕边缘。</li>
+      </ul>
+    </div>
+    <div class="note-col">
+      <h3>视觉系统 <em>SYSTEM</em></h3>
+      <ul>
+        <li><b>纸：</b>白纸、黑线手绘、扁平奶油白色块；坐标纸、胶带和工具贴纸构成美术设定稿。</li>
+        <li><b>字：</b>标题和按钮用文楷，说明用思源黑体；坐标与尺寸用手写英文。</li>
+        <li><b>交互：</b>首页只有邀请码主按钮与邮箱圆形入口；弹窗是便签；验证码六格输入。</li>
+      </ul>
+      <div class="palette-mini">PALETTE <i style="background:#fff9f0"></i><i style="background:#24211d"></i><i style="background:#f5bdc8"></i><i style="background:#bfe7d7"></i><i style="background:#c4dff6"></i><i style="background:#f7de9b"></i></div>
+    </div>
+    <div class="note-col">
+      <h3>待确认 <em>OPEN</em></h3>
+      <ul>
+        <li class="warn">协议行是否正式加入《用户协议》《隐私政策》以及勾选校验；当前为设计示意。</li>
+        <li class="warn">邮箱登录作为次入口后，绑定与找回入口的位置和文案是否保持。</li>
+        <li class="warn">验证码采用 6 格输入（当前为单输入框）；邀请码弹窗的错误态待补。</li>
+        <li class="warn">首页的小号设计标注在真机上会缩小，保留为质感还是等比放大。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="b-foot">
+    <span class="cn">设计稿 · 未改代码 · 手绘 π + 坐标纸 + 手绘学习工具</span>
+    <span><span class="pi-glyph">π</span> / LOGIN WORLD — 2026.12</span>
+  </div>
+
+  <svg class="b-crop" viewBox="0 0 2000 1400" aria-hidden="true">
+    <g stroke="#7c9dbe" stroke-width="1.4" opacity=".5" fill="none">
+      <path d="M40 66 V 34 H 72"/><path d="M1960 66 V 34 H 1928"/>
+      <path d="M40 1334 V 1366 H 72"/><path d="M1960 1334 V 1366 H 1928"/>
+    </g>
+  </svg>
+</div>
+</body>
+</html>

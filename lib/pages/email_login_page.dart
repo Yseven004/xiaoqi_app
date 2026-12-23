@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../config/colors.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../widgets/login_input_focus.dart';
 import '../widgets/pi_login_form.dart';
+import '../widgets/pi_login_style.dart';
 
 class EmailLoginPage extends StatefulWidget {
   const EmailLoginPage({
@@ -120,8 +122,20 @@ class _EmailLoginPageState extends State<EmailLoginPage>
         _requestedEmail = null;
         _codeController.clear();
         _message = null;
+        _messageIsError = false;
       });
     }
+  }
+
+  void _editEmail() {
+    if (_busy) return;
+    setState(() {
+      _requestedEmail = null;
+      _codeController.clear();
+      _message = null;
+      _messageIsError = false;
+    });
+    _emailFocus.requestFocus();
   }
 
   Future<void> _signIn() async {
@@ -168,12 +182,87 @@ class _EmailLoginPageState extends State<EmailLoginPage>
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final requested = _requestedEmail != null;
     final sendLabel = _sendingCode
         ? '正在发送…'
         : _cooldownSeconds > 0
         ? '重新发送 ${_cooldownSeconds}s'
         : '获取验证码';
+    final resendLabel = _sendingCode
+        ? '正在发送…'
+        : _cooldownSeconds > 0
+        ? '重新发送 ${_cooldownSeconds}s'
+        : '重新发送';
+    if (widget.asDialog) {
+      return PiLoginForm(
+        title: '用邮箱登录',
+        kicker: 'Email Login',
+        doodleAsset: requested
+            ? 'assets/login/pi_login_note_curious.svg'
+            : 'assets/login/pi_login_note_default.svg',
+        detail: '用已绑定的邮箱验证身份，登录原来的 π 账号。',
+        busy: _busy,
+        action: requested
+            ? (_loggingIn ? '正在验证…' : '登录原账号')
+            : sendLabel,
+        onSubmit: _busy || (!requested && _cooldownSeconds > 0)
+            ? null
+            : (requested ? _signIn : _sendCode),
+        fields: [
+          const SizedBox(height: 19),
+          PiLoginNoteField(
+            fieldKey: const ValueKey('pi-login-email-input'),
+            label: '邮箱',
+            hint: '输入邮箱地址',
+            controller: _emailController,
+            focusNode: _emailFocus,
+            readOnly: _busy,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: requested
+                ? TextInputAction.next
+                : TextInputAction.done,
+            onSubmitted: requested ? null : (_) => _sendCode(),
+            autofillHints: const [AutofillHints.email],
+            onChanged: _onEmailChanged,
+            prefix: ExcludeSemantics(
+              child: SvgPicture.asset(
+                'assets/login/pi_login_envelope.svg',
+                width: 17,
+                height: 17,
+              ),
+            ),
+            trailingLabel: requested
+                ? PiLoginTextAction(
+                    label: '修改',
+                    onPressed: _busy ? null : _editEmail,
+                  )
+                : null,
+            hasError: _messageIsError && !requested,
+          ),
+          if (requested) ...[
+            const SizedBox(height: 14),
+            PiLoginOtpField(
+              fieldKey: const ValueKey('pi-login-code-input'),
+              controller: _codeController,
+              focusNode: _codeFocus,
+              label: '邮箱验证码',
+              trailing: PiLoginPillButton(
+                label: resendLabel,
+                onPressed: _busy || _cooldownSeconds > 0 ? null : _sendCode,
+              ),
+              onSubmitted: (_) => _signIn(),
+              readOnly: _busy,
+              hasError: _messageIsError,
+            ),
+          ],
+          if (_message != null) ...[
+            const SizedBox(height: 10),
+            PiLoginMessage(message: _message!, isError: _messageIsError),
+          ],
+        ],
+      );
+    }
+    final colors = Theme.of(context).colorScheme;
     final fields = <Widget>[
       TextField(
         controller: _emailController,
@@ -239,19 +328,6 @@ class _EmailLoginPageState extends State<EmailLoginPage>
         ),
       ],
     ];
-    if (widget.asDialog) {
-      final requested = _requestedEmail != null;
-      return PiLoginForm(
-        title: '用邮箱登录',
-        detail: '用已绑定的邮箱验证身份，登录原来的 π 账号。',
-        busy: _busy,
-        action: requested ? (_loggingIn ? '正在验证…' : '登录原账号') : sendLabel,
-        onSubmit: _busy || (!requested && _cooldownSeconds > 0)
-            ? null
-            : (requested ? _signIn : _sendCode),
-        fields: fields,
-      );
-    }
     return PopScope(
       canPop: !_busy,
       child: Scaffold(

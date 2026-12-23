@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800, initial-scale=1">
+<title>π 登录 · 平板整屏提案 04</title>
+<style>
+@font-face{font-family:'WenKai';src:url('../../../assets/fonts/LXGWWenKai-Regular.ttf') format('truetype');font-display:block}
+@font-face{font-family:'NotoCJK';src:url('../../../assets/fonts/NotoSansCJKsc-Regular.otf') format('opentype');font-display:block}
+@font-face{font-family:'Tinos';src:url('../../../assets/fonts/Tinos-Italic.ttf') format('truetype');font-style:italic;font-display:block}
+:root{--ink:#24211d;--paper:#fffefc;--butter:#f7de9b;--blue:#517398}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#e9e3d7}
+body{font-family:'NotoCJK','Microsoft YaHei',sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision}
+button{font:inherit;color:inherit}
+.tablet{position:relative;width:800px;height:1280px;overflow:hidden;background:var(--paper);isolation:isolate}
+.tablet::after{content:"";position:absolute;inset:0;z-index:30;pointer-events:none;opacity:.28;mix-blend-mode:multiply;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='2' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='220' height='220' filter='url(%23n)' opacity='.22'/></svg>");
+  background-size:260px 260px}
+.tablet-world{position:absolute;left:0;top:0;width:800px;height:1280px;z-index:1;display:block;overflow:hidden}
+.statusbar{position:absolute;top:0;left:0;right:0;height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 30px;z-index:8;font-weight:600;font-size:14.5px;letter-spacing:.1px}
+.statusbar .time{padding-top:1px}
+.status-icons{display:flex;align-items:center;gap:7px;height:18px}
+.status-icons svg{display:block;height:16px;width:auto;color:var(--ink)}
+.primary{position:absolute;left:130px;top:900px;width:540px;height:72px;z-index:4;border:0;border-radius:999px;background:#171614;color:#fffdf8;font-family:'NotoCJK',sans-serif;font-weight:600;font-size:23px;letter-spacing:1.4px;display:flex;align-items:center;justify-content:center;box-shadow:0 14px 30px rgba(44,34,22,.17),0 1px 0 rgba(255,255,255,.06) inset}
+.email-entry{position:absolute;left:50%;top:990px;width:220px;margin-left:-110px;z-index:4;border:0;background:none;padding:0;display:flex;flex-direction:column;align-items:center;gap:9px}
+.email-entry img{display:block;width:64px;height:64px}
+.email-entry .label{font-family:'NotoCJK',sans-serif;font-size:15.5px;line-height:1.2;color:rgba(36,33,29,.74);letter-spacing:.4px}
+.terms{position:absolute;left:80px;right:80px;top:1124px;z-index:4;display:flex;align-items:center;justify-content:center;gap:8px}
+.terms .checkbox{width:18px;height:18px;border-radius:50%;border:1.7px solid rgba(36,33,29,.72);flex:none;background:rgba(255,253,248,.7)}
+.terms p{margin:0;font-family:'NotoCJK',sans-serif;font-size:13.5px;line-height:1.5;color:rgba(36,33,29,.72);letter-spacing:.2px;white-space:nowrap}
+.terms a{color:var(--ink);text-decoration:none;font-weight:600}
+.home-indicator{position:absolute;left:50%;bottom:12px;width:200px;height:6px;margin-left:-100px;border-radius:99px;background:rgba(36,33,29,.5);z-index:7}
+.sheet-en{font-family:'Ink Free','Segoe Print',cursive;fill:#24211d}
+.sheet-cn{font-family:'WenKai','KaiTi',serif;fill:#24211d}
+.sheet-note{font-family:'Ink Free','Segoe Print',cursive;fill:#517398}
+.pi-glyph{font-family:'WenKai','NotoSerif',serif;letter-spacing:0;font-size:.94em;display:inline-block}
+.defs{position:absolute;width:0;height:0;overflow:hidden}
+.art-only .primary,.art-only .email-entry,.art-only .terms,.art-only .statusbar,.art-only .home-indicator{display:none}
+</style>
+</head>
+<body>
+<div class="tablet">
+  <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <filter id="rough" x="-12%" y="-12%" width="124%" height="124%">
+    <feTurbulence type="fractalNoise" baseFrequency=".028" numOctaves="2" seed="11" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="roughFine" x="-15%" y="-15%" width="130%" height="130%">
+    <feTurbulence type="fractalNoise" baseFrequency=".045" numOctaves="2" seed="7" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="1.3" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="soften" x="-10%" y="-10%" width="120%" height="120%">
+    <feGaussianBlur stdDeviation=".35"/>
+  </filter>
+
+  <pattern id="pButter" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#f7de9b"/>
+    <path d="M0 2.3H10" stroke="#efc97b" stroke-width="1.7" opacity=".34"/>
+    <path d="M0 6.6H10" stroke="#fff2c9" stroke-width="1.5" opacity=".46"/>
+  </pattern>
+  <pattern id="pPink" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#f5bdc8"/>
+    <path d="M0 2.3H10" stroke="#eda2b1" stroke-width="1.7" opacity=".6"/>
+    <path d="M0 6.6H10" stroke="#fde1e5" stroke-width="1.5" opacity=".7"/>
+  </pattern>
+  <pattern id="pMint" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#bfe7d7"/>
+    <path d="M0 2.3H10" stroke="#a2d6c3" stroke-width="1.7" opacity=".62"/>
+    <path d="M0 6.6H10" stroke="#e4f7ef" stroke-width="1.5" opacity=".75"/>
+  </pattern>
+  <pattern id="pSky" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#c4dff6"/>
+    <path d="M0 2.3H10" stroke="#a7ccea" stroke-width="1.7" opacity=".6"/>
+    <path d="M0 6.6H10" stroke="#e8f4fd" stroke-width="1.5" opacity=".75"/>
+  </pattern>
+  <pattern id="pLilac" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#d3c4f0"/>
+    <path d="M0 2.3H10" stroke="#bca9e3" stroke-width="1.7" opacity=".6"/>
+    <path d="M0 6.6H10" stroke="#ece4fa" stroke-width="1.5" opacity=".7"/>
+  </pattern>
+  <pattern id="pCream" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-27)">
+    <rect width="10" height="10" fill="#fbf3dd"/>
+    <path d="M0 2.3H10" stroke="#f2e7c8" stroke-width="1.5" opacity=".7"/>
+    <path d="M0 6.6H10" stroke="#fffdf6" stroke-width="1.3" opacity=".8"/>
+  </pattern>
+  <pattern id="pGraph" width="12" height="12" patternUnits="userSpaceOnUse">
+    <path d="M12 0H0V12" fill="none" stroke="#7e9fc2" stroke-width=".62" opacity=".5"/>
+  </pattern>
+  <pattern id="pTapePink" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(38)">
+    <rect width="12" height="12" fill="#f6c7ce"/>
+    <rect width="5.5" height="12" fill="#fce8eb"/>
+  </pattern>
+  <pattern id="pTapeMint" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(-38)">
+    <rect width="12" height="12" fill="#b6ddcf"/>
+    <rect width="5.5" height="12" fill="#e4f5ee"/>
+  </pattern>
+
+  <radialGradient id="gridFadeGrad" cx="50%" cy="50%" r="62%">
+    <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+    <stop offset=".72" stop-color="#fff" stop-opacity=".9"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </radialGradient>
+  <mask id="gridFade" maskUnits="userSpaceOnUse" x="0" y="0" width="300" height="340">
+    <rect x="0" y="0" width="300" height="340" fill="url(#gridFadeGrad)"/>
+  </mask>
+  <radialGradient id="gridFadeBigGrad" cx="50%" cy="50%" r="60%">
+    <stop offset="0" stop-color="#fff" stop-opacity="1"/>
+    <stop offset=".7" stop-color="#fff" stop-opacity=".86"/>
+    <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+  </radialGradient>
+  <mask id="gridFadeBig" maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="700">
+    <rect x="80" y="70" width="660" height="600" fill="url(#gridFadeBigGrad)"/>
+  </mask>
+
+  <!-- ===== hand-drawn π ===== -->
+  <path id="pi-cloud-shape" d="M 127.1 17.8 C 126.2 18.7 123.9 21.3 122.1 23.0 C 120.3 24.6 118.3 26.1 116.3 27.7 C 114.3 29.4 111.4 30.5 110.0 32.9 C 108.6 35.2 108.3 38.7 107.7 41.8 C 107.2 44.8 107.5 48.7 106.6 51.4 C 105.7 54.1 104.5 56.5 102.3 57.9 C 100.2 59.4 97.0 59.7 93.9 60.3 C 90.8 60.8 86.9 60.6 83.7 61.2 C 80.6 61.7 77.4 62.3 74.8 63.5 C 72.1 64.7 70.0 66.5 67.9 68.4 C 65.9 70.2 64.2 72.5 62.5 74.8 C 60.9 77.1 59.2 79.5 58.2 82.2 C 57.2 85.0 57.1 88.6 56.4 91.5 C 55.8 94.5 55.9 97.9 54.3 99.8 C 52.6 101.6 49.2 101.7 46.6 102.7 C 44.0 103.7 40.9 104.4 38.5 105.8 C 36.2 107.1 34.1 108.9 32.3 110.9 C 30.4 112.8 28.7 114.9 27.3 117.2 C 25.8 119.5 24.6 122.1 23.5 124.7 C 22.5 127.4 21.6 130.3 20.9 133.3 C 20.3 136.4 19.8 139.6 19.5 142.9 C 19.1 146.2 19.0 149.8 19.0 153.4 C 19.1 156.9 19.1 161.0 19.7 164.3 C 20.3 167.5 21.3 170.5 22.6 172.8 C 24.0 175.0 26.1 176.2 27.8 178.0 C 29.6 179.8 31.4 181.7 33.2 183.5 C 35.1 185.3 36.9 187.4 39.1 188.9 C 41.3 190.3 44.0 191.4 46.5 192.5 C 48.9 193.6 52.2 193.7 54.0 195.4 C 55.8 197.1 56.3 200.1 57.4 202.6 C 58.5 205.2 59.0 208.5 60.5 210.8 C 62.0 213.1 64.5 214.5 66.2 216.3 C 67.9 218.2 68.9 220.2 70.7 221.9 C 72.5 223.7 74.5 225.4 77.1 226.7 C 79.7 228.0 83.1 229.0 86.3 229.6 C 89.5 230.3 93.2 230.6 96.5 230.5 C 99.7 230.4 103.0 229.9 105.9 229.2 C 108.9 228.4 111.7 227.2 114.3 226.1 C 117.0 224.9 119.4 223.5 121.9 222.3 C 124.3 221.0 126.6 219.7 129.1 218.6 C 131.6 217.5 134.0 216.5 136.8 215.7 C 139.7 215.0 142.9 214.5 146.3 214.3 C 149.8 214.0 153.8 214.1 157.3 214.5 C 160.9 214.8 164.7 215.5 167.8 216.4 C 170.8 217.3 173.3 218.6 175.6 219.9 C 177.9 221.2 179.4 222.9 181.5 224.3 C 183.5 225.6 185.3 227.1 188.0 228.1 C 190.7 229.1 194.1 229.8 197.6 230.2 C 201.0 230.5 205.3 230.5 208.9 230.2 C 212.5 229.9 216.3 229.2 219.1 228.2 C 222.0 227.2 224.2 225.9 226.2 224.4 C 228.3 222.9 229.6 221.1 231.3 219.3 C 233.0 217.5 234.6 215.6 236.3 213.6 C 238.0 211.6 240.3 209.6 241.6 207.1 C 242.9 204.7 242.9 201.2 244.2 198.8 C 245.4 196.5 246.8 194.4 249.1 193.1 C 251.3 191.7 255.0 191.7 257.6 190.7 C 260.2 189.6 262.5 188.2 264.6 186.6 C 266.7 185.0 268.5 183.0 270.2 181.1 C 271.9 179.1 273.5 177.1 274.8 174.8 C 276.2 172.6 277.4 170.2 278.4 167.4 C 279.3 164.7 280.1 161.6 280.5 158.5 C 281.0 155.3 281.3 151.8 281.3 148.5 C 281.3 145.1 281.0 141.5 280.5 138.2 C 280.1 134.8 279.3 131.4 278.4 128.4 C 277.4 125.3 276.2 122.4 274.7 119.9 C 273.2 117.4 271.5 115.2 269.6 113.4 C 267.7 111.5 265.5 110.2 263.2 108.9 C 260.9 107.5 258.4 106.5 256.0 105.1 C 253.5 103.8 250.6 102.6 248.5 100.8 C 246.4 99.1 244.5 97.0 243.4 94.5 C 242.3 92.0 242.4 88.8 241.8 85.8 C 241.1 82.9 240.6 79.6 239.4 76.8 C 238.3 74.0 236.8 71.2 234.8 69.2 C 232.8 67.1 230.4 65.4 227.6 64.3 C 224.8 63.2 221.3 63.1 218.1 62.7 C 214.8 62.3 211.2 62.5 208.3 61.8 C 205.4 61.1 202.7 60.3 200.6 58.8 C 198.5 57.2 197.0 54.9 195.6 52.6 C 194.3 50.2 193.4 47.3 192.4 44.7 C 191.4 42.0 190.8 39.2 189.7 36.6 C 188.6 34.0 187.6 31.5 186.0 29.3 C 184.5 27.1 182.5 24.9 180.5 23.2 C 178.4 21.5 176.3 20.0 173.9 18.9 C 171.6 17.7 169.2 16.8 166.4 16.1 C 163.6 15.4 160.5 14.9 157.2 14.6 C 153.8 14.2 149.9 13.9 146.3 14.0 C 142.6 14.0 138.7 14.2 135.5 14.8 C 132.3 15.5 128.5 17.3 127.1 17.8 C 125.7 18.3 127.9 17.0 127.1 17.8 Z"/>
+  <symbol id="pi-cloud-default" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fff9f0" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+    <g filter="url(#roughFine)" fill="#1f1e22">
+      <ellipse cx="117.5" cy="133" rx="8.2" ry="18.2"/>
+      <ellipse cx="183.5" cy="133" rx="8.2" ry="18.2"/>
+    </g>
+  </symbol>
+  <symbol id="pi-cloud-happy" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fff9f0" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+    <g filter="url(#roughFine)" fill="none" stroke="#1f1e22" stroke-width="5.2" stroke-linecap="round">
+      <path d="M103 139 C107 124 116 122 123 134"/>
+      <path d="M170 139 C174 124 183 122 190 134"/>
+    </g>
+  </symbol>
+  <symbol id="pi-cloud-curious" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fff9f0" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+    <g filter="url(#roughFine)" fill="#1f1e22">
+      <ellipse cx="112" cy="137" rx="8" ry="17"/>
+      <ellipse cx="187" cy="129" rx="9.2" ry="20" transform="rotate(6 187 129)"/>
+    </g>
+    <use href="#doodle-sparkle" x="236" y="68" width="26" height="26" color="#f3c569" transform="rotate(8 249 81)"/>
+  </symbol>
+  <symbol id="pi-cloud-back" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fff9f0" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+  </symbol>
+  <symbol id="pi-cloud-line" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fffdf8" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+    <g filter="url(#roughFine)" fill="#1f1e22">
+      <ellipse cx="117.5" cy="133" rx="8.2" ry="18.2"/>
+      <ellipse cx="183.5" cy="133" rx="8.2" ry="18.2"/>
+    </g>
+  </symbol>
+  <symbol id="pi-cloud-line-back" viewBox="0 0 300 250">
+    <g filter="url(#rough)"><use href="#pi-cloud-shape" fill="#fffdf8" stroke="#24211d" stroke-width="4.4" stroke-linejoin="round"/></g>
+  </symbol>
+
+  <!-- ===== props ===== -->
+  <symbol id="prop-book" viewBox="0 0 120 100">
+    <g filter="url(#rough)">
+      <path d="M8 34 C22 26 40 26 56 34 C72 26 90 26 112 34 L112 82 C90 74 72 74 56 82 C40 74 22 74 8 82 Z" fill="url(#pLilac)" stroke="#24211d" stroke-width="2.1"/>
+      <path d="M12 32 C26 24 42 25 56 32 L56 77 C42 70 26 69 12 76 Z" fill="#fffdf6" stroke="#24211d" stroke-width="1.9"/>
+      <path d="M56 32 C70 25 86 24 104 32 L104 76 C86 69 70 70 56 77 Z" fill="#fffdf6" stroke="#24211d" stroke-width="1.9"/>
+      <path d="M56 32 V77" stroke="#24211d" stroke-width="1.7"/>
+      <g stroke="#24211d" stroke-width=".8" opacity=".46" fill="none">
+        <path d="M19 40 C26 37 34 37 41 39"/><path d="M19 46 C26 43 34 43 42 45"/><path d="M19 52 C25 49 31 49 37 51"/><path d="M19 58 C24 56 29 56 33 57"/>
+        <path d="M66 40 C74 37 84 37 92 39"/><path d="M66 46 C74 43 84 43 93 45"/><path d="M66 52 C72 50 78 50 82 51"/>
+      </g>
+      <path d="M66 58 C72 53 78 58 84 54 C88 52 92 53 95 55" stroke="#6f90b4" stroke-width="1.1" fill="none"/>
+      <circle cx="68" cy="64" r="2.2" fill="#f5bdc8" stroke="#24211d" stroke-width=".8"/>
+      <circle cx="80" cy="64" r="2.2" fill="#bfe7d7" stroke="#24211d" stroke-width=".8"/>
+      <path d="M55 32 C54 50 52 68 50 88 L56 83 L62 89 C60 69 59 50 59 32 Z" fill="#e9897c" stroke="#24211d" stroke-width="1.1"/>
+      <path d="M15 75 C24 70 34 71 44 74" stroke="#24211d" stroke-width=".7" opacity=".25" fill="none"/>
+    </g>
+  </symbol>
+
+  <symbol id="prop-bookstack" viewBox="0 0 104 80">
+    <g filter="url(#rough)">
+      <!-- bottom book pages + cover -->
+      <rect x="12" y="43" width="80" height="11" rx="3" fill="#fffdf6" stroke="#24211d" stroke-width="1.6"/>
+      <path d="M18 48 H 86" stroke="#24211d" stroke-width=".7" opacity=".35"/>
+      <rect x="8" y="51" width="88" height="21" rx="6" fill="url(#pMint)" stroke="#24211d" stroke-width="2.1"/>
+      <path d="M15 56 H 89" stroke="#fff" stroke-width="1.1" opacity=".35"/>
+      <!-- top book pages + cover -->
+      <rect x="21" y="22" width="66" height="11" rx="3" fill="#fffdf6" stroke="#24211d" stroke-width="1.6"/>
+      <path d="M27 27.5 H 81" stroke="#24211d" stroke-width=".7" opacity=".35"/>
+      <rect x="17" y="29" width="72" height="21" rx="6" fill="url(#pLilac)" stroke="#24211d" stroke-width="2.1"/>
+      <path d="M23 34 H 83" stroke="#fff" stroke-width="1" opacity=".32"/>
+      <text x="50" y="45" text-anchor="middle" class="sheet-en" font-size="12">π</text>
+      <path d="M78 29 C78 21 76 18 78 11 L83 15 L88 11 C89 19 88 23 88 29 Z" fill="#e9897c" stroke="#24211d" stroke-width="1.1"/>
+      <use href="#doodle-star" x="12" y="47" width="18" height="18" color="#f3c569" transform="rotate(-12 21 56)"/>
+    </g>
+  </symbol>
+
+  <symbol id="prop-graph" viewBox="0 0 100 96">
+    <g filter="url(#rough)">
+      <rect x="9" y="7" width="84" height="82" rx="5" fill="#f8fcff" stroke="#24211d" stroke-width="2"/>
+      <rect x="13" y="11" width="76" height="74" fill="url(#pGraph)" opacity=".86"/>
+      <path d="M21 73 H89" fill="none" stroke="#24211d" stroke-width="2.1" stroke-linecap="round"/>
+      <path d="M86 69 L90.5 73 L86 77" fill="none" stroke="#24211d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M36 82 V 15" fill="none" stroke="#24211d" stroke-width="2.1" stroke-linecap="round"/>
+      <path d="M32 18 L36 13.5 L40 18" fill="none" stroke="#24211d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M23 69 C33 44 43 33 53 33 C64 33 73 47 82 68" fill="none" stroke="#e9897c" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M53 33 V 73 M53 33 H 36" stroke="#6f90b4" stroke-width="1" stroke-dasharray="2 3" fill="none"/>
+      <circle cx="53" cy="33" r="3.3" fill="#f5bdc8" stroke="#24211d" stroke-width="1.2"/>
+      <circle cx="72" cy="50" r="2.2" fill="#bfe7d7" stroke="#24211d" stroke-width="1"/>
+      <path d="M19 84 C34 79 58 85 80 81" stroke="#24211d" stroke-width=".7" opacity=".2" fill="none"/>
+      <text x="48" y="24" class="sheet-cn" font-size="7" fill="#5f7f9f" opacity=".9">f(x)</text>
+    </g>
+    <g>
+      <text x="86" y="86" class="sheet-en" font-size="9" fill="#24211d">x</text>
+      <text x="28" y="16" class="sheet-en" font-size="9" fill="#24211d">y</text>
+      <text x="27" y="86" class="sheet-en" font-size="8" fill="#24211d">0</text>
+    </g>
+  </symbol>
+
+  <symbol id="prop-ruler" viewBox="0 0 140 34">
+    <g filter="url(#rough)">
+      <rect x="4" y="5" width="132" height="24" rx="5" fill="url(#pPink)" stroke="#24211d" stroke-width="2.1"/>
+      <path d="M9 8.5 H 124" stroke="#fff" stroke-width="1.1" opacity=".35" fill="none"/>
+      <circle cx="127" cy="17" r="3.4" fill="#fffdf8" stroke="#24211d" stroke-width="1.4"/>
+      <g stroke="#24211d" stroke-width="1.2" stroke-linecap="round">
+        <path d="M12 5 V12"/><path d="M18 5 V10"/><path d="M24 5 V12"/><path d="M30 5 V10"/><path d="M36 5 V12"/><path d="M42 5 V10"/><path d="M48 5 V12"/><path d="M54 5 V10"/><path d="M60 5 V12"/><path d="M66 5 V10"/><path d="M72 5 V12"/><path d="M78 5 V10"/><path d="M84 5 V12"/><path d="M90 5 V10"/><path d="M96 5 V12"/><path d="M102 5 V10"/><path d="M108 5 V12"/><path d="M114 5 V10"/><path d="M120 5 V12"/>
+      </g>
+      <g><text x="21" y="27" class="sheet-en" font-size="7" fill="#24211d">4</text><text x="45" y="27" class="sheet-en" font-size="7" fill="#24211d">6</text><text x="69" y="27" class="sheet-en" font-size="7" fill="#24211d">8</text><text x="93" y="27" class="sheet-en" font-size="7" fill="#24211d">10</text></g>
+    </g>
+  </symbol>
+
+  <symbol id="prop-setsquare" viewBox="0 0 104 100">
+    <g filter="url(#rough)">
+      <path d="M14 86 L90 86 L52 18 Z" fill="url(#pMint)" stroke="#24211d" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M39 74 L67 74 L53 48 Z" fill="#fffdf8" stroke="#24211d" stroke-width="1.8" stroke-linejoin="round"/>
+      <g stroke="#24211d" stroke-width="1.2" stroke-linecap="round">
+        <path d="M20 86 V80"/><path d="M26 86 V80"/><path d="M32 86 V80"/><path d="M38 86 V80"/><path d="M44 86 V80"/><path d="M50 86 V80"/><path d="M56 86 V80"/><path d="M62 86 V80"/><path d="M68 86 V80"/><path d="M74 86 V80"/><path d="M80 86 V80"/><path d="M86 86 V80"/>
+      </g>
+      <path d="M14 86 L90 86" stroke="#fff" stroke-width="1" opacity=".45"/>
+      <path d="M38 38 C42 37 46 40 49 43" stroke="#6f90b4" stroke-width="1.2" fill="none" opacity=".8"/>
+      <text x="62" y="80" class="sheet-en" font-size="7" fill="#24211d" transform="rotate(-45 62 80)">45°</text>
+    </g>
+  </symbol>
+
+  <symbol id="prop-pencil" viewBox="0 0 150 32">
+    <g filter="url(#rough)">
+      <rect x="6" y="8" width="18" height="16" rx="5" fill="url(#pPink)" stroke="#24211d" stroke-width="2"/>
+      <rect x="21" y="8" width="10" height="16" fill="#ded5c0" stroke="#24211d" stroke-width="1.8"/>
+      <path d="M31 8 H112 L140 16 L112 24 H31 Z" fill="url(#pButter)" stroke="#24211d" stroke-width="2"/>
+      <path d="M112 8 L140 16 L112 24 Z" fill="#f8e9cb" stroke="#24211d" stroke-width="1.8"/>
+      <path d="M132 13 L140 16 L132 19 Z" fill="#24211d"/>
+      <path d="M32 12 H111" stroke="#fff" stroke-width="1.1" opacity=".35"/>
+      <path d="M32 20 H111" stroke="#c99a4d" stroke-width=".8" opacity=".35"/>
+      <path d="M33 16 H110" stroke="#24211d" stroke-width=".7" opacity=".35"/>
+      <text x="66" y="19.5" class="sheet-en" font-size="8" fill="#24211d" opacity=".8">π</text>
+    </g>
+  </symbol>
+
+  <symbol id="prop-eraser" viewBox="0 0 84 54">
+    <g filter="url(#rough)">
+      <rect x="10" y="14" width="64" height="28" rx="9" fill="url(#pPink)" stroke="#24211d" stroke-width="2"/>
+      <path d="M57 14 V 42" fill="none" stroke="#24211d" stroke-width="1.8"/>
+      <rect x="25" y="14" width="32" height="28" fill="#fffdf7" stroke="#24211d" stroke-width="1.7"/>
+      <text x="41" y="33" text-anchor="middle" class="sheet-en" font-size="12">π</text>
+      <path d="M14 38 C16 41 20 42 23 42" stroke="#24211d" stroke-width=".8" opacity=".35" fill="none"/>
+      <path d="M62 18 C67 19 70 21 72 25" stroke="#fff" stroke-width="1" opacity=".3" fill="none"/>
+    </g>
+  </symbol>
+
+  <symbol id="prop-dna" viewBox="0 0 72 150">
+    <g filter="url(#rough)" fill="none" stroke-linecap="round">
+      <path d="M26 8 C53 18 53 34 37 44 C21 54 17 66 31 78 C45 90 53 100 45 112 C39 122 30 134 34 142" stroke="#e9897c" stroke-width="3.2"/>
+      <path d="M44 8 C17 18 17 34 33 44 C49 54 53 66 39 78 C25 90 17 100 25 112 C31 122 40 134 36 142" stroke="#8ccdbb" stroke-width="3.2"/>
+      <g stroke="#24211d" stroke-width="1.6" opacity=".8">
+        <path d="M30 19 C37 21 44 21 50 19"/><path d="M24 31 C31 33 38 32 45 30"/><path d="M23 51 C30 52 38 52 45 51"/><path d="M24 62 C31 63 40 63 47 62"/><path d="M27 90 C34 91 41 91 48 89"/><path d="M25 102 C32 103 39 103 46 102"/><path d="M29 122 C34 123 40 122 45 120"/><path d="M30 133 C34 134 38 133 42 131"/>
+      </g>
+      <circle cx="26" cy="8" r="3" fill="#f5bdc8" stroke="#24211d" stroke-width="1.3"/>
+      <circle cx="44" cy="8" r="3" fill="#bfe7d7" stroke="#24211d" stroke-width="1.3"/>
+      <circle cx="34" cy="142" r="3" fill="#f7de9b" stroke="#24211d" stroke-width="1.3"/>
+      <circle cx="36" cy="142" r="2.4" fill="#f5bdc8" stroke="#24211d" stroke-width="1"/>
+    </g>
+  </symbol>
+
+  <symbol id="prop-molecule" viewBox="0 0 104 100">
+    <g filter="url(#rough)">
+      <path d="M52 28 L71 38 V59 L52 69 L33 59 V38 Z" fill="#fdfbf4" stroke="#24211d" stroke-width="2.1" stroke-linejoin="round"/>
+      <path d="M52 34 L66 42 V55" fill="none" stroke="#24211d" stroke-width="1.4" opacity=".55"/>
+      <path d="M47 65 L52 68 L57 65" fill="none" stroke="#24211d" stroke-width="1.2" opacity=".55"/>
+      <path d="M33 38 L25 29" stroke="#24211d" stroke-width="2" fill="none"/>
+      <circle cx="22" cy="26" r="7" fill="#f5bdc8" stroke="#24211d" stroke-width="1.7"/>
+      <path d="M71 38 L82 30" stroke="#24211d" stroke-width="2" fill="none"/>
+      <circle cx="86" cy="27" r="7.5" fill="#bfe7d7" stroke="#24211d" stroke-width="1.7"/>
+      <path d="M52 69 V 78" stroke="#24211d" stroke-width="2" fill="none"/>
+      <circle cx="52" cy="84" r="7" fill="#f7de9b" stroke="#24211d" stroke-width="1.7"/>
+      <path d="M33 59 L22 66" stroke="#24211d" stroke-width="2" fill="none"/>
+      <circle cx="17" cy="69" r="5.5" fill="#d3c4f0" stroke="#24211d" stroke-width="1.5"/>
+      <text x="52" y="99" text-anchor="middle" class="sheet-en" font-size="8.5" fill="#24211d" opacity=".72">C₆H₆</text>
+    </g>
+  </symbol>
+
+  <symbol id="prop-flask" viewBox="0 0 84 110">
+    <g filter="url(#rough)">
+      <path d="M34 8 L50 8 L50 34 L70 86 C74 96 67 102 58 102 L26 102 C17 102 10 96 14 86 L34 34 Z" fill="url(#pSky)" stroke="#24211d" stroke-width="2.1" stroke-linejoin="round"/>
+      <path d="M20 77 C28 72 37 79 45 75 C53 71 60 73 66 76 L61 93 C59 98 54 99 49 99 L31 99 C25 99 21 95 20 90 Z" fill="#f4b6c1" opacity=".92"/>
+      <path d="M20 77 C28 72 37 79 45 75 C53 71 60 73 66 76" stroke="#24211d" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+      <path d="M31 8 H 53" stroke="#24211d" stroke-width="3" stroke-linecap="round"/>
+      <g fill="#fffdf8" stroke="#24211d" stroke-width="1" opacity=".9">
+        <circle cx="32" cy="86" r="3"/><circle cx="45" cy="91" r="2.4"/><circle cx="54" cy="84" r="2.8"/><circle cx="37" cy="93" r="1.6"/>
+      </g>
+      <g stroke="#24211d" stroke-width="1.1" opacity=".55" stroke-linecap="round">
+        <path d="M46 47 H 54"/><path d="M48 55 H 54"/><path d="M50 63 H 56"/>
+      </g>
+      <path d="M36 38 C37 44 35 50 33 56" stroke="#fff" stroke-width="1.3" opacity=".55" fill="none"/>
+      <text x="44" y="66" text-anchor="middle" class="sheet-en" font-size="8" fill="#24211d" opacity=".6">π</text>
+    </g>
+  </symbol>
+
+  <symbol id="prop-plane" viewBox="0 0 84 62">
+    <g filter="url(#rough)">
+      <path d="M4 37 L79 5 L56 57 L44 37 L30 48 L30 33 Z" fill="url(#pCream)" stroke="#24211d" stroke-width="2.1" stroke-linejoin="round"/>
+      <path d="M79 5 L44 37 M44 37 L30 48 M44 37 L56 57" fill="none" stroke="#24211d" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M44 37 L30 33 L79 5 Z" fill="#c4dff6" opacity=".55"/>
+      <path d="M5 37 C1 41 1 46 5 49" fill="none" stroke="#e9897c" stroke-width="1.4" stroke-dasharray="3 3" stroke-linecap="round"/>
+    </g>
+  </symbol>
+
+  <symbol id="doodle-star" viewBox="0 0 40 40">
+    <g filter="url(#roughFine)">
+      <path d="M20 3 L24.6 14.2 L36.8 15.2 L27.6 23 L30.2 35.6 L20 29.2 L9.8 35.6 L12.4 23 L3.2 15.2 L15.4 14.2 Z" fill="currentColor" stroke="#24211d" stroke-width="1.9" stroke-linejoin="round"/>
+    </g>
+  </symbol>
+  <symbol id="doodle-sparkle" viewBox="0 0 40 40">
+    <g filter="url(#roughFine)">
+      <path d="M20 3 C21.2 13 24.5 16.8 35 18 C24.5 19.2 21.2 23 20 33 C18.8 23 15.5 19.2 5 18 C15.5 16.8 18.8 13 20 3 Z" fill="currentColor" stroke="#24211d" stroke-width="1.7" stroke-linejoin="round"/>
+    </g>
+  </symbol>
+  <symbol id="tape-pink" viewBox="0 0 100 28">
+    <g filter="url(#roughFine)">
+      <path d="M4 3 L96 2 L92 26 L7 25 Z" fill="url(#pTapePink)" opacity=".9"/>
+      <path d="M4 3 L96 2 L92 26 L7 25 Z" fill="none" stroke="#fff" stroke-width="1" opacity=".35"/>
+      <path d="M9 6 L91 5" stroke="#fff" stroke-width="1.4" opacity=".35"/>
+    </g>
+  </symbol>
+  <symbol id="tape-mint" viewBox="0 0 100 28">
+    <g filter="url(#roughFine)">
+      <path d="M4 3 L96 2 L92 26 L7 25 Z" fill="url(#pTapeMint)" opacity=".9"/>
+      <path d="M9 6 L91 5" stroke="#fff" stroke-width="1.4" opacity=".35"/>
+    </g>
+  </symbol>
+  <symbol id="doodle-sprig" viewBox="0 0 80 90">
+    <g filter="url(#rough)" fill="none" stroke="#24211d" stroke-width="1.8" stroke-linecap="round">
+      <path d="M40 84 C38 62 40 42 50 20"/>
+      <path d="M42 62 C34 56 26 55 18 58 C22 66 32 68 42 62 Z" fill="#bfe7d7"/>
+      <path d="M45 46 C52 40 60 40 68 43 C64 51 54 52 45 46 Z" fill="#bfe7d7"/>
+      <path d="M48 32 C44 25 44 18 48 10 C55 16 55 24 48 32 Z" fill="#f5bdc8"/>
+    </g>
+  </symbol>
+</defs>
+</svg>
+  <svg class="tablet-world" viewBox="0 0 800 1280" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <g transform="translate(66 -65) scale(1.7)">
+<g>
+          <text x="58" y="160" class="sheet-en" font-size="12.5" letter-spacing=".15"><tspan class="pi-glyph">π</tspan> / COORDINATE STUDY</text>
+          <text x="246" y="160" class="sheet-note" font-size="7.6" opacity=".9">π ≈ 3.14</text>
+          <text x="59" y="175" class="sheet-cn" font-size="8.5" fill-opacity=".58" letter-spacing=".4">手绘设定 · No. 001</text>
+          <rect x="68" y="190" width="254" height="280" rx="3" fill="#f8fbff" opacity=".62"/>
+          <rect x="68" y="190" width="254" height="280" rx="3" fill="url(#pGraph)" opacity=".8"/>
+          <g stroke="#6f90b4" stroke-width=".9" opacity=".62" fill="none">
+            <path d="M68 202 V 190 H 80"/><path d="M310 190 H 322 V 202"/>
+            <path d="M68 458 V 470 H 80"/><path d="M310 470 H 322 V 458"/>
+          </g>
+          <!-- axes, ticks, origin -->
+          <g stroke="#517398" stroke-width="1.15" fill="none" stroke-linecap="round">
+            <path d="M78 444 H 314"/>
+            <path d="M309 440 L 315 444 L 309 448"/>
+            <path d="M86 454 V 198"/>
+            <path d="M82 204 L 86 198 L 90 204"/>
+            <g stroke-width=".85" opacity=".8">
+              <path d="M110 440 V 448"/><path d="M146 440 V 448"/><path d="M182 440 V 448"/><path d="M218 440 V 448"/><path d="M254 440 V 448"/><path d="M290 440 V 448"/>
+              <path d="M82 420 H 90"/><path d="M82 384 H 90"/><path d="M82 348 H 90"/><path d="M82 312 H 90"/><path d="M82 276 H 90"/><path d="M82 240 H 90"/><path d="M82 204 H 90"/>
+            </g>
+          </g>
+          <g class="sheet-note" font-size="7.4">
+            <text x="319" y="449">x</text>
+            <text x="91" y="194">y</text>
+            <text x="76" y="456">O</text>
+            <text x="144" y="458" text-anchor="middle">2</text>
+            <text x="216" y="458" text-anchor="middle">4</text>
+            <text x="288" y="458" text-anchor="middle">6</text>
+            <text x="79" y="346">3</text>
+            <text x="79" y="274">5</text>
+          </g>
+          <!-- the character -->
+          <use href="#pi-cloud-default" x="95" y="252" width="200" height="167"/>
+          <!-- dotted locators: outline + eyes -->
+          <g>
+            <path d="M138 217 L 168 280" fill="none" stroke="#517398" stroke-width=".9" stroke-dasharray="2.5 3"/>
+            <circle cx="168" cy="280" r="1.7" fill="#517398"/>
+            <text x="100" y="212" class="sheet-cn" font-size="8.4" fill="#517398" letter-spacing=".2">手绘描边</text>
+            <path d="M221 334 L 264 236 H 302" fill="none" stroke="#517398" stroke-width=".9" stroke-dasharray="2.5 3"/>
+            <circle cx="221" cy="334" r="1.7" fill="#517398"/>
+            <text x="268" y="228" class="sheet-cn" font-size="8.4" fill="#517398" letter-spacing=".2">豆豆眼</text>
+          </g>
+          <!-- width dimension -->
+          <g stroke="#6f90b4" stroke-width="1" fill="none">
+            <path d="M95 480 H 295 M95 474 V 486 M295 474 V 486"/>
+            <path d="M101 480 H 289" stroke-dasharray="1 4"/>
+            <path d="M101 480 l 7 -3 v 6 z" fill="#6f90b4" stroke="none"/>
+            <path d="M289 480 l -7 -3 v 6 z" fill="#6f90b4" stroke="none"/>
+          </g>
+          <text x="195" y="472" text-anchor="middle" class="sheet-note" font-size="8">200</text>
+        </g>
+
+
+    </g>
+
+        <!-- tools: same family as the phone composition, spread across the larger paper -->
+        <use href="#prop-graph" x="31" y="57" width="128" height="124" transform="rotate(-8 95 119)"/>
+        <use href="#prop-plane" x="303" y="54" width="114" height="84" transform="rotate(-12 360 96)"/>
+        <use href="#prop-book" x="594" y="53" width="142" height="132" transform="rotate(8 665 119)"/>
+        <use href="#prop-ruler" x="23" y="343" width="221" height="54" transform="rotate(78 134 370)"/>
+        <use href="#prop-dna" x="639" y="268" width="78" height="170" transform="rotate(10 678 353)"/>
+        <use href="#prop-setsquare" x="78" y="566" width="139" height="136" transform="rotate(-13 147 634)"/>
+        <use href="#prop-molecule" x="601" y="555" width="99" height="95" transform="rotate(-12 651 603)"/>
+        <use href="#prop-pencil" x="216" y="790" width="207" height="48" transform="rotate(-14 319 814)"/>
+        <use href="#prop-eraser" x="418" y="804" width="85" height="58" transform="rotate(20 460 833)"/>
+        <use href="#prop-bookstack" x="10" y="982" width="140" height="106" transform="rotate(-7 80 1035)"/>
+        <use href="#prop-flask" x="661" y="973" width="88" height="124" transform="rotate(-5 705 1035)"/>
+        <!-- small marks -->
+        <use href="#doodle-sparkle" x="628" y="181" width="22" height="22" color="#f5bdc8" transform="rotate(8 639 192)"/>
+        <use href="#doodle-star" x="205" y="738" width="21" height="21" color="#f3c569" transform="rotate(-14 215 748)"/>
+        <use href="#doodle-star" x="557" y="721" width="22" height="22" color="#f19c90" transform="rotate(10 568 732)"/>
+        <use href="#doodle-sparkle" x="549" y="947" width="24" height="24" color="#9ed6c5" transform="rotate(-8 561 959)"/>
+        <use href="#doodle-star" x="137" y="1192" width="18" height="18" color="#f3c569" transform="rotate(14 146 1201)"/>
+        <g fill="#e9897c" opacity=".7"><circle cx="52" cy="205" r="3"/><circle cx="747" cy="470" r="3"/><circle cx="752" cy="858" r="2.8"/><circle cx="48" cy="955" r="2.8"/></g>
+        <g fill="#8ccdbb"><circle cx="240" cy="1122" r="2.6"/><circle cx="602" cy="1190" r="2.6"/></g>
+        <g fill="#24211d" opacity=".42"><circle cx="74" cy="56" r="1.5"/><circle cx="722" cy="56" r="1.5"/><circle cx="423" cy="215" r="1.4"/></g>
+
+  </svg>
+  <div class="statusbar">
+      <span class="time">17:45</span>
+      <span class="status-icons" aria-hidden="true">
+        <svg viewBox="0 0 20 16" fill="none"><path d="M1 12.5V14h2.2v-1.5H1Zm4.2-3V14h2.2V9.5H5.2Zm4.2-3.5V14h2.2V6H9.4Zm4.2-4V14h2.2V2h-2.2Z" fill="currentColor"/></svg>
+        <svg viewBox="0 0 20 16" fill="none"><path d="M10 13.4a1.4 1.4 0 1 0 0-2.8 1.4 1.4 0 0 0 0 2.8Z" fill="currentColor"/><path d="M6.2 9.4C7.2 8.3 8.5 7.8 10 7.8s2.8.5 3.8 1.6M3.6 6.5C5.4 4.7 7.6 3.8 10 3.8s4.6.9 6.4 2.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <svg viewBox="0 0 30 16" fill="none"><rect x="1" y="2.5" width="22" height="11" rx="3.2" stroke="currentColor" stroke-width="1.4" opacity=".55"/><rect x="3" y="4.5" width="18" height="7" rx="1.6" fill="currentColor"/><path d="M25 5.8v4.4c1.2-.2 1.8-.9 1.8-2.2s-.6-2-1.8-2.2Z" fill="currentColor" opacity=".55"/></svg>
+      </span>
+    </div>
+  <button class="primary" type="button"><span>输入邀请码</span></button>
+  <button class="email-entry" type="button" aria-label="用邮箱登录">
+    <img src="../../../assets/login/pi_login_mail.svg" alt="">
+    <span class="label">用邮箱登录</span>
+  </button>
+  <div class="terms">
+    <span class="checkbox" aria-hidden="true"></span>
+    <p>我已阅读并同意<a href="#">《用户协议》</a>和<a href="#">《隐私政策》</a></p>
+  </div>
+  <div class="home-indicator"></div>
+</div>
+<script>
+  if (new URLSearchParams(location.search).get('art') === '1') {
+    document.querySelector('.tablet').classList.add('art-only');
+  }
+</script>
+</body>
+</html>

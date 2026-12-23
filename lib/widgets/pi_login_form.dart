@@ -1,8 +1,12 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
-/// Keeps the current sky and the original focus scope behind both login flows.
+import 'pi_login_style.dart';
+import 'pi_press_theme.dart';
+
+/// Opens a paper-note form over the frozen illustrated login world.
 Future<bool> showPiLoginForm(
   BuildContext context, {
   required String name,
@@ -12,11 +16,25 @@ Future<bool> showPiLoginForm(
   final route = RawDialogRoute<bool>(
     settings: RouteSettings(name: name),
     barrierDismissible: false,
-    barrierColor: const Color(0x38203e62),
+    barrierColor: Colors.transparent,
     transitionDuration: reduced
         ? Duration.zero
         : const Duration(milliseconds: 210),
-    pageBuilder: (context, _, _) => builder(context),
+    pageBuilder: (context, _, _) {
+      final child = builder(context);
+      return PiPressTheme(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+              child: const ColoredBox(color: Color(0xB8FFFDF8)),
+            ),
+            child,
+          ],
+        ),
+      );
+    },
     transitionBuilder: (context, animation, _, child) {
       if (reduced) return child;
       final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
@@ -37,6 +55,7 @@ Future<bool> showPiLoginForm(
   return result == true;
 }
 
+/// Shared paper-note shell for the invite and email dialogs.
 class PiLoginForm extends StatelessWidget {
   const PiLoginForm({
     required this.title,
@@ -46,153 +65,146 @@ class PiLoginForm extends StatelessWidget {
     required this.onSubmit,
     required this.busy,
     super.key,
+    this.kicker = '',
+    this.doodleAsset = 'assets/login/pi_login_note_default.svg',
   });
 
-  final String title, detail, action;
+  final String title;
+  final String detail;
+  final String action;
+  final String kicker;
+  final String doodleAsset;
   final List<Widget> fields;
   final VoidCallback? onSubmit;
   final bool busy;
 
   @override
   Widget build(BuildContext context) {
-    const ink = Color(0xff102e53);
-    const tint = Color(0xff164a80);
-    const small = TextStyle(
-      color: Color(0xff435d74),
-      height: 1.55,
-      fontSize: 14,
-    );
-    final highContrast = MediaQuery.highContrastOf(context);
-    final theme = Theme.of(context);
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: BorderSide(
-        color: highContrast ? ink : const Color(0x5544627d),
-      ),
-    );
-    final controlsTheme = theme.copyWith(
-      textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: tint,
-        selectionHandleColor: tint,
-        selectionColor: Color(0x33164a80),
-      ),
-      inputDecorationTheme: InputDecorationThemeData(
-        filled: true,
-        fillColor: const Color(0xd9ffffff),
-        border: border,
-        enabledBorder: border,
-        focusedBorder: border.copyWith(
-          borderSide: const BorderSide(color: tint, width: 1.6),
-        ),
-        floatingLabelStyle: const TextStyle(color: ink),
-        labelStyle: small,
-        hintStyle: small,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 16,
-        ),
-      ),
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-          foregroundColor: tint,
-          minimumSize: const Size(64, 48),
-        ),
-      ),
-    );
-    final actions = OverflowBar(
-      spacing: 12,
-      overflowSpacing: 6,
-      alignment: MainAxisAlignment.end,
-      overflowAlignment: OverflowBarAlignment.end,
-      children: [
-        TextButton(
-          onPressed: busy ? null : () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(108, 48),
-            backgroundColor: ink,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-          ),
-          onPressed: onSubmit,
-          child: Text(action, textAlign: TextAlign.center),
-        ),
-      ],
-    );
     final content = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(25, 24, 25, 19),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Semantics(
-              header: true,
-              child: Text(
-                title,
-                style: const TextStyle(
-                  color: ink,
-                  fontSize: 22,
-                  height: 1.36,
-                  fontWeight: FontWeight.w600,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (kicker.isNotEmpty) ...[
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 15,
+                              height: 1.4,
+                              color: PiLoginPalette.blue,
+                              transform: Matrix4.rotationZ(-.14),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                kicker.toUpperCase(),
+                                style: PiLoginText.kicker,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                      ],
+                      Semantics(
+                        header: true,
+                        child: Text(title, style: PiLoginText.noteTitle),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+                const SizedBox(width: 10),
+                ExcludeSemantics(
+                  child: SvgPicture.asset(
+                    doodleAsset,
+                    width: 64,
+                    height: 56,
+                    fit: BoxFit.contain,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 7),
-            Text(detail, style: small),
-            const SizedBox(height: 23),
+            Text(detail, style: PiLoginText.detail),
             ...fields,
-            const SizedBox(height: 20),
-            actions,
+            const SizedBox(height: 21),
+            PiLoginPrimaryButton(
+              label: action,
+              busy: busy,
+              onPressed: onSubmit,
+            ),
+            const SizedBox(height: 2),
+            PiLoginCancelButton(
+              busy: busy,
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
           ],
         ),
       ),
     );
+
+    final note = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(top: 15),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: PiLoginPalette.ink, width: 1.6),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x3D3A2816),
+                blurRadius: 48,
+                offset: Offset(0, 22),
+              ),
+              BoxShadow(
+                color: Color(0x26171414),
+                blurRadius: 1,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(26.4),
+            child: Material(
+              color: PiLoginPalette.card,
+              child: content,
+            ),
+          ),
+        ),
+        const Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Center(child: PiLoginTape()),
+        ),
+      ],
+    );
+
     return PopScope(
       canPop: !busy,
       child: SafeArea(
         child: Dialog(
           backgroundColor: Colors.transparent,
           elevation: 0,
-          constraints: const BoxConstraints(maxWidth: 406),
+          insetAnimationDuration: Duration.zero,
           insetPadding: const EdgeInsets.symmetric(
             horizontal: 18,
             vertical: 16,
           ),
-          insetAnimationDuration: Duration.zero,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(27),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x29274367),
-                  blurRadius: 32,
-                  offset: Offset(0, 12),
-                ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(27),
-              child: BackdropFilter(
-                enabled: !highContrast,
-                filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: highContrast
-                        ? Colors.white
-                        : const Color(0xe8f7fbff),
-                    borderRadius: BorderRadius.circular(27),
-                    border: Border.all(color: Colors.white),
-                  ),
-                  child: Theme(data: controlsTheme, child: content),
-                ),
-              ),
-            ),
-          ),
+          constraints: const BoxConstraints(maxWidth: 342),
+          child: note,
         ),
       ),
     );
