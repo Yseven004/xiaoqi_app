@@ -5,12 +5,13 @@ import 'package:flutter/material.dart';
 class AppToast {
   AppToast._();
 
-  /// 居中弹出 Toast，1秒后自动消失
+  /// 居中弹出 Toast，默认 1 秒后自动消失。
   static void show(
     BuildContext context,
     String message, {
     Widget? leading,
     double scale = 1,
+    Duration duration = const Duration(milliseconds: 1000),
   }) {
     // 先在调用方仍然有效的当前 frame 捕获 Overlay。这样“提示后立即
     // Navigator.pop”的调用仍能显示 Toast，同时不会在 teardown 期间再做
@@ -43,6 +44,7 @@ class AppToast {
               message: message,
               leading: leading,
               scale: scale,
+              duration: duration,
               onDismiss: dismiss,
             ),
           ),
@@ -68,12 +70,14 @@ class _ToastWidget extends StatefulWidget {
   final String message;
   final Widget? leading;
   final double scale;
+  final Duration duration;
   final VoidCallback onDismiss;
 
   const _ToastWidget({
     required this.message,
     required this.leading,
     required this.scale,
+    required this.duration,
     required this.onDismiss,
   });
 
@@ -102,8 +106,8 @@ class _ToastWidgetState extends State<_ToastWidget>
     // 淡入
     _controller.forward();
 
-    // 1秒后淡出
-    _dismissTimer = Timer(const Duration(milliseconds: 1000), () {
+    // 到达停留时长后淡出
+    _dismissTimer = Timer(widget.duration, () {
       if (mounted) {
         _controller.reverse().then((_) {
           if (mounted) widget.onDismiss();

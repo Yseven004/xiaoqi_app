@@ -117,7 +117,7 @@ Future<NoteProof> measureNote(
 
   if (!context.mounted) throw StateError('已关闭笔记');
   if (note.contentDelta.contains('lily')) {
-    await precacheImage(const AssetImage('assets/images/study_flower.png'), context);
+    await precacheImage(const AssetImage('assets/images/study_flower.webp'), context);
   }
   check();
   final entry = OverlayEntry(

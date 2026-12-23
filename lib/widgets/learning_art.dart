@@ -130,7 +130,7 @@ class _TileState extends State<ArtTile> {
     info = null;
     fallback = usePreset;
     final ImageProvider source = usePreset
-        ? AssetImage('assets/images/${widget.asset}.png')
+        ? AssetImage('assets/images/${widget.asset}.webp')
         : ResizeImage(
             FileImage(File(widget.path!)),
             width: 1920,

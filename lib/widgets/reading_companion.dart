@@ -59,7 +59,6 @@ import 'pdf_page_canvas.dart'
 import 'reflow_document_pager.dart';
 import 'reading_companion_explanation.dart';
 import 'note_write_feedback.dart';
-import 'reader_annotation_plan.dart';
 import 'xiaoqi_document_block_view.dart';
 
 const readingCompanionDiscussionHorizontalInset = 16.0;
@@ -1928,150 +1927,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
   bool _appForeground = true;
 
   final _annotationViewportKey = GlobalKey();
-  bool _planningAnnotation = false;
-  UiExtensionEntry? _previewExtension;
-
-  Future<void> _readerPlan(
-    CompanionAnnotationSelection selection,
-    UiExtensionEntry entry,
-    UiExtensionAuthorize authorize,
-  ) async {
-    if (_planningAnnotation) return;
-    if (!_validAnnotationOrigin(selection) ||
-        selection.view.contains('translation') ||
-        selection.quote.trim().isEmpty ||
-        selection.quote.length > 8000) {
-      AppToast.show(context, '请在原文中选择最多 8000 个字符');
-      _endAnnotationEditing();
-      return;
-    }
-    final cloud = CapabilityCloudSync.instance;
-    final revision = cloud.emailSessionRevision.value;
-    final original = widget.annotations
-        .where(
-          (a) =>
-              a.selection.key == selection.key &&
-              _validAnnotationOrigin(a.selection),
-        )
-        .firstOrNull;
-    bool current() =>
-        mounted &&
-        revision == cloud.emailSessionRevision.value &&
-        _validAnnotationOrigin(selection) &&
-        widget.readingVisible;
-    final store = const CompanionAnnotationStore();
-    _planningAnnotation = true;
-    try {
-      final scope = await store.accountScope();
-      if (!current() || !await authorize() || !current()) return;
-      await _beginAnnotationEditing(selection);
-      if (!current() || !mounted) return;
-      final accepted = await showAnnotationSheet<String>(
-        context,
-        onViewportChanged: _annotationViewportChanged,
-        builder: (_) => guardPrivateAnnotationContent(
-          revision,
-          ReaderAnnotationPreview(
-            title: entry.title,
-            quote: selection.quote,
-            append: original != null,
-            generate: (previous, cancel) async {
-              if (!current() || !await authorize() || !current()) {
-                throw StateError('插件授权已变化');
-              }
-              final note = await generateReaderNote(
-                entry,
-                selection,
-                previous,
-                cancel,
-                revision,
-              );
-              if (!current() || !await authorize() || !current()) {
-                throw StateError('插件授权已变化');
-              }
-              return note;
-            },
-            onPlan: () {
-              if (current()) setState(() => _previewExtension = entry);
-            },
-          ),
-        ),
-      );
-      if (accepted == null || !current()) return;
-      if (!await authorize() || !current()) {
-        if (mounted) AppToast.show(context, '插件或授权已变化，请重新选择');
-        return;
-      }
-      final priorText = original?.text.trimRight() ?? '';
-      await store.save(
-        scope: scope,
-        selection: selection,
-        text: priorText.isEmpty ? accepted : '$priorText\n\n$accepted',
-        images: original?.images ?? const [],
-        audio: original?.audio ?? const [],
-        initial: original,
-      );
-      if (!mounted) return;
-      await widget.onAnnotationsChanged();
-      if (mounted) AppToast.show(context, '批注已保存');
-    } catch (_) {
-      if (mounted) AppToast.show(context, '批注未保存，请刷新后重试');
-    } finally {
-      _planningAnnotation = false;
-      _previewExtension = null;
-      _endAnnotationEditing();
-    }
-  }
-
-  Future<void> _chooseReaderAnnotation(
-    UiExtensionEntry extension,
-    UiExtensionAuthorize authorize,
-  ) async {
-    final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
-    if (!await authorize() ||
-        !mounted ||
-        CapabilityCloudSync.instance.emailSessionRevision.value != revision) {
-      return;
-    }
-    final entries = widget.annotations
-        .where(
-          (note) =>
-              _validAnnotationOrigin(note.selection) &&
-              !note.selection.view.contains('translation'),
-        )
-        .toList();
-    if (entries.isEmpty) {
-      AppToast.show(context, '先选中一段原文，在 AI 菜单中生成批注');
-      return;
-    }
-    final chosen = await showAnnotationSheet<CompanionAnnotation>(
-      context,
-      builder: (context) => guardPrivateAnnotationContent(
-        revision,
-        ListView(
-          shrinkWrap: true,
-          children: [
-            for (final note in entries)
-              ListTile(
-                title: Text(
-                  note.selection.quote,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => Navigator.pop(context, note),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (chosen == null ||
-        !mounted ||
-        revision != CapabilityCloudSync.instance.emailSessionRevision.value) {
-      return;
-    }
-    _closeReaderPanel();
-    await _readerPlan(chosen.selection, extension, authorize);
-  }
 
   ReaderAnchor? _pendingReadingTarget;
   bool _readingTargetScheduled = false;
@@ -4876,8 +4731,9 @@ class _CompanionDocumentState extends State<_CompanionDocument>
       if (!mounted || cancelled() || !identical(_pdfDocumentRef, document)) {
         return null;
       }
-      if (origin == null || _pdfPage != page || origin.page != page)
+      if (origin == null || _pdfPage != page || origin.page != page) {
         return false;
+      }
       if (_pdfPageTurnMode == ReaderPaginationMode.vertical) {
         final location = _pdf.calcRectForRectInsidePage(
           pageNumber: page,
@@ -5915,10 +5771,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
       onAnnotate: () {
         _captureAnnotationSelection(editable);
         widget.onAnnotate(passage);
-      },
-      onPlan: (entry, authorize) {
-        _captureAnnotationSelection(editable);
-        unawaited(_readerPlan(passage.annotationSelection, entry, authorize));
       },
       showExplanation: widget.showExplanationOption,
       example: widget.example,
@@ -7047,16 +6899,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                         _captureAnnotationSelection(editable);
                         widget.onAnnotate(passage);
                       },
-                      onPlan: (entry, authorize) {
-                        _captureAnnotationSelection(editable);
-                        unawaited(
-                          _readerPlan(
-                            passage.annotationSelection,
-                            entry,
-                            authorize,
-                          ),
-                        );
-                      },
                       showExplanation: widget.showExplanationOption,
                       example: widget.example,
                       onAsk: (explain) {
@@ -7282,7 +7124,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
     Future<void> withText({
       required bool ask,
       bool explain = false,
-      void Function(ReadingCompanionPassage)? onPlan,
     }) async {
       final swipeRevision = _pdfSwipeRevision;
       final pages = _pdf.document.pages;
@@ -7398,9 +7239,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
             ? CompanionPdfSourceRange(sourceRanges)
             : null,
       );
-      if (onPlan != null) {
-        onPlan(passage);
-      } else if (ask) {
+      if (ask) {
         widget.onAsk(passage, globalRects, explain);
       } else {
         widget.onAnnotate(passage);
@@ -7420,14 +7259,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
       showExplanation: widget.showExplanationOption,
       example: widget.example,
       onAnnotate: () => unawaited(withText(ask: false)),
-      onPlan: (entry, authorize) => unawaited(
-        withText(
-          ask: false,
-          onPlan: (passage) => unawaited(
-            _readerPlan(passage.annotationSelection, entry, authorize),
-          ),
-        ),
-      ),
       onAsk: (explain) => unawaited(withText(ask: true, explain: explain)),
     );
   }
@@ -7820,40 +7651,6 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                           ),
                         ),
                       ),
-                      if (_previewExtension case final preview?)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: UiExtensionSlot(
-                              slot: 'reader.overlay',
-                              renderer: 'native',
-                              capabilityId: preview.capabilityId,
-                              nativeBuilder: (_, entry, _) =>
-                                  entry.component ==
-                                          'reader.annotation.overlay' &&
-                                      entry.versionId == preview.versionId
-                                  ? Stack(
-                                      children: [
-                                        for (final rect
-                                            in _annotationSelectionRects)
-                                          Positioned.fromRect(
-                                            rect: rect,
-                                            child: const DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                border: Border(
-                                                  bottom: BorderSide(
-                                                    color: Color(0xff836600),
-                                                    width: 2,
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    )
-                                  : const SizedBox.shrink(),
-                            ),
-                          ),
-                        ),
                     ],
                   ),
                 ),
@@ -8111,22 +7908,7 @@ class _CompanionDocumentState extends State<_CompanionDocument>
                                 ),
                                 child: SingleChildScrollView(
                                   primary: false,
-                                  child: UiExtensionSlot(
-                                    slot: 'reader.sidebar',
-                                    nativeBuilder: (_, entry, authorize) =>
-                                        entry.component ==
-                                                'reader.annotation.sidebar' &&
-                                            entry.action == 'reader.annotate'
-                                        ? TextButton(
-                                            onPressed: () =>
-                                                _chooseReaderAnnotation(
-                                                  entry,
-                                                  authorize,
-                                                ),
-                                            child: Text(entry.title),
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
+                                  child: UiExtensionSlot(slot: 'reader.sidebar'),
                                 ),
                               ),
                               Expanded(
@@ -8988,7 +8770,6 @@ Widget _selectionToolbar({
   required Offset? below,
   required VoidCallback onCopy,
   required VoidCallback onAnnotate,
-  required void Function(UiExtensionEntry, UiExtensionAuthorize) onPlan,
   required ValueChanged<bool> onAsk,
   required bool showExplanation,
   required ValueListenable<String?> example,
@@ -8998,7 +8779,6 @@ Widget _selectionToolbar({
   below: below,
   onCopy: onCopy,
   onAnnotate: onAnnotate,
-  onPlan: onPlan,
   onAsk: onAsk,
   showExplanation: showExplanation,
   example: example,
@@ -9011,7 +8791,6 @@ class _CompanionSelectionToolbar extends StatefulWidget {
     required this.below,
     required this.onCopy,
     required this.onAnnotate,
-    required this.onPlan,
     required this.onAsk,
     required this.showExplanation,
     required this.example,
@@ -9021,7 +8800,6 @@ class _CompanionSelectionToolbar extends StatefulWidget {
   final Offset? below;
   final VoidCallback onCopy;
   final VoidCallback onAnnotate;
-  final void Function(UiExtensionEntry, UiExtensionAuthorize) onPlan;
   final ValueChanged<bool> onAsk;
   final bool showExplanation;
   final ValueListenable<String?> example;
@@ -9062,12 +8840,6 @@ class _CompanionSelectionToolbarState
     final dark = Theme.of(context).brightness == Brightness.dark;
     final scheme = monochromeSurfaceScheme(dark);
     final style = _companionFlatActionStyle(scheme.onSurface);
-    final pluginChoices =
-        context
-            .dependOnInheritedWidgetOfExactType<UiExtensionDirectory>()
-            ?.entries
-            .any((entry) => entry.component == 'reader.annotation.toolbar') ??
-        false;
     return TextSelectionToolbar(
       anchorAbove: widget.above,
       anchorBelow: widget.below ?? widget.above,
@@ -9112,29 +8884,6 @@ class _CompanionSelectionToolbarState
                     style: style,
                     child: const Text('自定义提问'),
                   ),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.sizeOf(context).width * .65,
-                      maxHeight: 128,
-                    ),
-                    child: SingleChildScrollView(
-                      primary: false,
-                      child: UiExtensionSlot(
-                        slot: 'reader.toolbar',
-                        renderer: 'native',
-                        nativeBuilder: (_, entry, authorize) =>
-                            entry.component == 'reader.annotation.toolbar' &&
-                                entry.action == 'reader.annotate'
-                            ? TextButton(
-                                style: style,
-                                onPressed: () =>
-                                    widget.onPlan(entry, authorize),
-                                child: Text(entry.title),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -9148,7 +8897,7 @@ class _CompanionSelectionToolbarState
               copyFirst: true,
               dark: dark,
               onPrimaryAction:
-                  prompt == null && (widget.showExplanation || pluginChoices)
+                  prompt == null && widget.showExplanation
                   ? () => setState(() => _ai = true)
                   : () => widget.onAsk(false),
               onCopy: widget.onCopy,

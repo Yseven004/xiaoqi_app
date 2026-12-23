@@ -50,9 +50,6 @@ class UiExtensionEntry {
       return null;
     }
     final valid = switch ((row['renderer'], row['component'], row['slot'])) {
-      ('native', 'reader.annotation.toolbar', 'reader.toolbar') ||
-      ('native', 'reader.annotation.overlay', 'reader.overlay') ||
-      ('native', 'reader.annotation.sidebar', 'reader.sidebar') ||
       ('native', 'host.action', 'chat.action' || 'workspace.panel') ||
       (
         'schema',
@@ -73,7 +70,6 @@ class UiExtensionEntry {
     if (!const {
       null,
       'workspace.open',
-      'reader.annotate',
       'chat.select',
     }.contains(action)) {
       return null;

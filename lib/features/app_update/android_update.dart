@@ -9,7 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 const _android = MethodChannel('pi/android_update');
+const _download = MethodChannel('pi/android_update_download');
 const _idleTimeout = Duration(seconds: 20);
+bool _backgroundDownloadMarked = false;
 const _manifestUrl = String.fromEnvironment('ANDROID_UPDATE_MANIFEST_URL');
 const _maxApkBytes = 1024 * 1024 * 1024;
 
@@ -232,3 +234,74 @@ Future<bool> installAndroidRelease(AndroidRelease release) async =>
       'versionCode': release.code,
     }) ??
     false;
+
+class AndroidUpdateNetworkState {
+  const AndroidUpdateNetworkState({
+    required this.connected,
+    required this.unmetered,
+  });
+
+  final bool connected;
+  final bool unmetered;
+}
+
+Future<AndroidUpdateNetworkState?> androidUpdateNetworkState() async {
+  try {
+    final result = await _download.invokeMapMethod<Object?, Object?>('network');
+    if (result == null) return null;
+    return AndroidUpdateNetworkState(
+      connected: result['connected'] == true,
+      unmetered: result['unmetered'] == true,
+    );
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+Future<bool> requestAndroidUpdateNotificationPermission() async {
+  try {
+    return await _download.invokeMethod<bool>('notifications') ?? false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
+Future<void> startAndroidUpdateBackgroundDownload(AndroidRelease release) async {
+  await _download.invokeMethod<bool>('start', {
+    'url': release.uri.toString(),
+    'size': release.size,
+    'sha256': release.digest,
+    'versionCode': release.code,
+    'versionName': release.version,
+  });
+  _backgroundDownloadMarked = true;
+}
+
+/// Avoids a platform-channel round trip in every automatic check. Only after
+/// this process has actually started a background download do we ask native
+/// state whether another update prompt would be redundant.
+bool androidUpdateBackgroundDownloadMarked() => _backgroundDownloadMarked;
+
+Future<bool> androidUpdateBackgroundDownloadActive() async {
+  if (!_backgroundDownloadMarked) return false;
+  final state = await androidUpdateDownloadState();
+  if (state == 'downloading' || state == 'ready') return true;
+  _backgroundDownloadMarked = false;
+  return false;
+}
+
+Future<String?> androidUpdateDownloadState() async {
+  try {
+    final result = await _download.invokeMapMethod<Object?, Object?>('status');
+    final state = result?['state'];
+    return state is String ? state : null;
+  } on PlatformException {
+    return null;
+  } on MissingPluginException {
+    return null;
+  }
+}

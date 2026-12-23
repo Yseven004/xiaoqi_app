@@ -81,13 +81,6 @@ void main() {
       final rows = [
         for (final slot in slots) entry(slot, '$slot card'),
         entry(
-          'reader.toolbar',
-          'Annotate',
-          renderer: 'native',
-          component: 'reader.annotation.toolbar',
-          action: 'reader.annotate',
-        ),
-        entry(
           'chat.action',
           'Paper workspace',
           renderer: 'native',
@@ -140,7 +133,6 @@ void main() {
       for (final slot in slots) {
         expect(find.text('$slot card'), findsOneWidget);
       }
-      expect(find.text('Native Annotate'), findsOneWidget);
       expect(find.text('Denied card'), findsNothing);
       expect(find.text('Unknown renderer'), findsNothing);
       expect(find.byType(UiExtensionWebView), findsNothing);

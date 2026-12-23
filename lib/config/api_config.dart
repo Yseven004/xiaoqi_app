@@ -3,7 +3,7 @@ class ApiConfig {
 
   static const String capabilitiesBaseUrl = String.fromEnvironment(
     'CAPABILITIES_BASE_URL',
-    defaultValue: 'https://47-76-60-77.sslip.io/v1',
+    defaultValue: 'https://pi.xiaoqiapp.cn/v1',
   );
   static const String baseUrl = '$capabilitiesBaseUrl/chat/completions';
   static const String webFetchEndpoint = '$capabilitiesBaseUrl/web/fetch';

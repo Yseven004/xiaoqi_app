@@ -194,7 +194,7 @@ class NoteFigure extends StatelessWidget {
                                   maxHeight: rect.width,
                                   minHeight: rect.width,
                                   child: Image.asset(
-                                    'assets/images/study_flower.png',
+                                    'assets/images/study_flower.webp',
                                     fit: BoxFit.fill,
                                     excludeFromSemantics: true,
                                     width: rect.width,

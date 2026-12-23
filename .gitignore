@@ -50,6 +50,8 @@ app.*.map.json
 **/local.properties
 *.jks
 *.keystore
+*.p12
+android/key.properties
 /.codex-artifacts/
 # Local references for the cancelled market authoring UI.
 /docs/design/extension-market-creation/

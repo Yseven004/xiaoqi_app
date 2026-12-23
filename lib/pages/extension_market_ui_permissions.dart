@@ -132,7 +132,6 @@ class _MarketUiPermissionsState extends State<_MarketUiPermissions> {
             for (final permission in permissions)
               Text(switch (permission) {
                 'reader.selection' => '读取你主动选中的文字',
-                'reader.annotations' => '在阅读器中使用批注',
                 'workspace.panel' => '在工作台显示插件面板',
                 'chat.compose' => '在聊天输入框选择此插件，由你确认发送',
                 _ => permission,

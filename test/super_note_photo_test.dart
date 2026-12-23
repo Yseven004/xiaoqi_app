@@ -78,7 +78,7 @@ void main() {
       await store.createForTesting(fixture!);
       final scope = (await DatabaseService.currentPrivateNoteScope())!;
       final attachment = await stageEditorFile(
-        File('assets/images/pifolio12.png'),
+        File('assets/images/pifolio12.webp'),
         name: '图册.png',
         kind: 'image',
         mimeType: 'image/png',

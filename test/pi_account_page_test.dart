@@ -281,7 +281,7 @@ void main() {
     );
     expect(
       (avatarImage.image as AssetImage).assetName,
-      'assets/images/pi_default_avatar.png',
+      'assets/images/pi_default_avatar.webp',
     );
     expect(find.text('使用统计'), findsOneWidget);
     expect(find.text('找回邮箱'), findsNothing);

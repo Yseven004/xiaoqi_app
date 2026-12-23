@@ -157,7 +157,7 @@ void main() {
           release: AndroidRelease(
             code: 21,
             version: '1.0.1',
-            notes: '',
+            notes: '更新弹窗更简洁\n下载后改为居中轻提示',
             uri: _source.resolve('pi-release.apk'),
             size: 12345,
             digest: '0' * 64,
@@ -165,7 +165,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('π 有新版本'), findsOneWidget);
+      expect(find.text('检测到新版本'), findsOneWidget);
+      expect(find.text('1.0.1 · 13KB'), findsOneWidget);
+      expect(find.text('更新弹窗更简洁'), findsOneWidget);
+      expect(find.text('下载后改为居中轻提示'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('稍后'));
       await tester.pumpAndSettle();

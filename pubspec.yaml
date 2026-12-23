@@ -1,7 +1,7 @@
-name: xiaoqi_app
+﻿name: xiaoqi_app
 description: Recovered from the 2026-10-02 Android debug APK
 publish_to: 'none'
-version: 1.0.0+16
+version: 1.0.5+22
 
 environment:
   sdk: ^3.12.0
@@ -101,7 +101,7 @@ flutter:
     - assets/login/cloud_opening.webp
     - assets/login/cloud_depth.webp
     - assets/login/cloud_mist.webp
-    - assets/login/daylight.png
+    - assets/login/daylight.webp
     - assets/icons/
     - assets/icons/capabilities/
     - assets/icons/extensions/
@@ -131,15 +131,6 @@ flutter:
     - family: MaShanZheng
       fonts:
         - asset: assets/fonts/MaShanZheng-Regular.ttf
-    - family: ZCOOLQingKeHuangYou
-      fonts:
-        - asset: assets/fonts/ZCOOLQingKeHuangYou-Regular.ttf
-    - family: ZCOOLXiaoWei
-      fonts:
-        - asset: assets/fonts/ZCOOLXiaoWei-Regular.ttf
-    - family: LongCang
-      fonts:
-        - asset: assets/fonts/LongCang-Regular.ttf
 dependency_overrides:
   box_transform:
     git:

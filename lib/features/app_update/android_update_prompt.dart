@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../../widgets/app_toast.dart';
 import 'android_update.dart';
 
 class AndroidUpdateNavigator extends NavigatorObserver {
@@ -97,6 +97,10 @@ class _AndroidUpdatePromptState extends State<AndroidUpdatePrompt>
 
   Future<void> _check() async {
     if (!_available || _checking != null) return;
+    if (androidUpdateBackgroundDownloadMarked() &&
+        await androidUpdateBackgroundDownloadActive()) {
+      return;
+    }
     if (_pending == null) {
       if (!_checkRequested) return;
       _checkRequested = false;
@@ -203,146 +207,168 @@ class _ReleaseDialog extends StatefulWidget {
 }
 
 class _ReleaseDialogState extends State<_ReleaseDialog> {
-  http.Client? _client;
-  File? _verified;
   String? _error;
-  int _percent = 0;
   bool _working = false;
-  bool _cancelled = false;
-  bool _installing = false;
 
   Future<void> _install() async {
     if (_working) return;
     final release = widget.release;
     setState(() {
       _working = true;
-      _cancelled = false;
       _error = null;
-      _percent = 0;
     });
     try {
-      if (_verified == null) {
-        final client = _client = http.Client();
-        try {
-          final file = await downloadAndroidRelease(release, client, (
-            progress,
-          ) {
-            final percent = (progress * 100).floor();
-            if (mounted && percent != _percent) {
-              setState(() => _percent = percent);
-            }
-          });
-          if (!mounted || _cancelled) {
-            await file.delete();
-            return;
-          }
-          _verified = file;
-        } finally {
-          client.close();
-          _client = null;
-        }
-      }
-      if (!mounted ||
-          _cancelled ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      final network = await androidUpdateNetworkState();
+      if (!mounted) return;
+      if (network == null) {
+        setState(() => _error = '暂时无法检查网络，请重试。');
         return;
       }
-      setState(() => _installing = true);
-      await installAndroidRelease(release);
-      if (mounted) Navigator.of(context).pop();
-    } on PlatformException catch (error) {
-      if (error.code == 'invalid_apk') await _clearFile();
-      if (mounted) setState(() => _error = error.message ?? '安装未完成，可重试。');
-    } catch (error) {
-      if (!_cancelled && mounted) {
-        setState(
-          () => _error = error is FormatException
-              ? error.message
-              : '下载中断，请检查网络后重试。',
+      if (!network.connected) {
+        setState(() => _error = '网络不可用，请检查后重试。');
+        return;
+      }
+      if (!network.unmetered) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('使用移动网络下载？'),
+            content: Text('本次约 ${_formatBytes(release.size)}，会消耗移动数据。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('继续下载'),
+              ),
+            ],
+          ),
         );
+        if (!mounted || proceed != true) return;
+      }
+      final notificationsAllowed =
+          await requestAndroidUpdateNotificationPermission();
+      if (!mounted) return;
+      if (!notificationsAllowed) {
+        setState(
+          () => _error = '请允许 π 发送通知后重试，用于显示后台下载进度。',
+        );
+        return;
+      }
+      await startAndroidUpdateBackgroundDownload(release);
+      if (!mounted) return;
+      AppToast.show(
+        context,
+        '已开始后台下载',
+        duration: const Duration(milliseconds: 1500),
+      );
+      Navigator.of(context).pop();
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(() => _error = error.message ?? '无法开始后台下载，请重试。');
+      }
+    } on MissingPluginException {
+      if (mounted) {
+        setState(() => _error = '当前版本暂不支持后台下载。');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = '无法开始后台下载，请重试。');
       }
     } finally {
       if (mounted) {
-        setState(() {
-          _working = false;
-          _installing = false;
-        });
-        if (_cancelled) Navigator.of(context).pop();
+        setState(() => _working = false);
       }
     }
   }
 
-  Future<void> _clearFile() async {
-    final file = _verified;
-    _verified = null;
-    try {
-      if (file != null && await file.exists()) await file.delete();
-    } on FileSystemException {
-      // Android may already have evicted the cached package.
+  String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)}MB';
     }
+    return '${(bytes / 1024).ceil()}KB';
   }
 
-  @override
-  void dispose() {
-    _client?.close();
-    unawaited(_clearFile());
-    super.dispose();
+  List<String> _noteItems(String notes) {
+    return notes
+        .split(RegExp(r'\r?\n'))
+        .map(
+          (line) => line
+              .trim()
+              .replaceFirst(RegExp(r'^(?:[•·\-*]\s*)'), '')
+              .trim(),
+        )
+        .where((line) => line.isNotEmpty)
+        .toList();
   }
 
   @override
   Widget build(BuildContext context) {
     final release = widget.release;
+    final notes = _noteItems(release.notes);
+    final colorScheme = Theme.of(context).colorScheme;
     return PopScope(
       canPop: !_working,
       child: AlertDialog(
-        title: const Text('π 有新版本'),
+        title: const Text('检测到新版本'),
         scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('版本 ${release.version}'),
-            if (release.notes.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(release.notes),
+            Text(
+              '${release.version} · ${_formatBytes(release.size)}',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (notes.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              for (final note in notes)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: Container(
+                          width: 4,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: colorScheme.onSurfaceVariant,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(note)),
+                    ],
+                  ),
+                ),
             ],
             if (_working) ...[
-              const SizedBox(height: 16),
-              Text(
-                _installing
-                    ? '请在系统界面确认安装'
-                    : (_percent == 100 ? '正在校验安装包' : '正在下载 $_percent%'),
-              ),
-              if (!_installing) LinearProgressIndicator(value: _percent / 100),
+              const SizedBox(height: 12),
+              const Text('正在准备…'),
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
+              Text(_error!, style: TextStyle(color: colorScheme.error)),
             ],
           ],
         ),
         actions: [
           TextButton(
-            onPressed: _installing
-                ? null
-                : () {
-                    if (_working) {
-                      _cancelled = true;
-                      _client?.close();
-                    } else {
-                      Navigator.of(context).pop();
-                    }
-                  },
-            child: Text(_working && !_installing ? '取消下载' : '稍后'),
+            onPressed: _working ? null : () => Navigator.of(context).pop(),
+            child: const Text('稍后'),
           ),
           FilledButton(
             onPressed: _working ? null : _install,
-            child: Text(
-              _verified != null ? '安装更新' : (_error == null ? '下载并安装' : '重新下载'),
-            ),
+            child: Text(_error == null ? '下载并安装' : '重试'),
           ),
         ],
       ),

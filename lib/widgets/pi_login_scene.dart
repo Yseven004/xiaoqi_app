@@ -118,7 +118,7 @@ class _PiLoginSceneState extends State<PiLoginScene>
       for (final file in [
         'cloud_depth.webp',
         'cloud_mist.webp',
-        'daylight.png',
+        'daylight.webp',
       ]) {
         final image = await _decode(file);
         images.add(image);

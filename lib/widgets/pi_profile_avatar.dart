@@ -14,7 +14,7 @@ class PiProfileAvatar extends StatelessWidget {
     final radius = BorderRadius.circular(size / 2);
     final bytes = profile.avatarBytes;
     final fallback = Image.asset(
-      'assets/images/pi_default_avatar.png',
+      'assets/images/pi_default_avatar.webp',
       fit: BoxFit.cover,
     );
     final avatar = ClipRRect(

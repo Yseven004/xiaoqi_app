@@ -1412,7 +1412,7 @@ void main() {
       await store.setReadingTask(book);
       final task = (await store.tasks()).singleWhere((t) => t.bookId == book);
       final now = DateTime(2026, 12, 13);
-      final photo = File('assets/images/book_cover_healing.png').absolute;
+      final photo = File('assets/images/book_cover_healing.webp').absolute;
       for (final name in ['主界面记录', '伴读记录', '未关联记录']) {
         final reading = name == '伴读记录';
         await history.save(
@@ -1429,7 +1429,7 @@ void main() {
             updatedAt: now,
             messages: [
               AiConversationMessage(
-                text: '来自${name}的问题',
+                text: '来自$name的问题',
                 attachments: [
                   HomeChatAttachment(
                     id: 'illustration',
@@ -1444,7 +1444,7 @@ void main() {
                 createdAt: now,
               ),
               AiConversationMessage(
-                text: '来自${name}的回答',
+                text: '来自$name的回答',
                 isUser: false,
                 createdAt: now,
                 agentProcessSummary: '已完成阅读',
