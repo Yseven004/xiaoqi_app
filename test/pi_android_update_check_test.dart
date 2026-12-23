@@ -159,14 +159,14 @@ void main() {
             version: '1.0.1',
             notes: '更新弹窗更简洁\n下载后改为居中轻提示',
             uri: _source.resolve('pi-release.apk'),
-            size: 12345,
+            size: 132838747,
             digest: '0' * 64,
           ),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text('检测到新版本'), findsOneWidget);
-      expect(find.text('1.0.1 · 13KB'), findsOneWidget);
+      expect(find.text('1.0.1 · 132MB'), findsOneWidget);
       expect(find.text('更新弹窗更简洁'), findsOneWidget);
       expect(find.text('下载后改为居中轻提示'), findsOneWidget);
       expect(tester.takeException(), isNull);

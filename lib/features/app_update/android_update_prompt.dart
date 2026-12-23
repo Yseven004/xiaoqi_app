@@ -285,10 +285,12 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
   }
 
   String _formatBytes(int bytes) {
-    if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)}MB';
+    // Match the Android download notification, which uses decimal MB
+    // (132,838,747 bytes -> 132MB, not MiB).
+    if (bytes >= 1000 * 1000) {
+      return '${bytes ~/ (1000 * 1000)}MB';
     }
-    return '${(bytes / 1024).ceil()}KB';
+    return '${(bytes / 1000).ceil()}KB';
   }
 
   List<String> _noteItems(String notes) {
