@@ -9,7 +9,11 @@ $Profile = 'xiaoqi-remote-deploy'
 $InstanceId = 'i-j6cdji1nji415swaliji'
 $Endpoint = 'ecs.cn-hongkong.aliyuncs.com'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$deploy = Join-Path $repo 'xiaoqi_harness/deploy/deploy_current.ps1'
+# The active deploy entry is the local prepare/verify script. This evaluation
+# still drives the retired Alibaba Cloud ECS instance through Cloud Assistant,
+# so it reuses the controller functions from the archived ECS entry. It is not
+# part of the current local production workflow.
+$deploy = Join-Path $repo 'xiaoqi_harness/deploy/legacy/deploy_current.ps1'
 $functions = @('Get-EcsLocalProxy', 'Invoke-AliyunJson', 'Get-OptionalField',
     'Test-EcsConnection', 'Wait-RemoteCommand', 'Invoke-RemoteCommand')
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($deploy, [ref]$null, [ref]$null)

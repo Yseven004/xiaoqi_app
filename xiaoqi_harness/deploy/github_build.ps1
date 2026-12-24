@@ -20,8 +20,11 @@ function Invoke-GitHubBuildApi {
             $status = $null
             if ($failure.PSObject.Properties['StatusCode'] -and $null -ne $failure.StatusCode) { $status = [int]$failure.StatusCode }
             if ($failure.PSObject.Properties['Response'] -and $null -ne $failure.Response) { $status = [int]$failure.Response.StatusCode }
+            # Compare by type name so this also runs under Windows PowerShell 5.1,
+            # where System.Net.Http.HttpRequestException is not a loaded type.
+            $isHttpRequestException = $failure.GetType().FullName -eq 'System.Net.Http.HttpRequestException'
             $transient = if ($null -ne $status) { $status -in @(408,500,502,503,504) } else {
-                $failure -is [Net.Http.HttpRequestException] -or $failure -is [Net.WebException] -or
+                $isHttpRequestException -or $failure -is [Net.WebException] -or
                 $failure -is [TimeoutException] -or $failure -is [Threading.Tasks.TaskCanceledException]
             }
             if (-not $transient) { throw }

@@ -15,3 +15,13 @@
 - 保持账号隔离、资料授权、工具版本、用户历史与书籍关联。外部操作结果不明时先核实，避免重复执行。第三方密钥仅在服务端私有环境使用，不进入客户端、仓库、日志、追踪或回复。
 - 根据改动的实际风险选择验证。分别说明本地实现、自动化、同状态视觉对比、真机和线上验证结果，指出未验证部分。变更 Agent 时说明能力映射、例外和受影响的恢复、分支、工具身份验证结果。
 - 仅客户端、文档或测试修改无需部署，默认留在本地供用户真机验收。生产服务端、部署运行时或两端 API 契约发生实际变化时，由 Agent 按发布要求完成相关检查和 `xiaoqi_harness/deploy/deploy_current.ps1`，失败时保护现有健康服务并报告阻塞。开发交付中注明 `server deployed and verified` 或 `server deployment not needed` 及原因。
+
+## Flutter 热重载
+
+来源：Flutter 官方 Dart and Flutter 插件的 `rules/flutter-hot-reload.md`，工具名已对应到 DSH。
+
+修改 `lib/` 下的 `.dart` 文件后：
+
+1. **不触发的情况**：改动不在 `lib/` 内（如 `test/**`、`integration_test/**`、`benchmark/**`、`test_driver/**`、`example/**`）；或仅改注释、文档字符串、空白。
+2. **发现并连接**：用 `mcp__dart__dtd`（先 `listDtdUris`，再 `connect`，必要时 `listConnectedApps`）或 `mcp__dart__vm_service` 连接正在运行的应用。
+3. **热重载/热重启**：修改 UI 组件（含 StatefulWidget 的 `build` 方法）或简单方法后，立即调用 `mcp__dart__hot_reload`；修改基础逻辑、状态初始化（如 `initState`）、全局/静态状态或 `main()` 后，调用 `mcp__dart__hot_restart`。

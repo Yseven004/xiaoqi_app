@@ -78,3 +78,8 @@ xiaoqi_harness/dsh_manager/ui/dist/
 xiaoqi_harness/deploy/**/*.zip
 xiaoqi_harness/genkit_server/.genkit/
 /.local/intent-scope-*
+
+# Agent harness skill caches installed per workspace (not project code).
+# Project-authored skills that stay tracked (e.g. developing-genkit-dart)
+# remain tracked; the pattern only hides untracked tool caches.
+/.agents/skills/
