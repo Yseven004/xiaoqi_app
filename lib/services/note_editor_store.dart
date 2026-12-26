@@ -342,8 +342,8 @@ extension NoteEditorStore on DatabaseService {
       if (current == null &&
           !noteHasVisibleText(title) &&
           !noteHasBody(ops) &&
-          paper.isEmpty &&
-          attachments.isEmpty) {
+          attachments.isEmpty &&
+          !NotePaper.decode(paper).hasInk) {
         return (note: base, ackSeq: editSeq);
       }
       if (current != null && current.paperJson != base.paperJson) {

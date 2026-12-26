@@ -7,11 +7,14 @@ import 'package:flutter_quill/flutter_quill.dart'
     show FlutterQuillLocalizations, QuillEditor;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:xiaoqi_app/models/note_attachment.dart';
 import 'package:xiaoqi_app/pages/note_editor_page.dart';
 import 'package:xiaoqi_app/pages/note_management_page.dart';
 import 'package:xiaoqi_app/services/database_service.dart';
 import 'package:xiaoqi_app/services/note_editor_backend.dart';
+import 'package:xiaoqi_app/services/note_list_preferences.dart';
 import 'package:xiaoqi_app/widgets/learning_glyph.dart';
 import 'package:xiaoqi_app/widgets/note_editor_canvas.dart';
 
@@ -24,6 +27,7 @@ void main() {
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
     db = await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
     service.useDatabaseForTesting(db);
     await service.createForTesting(db);
@@ -63,6 +67,239 @@ void main() {
     await tester.tap(finder);
     await tester.pumpAndSettle();
   }
+
+  final titleField = find.byWidgetPredicate(
+    (widget) => widget is TextField && widget.decoration?.hintText == '标题',
+  );
+
+  Future<void> openEditor(
+    WidgetTester tester,
+    int? id, {
+    int? notebookId,
+    NoteListPreferences? browser,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [FlutterQuillLocalizations.delegate],
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => NoteEditorPage(
+                  noteId: id,
+                  notebookId: notebookId,
+                  browserPreferences: browser,
+                ),
+              ),
+            ),
+            child: const Text('打开笔记'),
+          ),
+        ),
+      ),
+    );
+    await tap(tester, find.text('打开笔记'));
+    await waitFor(tester, titleField);
+  }
+
+  Future<void> leaveEditor(WidgetTester tester) async {
+    await tap(tester, find.byTooltip('返回笔记列表'));
+    await waitFor(tester, find.text('打开笔记'));
+    expect(titleField, findsNothing);
+  }
+
+  testWidgets('新稿首次保存与移动后无需退出编辑器就记住目标本，空稿不改变记忆', (tester) async {
+    final prefs = (await tester.runAsync(() => NoteListPreferences.load()))!;
+    final source = (await tester.runAsync(
+      () => service.createNotebook(name: '物理'),
+    ))!;
+    final destination = (await tester.runAsync(
+      () => service.createNotebook(name: '实验'),
+    ))!;
+    await prefs.select(null);
+    await openEditor(tester, null, notebookId: source, browser: prefs);
+    expect(prefs.notebook, 0);
+    await tester.enterText(titleField, '加速度');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(prefs.notebook, source);
+    await tap(tester, find.byTooltip('更多'));
+    await tap(tester, find.text('移动到笔记本'));
+    await waitFor(tester, find.widgetWithText(ListTile, '实验'));
+    await tap(tester, find.widgetWithText(ListTile, '实验'));
+    await waitFor(tester, find.textContaining('   |   实验'));
+    expect(prefs.notebook, destination);
+    expect(titleField, findsOneWidget);
+    expect(
+      (await tester.runAsync(service.queryAllNotes))!.single.notebookId,
+      destination,
+    );
+    await leaveEditor(tester);
+  });
+
+  testWidgets('直达已有任务笔记只更新对应任务的选本记忆', (tester) async {
+    final data = (await tester.runAsync(() async {
+      final task = await db.insert('learning_tasks', {
+        'scope': await DatabaseService.currentPrivateNoteScope(),
+        'title': '评估流程',
+      });
+      final notebook = await db.insert('notebooks', {
+        'name': '阅读记录',
+        'task_id': task,
+        'created_at': stamp,
+        'updated_at': stamp,
+      });
+      final id = await seed(title: '任务笔记', notebookId: notebook);
+      return (task: task, notebook: notebook, id: id);
+    }))!;
+    final home = (await tester.runAsync(() => NoteListPreferences.load()))!;
+    final scoped = (await tester.runAsync(
+      () => NoteListPreferences.load(taskId: data.task),
+    ))!;
+    await home.select(null);
+    await openEditor(tester, data.id);
+    expect(scoped.notebook, data.notebook);
+    expect(home.notebook, 0);
+    await leaveEditor(tester);
+  });
+
+  testWidgets('标题保留前导空格，暂时清空可以接着写，清空退出能恢复最后一版', (tester) async {
+    await openEditor(tester, null);
+    const title = '  \u3000 得到的';
+    await tester.enterText(titleField, title);
+    await leaveEditor(tester);
+    final saved = (await tester.runAsync(service.queryAllNotes))!.single;
+    expect(saved.title, title);
+    expect(noteListText(saved).title, '得到的');
+    await openEditor(tester, saved.id);
+    expect(tester.widget<TextField>(titleField).controller!.text, title);
+    await tester.enterText(titleField, '');
+    await tester.pump(const Duration(seconds: 1));
+    expect((await tester.runAsync(service.queryAllNotes))!.single.title, title);
+    await tester.enterText(titleField, '  再写一点');
+    await leaveEditor(tester);
+    expect((await tester.runAsync(service.queryAllNotes))!.single.title, '  再写一点');
+    await openEditor(tester, saved.id);
+    await tester.enterText(titleField, ' \u3000\u200B');
+    await leaveEditor(tester);
+    expect(await tester.runAsync(service.queryAllNotes), isEmpty);
+    expect((await tester.runAsync(service.queryDeletedNotes))!.single.title, '  再写一点');
+    await tester.runAsync(() => service.restoreNotes([saved.id!]));
+    expect((await tester.runAsync(service.queryAllNotes))!.single.title, '  再写一点');
+  });
+
+  testWidgets('新稿只输入空格再退出不落库，正文有内容的笔记可以单独清空标题', (tester) async {
+    await openEditor(tester, null);
+    await tester.enterText(titleField, '　 ');
+    await leaveEditor(tester);
+    expect(await tester.runAsync(() => db.query('notes')), isEmpty);
+    final id = await tester.runAsync(() => seed(title: '原题', body: '正文仍在'));
+    await openEditor(tester, id);
+    await tester.enterText(titleField, '');
+    await leaveEditor(tester);
+    final saved = (await tester.runAsync(service.queryAllNotes))!.single;
+    expect(saved.title, isEmpty);
+    expect(saved.content, contains('正文仍在'));
+  });
+
+  testWidgets('删除最后一个内嵌文件后退出，恢复保留文件记录和正文引用', (tester) async {
+    const file = NoteAttachment(
+      name: '复习资料.pdf',
+      relativePath: 'note_attachments/editor_abc/resource.pdf',
+      kind: 'file',
+      isInline: true,
+      position: 0,
+      createdAt: stamp,
+    );
+    final delta = jsonEncode([
+      attachmentBlock(file),
+      {'insert': '\n'},
+    ]);
+    final id = (await tester.runAsync(() async {
+      final noteId = await seed(delta: delta);
+      await db.insert('note_attachments', file.toMap(forNoteId: noteId));
+      return noteId;
+    }))!;
+    await openEditor(tester, id);
+    final canvas = tester.widget<NoteEditorCanvas>(find.byType(NoteEditorCanvas));
+    canvas.controller.replaceText(0, 1, '', const TextSelection.collapsed(offset: 0));
+    await tester.pump(const Duration(seconds: 1));
+    await leaveEditor(tester);
+    await tester.runAsync(() async {
+      expect(await service.queryAllNotes(), isEmpty);
+      expect((await service.queryDeletedNotes()).single.id, id);
+      await service.restoreNotes([id]);
+      expect((await service.queryAllNotes()).single.contentDelta, delta);
+      final files = await service.queryNoteAttachments(id);
+      expect(files.single.relativePath, file.relativePath);
+    });
+  });
+
+  testWidgets('新稿已自动保存再清空退出，不留下未命名笔记', (tester) async {
+    await openEditor(tester, null);
+    await tester.enterText(titleField, '暂存内容');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final saved = await tester.runAsync(service.queryAllNotes);
+    expect(saved!.single.title, '暂存内容');
+    await tester.enterText(titleField, '');
+    await leaveEditor(tester);
+    expect(await tester.runAsync(service.queryAllNotes), isEmpty);
+    expect((await tester.runAsync(service.queryDeletedNotes))!.single.title, '暂存内容');
+  });
+
+  testWidgets('自动保存失败后清空退出，可回收最后成功保存的内容', (tester) async {
+    final id = await tester.runAsync(() async {
+      final noteId = await seed(title: '原内容');
+      await db.execute(
+        '''CREATE TRIGGER fail_editor_save BEFORE UPDATE OF title ON notes
+        BEGIN SELECT RAISE(ABORT, 'injected failure'); END''',
+      );
+      return noteId;
+    });
+    await openEditor(tester, id);
+    await tester.enterText(titleField, '保存会失败');
+    await tester.pump(const Duration(seconds: 1));
+    await waitFor(tester, find.text('重试'));
+    await tester.runAsync(() => db.execute('DROP TRIGGER fail_editor_save'));
+    await tester.enterText(titleField, '');
+    await leaveEditor(tester);
+    expect((await tester.runAsync(service.queryDeletedNotes))!.single.title, '原内容');
+  });
+
+  testWidgets('空稿冲突时允许重新载入，不提供不会产生副本的另存操作', (tester) async {
+    final id = await tester.runAsync(() => seed(title: '原内容'));
+    await openEditor(tester, id);
+    await tester.enterText(titleField, '');
+    await tester.runAsync(() => db.update(
+      'notes',
+      {'title': '另一窗口写入', 'updated_at': '2026-12-26T00:00:00'},
+      where: 'id=?',
+      whereArgs: [id],
+    ));
+    await tap(tester, find.byTooltip('返回笔记列表'));
+    await waitFor(tester, find.text('重新载入'));
+    expect(find.textContaining('另存'), findsNothing);
+    await tap(tester, find.text('重新载入'));
+    await waitFor(tester, find.text('另一窗口写入'));
+    await leaveEditor(tester);
+    expect((await tester.runAsync(service.queryAllNotes))!.single.title, '另一窗口写入');
+    expect(await tester.runAsync(service.queryDeletedNotes), isEmpty);
+  });
+
+  test('清空时发现其他写入，保留较新的内容并回滚回收批次', () async {
+    final id = await seed(title: '旧标题');
+    final session = await NoteEditorSession.openEditor(noteId: id);
+    await db.update(
+      'notes',
+      {'title': '刚补充的内容', 'updated_at': '2026-12-26T00:00:00'},
+      where: 'id=?',
+      whereArgs: [id],
+    );
+    await expectLater(session.recycleClearedDraft(), throwsStateError);
+    await session.close();
+    expect((await service.queryAllNotes()).single.title, '刚补充的内容');
+    expect(await db.query('note_recycle_batches'), isEmpty);
+  });
 
   void expectRed(String label) {
     final text = find.text(label).evaluate().single.widget as Text;
@@ -311,7 +548,12 @@ void main() {
       );
       await waitFor(tester, title);
       final titleField = tester.widget<TextField>(title);
-      expect(titleField.style?.fontSize, phone ? 23 : 26);
+      expect(titleField.style?.fontSize, 26);
+      expect(
+        titleField.style?.fontSize,
+        tester.widget<QuillEditor>(find.byType(QuillEditor).first)
+            .config.customStyles?.h1?.style.fontSize,
+      );
       expect(titleField.controller?.text, '示例笔记');
       expect(tester.getTopLeft(title).dx, closeTo(phone ? 18 : 44, .5));
       final back = find.byTooltip('返回笔记列表');
@@ -443,6 +685,7 @@ void main() {
       await editor.saveDraft(
         editSeq: 1,
         title: '\u3000\u200B',
+        paperJson: '{"v":1,"titleColor":4282681343}',
         delta: [
           {
             'insert': '\u200B\n',
@@ -468,6 +711,37 @@ void main() {
       expect(saved.note.id, isNotNull);
       expect((await service.queryAllNotes()).single.title, isEmpty);
       expect(noteListText(saved.note), (title: '正文内容', preview: ''));
+    },
+  );
+
+  test(
+    '旧空稿忽略历史内嵌文件，保留独立附件与格式损坏的笔记',
+    () async {
+      final empty = await seed();
+      final pinned = await seed();
+      await db.update('notes', {'is_pinned': 1}, where: 'id=?', whereArgs: [pinned]);
+      final attached = await seed();
+      final damaged = await seed();
+      for (final id in [empty, attached]) {
+        await db.insert('note_attachments', {
+          'note_id': id,
+          'name': '文档.pdf',
+          'relative_path': 'note_attachments/$id.pdf',
+          'is_inline': id == empty ? 1 : 0,
+          'created_at': stamp,
+        });
+      }
+      await db.update(
+        'notes',
+        {'paper_json': '{"v":1,"ink":"unknown"}'},
+        where: 'id=?',
+        whereArgs: [damaged],
+      );
+      final notes = await service.queryAllNotes();
+      expect(notes.map((note) => note.id), unorderedEquals([attached, damaged]));
+      expect((await service.queryNoteAttachments(empty)).single.isInline, isTrue);
+      expect((await service.getNoteById(pinned))!.isPinned, isTrue);
+      expect((await service.queryNotebooks()).single.noteCount, 2);
     },
   );
 

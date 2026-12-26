@@ -204,11 +204,37 @@ class NoteEditorSession {
 
   String? _lastQueuedInput;
 
-  Future<EditorReceipt> flush({required int throughSeq}) async {
-    final receipt =
-        await (_pending ?? Future.value((note: note, ackSeq: ackSeq)));
+  Future<EditorReceipt> flush({
+    required int throughSeq,
+    bool clearedDraft = false,
+  }) async {
+    _checkSession();
+    final pending = _pending;
+    EditorReceipt receipt = (note: note, ackSeq: ackSeq);
+    if (pending != null) {
+      try {
+        receipt = await pending;
+      } catch (_) {
+        // A newer empty edit supersedes the failed save. Do not replay it
+        // on close or advance the revision used by recycleClearedDraft.
+        if (!clearedDraft || throughSeq > ackSeq || !identical(_pending, pending)) {
+          rethrow;
+        }
+        _checkSession();
+        _pending = null;
+        _lastQueuedInput = null;
+        _queued = ackSeq;
+      }
+    }
     if (receipt.ackSeq < throughSeq) throw StateError('请先提交最后一次编辑');
     return receipt;
+  }
+
+  /// The empty edit stays local until exit. Keep the last non-empty snapshot
+  /// in the recycle bin and refuse to remove a concurrent writer's revision.
+  Future<void> recycleClearedDraft() async {
+    _checkSession();
+    await _db.softDelete(note.id!, expectedRevision: baseRevision);
   }
 
   Future<NoteVisualArtifact> readVisualization(String relativePath) async {
@@ -384,6 +410,7 @@ class NoteEditorSession {
       }
       _checkSession();
       await copy.saveDraft(editSeq: 1, title: title, delta: ops, paperJson:paperJson??note.paperJson);
+      if (copy.note.id == null) throw StateError('空白笔记无需另存');
       return copy;
     } catch (_) {
       for (final a in copy._staged.values) {

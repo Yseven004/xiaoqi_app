@@ -15,12 +15,6 @@ enum NoteEditorInsertAction {
   video('视频', PaperIcon.video),
   table('表格', PaperIcon.table),
   visualization('可视化', PaperIcon.visual),
-  sticky('便签', PaperIcon.sticky),
-  sticker('贴纸', PaperIcon.sticker),
-  textbox('文本框', PaperIcon.textbox),
-  formula('公式', PaperIcon.formula),
-  divider('分隔线', PaperIcon.split),
-  focus('重点框', PaperIcon.focus),
   audio('录音', PaperIcon.mic),
   file('文件', PaperIcon.file);
 
@@ -312,14 +306,14 @@ class NoteEditorBottomBar extends StatelessWidget {
                         .clamp(0, 260)
                         .toDouble(),
               ),
-              child: SingleChildScrollView(child: _insert(context)),
+              child: SingleChildScrollView(child: _insert(columns: wide ? 6 : 3)),
             ),
         ],
       ),
     );
   }
 
-  Widget _insert(BuildContext context) => DecoratedBox(
+  Widget _insert({required int columns}) => DecoratedBox(
     decoration: const BoxDecoration(
       border: Border(top: BorderSide(color: noteEditorDivider)),
     ),
@@ -330,7 +324,7 @@ class NoteEditorBottomBar extends StatelessWidget {
           children: [
             for (final entry in NoteEditorInsertAction.values)
               SizedBox(
-                width: bounds.maxWidth / (bounds.maxWidth >= 560 ? 6 : 4),
+                width: bounds.maxWidth / columns,
                 child: Semantics(
                   button: true,
                   child: InkWell(
@@ -346,6 +340,7 @@ class NoteEditorBottomBar extends StatelessWidget {
                           const SizedBox(height: 7),
                           Text(
                             entry.label,
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 14,
                               height: 1.35,

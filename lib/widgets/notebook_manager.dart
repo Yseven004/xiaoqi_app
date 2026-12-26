@@ -161,8 +161,9 @@ Future<bool> _confirmBooks(
 Future<void> _bookAction(
   BuildContext context,
   String action,
-  List<Notebook> targets,
-) async {
+  List<Notebook> targets, {
+  ValueChanged<Notebook>? onSaved,
+}) async {
   if (targets.isEmpty) return;
   final db = DatabaseService();
   final ids = targets.map((b) => b.id!).toList();
@@ -181,7 +182,15 @@ Future<void> _bookAction(
   }
   switch (action) {
     case '编辑':
-      await showNotebookEditor(context: context, notebook: targets.single);
+      final saved = await showNotebookEditor(
+        context: context,
+        notebook: targets.single,
+      );
+      if (saved != null &&
+          context.mounted &&
+          revision == CapabilityCloudSync.instance.emailSessionRevision.value) {
+        onSaved?.call(saved);
+      }
     case '置顶':
     case '取消置顶':
       await db.setNotebooksPinned(ids, action == '置顶');
@@ -198,9 +207,18 @@ Future<void> _bookAction(
 }
 
 class _NotebookManager extends StatefulWidget {
-  const _NotebookManager({this.task, this.select});
+  const _NotebookManager({
+    this.task,
+    this.select,
+    required this.initialOrder,
+    required this.onSaved,
+    required this.onSort,
+  });
   final LearningTask? task;
   final int? select;
+  final NoteListOrder initialOrder;
+  final ValueChanged<Notebook> onSaved;
+  final ValueChanged<NoteListOrder> onSort;
   @override
   State<_NotebookManager> createState() => _ManagerState();
 }
@@ -218,22 +236,19 @@ class _ManagerState extends State<_NotebookManager>
   bool searching = false, busy = false;
   late bool selecting = widget.select != null;
   late final selected = <int>{?widget.select};
-  String order = 'updated';
-  final sorts = const {'updated': '最近编辑', 'created': '创建时间', 'name': '名称'};
+  late NoteListOrder order = widget.initialOrder;
   late Future<(List<Notebook>, List<Note>)> data = _load();
   Future<(List<Notebook>, List<Note>)> _load() async {
     final task = widget.task?.id;
     final status = ['active', 'archived', 'deleted'][tab];
-    final books = await db.queryNotebooks(
-      taskId: task,
-      status: status,
-      sort: order,
-    );
+    final books = await db.queryNotebooks(taskId: task, status: status);
+    order.sortNotebooks(books);
     final notes = switch (status) {
       'archived' => await db.queryAllNotes(taskId: task, archived: true),
       'deleted' => await db.queryDeletedNotes(taskId: task),
       _ => <Note>[],
     };
+    order.sortNotes(notes);
     return (books, notes);
   }
 
@@ -282,7 +297,7 @@ class _ManagerState extends State<_NotebookManager>
       });
       return;
     }
-    await _run(() => _bookAction(context, act, [b]));
+    await _run(() => _bookAction(context, act, [b], onSaved: widget.onSaved));
   }
 
   void _open(Notebook b) {
@@ -558,10 +573,13 @@ class _ManagerState extends State<_NotebookManager>
                           if (tab == 0)
                             TextButton.icon(
                               onPressed: () => _run(() async {
-                                await showNotebookEditor(
+                                final saved = await showNotebookEditor(
                                   context: context,
                                   taskId: widget.task?.id,
                                 );
+                                if (mounted && saved != null) {
+                                  widget.onSaved(saved);
+                                }
                               }),
                               icon: const LearningGlyph(Mark.plus),
                               label: Text(
@@ -622,33 +640,32 @@ class _ManagerState extends State<_NotebookManager>
                               ),
                             ),
                           ),
-                          PopupMenuButton<String>(
+                          PopupMenuButton<NoteListOrder>(
                             constraints: learningMenuBounds,
                             tooltip: '排序',
                             onSelected: (v) {
                               order = v;
+                              widget.onSort(v);
                               _reload();
                             },
-                            itemBuilder: (_) => [
-                              for (final it in sorts.entries)
-                                learningMenuChoice(
-                                  value: it.key,
-                                  checked: it.key == order,
-                                  child: Text(it.value),
-                                ),
-                            ],
+                            itemBuilder: (_) =>
+                                _sortChoices(order, notebooks: true),
                             child: Padding(
                               padding: const EdgeInsets.all(10),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  LearningGlyph(
-                                    Mark.order,
+                                  _sortGlyph(
+                                    order,
+                                    notebooks: true,
                                     size: _tablet ? 17 : 14,
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    sorts[order]!,
+                                    order.notebookLabel,
+                                    semanticsLabel: order.byCreation
+                                        ? '创建时间，${order.direction}'
+                                        : null,
                                     style: TextStyle(
                                       fontSize: _tablet ? 16 : 14,
                                     ),

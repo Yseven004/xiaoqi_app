@@ -2,9 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../features/study_notes/note_element.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:flutter_quill/quill_delta.dart' show Delta;
+// Quill 11.5.1 clones text around inline embeds without the parent line.
+// Its span builder runs on TextLine, which the public barrel does not export.
+// ignore: implementation_imports
+import 'package:flutter_quill/src/editor/widgets/text/text_line.dart' show TextLine;
 import 'package:phosphoricons_flutter/phosphoricons_flutter.dart';
 
 import '../features/study_notes/note_figure.dart';
@@ -18,7 +23,10 @@ import 'note_editor_grid.dart';
 import 'note_editor_host.dart';
 import 'note_editor_selection.dart';
 
-const _paragraphGap = 9.0;
+const _mediaLeadGap = 9.0;
+
+double _noteFontSize(double size, NotePaper paper, bool wide) =>
+    paper.handwriting ? size + (wide ? 3 : 1) : size;
 
 const _bodyCaretSlop = 8.0;
 
@@ -36,12 +44,14 @@ bool noteHitsBodyText(
     affinity: hit.affinity,
   );
   final line = document.querySegmentLeafNode(position.offset).line;
-  if (line == null ||
-      noteIsPageBlockLine(line) ||
-      line.toPlainText().trim().isEmpty) {
+  if (line == null || noteIsPageBlockLine(line)) {
     return false;
   }
   final caret = render.getLocalRectForCaret(position);
+  if (line.length == 1) {
+    // A deliberate empty line remains editable at its insertion point.
+    return caret.inflate(12).contains(render.globalToLocal(globalPosition));
+  }
   var glyphBounds = caret;
   final first = line.documentOffset;
   final last = first + line.length - 1;
@@ -76,6 +86,37 @@ class NoteEditorController extends quill.QuillController {
 
   final bool Function(int, int, Object?)? allowReplacement;
   bool selectionWithoutIme = false;
+  NoteSelectionDrag? _longPressDrag;
+
+  void _extendLongPress(
+    quill.QuillRawEditorState editor,
+    LongPressMoveUpdateDetails details,
+  ) {
+    final render = editor.renderEditor;
+    if (_longPressDrag == null) {
+      final from = details.globalPosition - details.offsetFromOrigin;
+      final anchor = render.globalToLocal(from);
+      _longPressDrag = NoteSelectionDrag(editor, from, (target) {
+        render.selectWordsInRange(
+          render.localToGlobal(anchor),
+          target,
+          SelectionChangedCause.longPress,
+        );
+      });
+    }
+    _longPressDrag!.update(details.globalPosition);
+  }
+
+  void _stopLongPress() {
+    _longPressDrag?.stop();
+    _longPressDrag = null;
+  }
+
+  @override
+  void dispose() {
+    _stopLongPress();
+    super.dispose();
+  }
 
   // These choices belong to this editor, not to the character at the caret.
   // Style.put retains an explicit null, so clearing wins over adjacent ink.
@@ -96,6 +137,18 @@ class NoteEditorController extends quill.QuillController {
     return selection.isCollapsed ? style.mergeAll(_typingColors) : style;
   }
 
+  bool removeQuoteAtStart() {
+    if (readOnly || !selection.isCollapsed || !selection.isValid) return false;
+    final offset = selection.extentOffset;
+    final line = document.querySegmentLeafNode(offset).line;
+    if (line == null || line.documentOffset != offset ||
+        !line.style.attributes.containsKey(quill.Attribute.blockQuote.key)) {
+      return false;
+    }
+    formatNoteParagraphs(this, 'plain');
+    return true;
+  }
+
   @override
   void replaceText(
     int index,
@@ -105,6 +158,11 @@ class NoteEditorController extends quill.QuillController {
     bool ignoreFocus = false,
     bool shouldNotifyListeners = true,
   }) {
+    // Software keyboards can send the newline deletion without a key event.
+    if (data == '' && len == 1 && selection.extentOffset == index + 1 &&
+        removeQuoteAtStart()) {
+      return;
+    }
     // An insertion at a media edge can be redirected to another paragraph.
     // Apply colour only in the replacement that actually inserts the text.
     if (allowReplacement?.call(index, len, data) == false) return;
@@ -197,7 +255,6 @@ class NoteEditorCanvas extends StatelessWidget {
     this.readOnlyText = '',
     this.onLaunchUrl,
     this.contextMenuBuilder,
-    this.onAnnotatedTap,
     this.onContentTap,
     this.onBodyTap,
     this.onBlank,
@@ -225,7 +282,6 @@ class NoteEditorCanvas extends StatelessWidget {
   final String readOnlyText;
   final ValueChanged<String>? onLaunchUrl;
   final quill.QuillEditorContextMenuBuilder? contextMenuBuilder;
-  final bool Function(Offset globalPosition)? onAnnotatedTap;
   final bool Function(Offset globalPosition)? onContentTap;
   final VoidCallback? onBodyTap;
   final VoidCallback? onBlank;
@@ -254,57 +310,67 @@ class NoteEditorCanvas extends StatelessWidget {
           return state is quill.QuillRawEditorState ? state : null;
         }
 
-        Widget editor({required bool showCursor}) => quill.QuillEditor.basic(
-          key: editorKey,
-          controller: controller,
-          focusNode: focusNode,
-          scrollController: pageScrollController,
-          config: noteEditorConfig(
-            host,
-            onLaunchUrl: onLaunchUrl,
-            wide: wide,
-            paper:paper,
-            anchors:anchors,
-            margin: gutter,
-            defaults: textStyles,
-            showCursor: showCursor && !readOnly,
-            contextMenuBuilder: contextMenuBuilder,
-            gestureContext: context,
-            gestureController: controller,
-            selectionFocus: focusNode,
-            renderForSelection: () => rawEditor()?.renderEditor,
-            editorForSelection: rawEditor,
-            onHandleDragCancel: () {
-              final drag = editorKey?.currentState?.dragOffsetNotifier;
-              if (drag != null) drag.value = null;
-            },
-            onAnnotatedTap: onAnnotatedTap,
-            onTapUp: (details, _) {
-              if ((onAnnotatedTap?.call(details.globalPosition) ?? false) ||
-                  (onContentTap?.call(details.globalPosition) ?? false)) {
-                return true;
-              }
-              final x = details.localPosition.dx;
-              if (x < gutter || x > width - 2 * editorInset - gutter) {
-                final render = rawEditor()?.renderEditor;
-                if (render == null ||
-                    !noteHitsBodyText(
-                      render,
-                      controller.document,
-                      details.globalPosition,
-                    )) {
-                  onBlank?.call();
+        void stopSelection(PointerEvent _) {
+          final body = controller;
+          if (body is NoteEditorController) body._stopLongPress();
+        }
+
+        Widget editor({required bool showCursor}) => Listener(
+          onPointerUp: stopSelection,
+          onPointerCancel: stopSelection,
+          child: quill.QuillEditor.basic(
+            key: editorKey,
+            controller: controller,
+            focusNode: focusNode,
+            scrollController: pageScrollController,
+            config: noteEditorConfig(
+              host,
+              onLaunchUrl: onLaunchUrl,
+              wide: wide,
+              paper: paper,
+              anchors: anchors,
+              margin: gutter,
+              defaults: textStyles,
+              // Quill's default caret reveal tracks the start of a range and
+              // would scroll back while the other handle drags past the edge.
+              showCursor: showCursor && !readOnly && controller.selection.isCollapsed,
+              contextMenuBuilder: contextMenuBuilder,
+              gestureContext: context,
+              gestureController: controller,
+              selectionFocus: focusNode,
+              renderForSelection: () => rawEditor()?.renderEditor,
+              editorForSelection: rawEditor,
+              onHandleDragCancel: () {
+                final drag = editorKey?.currentState?.dragOffsetNotifier;
+                if (drag != null) drag.value = null;
+              },
+              onTapUp: (details, _) {
+                if (onContentTap?.call(details.globalPosition) ?? false) {
                   return true;
                 }
-              }
-              final bodyController = controller;
-              if (bodyController is NoteEditorController) {
-                bodyController.selectionWithoutIme = false;
-              }
-              bodyController.skipRequestKeyboard = false;
-              onBodyTap?.call();
-              return false;
-            },
+                final x = details.localPosition.dx;
+                final marginTap = x < gutter || x > width - 2 * editorInset - gutter;
+                if (marginTap || focusNode.hasFocus || titleFocusNode.hasFocus ||
+                    View.of(context).viewInsets.bottom > 0) {
+                  final render = rawEditor()?.renderEditor;
+                  if (render != null && !noteHitsBodyText(
+                    render,
+                    controller.document,
+                    details.globalPosition,
+                  )) {
+                    onBlank?.call();
+                    return true;
+                  }
+                }
+                final bodyController = controller;
+                if (bodyController is NoteEditorController) {
+                  bodyController.selectionWithoutIme = false;
+                }
+                bodyController.skipRequestKeyboard = false;
+                onBodyTap?.call();
+                return false;
+              },
+            ),
           ),
         );
         final article=Column(mainAxisSize:MainAxisSize.min,children:[
@@ -428,7 +494,7 @@ class NoteEditorCanvas extends StatelessWidget {
             children: [
               Padding(
                 padding: EdgeInsets.only(
-                  top: legacyBlockFirst ? lineHeight + _paragraphGap : 0,
+                  top: legacyBlockFirst ? lineHeight + _mediaLeadGap : 0,
                 ),
                 child: editor,
               ),
@@ -476,7 +542,11 @@ class NoteEditorCanvas extends StatelessWidget {
             textDirection:TextDirection.ltr,
           )..layout();
           final ratio=(limits.maxWidth-10)/measure.width;
-          if(ratio>=.70 && ratio<1)size=normalSize*ratio;
+          if (ratio >= .70 && ratio < 1) {
+            // Wrap rather than shrinking the title below its first heading.
+            final minimum = _noteFontSize(noteHeadingOneSize, paper, wide);
+            size = (normalSize * ratio).clamp(minimum, normalSize).toDouble();
+          }
           measure.dispose();
         }
         return TextField(
@@ -493,7 +563,7 @@ class NoteEditorCanvas extends StatelessWidget {
       style: TextStyle(
         fontFamily:paper.handwriting?'MaShanZheng':'NotoSansCJKSC',
         fontFamilyFallback:const ['LXGWWenKai','NotoSansCJKSC'],
-        fontSize:paper.handwriting?size:compact ? 23 : noteTitleSize,
+        fontSize: paper.handwriting ? size : noteTitleSize,
         letterSpacing:paper.handwriting?0:null,
         fontWeight: paper.handwriting? FontWeight.w500:FontWeight.w700,
         color:Color(paper.titleColor),
@@ -503,9 +573,12 @@ class NoteEditorCanvas extends StatelessWidget {
         backgroundColor:paper.template==NoteTemplate.cornell?const Color(0xfffff0a4):null,
         height: 1.4,
       ),
-      decoration: const InputDecoration(
+      decoration: InputDecoration(
         hintText: '标题',
-        hintStyle: TextStyle(color: noteEditorMuted),
+        hintStyle: TextStyle(
+          fontSize: paper.handwriting ? size : noteTitleSize,
+          color: noteEditorMuted,
+        ),
         isDense: true,
         contentPadding: EdgeInsets.zero,
         border: InputBorder.none,
@@ -532,29 +605,26 @@ quill.QuillEditorConfig noteEditorConfig(
   quill.RenderEditor? Function()? renderForSelection,
   quill.QuillRawEditorState? Function()? editorForSelection,
   VoidCallback? onHandleDragCancel,
-  bool Function(Offset globalPosition)? onAnnotatedTap,
   bool Function(TapUpDetails, TextPosition Function(Offset))? onTapUp,
 }) {
   quill.DefaultTextBlockStyle style(
     double size,
-    FontWeight weight,
-    double after, {
-    double before = 0,
+    FontWeight weight, {
     double? inset,
   }) => quill.DefaultTextBlockStyle(
     TextStyle(
       color: noteEditorInk,
       fontFamily: paper.handwriting?'LXGWWenKai':'NotoSansCJKSC',
-      fontSize: paper.handwriting ? size+(wide?3:1):size,
-      height: paper.handwriting ?1.5:1.55,
+      fontSize: _noteFontSize(size, paper, wide),
+      height: paper.handwriting ? 1.5 : size > noteBodySize ? 1.35 : 1.55,
       fontWeight: weight,
     ),
     quill.HorizontalSpacing(inset ?? margin, inset ?? margin),
-    quill.VerticalSpacing(before, after),
-    const quill.VerticalSpacing(0, 0),
+    quill.VerticalSpacing.zero,
+    quill.VerticalSpacing.zero,
     null,
   );
-  final paragraph = style(noteBodySize, FontWeight.w400, _paragraphGap);
+  final paragraph = style(noteBodySize, FontWeight.w400);
   bool isEmbedded(Offset position, {bool includeLinks = true}) =>
       gestureContext != null &&
       noteEditorOwnsEmbeddedTap(
@@ -571,6 +641,16 @@ quill.QuillEditorConfig noteEditorConfig(
     padding: EdgeInsets.zero,
     autoFocus: false,
     showCursor: showCursor,
+    paintCursorAboveText: true,
+    onKeyPressed: (event, _) {
+      if (event.logicalKey == LogicalKeyboardKey.backspace &&
+          (event is KeyDownEvent || event is KeyRepeatEvent) &&
+          gestureController is NoteEditorController &&
+          gestureController.removeQuoteAtStart()) {
+        return KeyEventResult.handled;
+      }
+      return null;
+    },
     placeholder: '正文',
     onTapOutside: (_, focus) => focus.unfocus(),
     onTapDown: gestureController == null
@@ -597,7 +677,20 @@ quill.QuillEditorConfig noteEditorConfig(
     // otherwise replaces the word selected below with an empty selection.
     onSingleLongTapMoveUpdate: selectionFocus == null
         ? null
-        : (details, _) => details.offsetFromOrigin.distance < kTouchSlop,
+        : (details, _) {
+            if (details.offsetFromOrigin.distance < kTouchSlop &&
+                (gestureController is! NoteEditorController ||
+                    gestureController._longPressDrag == null)) {
+              return true;
+            }
+            final editor = editorForSelection?.call();
+            if (gestureController is! NoteEditorController ||
+                editor == null || !editor.mounted) {
+              return false;
+            }
+            gestureController._extendLongPress(editor, details);
+            return true;
+          },
     onSingleLongTapStart: selectionFocus == null
         ? null
         : (details, positionForOffset) {
@@ -605,7 +698,8 @@ quill.QuillEditorConfig noteEditorConfig(
               return true;
             }
             if (gestureController is NoteEditorController) {
-              gestureController.selectionWithoutIme = true;
+              gestureController.selectionWithoutIme = gestureContext == null ||
+                  View.of(gestureContext).viewInsets.bottom == 0;
             }
             // The handles require focus. Consume the focus token here so
             // Quill can display them without opening a platform input session.
@@ -682,18 +776,8 @@ quill.QuillEditorConfig noteEditorConfig(
             if (attribute.key != quill.Attribute.link.key || url is! String) {
               return null;
             }
-            Offset? tapPosition;
             return _NoteLinkRecognizer()
-              ..onTapUp = (details) {
-                tapPosition = details.globalPosition;
-              }
               ..onTap = () {
-                final position = tapPosition;
-                tapPosition = null;
-                if (position != null &&
-                    (onAnnotatedTap?.call(position) ?? false)) {
-                  return;
-                }
                 final leaveInput = host.onLeaveInput;
                 if (leaveInput != null) {
                   leaveInput();
@@ -705,36 +789,63 @@ quill.QuillEditorConfig noteEditorConfig(
           },
     customLeadingBlockBuilder: (_, config) =>
         _noteListMarker(config, host.onLeaveInput),
-    customStyleBuilder: (attribute) => attribute == quill.Attribute.checked
-        ? const TextStyle(color: noteEditorMuted)
-        : const TextStyle(),
+    textSpanBuilder: (context, node, offset, text, style, recognizer) {
+      // Inline colour and highlighting override Quill's block style. Dim
+      // the rendered span only so unchecking restores the original ink.
+      final line = node.parent ?? switch (context.widget) {
+        TextLine(:final line) => line,
+        _ => null,
+      };
+      if (line?.style.attributes[quill.Attribute.list.key] ==
+          quill.Attribute.checked) {
+        style = (style ?? const TextStyle()).copyWith(
+          color: noteEditorMuted,
+          backgroundColor: style?.backgroundColor == null
+              ? null
+              : noteEditorBlockFill,
+          decoration: TextDecoration.combine([
+            ?style?.decoration,
+            TextDecoration.lineThrough,
+          ]),
+          decorationColor: noteEditorMuted,
+        );
+      }
+      return quill.defaultSpanBuilder(context, node, offset, text, style, recognizer);
+    },
     customStyles: quill.DefaultStyles(
       paragraph: paragraph,
-      h1: style(noteHeadingOneSize, FontWeight.w700, 8, before: 14),
-      h2: style(noteHeadingTwoSize, FontWeight.w600, 8, before: 12),
-      h3: style(noteHeadingThreeSize, FontWeight.w600, 6, before: 8),
+      h1: style(noteHeadingOneSize, FontWeight.w700),
+      h2: style(noteHeadingTwoSize, FontWeight.w600),
+      h3: style(noteHeadingThreeSize, FontWeight.w600),
       link: const TextStyle(color: noteEditorSelection),
-      align: style(noteBodySize, FontWeight.w400, 4, inset: 0),
-      quote: defaults?.quote?.copyWith(
-        horizontalSpacing: quill.HorizontalSpacing(margin, margin),
+      align: style(noteBodySize, FontWeight.w400, inset: 0),
+      quote: paragraph.copyWith(
+        style: paragraph.style.copyWith(
+          color: noteEditorMuted,
+          fontSize: _noteFontSize(noteQuoteSize, paper, wide),
+          height: 1.35,
+        ),
+        decoration: const BoxDecoration(
+          border: Border(
+            left: BorderSide(width: _quoteBarWidth, color: Color(0xFFC9CDD3)),
+          ),
+        ),
       ),
       code: defaults?.code?.copyWith(
         horizontalSpacing: quill.HorizontalSpacing(margin, margin),
       ),
-      indent: defaults?.indent?.copyWith(
-        horizontalSpacing: quill.HorizontalSpacing(margin, margin),
-      ),
+      indent: paragraph,
       lists: quill.DefaultListBlockStyle(
         paragraph.style,
         paragraph.horizontalSpacing,
         paragraph.verticalSpacing,
-        const quill.VerticalSpacing(0, 4),
+        quill.VerticalSpacing.zero,
         null,
         defaults?.lists?.checkboxUIBuilder,
-        indentWidthBuilder: _noteListIndent,
+        indentWidthBuilder: _noteBlockIndent,
       ),
       leading: paragraph,
-      placeHolder: style(noteBodySize, FontWeight.w400, 0).copyWith(
+      placeHolder: paragraph.copyWith(
         style: const TextStyle(
           color: noteEditorMuted,
           fontFamily: 'NotoSansCJKSC',
@@ -763,6 +874,8 @@ quill.QuillEditorConfig noteEditorConfig(
 
 class _NoteLinkRecognizer extends TapGestureRecognizer {}
 
+const _quoteBarWidth = 1.5;
+const _quoteTextGap = 6.0;
 const _noteCheckboxSize = 13.0;
 const _noteCheckboxGap = 8.0;
 
@@ -770,22 +883,29 @@ double _noteMarkerColumnWidth(BuildContext context) =>
     MediaQuery.textScalerOf(context).scale(_noteCheckboxSize) +
     _noteCheckboxGap;
 
-quill.HorizontalSpacing _noteListIndent(
+quill.HorizontalSpacing _noteBlockIndent(
   quill.Block block,
   BuildContext context,
   int count,
   quill.LeadingBlockNumberPointWidth markerWidth,
 ) {
+  final attrs = block.style.attributes;
+  final depth = attrs[quill.Attribute.indent.key]?.value as int? ?? 0;
+  // Quill also uses the list indent builder for quotes. Replace only the
+  // default one-em gap and keep each user-added level at the body size.
+  if (attrs.containsKey(quill.Attribute.blockQuote.key)) {
+    final styles = quill.QuillStyles.getStyles(context, false)!;
+    final em = styles.paragraph?.style.fontSize ?? noteBodySize;
+    return quill.HorizontalSpacing(_quoteBarWidth + _quoteTextGap + depth * em, 0);
+  }
   final standard = quill.TextBlockUtils.defaultIndentWidthBuilder(
     block,
     context,
     count,
     markerWidth,
   );
-  final list = block.style.attributes[quill.Attribute.list.key];
+  final list = attrs[quill.Attribute.list.key];
   if (list == null) return standard;
-  final depth =
-      block.style.attributes[quill.Attribute.indent.key]?.value as int? ?? 0;
   final width = MediaQuery.sizeOf(context).width;
   final columnWidth = _noteMarkerColumnWidth(context);
   final available = (width - 2 * notePageInset(context, width) - 48).clamp(

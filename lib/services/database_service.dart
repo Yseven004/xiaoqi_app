@@ -2575,8 +2575,8 @@ class DatabaseService {
     // malformed legacy documents and formatting-only paragraphs are distinct.
     final rows = await db.rawQuery(
       '''
-      SELECT n.id, n.notebook_id, n.content_delta FROM notes n
-      WHERE ${visibleNote('n')} AND n.is_deleted = 0 AND n.is_pinned = 0
+      SELECT n.id, n.notebook_id, n.content_delta, n.paper_json FROM notes n
+      WHERE ${visibleNote('n')} AND n.is_deleted = 0
         AND n.type = 'text' AND n.source_type = 'text_note'
         AND trim(n.title, ?) = '' AND trim(n.content, ?) = ''
         ${notebookId == null ? '' : 'AND n.notebook_id = ?'}
@@ -2584,9 +2584,7 @@ class DatabaseService {
         AND n.book_name = '' AND n.book_page = '' AND n.pdf_path = ''
         AND n.photo_path = '' AND n.original_photo_path = '' AND n.source_photo_path = ''
         AND COALESCE(n.annotations_json, '') = ''
-        AND n.paper_json = ''
-        AND NOT EXISTS (SELECT 1 FROM note_attachments a WHERE a.note_id = n.id)
-        AND NOT EXISTS (SELECT 1 FROM note_body_versions v WHERE v.note_id = n.id)
+        AND NOT EXISTS (SELECT 1 FROM note_attachments a WHERE a.note_id = n.id AND a.is_inline = 0)
         AND NOT EXISTS (SELECT 1 FROM note_comments c WHERE c.note_id = n.id)
         AND NOT EXISTS (SELECT 1 FROM note_chat_sources s WHERE s.note_id = n.id)
         AND NOT EXISTS (SELECT 1 FROM note_book_references b WHERE b.note_id = n.id)
@@ -2599,11 +2597,14 @@ class DatabaseService {
     final empty = <int, int?>{};
     for (final row in rows) {
       try {
-        if (!noteHasBody(noteOperations(row['content_delta'] as String))) {
+        if (!noteHasBody(noteOperations(row['content_delta'] as String)) &&
+            !NotePaper.decode(row['paper_json'] as String).hasInk) {
           empty[row['id'] as int] = row['notebook_id'] as int?;
         }
       } on FormatException {
         // A note with an unreadable document still needs to be reachable.
+      } on TypeError {
+        // Older paper JSON can decode but have invalid ink or marks fields.
       }
     }
     return empty;
@@ -4253,7 +4254,8 @@ class DatabaseService {
   // 软删除
   // ========================
 
-  Future<int> softDelete(int id) => softDeleteNotes([id]);
+  Future<int> softDelete(int id, {String? expectedRevision}) =>
+      _setNotesRecycled([id], deleted: true, expectedRevision: expectedRevision);
 
   Future<int> softDeleteNotes(Iterable<int> noteIds) =>
       _setNotesRecycled(noteIds, deleted: true);
@@ -4261,6 +4263,7 @@ class DatabaseService {
   Future<int> _setNotesRecycled(
     Iterable<int> noteIds, {
     required bool deleted,
+    String? expectedRevision,
   }) async {
     final ids = noteIds.toSet().toList(growable: false);
     if (ids.isEmpty) return 0;
@@ -4284,10 +4287,16 @@ class DatabaseService {
           where:
               '''id IN ($placeholders) AND is_deleted=?
             AND ${visibleNote('notes')}
-            AND ${deleted ? activeNotebook('notes') : _notebookNotDeleted}''',
-          whereArgs: [...chunk, deleted ? 0 : 1, scope ?? '-'],
+            AND ${deleted ? activeNotebook('notes') : _notebookNotDeleted}
+            ${expectedRevision == null ? '' : 'AND updated_at=?'}''',
+          whereArgs: [...chunk, deleted ? 0 : 1, scope ?? '-', ?expectedRevision],
         );
-        if (changed != chunk.length) throw StateError('笔记已变更，请刷新后重试');
+        if (changed != chunk.length) {
+          if (expectedRevision != null) {
+            throw StateError('笔记已被修改，请重新载入');
+          }
+          throw StateError('笔记已变更，请刷新后重试');
+        }
         // A previous book deletion must never restore a later manual deletion.
         await txn.delete(
           'note_recycle_items',

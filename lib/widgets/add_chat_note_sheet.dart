@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 
 import '../features/capabilities/presentation/official_tool_scope.dart';
 import 'learning_glyph.dart';
@@ -10,6 +12,7 @@ import '../models/note_editor_document.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
 import '../services/learning_space_store.dart';
+import '../services/note_list_preferences.dart';
 import '../utils/date_formatter.dart';
 import 'app_toast.dart';
 import 'book_editor_dialog.dart';
@@ -33,18 +36,68 @@ const _heading = TextStyle(
 const _muted = TextStyle(color: Color(0xff666666), fontSize: 12);
 const _summary = TextStyle(color: Color(0xff262626), fontSize: 12);
 
-class AddChatNoteSheet extends StatefulWidget {
+// Use the same row for both directions. The checkmark and caption describe
+// the current sort, while the menu result is the order after the tap.
+List<PopupMenuEntry<NoteListOrder>> _sortChoices(
+  NoteListOrder order, {
+  required bool notebooks,
+}) => [
+  learningMenuChoice(
+    value: NoteListOrder.updated,
+    checked: order == NoteListOrder.updated,
+    child: Text(NoteListOrder.updated.label),
+  ),
+  learningMenuChoice(
+    value: order.nextCreation,
+    checked: order.byCreation,
+    child: Semantics(
+      hint: '点按切换为${order.nextCreation.direction}',
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(NoteListOrder.newest.label),
+          if (order.byCreation) Text(order.direction, style: _muted),
+        ],
+      ),
+    ),
+  ),
+  learningMenuChoice(
+    value: NoteListOrder.name,
+    checked: order == NoteListOrder.name,
+    child: Text(
+      notebooks ? NoteListOrder.name.notebookLabel : NoteListOrder.name.label,
+    ),
+  ),
+];
+
+Widget _sortGlyph(
+  NoteListOrder order, {
+  required bool notebooks,
+  double? size,
+}) => Transform.flip(
+  flipY: order == NoteListOrder.oldest,
+  child: LearningGlyph(
+    notebooks && !order.byCreation ? Mark.order : Mark.sort,
+    size: size,
+  ),
+);
+
+/// The notes browser returns the notebook id after editing. The standalone
+/// excerpt picker completes without reporting a browsing destination.
+class AddChatNoteSheet<T> extends StatefulWidget {
   const AddChatNoteSheet({
     super.key,
     this.taskId,
     this.bookId,
     this.bookName = '',
     this.initialNotebookId,
+    this.onPreferencesLoaded,
     required this.onOpenNote,
     required this.onNoteActions,
     required this.onCreateNote,
     this.active = true,
-    this.choosingTarget=false,
+    this.choosingTarget = false,
     this.expanded = false,
     this.scrollController,
     this.reloadToken = 0,
@@ -55,23 +108,24 @@ class AddChatNoteSheet extends StatefulWidget {
     this.onHeaderDragEnd,
   });
   final int? taskId, bookId, initialNotebookId;
+  final ValueChanged<NoteListPreferences>? onPreferencesLoaded;
   final String bookName;
-  final bool active, expanded,choosingTarget;
+  final bool active, expanded, choosingTarget;
   final int reloadToken;
   final ScrollController? scrollController;
   final VoidCallback? onClose, onToggleExpanded;
   final GestureDragStartCallback? onHeaderDragStart;
   final GestureDragUpdateCallback? onHeaderDragUpdate;
   final GestureDragEndCallback? onHeaderDragEnd;
-  final Future<void> Function(Note) onOpenNote;
+  final Future<T> Function(Note) onOpenNote;
   final Future<void> Function(Note, VoidCallback) onNoteActions;
-  final Future<void> Function({int? notebookId, int? taskId, int? bookId})
+  final Future<T> Function({int? notebookId, int? taskId, int? bookId})
   onCreateNote;
   @override
-  State<AddChatNoteSheet> createState() => _SheetState();
+  State<AddChatNoteSheet<T>> createState() => _SheetState<T>();
 }
 
-class _SheetState extends State<AddChatNoteSheet>
+class _SheetState<T> extends State<AddChatNoteSheet<T>>
     with WidgetsBindingObserver, BookEditorInputFocus {
   final db = DatabaseService();
   final search = TextEditingController();
@@ -85,14 +139,18 @@ class _SheetState extends State<AddChatNoteSheet>
   List<Note> notes = [];
   Map<int, ({String path, bool video})> previews = {};
   LearningTask? task;
-  late int? filter = widget.initialNotebookId;
+  NoteListPreferences? preferences;
+  late int? requested = widget.initialNotebookId;
+  int? filter;
+  bool get unavailable => (requested ?? 0) > 0 && filter == null;
   bool searching = false,
       loading = true,
       error = false,
       busy = false,
       selecting = false;
   int generation = 0;
-  String order = '最近编辑';
+  NoteListOrder order = NoteListOrder.updated;
+  NoteListOrder bookOrder = NoteListOrder.updated;
   @override
   void initState() {
     super.initState();
@@ -100,7 +158,7 @@ class _SheetState extends State<AddChatNoteSheet>
   }
 
   @override
-  void didUpdateWidget(AddChatNoteSheet old) {
+  void didUpdateWidget(AddChatNoteSheet<T> old) {
     super.didUpdateWidget(old);
     if (old.reloadToken != widget.reloadToken) _load();
   }
@@ -127,6 +185,21 @@ class _SheetState extends State<AddChatNoteSheet>
             .firstOrNull;
         if (current == null && widget.taskId != null) throw StateError('任务已移除');
       }
+      if (loading && !widget.choosingTarget) {
+        try {
+          final prefs = await NoteListPreferences.load(
+            taskId: current?.id,
+            bookId: widget.bookId,
+          );
+          if (!mounted || ticket != generation) return;
+          preferences = prefs;
+          requested ??= prefs?.notebook;
+          order = prefs?.notes ?? order;
+          bookOrder = prefs?.books ?? bookOrder;
+        } on MissingPluginException {
+          // The panel remains usable on platforms without local preferences.
+        }
+      }
       final loaded = await (
         db.queryNotebooks(taskId: current?.id),
         db.queryAllNotes(taskId: current?.id),
@@ -136,15 +209,26 @@ class _SheetState extends State<AddChatNoteSheet>
         loaded.$2.where((n) => n.photoPath.isEmpty).map((n) => n.id!),
       );
       if (!mounted || ticket != generation) return;
+      final initial = widget.initialNotebookId;
+      final firstLoad = loading;
+      if (loading && initial != null && loaded.$1.any((b) => b.id == initial)) {
+        unawaited(_remember(preferences?.select(initial)));
+      }
       setState(() {
         task = current;
         books = loaded.$1;
-        notes=widget.choosingTarget?loaded.$2.where(acceptsChatExcerpt).toList():loaded.$2;
+        bookOrder.sortNotebooks(books);
+        notes = widget.choosingTarget
+            ? loaded.$2.where(acceptsChatExcerpt).toList()
+            : loaded.$2;
         previews = images;
-        if (!books.any((b) => b.id == filter)) filter = null;
+        filter = books.any((b) => b.id == requested) ? requested : null;
+        if (widget.choosingTarget) requested = filter;
         if (selecting) selected.retainAll(visible.map((n) => n.id!));
         loading = error = false;
       });
+      final prefs = preferences;
+      if (firstLoad && prefs != null) widget.onPreferencesLoaded?.call(prefs);
     } catch (_) {
       if (mounted && ticket == generation) setState(() => error = true);
     }
@@ -172,47 +256,150 @@ class _SheetState extends State<AddChatNoteSheet>
     });
   }
 
-  void _select(int? id) {
+  Future<void> _remember(Future<bool>? change) async {
+    if (change == null) return;
+    try {
+      if (await change) return;
+    } catch (_) {
+      // Keep the current view even when the preference could not be saved.
+    }
+    if (mounted) AppToast.show(context, '本次选择仅在当前页面生效');
+  }
+
+  void _select(int? id, {bool scroll = true}) {
     setState(() {
+      requested = id ?? 0;
       filter = id;
       selected.clear();
       selecting = false;
     });
-    if (widget.scrollController?.hasClients == true) {
+    unawaited(_remember(preferences?.select(id)));
+    if (scroll && widget.scrollController?.hasClients == true) {
       widget.scrollController!.jumpTo(0);
     }
   }
 
-  Future<void> _manager({int? select}) => _perform(() async {
+  Future<void> _manager() => _perform(_openManager);
+
+  void _onNotebookSaved(Notebook book) {
+    if (!mounted ||
+        widget.choosingTarget ||
+        !book.isActive ||
+        book.id == null ||
+        (task != null && book.taskId != task!.id)) {
+      return;
+    }
+    _select(book.id);
+  }
+
+  Future<void> _openManager({int? select}) async {
     final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
     final id = await Navigator.of(context).push<int>(
       MaterialPageRoute(
         builder: (_) => guardPrivateAnnotationContent(
           revision,
-          _NotebookManager(task: task, select: select),
+          _NotebookManager(
+            task: task,
+            select: select,
+            initialOrder: bookOrder,
+            onSaved: _onNotebookSaved,
+            onSort: (next) {
+              if (!mounted) return;
+              bookOrder = next;
+              unawaited(_remember(preferences?.sort(next, notebooks: true)));
+            },
+          ),
         ),
       ),
     );
-    if (mounted && id != null) _select(id);
+    if (mounted &&
+        revision == CapabilityCloudSync.instance.emailSessionRevision.value &&
+        id != null) {
+      _select(id);
+    }
+  }
+
+  Future<void> _open(Note note) => _perform(() async {
+    // The editor route might never return if the app is closed while writing.
+    final id = note.notebookId;
+    if (!widget.choosingTarget && id != null && id != filter) {
+      await _remember(preferences?.select(id));
+      if (!mounted) return;
+    }
+    await _afterEditor(await widget.onOpenNote(note));
   });
+
+  Future<void> _afterEditor(T result) async {
+    if (!mounted ||
+        widget.choosingTarget ||
+        result is! int ||
+        result == filter) {
+      return;
+    }
+    // A move inside the editor can take the note outside this task.
+    if (task != null && !books.any((book) => book.id == result)) {
+      final saved = await db.getNotebookById(result);
+      if (!mounted || saved?.taskId != task?.id || saved?.isActive != true) {
+        return;
+      }
+    }
+    _select(result, scroll: false);
+  }
+
   Future<void> _create() => _perform(() async {
-    int? id = filter;
-    if (task != null && id == null && books.isNotEmpty) {
+    final currentBooks = widget.choosingTarget
+        ? books
+        : await db.queryNotebooks(taskId: task?.id);
+    if (!mounted) return;
+    int? id = requested == 0 ? null : requested;
+    if (!widget.choosingTarget &&
+        (requested ?? 0) > 0 &&
+        !currentBooks.any((b) => b.id == requested)) {
+      if (currentBooks.isEmpty) {
+        final created = await showNotebookEditor(
+          context: context,
+          taskId: task?.id,
+        );
+        if (!mounted || created == null || created.taskId != task?.id) return;
+        id = created.id;
+      } else {
+        bookOrder.sortNotebooks(currentBooks);
+        id = await _chooseBook(context, currentBooks, '原笔记本不可用，请重新选择');
+      }
+      if (!mounted || id == null) return;
+      _select(id);
+    } else if (task != null && id == null && currentBooks.isNotEmpty) {
       final last = await db.lastTaskNotebook(task!.id);
       if (!mounted) return;
-      id = books.length == 1
-          ? books.single.id
-          : books.any((b) => b.id == last)
+      id = currentBooks.length == 1
+          ? currentBooks.single.id
+          : currentBooks.any((b) => b.id == last)
           ? last
-          : await _chooseBook(context, books, '保存到笔记本');
+          : requested == 0 && !widget.choosingTarget
+          ? _taskDefault(currentBooks)
+          : await _chooseBook(context, currentBooks, '保存到笔记本');
       if (id == null || !mounted) return;
+    } else if (id == null &&
+        requested == 0 &&
+        !widget.choosingTarget &&
+        task == null &&
+        widget.bookId == null) {
+      // If a legacy database has no default yet, the first save creates it.
+      id = currentBooks.where((book) => book.isDefault).firstOrNull?.id;
     }
-    await widget.onCreateNote(
+    final saved = await widget.onCreateNote(
       notebookId: id,
       taskId: task?.id,
       bookId: task == null && id == null ? widget.bookId : null,
     );
+    await _afterEditor(saved);
   });
+
+  // Same fallback as _ensureTaskBook when there is no last task write.
+  int? _taskDefault(List<Notebook> available) => available.reduce((a, b) {
+    final newer = a.updatedAt.compareTo(b.updatedAt);
+    return newer > 0 || (newer == 0 && a.id! > b.id!) ? a : b;
+  }).id;
   void _endSelection() {
     selected.clear();
     selecting = false;
@@ -256,19 +443,9 @@ class _SheetState extends State<AddChatNoteSheet>
     final action = await _bookOptions(context, b);
     if (!mounted || action == null) return;
     if (action == '选择') {
-      final revision = CapabilityCloudSync.instance.emailSessionRevision.value;
-      final selectedId = await Navigator.push<int>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => guardPrivateAnnotationContent(
-            revision,
-            _NotebookManager(task: task, select: b.id),
-          ),
-        ),
-      );
-      if (mounted && selectedId != null) _select(selectedId);
+      await _openManager(select: b.id);
     } else {
-      await _bookAction(context, action, [b]);
+      await _bookAction(context, action, [b], onSaved: _onNotebookSaved);
     }
   });
   Future<void> _act(Note n) async {
@@ -294,15 +471,7 @@ class _SheetState extends State<AddChatNoteSheet>
                       .contains(term)),
         )
         .toList();
-    if (order != '最近编辑') {
-      items.sort(
-        (a, b) => a.isPinned != b.isPinned
-            ? (a.isPinned ? -1 : 1)
-            : order == '按标题'
-            ? a.title.compareTo(b.title)
-            : b.createdAt.compareTo(a.createdAt),
-      );
-    }
+    order.sortNotes(items);
     return items;
   }
 
@@ -409,7 +578,9 @@ class _SheetState extends State<AddChatNoteSheet>
                                     ),
                                     child: Row(
                                       children: [
-                                        if (shelf)
+                                        if (shelf &&
+                                            filter == null &&
+                                            !unavailable)
                                           Expanded(
                                             child: Text(
                                               '笔记本',
@@ -418,10 +589,15 @@ class _SheetState extends State<AddChatNoteSheet>
                                           )
                                         else
                                           Expanded(child: _filter()),
-                                        if (!widget.choosingTarget && OfficialToolScope.allows(
-                                          context,
-                                          noteEditorId,
-                                        ))
+                                        if (!shelf &&
+                                            !widget.choosingTarget &&
+                                            notes.isNotEmpty)
+                                          _sortMenu(),
+                                        if (!widget.choosingTarget &&
+                                            OfficialToolScope.allows(
+                                              context,
+                                              noteEditorId,
+                                            ))
                                           TextButton(
                                             style: TextButton.styleFrom(
                                               padding: EdgeInsets.zero,
@@ -480,41 +656,11 @@ class _SheetState extends State<AddChatNoteSheet>
                                         children: [
                                           Expanded(
                                             child: Text(
-                                              order,
+                                              order.label,
                                               style: _sectionTitle,
                                             ),
                                           ),
-                                          PopupMenuButton<String>(
-                                            tooltip: '笔记排序',
-                                            constraints: learningMenuBounds,
-                                            padding: EdgeInsets.zero,
-                                            child: SizedBox(
-                                              width: 48,
-                                              height: 48,
-                                              child: Align(
-                                                alignment:
-                                                    Alignment.centerRight,
-                                                child: LearningGlyph(
-                                                  Mark.sort,
-                                                  size: _tablet ? 22 : null,
-                                                ),
-                                              ),
-                                            ),
-                                            onSelected: (s) =>
-                                                setState(() => order = s),
-                                            itemBuilder: (_) => [
-                                              for (final s in [
-                                                '最近编辑',
-                                                '创建时间',
-                                                '按标题',
-                                              ])
-                                                learningMenuChoice(
-                                                  checked: order == s,
-                                                  value: s,
-                                                  child: Text(s),
-                                                ),
-                                            ],
-                                          ),
+                                          _sortMenu(),
                                         ],
                                       ),
                                     ),
@@ -557,7 +703,7 @@ class _SheetState extends State<AddChatNoteSheet>
                         dimension: _tablet ? 52 : 48,
                         child: FloatingActionButton(
                           heroTag: null,
-                          tooltip: widget.choosingTarget?'新建笔记并记入':'写笔记',
+                          tooltip: widget.choosingTarget ? '新建笔记并记入' : '写笔记',
                           onPressed: _create,
                           backgroundColor: const Color(0xff202020),
                           foregroundColor: Colors.white,
@@ -608,7 +754,7 @@ class _SheetState extends State<AddChatNoteSheet>
         ] else ...[
           LearningBack(onPressed: widget.onClose),
           Text(
-            widget.choosingTarget?'记入笔记':'笔记',
+            widget.choosingTarget ? '记入笔记' : '笔记',
             style: TextStyle(
               fontSize: _tablet ? 21 : 18,
               fontWeight: FontWeight.bold,
@@ -647,9 +793,31 @@ class _SheetState extends State<AddChatNoteSheet>
       ],
     ),
   );
+  Widget _sortMenu() => PopupMenuButton<NoteListOrder>(
+    tooltip: '笔记排序',
+    constraints: learningMenuBounds,
+    padding: EdgeInsets.zero,
+    onSelected: (next) {
+      setState(() => order = next);
+      unawaited(_remember(preferences?.sort(next, notebooks: false)));
+    },
+    itemBuilder: (_) => _sortChoices(order, notebooks: false),
+    child: SizedBox.square(
+      dimension: 48,
+      child: Align(
+        alignment: widget.expanded ? Alignment.centerRight : Alignment.center,
+        child: Semantics(
+          value: order.byCreation ? '创建时间，${order.direction}' : order.label,
+          child: _sortGlyph(order, notebooks: false, size: _tablet ? 22 : null),
+        ),
+      ),
+    ),
+  );
+
   Widget _filter() {
-    final title =
-        books.where((b) => b.id == filter).firstOrNull?.name ?? '全部笔记';
+    final title = unavailable
+        ? '重新选择笔记本'
+        : books.where((b) => b.id == filter).firstOrNull?.name ?? '全部笔记';
     return PopupMenuButton<int>(
       enabled: books.isNotEmpty,
       constraints: learningMenuBounds,
@@ -658,7 +826,7 @@ class _SheetState extends State<AddChatNoteSheet>
       itemBuilder: (_) => [
         learningMenuChoice(
           value: 0,
-          checked: filter == null,
+          checked: filter == null && !unavailable,
           child: const Text('全部笔记'),
         ),
         for (final book in books)
@@ -852,7 +1020,9 @@ class _SheetState extends State<AddChatNoteSheet>
   Widget _row(Note n) {
     final text = noteListText(n);
     final b = books.where((b) => b.id == n.notebookId).firstOrNull;
-    final date = DateTime.tryParse(n.updatedAt);
+    final date = DateTime.tryParse(
+      order.byCreation ? n.createdAt : n.updatedAt,
+    );
     final time = date == null ? '' : DateFormatter.formatRelativeTime(date);
     void toggle() {
       if (busy) return;
@@ -864,10 +1034,10 @@ class _SheetState extends State<AddChatNoteSheet>
     return Column(
       children: [
         InkWell(
-          onTap: selecting
-              ? toggle
-              : () => _perform(() => widget.onOpenNote(n)),
-          onLongPress: widget.choosingTarget||!OfficialToolScope.allows(context, noteEditorId)
+          onTap: selecting ? toggle : () => _open(n),
+          onLongPress:
+              widget.choosingTarget ||
+                  !OfficialToolScope.allows(context, noteEditorId)
               ? null
               : selecting
               ? toggle
@@ -976,7 +1146,8 @@ class _SheetState extends State<AddChatNoteSheet>
                         ? const SizedBox.shrink()
                         : _preview(snapshot.data!),
                   ),
-                if (!selecting && !widget.choosingTarget &&
+                if (!selecting &&
+                    !widget.choosingTarget &&
                     OfficialToolScope.allows(context, noteEditorId))
                   IconButton(
                     tooltip: '笔记操作',

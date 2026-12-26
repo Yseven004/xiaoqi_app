@@ -98,9 +98,74 @@ class _NoteEditorHandleDrag extends StatefulWidget {
   State<_NoteEditorHandleDrag> createState() => _NoteEditorHandleDragState();
 }
 
+/// Keeps the finger in viewport coordinates, with the word or handle anchored
+/// in the document. Each scroll step needs a fresh hit test, even at rest.
+class NoteSelectionDrag {
+  NoteSelectionDrag(this.editor, this.start, this.onTarget, {
+    this.grabOffset = Offset.zero,
+  }) {
+    final scrollable = Scrollable.maybeOf(editor.context, axis: Axis.vertical);
+    if (scrollable != null) {
+      _autoScroll = EdgeDraggingAutoScroller(
+        scrollable,
+        velocityScalar: 18,
+        onScrollViewScrolled: _trackFinger,
+      );
+    }
+  }
+
+  final quill.QuillRawEditorState editor;
+  final Offset start;
+  final Offset grabOffset;
+  final ValueChanged<Offset> onTarget;
+  Offset? _finger;
+  EdgeDraggingAutoScroller? _autoScroll;
+
+  void update(Offset finger) {
+    _finger = finger;
+    _trackFinger();
+  }
+
+  void stop() {
+    _finger = null;
+    _autoScroll?.stopAutoScroll();
+    _autoScroll = null;
+  }
+
+  void _trackFinger() {
+    final finger = _finger;
+    if (finger == null) return;
+    if (!editor.mounted ||
+        !editor.renderEditor.attached ||
+        !editor.widget.config.focusNode.hasFocus) {
+      stop();
+      return;
+    }
+    var target = finger - grabOffset;
+    final scroll = _autoScroll;
+    if (scroll != null && scroll.scrollable.mounted) {
+      final viewport = scroll.scrollable.context.findRenderObject() as RenderBox;
+      final top = viewport.localToGlobal(Offset.zero).dy;
+      final bottom = top + viewport.size.height;
+      final edge = math.min(32.0, viewport.size.height / 2);
+      if (edge > 0) {
+        // A low grip moving sideways must not cause vertical scrolling.
+        final dy = finger.dy - start.dy;
+        final y = dy < -8 ? target.dy : dy > 8 ? finger.dy : (top + bottom) / 2;
+        scroll.startAutoScrollIfNecessary(Rect.fromCenter(
+          center: Offset(finger.dx, y),
+          width: 1,
+          height: edge * 2,
+        ));
+        target = Offset(target.dx, target.dy.clamp(top + edge / 2, bottom - edge / 2));
+      }
+    }
+    onTarget(target);
+  }
+}
+
 class _NoteEditorHandleDragState extends State<_NoteEditorHandleDrag> {
-  Offset? _grabOffset;
-  Offset? _fingerStart;
+  NoteSelectionDrag? _drag;
   bool _movesStart = false;
 
   void _onDown(DragDownDetails details) {
@@ -126,25 +191,29 @@ class _NoteEditorHandleDragState extends State<_NoteEditorHandleDrag> {
     );
     // The touch target extends well below the text. Moving sideways from a
     // low grab should move the caret along the original row.
-    _grabOffset = details.globalPosition - anchor;
-    _fingerStart = details.globalPosition;
+    _drag?.stop();
+    _drag = NoteSelectionDrag(
+      editor,
+      details.globalPosition,
+      _selectAt,
+      grabOffset: details.globalPosition - anchor,
+    );
   }
 
   void _onStart(DragStartDetails details) {
-    final drag = widget.editorForDrag()?.widget.dragOffsetNotifier;
-    final grabOffset = _grabOffset;
-    if (drag != null && grabOffset != null) {
-      drag.value = details.globalPosition - grabOffset;
+    final drag = _drag;
+    if (drag != null) {
+      drag.editor.widget.dragOffsetNotifier?.value = details.globalPosition - drag.grabOffset;
     }
   }
 
-  void _onUpdate(DragUpdateDetails details) {
-    final editor = widget.editorForDrag();
-    final grabOffset = _grabOffset;
-    if (editor == null || !editor.mounted || grabOffset == null) return;
+  void _onUpdate(DragUpdateDetails details) => _drag?.update(details.globalPosition);
+
+  void _selectAt(Offset target) {
+    final editor = _drag?.editor;
+    if (!mounted || editor == null) return;
     final controller = editor.widget.controller;
     final drag = editor.widget.dragOffsetNotifier;
-    final target = details.globalPosition - grabOffset;
     if (drag != null) drag.value = target;
     final position = editor.renderEditor.getPositionForOffset(target);
     final selection = controller.selection;
@@ -174,40 +243,19 @@ class _NoteEditorHandleDragState extends State<_NoteEditorHandleDrag> {
         controller.skipRequestKeyboard = skipKeyboard;
       }
     }
-    editor.bringIntoView(
-      _revealPosition(editor, position, details.globalPosition),
-    );
-  }
-
-  TextPosition _revealPosition(
-    quill.QuillRawEditorState editor,
-    TextPosition caret,
-    Offset finger,
-  ) {
-    final start = _fingerStart;
-    final render = editor.renderEditor;
-    final viewport = RenderAbstractViewport.maybeOf(render);
-    if (start == null || viewport is! RenderBox) return caret;
-    final box = viewport as RenderBox;
-    final top = box.localToGlobal(Offset.zero).dy;
-    final bottom = top + box.size.height;
-    const edge = 12.0;
-    // Keep the selection anchored as usual. At an intentional vertical drag
-    // into a viewport edge, reveal the text the finger is reaching toward.
-    if (finger.dy < top + edge && finger.dy < start.dy - edge) {
-      return render.getPositionForOffset(finger.translate(0, -edge));
-    }
-    if (finger.dy > bottom - edge && finger.dy > start.dy + edge) {
-      return render.getPositionForOffset(finger.translate(0, edge));
-    }
-    return caret;
   }
 
   void _finish() {
-    _grabOffset = null;
-    _fingerStart = null;
+    _drag?.stop();
+    _drag = null;
     final drag = widget.editorForDrag()?.widget.dragOffsetNotifier;
     if (drag != null) drag.value = null;
+  }
+
+  @override
+  void dispose() {
+    _drag?.stop();
+    super.dispose();
   }
 
   @override
@@ -260,14 +308,12 @@ class NoteEditorSelectionMenu extends StatefulWidget {
     required this.controller,
     required this.onCopy,
     required this.onLink,
-    required this.onComment,
   });
 
   final quill.QuillRawEditorState editor;
   final quill.QuillController controller;
   final VoidCallback onCopy;
   final ValueChanged<TextSelection> onLink;
-  final ValueChanged<TextSelection> onComment;
 
   @override
   State<NoteEditorSelectionMenu> createState() =>
@@ -341,8 +387,6 @@ class _NoteEditorSelectionMenuState extends State<NoteEditorSelectionMenu> {
         _NoteSelectionAction(label:'粘贴',onTap: !editor.pasteEnabled ||
             _clipboard.value==ClipboardStatus.notPasteable ? null : (_)=>editor.pasteText(cause)),
         _NoteSelectionAction(label:'全选',onTap:(_)=>editor.selectAll(cause)),
-        _NoteSelectionAction(label:'评论',icon:PhosphorIconsRegular.chatCenteredText,
-            onTap:(_)=>widget.onComment(controller.selection)),
         _NoteSelectionAction(label:'链接',icon:PhosphorIconsRegular.link,
             onTap:(_)=>widget.onLink(controller.selection)),
       ],
@@ -522,13 +566,13 @@ class _NoteSelectionAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact=compactNoteEditor(context);
     return NoteEditorPressable(
-      targetSize:44,
+      targetSize:48,
       onTap:onTap,
       shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(8)),
       child:Padding(
-        padding:EdgeInsets.symmetric(horizontal:compact?9:13),
+        padding:EdgeInsets.symmetric(horizontal:compact?10:13),
         child:ConstrainedBox(
-          constraints:const BoxConstraints(minHeight:46),
+          constraints:const BoxConstraints(minHeight:48),
           child:Row(mainAxisSize:MainAxisSize.min,children:[
           if(icon != null)...[
             Icon(icon,size:compact?16:18,color:noteEditorInk),

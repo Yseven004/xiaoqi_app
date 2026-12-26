@@ -41,7 +41,9 @@ Future<void> loadFonts() async {
   }
   final files = jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
   for (final f in files.where(
-    (f) => f['family'].toString().contains('Phosphor') || f['family'] == 'MaterialIcons',
+    (f) => f['family'].toString().contains('Phosphor') ||
+        f['family'].toString().startsWith('packages/flutter_math_fork/KaTeX_') ||
+        f['family'] == 'MaterialIcons',
   )) {
     final loader = FontLoader(f['family']);
     for (final path in f['fonts']) {

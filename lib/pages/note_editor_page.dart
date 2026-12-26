@@ -19,7 +19,6 @@ import '../features/capabilities/data/capability_cloud_sync.dart';
 import '../models/note.dart';
 import '../features/study_notes/note_ink.dart';
 import '../features/study_notes/note_document_view.dart';
-import '../features/study_notes/note_element.dart';
 import '../features/study_notes/note_recording.dart';
 import '../features/study_notes/note_print.dart';
 import '../features/study_notes/note_paper.dart';
@@ -30,10 +29,10 @@ import '../services/database_service.dart';
 import '../services/learning_space_store.dart';
 import '../services/note_editor_backend.dart';
 import '../services/note_editor_block_ops.dart';
+import '../services/note_list_preferences.dart';
 import '../widgets/app_toast.dart';
 import '../widgets/note_editor_blocks.dart';
 import '../widgets/note_editor_bar.dart';
-import '../widgets/note_editor_annotation.dart';
 import '../widgets/companion_annotation_sheet.dart'
     show guardPrivateAnnotationContent;
 import '../widgets/note_editor_canvas.dart';
@@ -63,6 +62,7 @@ class NoteEditorPage extends StatefulWidget {
     this.bookId,
     this.bookName = '',
     this.draftKey,
+    this.browserPreferences,
     this.pdfRequest,
   });
 
@@ -71,6 +71,7 @@ class NoteEditorPage extends StatefulWidget {
   final int? bookId;
   final String bookName;
   final String? draftKey;
+  final NoteListPreferences? browserPreferences;
 
   /// Present the same system sheet after a single, explicit approval.
   /// null means dismissed; true means presented, never proof of delivery.
@@ -96,7 +97,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   final _printRoot=GlobalKey();
   bool _handledPdfRequest=false;
   final _quillKey = GlobalKey<quill.QuillEditorState>();
-  final _annotationsKey = GlobalKey<NoteEditorAnnotationState>();
+  final _viewportKey = GlobalKey();
   final _selectedMedia = ValueNotifier<int?>(null);
   final _mediaCaret = ValueNotifier<NoteMediaCaret?>(null);
   final _mediaCaretKey = GlobalKey();
@@ -358,6 +359,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   int _nextSeq = 1;
   int _latestSeq = 0;
   int _submittedSeq = 0;
+  int? _clearedSeq;
+  bool get _pendingClear => _clearedSeq == _latestSeq;
   Timer? _saveTimer;
   String _placeName = '';
   String _lastTitle = '';
@@ -505,7 +508,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final selection = _controller?.selection;
     final editor =
         _quillKey.currentState?.editableTextKey.currentState?.renderEditor;
-    final viewport = _annotationsKey.currentContext?.findRenderObject();
+    final viewport = _viewportKey.currentContext?.findRenderObject();
     if (selection == null ||
         !selection.isValid ||
         editor == null ||
@@ -563,6 +566,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           : await NoteEditorSession.openEditor(noteId: noteId);
       if (!mounted) return;
       _session = session;
+      _clearedSeq = null;
       _resetPaper(session.note);
       _legacyReadOnly = session.readOnly;
       _nextSeq = session.ackSeq + 1;
@@ -652,6 +656,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   Future<void> _loadPlaceName(NoteEditorSession session) async {
     final note = session.note;
+    final account = CapabilityCloudSync.instance.emailSessionRevision;
+    final revision = account.value;
+    bool current() => mounted && identical(_session, session) &&
+        revision == account.value && note.notebookId == session.note.notebookId;
     var name = '';
     try {
       if (note.notebookId == null && widget.taskId != null) {
@@ -663,18 +671,31 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                 ?.title ??
             '';
       }
-      if (note.notebookId != null) {
-        final notebooks = await _db.queryNotebooks();
-        for (final notebook in notebooks) {
-          if (notebook.id == note.notebookId) {
-            name = notebook.name;
-            break;
+      if (note.notebookId case final int id) {
+        final notebook = await _db.getNotebookById(id);
+        if (!current()) return;
+        if (notebook != null && notebook.isActive) {
+          name = notebook.name;
+          // Persist on actual entry, first save and move. An app may be
+          // closed without popping the route. PDF-only routes are passive.
+          if (note.id != null && widget.pdfRequest == null) {
+            final prefs = widget.browserPreferences ??
+                await NoteListPreferences.load(
+                  taskId: widget.taskId ?? notebook.taskId,
+                  bookId: widget.bookId,
+                );
+            if (current() && prefs != null &&
+                (prefs.taskId == null || prefs.taskId == notebook.taskId) &&
+                prefs.notebook != id) {
+              await prefs.select(id);
+            }
           }
         }
       }
     } catch (_) {
-      name = '';
+      // Local preferences must never prevent opening or saving a note.
     }
+    if (!current()) return;
     if (name.isEmpty) name = note.bookName.trim();
     if (name.isEmpty) name = widget.bookName.trim();
     _placeName = name.isEmpty ? '默认笔记本' : name;
@@ -799,18 +820,38 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (session == null || controller == null) return false;
     if (_legacyReadOnly) return true;
     _saveTimer?.cancel();
-    final previouslySaved = _submittedSeq;
     while (mounted &&
         identical(_session, session) &&
+        !_pendingClear &&
         _latestSeq > _submittedSeq) {
       final seq = _latestSeq;
       final ops = noteOpsForSave(controller.document);
       try {
         if (ops == null) throw const FormatException('正文格式无法保存，请检查后重试');
-        final title=_titleController.text.trim();
+        final title = _titleController.text;
         final paperJson=await _ink.save();
         if (!mounted || !identical(_session, session)) return false;
         if(seq!=_latestSeq)continue;
+        // A pause between select-all/delete and typing must not replace the
+        // recoverable document with a blank version. Commit only on exit.
+        final note = session.note;
+        if (note.id != null &&
+            !noteHasVisibleText(title) &&
+            !noteHasBody(ops) &&
+            !NotePaper.decode(paperJson).hasInk &&
+            // Inline files can belong to older versions. Live embeds have
+            // already been checked by noteHasBody, including image-only notes.
+            session.attachments.every((attachment) => attachment.isInline) &&
+            note.photoPath.isEmpty &&
+            note.sourcePhotoPath.isEmpty &&
+            note.originalPhotoPath.isEmpty &&
+            note.pdfPath.isEmpty &&
+            note.capturePageId == null &&
+            (note.annotationsJson ?? '').isEmpty) {
+          _clearedSeq = seq;
+          _saveError = null;
+          break;
+        }
         final receipt = await session.saveDraft(
           paperJson:paperJson,
           editSeq: seq,
@@ -848,6 +889,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         }
         _submittedSeq = receipt.ackSeq;
         _saveError = null;
+        if (receipt.note.id != null &&
+            (note.id == null || receipt.note.notebookId != note.notebookId)) {
+          await _loadPlaceName(session);
+        }
       } catch (error) {
         if (mounted && identical(_session, session)) {
           setState(() {
@@ -860,10 +905,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
     if (mounted && identical(_session, session)) {
       setState(() => _saveState = _SaveState.saved);
-      if (_submittedSeq != previouslySaved) {
-        final annotations = _annotationsKey.currentState;
-        if (annotations != null) unawaited(annotations.reload());
-      }
     }
     return true;
   }
@@ -877,8 +918,11 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         if (!await _submit() || !mounted || !identical(_session, session)) {
           return false;
         }
-        await session.flush(throughSeq: _submittedSeq);
-      } while (mounted && _latestSeq > _submittedSeq);
+        await session.flush(
+          throughSeq: _submittedSeq,
+          clearedDraft: _pendingClear,
+        );
+      } while (mounted && !_pendingClear && _latestSeq > _submittedSeq);
       return mounted;
     } catch (error) {
       if (mounted) {
@@ -892,6 +936,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   }
 
   Future<void> _retry() async {
+    if (_pendingClear) return _finish();
     await _submitAndFlush();
   }
 
@@ -1107,14 +1152,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         return;
       }
       final note = session.note;
+      final cleared = _pendingClear && !_readOnly;
+      if (cleared) await session.recycleClearedDraft();
       await session.close();
       if (!mounted) return;
       _allowPop = true;
-      Navigator.of(context).pop(
-        note.id == null || !_didChange
-            ? const NoteEditorResult.unchanged()
-            : NoteEditorResult.saved(note),
-      );
+      final result = switch (note.id) {
+        null => const NoteEditorResult.unchanged(),
+        _ when cleared => NoteEditorResult.deleted(note),
+        _ when _didChange => NoteEditorResult.saved(note),
+        _ => const NoteEditorResult.unchanged(),
+      };
+      Navigator.of(context).pop(result);
     } catch (error) {
       _finishing = false;
       if (mounted) {
@@ -1146,7 +1195,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (session == null || controller == null) return;
     final ops = noteOpsForSave(controller.document);
     if (ops == null) return;
-    final title = _titleController.text.trim();
+    final title = _titleController.text;
     setState(() => _busy = true);
     try {
       final copy = await session.saveAsCopy(title: title, delta: ops,paperJson:await _ink.save());
@@ -1155,6 +1204,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       } catch (_) {}
       if (!mounted) return;
       _session = copy;
+      _clearedSeq = null;
       _nextSeq = copy.ackSeq + 1;
       _latestSeq = 0;
       _submittedSeq = 0;
@@ -1324,7 +1374,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       }
       final render =
           _quillKey.currentState?.editableTextKey.currentState?.renderEditor;
-      final viewport = _annotationsKey.currentContext?.findRenderObject();
+      final viewport = _viewportKey.currentContext?.findRenderObject();
       if (render == null ||
           !render.attached ||
           !render.hasSize ||
@@ -1381,7 +1431,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final controller = _controller;
     final render =
         _quillKey.currentState?.editableTextKey.currentState?.renderEditor;
-    final viewport = _annotationsKey.currentContext?.findRenderObject();
+    final viewport = _viewportKey.currentContext?.findRenderObject();
     final source = details.data.offset();
     final drop = details.data.pointerAt(details.offset);
     if (_readOnly ||
@@ -1402,8 +1452,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     if (original == null ||
         original.documentOffset != source ||
         original.length != 2 ||
-        (!noteIsFullWidthMedia({'insert': original.toDelta().first.data}) &&
-         noteOpKey({'insert':original.toDelta().first.data})!=noteElementKey)) {
+        !noteIsFullWidthMedia({'insert': original.toDelta().first.data})) {
       return null;
     }
 
@@ -1753,22 +1802,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         _insertBlock(notePlaceholderOp('video', blockId: _newBlockId()));
       case NoteEditorInsertAction.audio:
         await _pickInline('audio',record:true);
-      case NoteEditorInsertAction.sticky:
-      case NoteEditorInsertAction.sticker:
-      case NoteEditorInsertAction.formula:
-      case NoteEditorInsertAction.textbox:
-      case NoteEditorInsertAction.focus:
-      case NoteEditorInsertAction.divider:
-        final revision=CapabilityCloudSync.instance.emailSessionRevision.value;
-        final controller=_controller;
-        _unfocusInputs();
-        final updated=await editNoteElement(context,action,{'blockId':_newBlockId(),'kind':action.name});
-        if (!mounted || _readOnly || _controller != controller ||
-            CapabilityCloudSync.instance.emailSessionRevision.value != revision ||
-            updated == null) {
-          return;
-        }
-        _insertBlock(noteElementOp(updated));
       case NoteEditorInsertAction.file:
         await _pickInline('file');
       case NoteEditorInsertAction.table:
@@ -2243,6 +2276,12 @@ class _NoteEditorPageState extends State<NoteEditorPage>
           _generations.value[blockId]?.operationId != operationId) {
         return;
       }
+      // Keep the cleared editor and its original revision. A result written
+      // in the meantime must trigger the conflict check on exit.
+      if (_pendingClear) {
+        _setGeneration(blockId, const NoteGenerationView());
+        return;
+      }
       if (session.baseRevision.compareTo(note.updatedAt) < 0) {
         session.acceptDocument(note);
       }
@@ -2314,8 +2353,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     }
   }
 
-  // --------------------------------------------------------------- comments
-
   // ---------------------------------------------------------------- history
 
   Future<void> _openHistory(BuildContext anchor) async {
@@ -2354,16 +2391,18 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     try {
       final restored = await session.restoreVersion(
         versionId,
-        throughSeq: _latestSeq,
+        throughSeq: _submittedSeq,
       );
       if (!mounted) return false;
+      _latestSeq = _submittedSeq;
+      _clearedSeq = null;
       _didChange = true;
       _suppressEdits = true;
       _resetPaper(restored);
       _titleController.text = restored.title;
       _suppressEdits = false;
       _adoptOps(session.delta);
-      _annotationsKey.currentState?.reload();
+
       setState(() {});
       return true;
     } catch (error) {
@@ -2383,7 +2422,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         approved?.call() == false) {
       return false;
     }
-    if (note.id == null) {
+    if (note.id == null || _pendingClear) {
       AppToast.show(context, '空白笔记无法分享');
       return false;
     }
@@ -2460,7 +2499,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     final revision = account.value;
     if (session == null || !await _submitAndFlush() || !mounted) return;
     final id = session.note.id;
-    if (id == null && widget.taskId == null) {
+    if (_pendingClear || (id == null && widget.taskId == null)) {
       AppToast.show(context, '保存笔记后才能移动');
       return;
     }
@@ -2569,7 +2608,10 @@ class _NoteEditorPageState extends State<NoteEditorPage>
         MaterialPageRoute(
           builder: (_) => guardPrivateAnnotationContent(
             revision,
-            NoteEditorPage(noteId: id),
+            NoteEditorPage(
+              noteId: id,
+              browserPreferences: widget.browserPreferences,
+            ),
           ),
         ),
       );
@@ -2608,7 +2650,11 @@ class _NoteEditorPageState extends State<NoteEditorPage>
   String _describe(Object error) {
     if (error is StateError) {
       final message = error.message;
-      if (message.contains('已被修改')) return '笔记已被其他会话修改，请重新载入或另存';
+      if (message.contains('已被修改')) {
+        return _pendingClear
+            ? '笔记已被其他会话修改，请重新载入'
+            : '笔记已被其他会话修改，请重新载入或另存';
+      }
       if (message.contains('账号')) return '账号已切换，请重新打开笔记';
       if (message.contains('序号')) return '保存序号已过期，请重试';
       return message;
@@ -2658,7 +2704,8 @@ class _NoteEditorPageState extends State<NoteEditorPage>
                 NoteEditorTextButton(label: '重试', onPressed: _retry),
                 if (conflict) ...[
                   NoteEditorTextButton(label: '重新载入', onPressed: _reload),
-                  NoteEditorTextButton(label: '另存', onPressed: _saveAsCopy),
+                  if (!_pendingClear)
+                    NoteEditorTextButton(label: '另存', onPressed: _saveAsCopy),
                 ],
               ],
             ),
@@ -2670,9 +2717,7 @@ class _NoteEditorPageState extends State<NoteEditorPage>
 
   void _blankTap() {
     if(_panel!=null)setState(()=>_panel=null);
-    if (_annotationsKey.currentState?.dismiss() == true) return;
-    _quillKey.currentState?.editableTextKey.currentState?.hideToolbar();
-    _unfocusInputs();
+    _endSelection();
   }
 
   void _canvasPointerDown(PointerDownEvent _) {
@@ -2725,17 +2770,9 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     return NoteEditorSelectionMenu(
       editor: editor,
       controller: controller,
-      onCopy: () {
-        editor.copySelection(SelectionChangedCause.toolbar);
-        _unfocusInputs();
-      },
+      onCopy: () => editor.copySelection(SelectionChangedCause.toolbar),
       onLink: (selection) {
         unawaited(_insertLink(selection, editor));
-      },
-      onComment: (selection) {
-        editor.hideToolbar();
-        _unfocusInputs();
-        _annotationsKey.currentState?.openSelection(selection);
       },
     );
   }
@@ -2761,8 +2798,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       readOnlyText: _session?.note.content ?? '',
       onLaunchUrl: _onLaunchUrl,
       contextMenuBuilder: _readOnly ? null : _selectionMenu,
-      onAnnotatedTap: (position) =>
-          _annotationsKey.currentState?.openMarkedTextAt(position) ?? false,
       onContentTap: _contentTap,
       onBodyTap: _clearMediaEdge,
       onBlank: _blankTap,
@@ -2771,66 +2806,59 @@ class _NoteEditorPageState extends State<NoteEditorPage>
     );
     return _readOnly
         ? canvas
-        : NoteEditorAnnotation(
-            key: _annotationsKey,
-            editorKey: _quillKey,
-            controller: controller,
-            scrollController: _pageScroll,
-            session: session,
-            flush: _submitAndFlush,
-            child: DragTarget<NoteMediaDrag>(
-              hitTestBehavior: HitTestBehavior.opaque,
-              onMove: _trackMediaDrag,
-              onLeave: (_) => _clearMediaDrag(),
-              onAcceptWithDetails: _acceptMediaDrag,
-              builder: (_, _, _) => Stack(
-                fit: StackFit.expand,
-                children: [
-                  Listener(onPointerDown: _canvasPointerDown, child: canvas),
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: ValueListenableBuilder<_MediaDropGuide?>(
-                        valueListenable: _mediaDropGuide,
-                        builder: (_, guide, _) {
-                          if (guide == null) return const SizedBox.shrink();
-                          final (rail: rail, alignX: alignX, gapY: gapY) =
-                              guide;
-                          return Stack(
-                            children: [
-                              if (alignX != null)
-                                Positioned(
-                                  left: alignX,
-                                  top: rail.top,
-                                  bottom: 0,
-                                  width: 1,
-                                  child: ColoredBox(
-                                    key: const ValueKey(
-                                      'media-alignment-guide',
-                                    ),
-                                    color: noteEditorSelection.withValues(
-                                      alpha: .28,
-                                    ),
+        : DragTarget<NoteMediaDrag>(
+            key: _viewportKey,
+            hitTestBehavior: HitTestBehavior.opaque,
+            onMove: _trackMediaDrag,
+            onLeave: (_) => _clearMediaDrag(),
+            onAcceptWithDetails: _acceptMediaDrag,
+            builder: (_, _, _) => Stack(
+              fit: StackFit.expand,
+              children: [
+                Listener(onPointerDown: _canvasPointerDown, child: canvas),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder<_MediaDropGuide?>(
+                      valueListenable: _mediaDropGuide,
+                      builder: (_, guide, _) {
+                        if (guide == null) return const SizedBox.shrink();
+                        final (rail: rail, alignX: alignX, gapY: gapY) =
+                            guide;
+                        return Stack(
+                          children: [
+                            if (alignX != null)
+                              Positioned(
+                                left: alignX,
+                                top: rail.top,
+                                bottom: 0,
+                                width: 1,
+                                child: ColoredBox(
+                                  key: const ValueKey(
+                                    'media-alignment-guide',
+                                  ),
+                                  color: noteEditorSelection.withValues(
+                                    alpha: .28,
                                   ),
                                 ),
-                              if (gapY != null)
-                                Positioned(
-                                  left: rail.left,
-                                  top: gapY,
-                                  width: rail.width,
-                                  height: 2,
-                                  child: const ColoredBox(
-                                    key: ValueKey('media-insertion-guide'),
-                                    color: noteEditorSelection,
-                                  ),
+                              ),
+                            if (gapY != null)
+                              Positioned(
+                                left: rail.left,
+                                top: gapY,
+                                width: rail.width,
+                                height: 2,
+                                child: const ColoredBox(
+                                  key: ValueKey('media-insertion-guide'),
+                                  color: noteEditorSelection,
                                 ),
-                            ],
-                          );
-                        },
-                      ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           );
   }
@@ -2874,7 +2902,6 @@ class _NoteEditorPageState extends State<NoteEditorPage>
       canPop: _allowPop,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_annotationsKey.currentState?.dismiss() == true) return;
         _backFromEditor();
       },
       child: _accessibleEditor(Scaffold(

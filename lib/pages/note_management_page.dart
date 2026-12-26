@@ -9,6 +9,7 @@ import '../models/note_editor_document.dart';
 import '../models/note_editor_result.dart';
 import '../models/notebook.dart';
 import '../services/database_service.dart';
+import '../services/note_list_preferences.dart';
 import '../widgets/add_chat_note_sheet.dart';
 import '../widgets/learning_controls.dart';
 import '../widgets/app_toast.dart';
@@ -49,6 +50,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
   final _accountRevision = CapabilityCloudSync.instance.emailSessionRevision;
 
   int _reloadToken = 0;
+  NoteListPreferences? _browserPreferences;
   bool _expanded = false;
   double _compactSize = 0.6;
   double _availableHeight = 1;
@@ -63,6 +65,10 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
   @override
   void didUpdateWidget(covariant NoteManagementPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.taskId != oldWidget.taskId ||
+        widget.initialBookId != oldWidget.initialBookId) {
+      _browserPreferences = null;
+    }
     if (widget.active && !oldWidget.active) {
       _reloadToken++;
     }
@@ -77,6 +83,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
 
   void _reloadForAccount() {
     setState(() {
+      _browserPreferences = null;
       _reloadToken++;
     });
   }
@@ -134,17 +141,17 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
     );
   }
 
-  Future<void> _openNote(Note note) async {
+  Future<int?> _openNote(Note note) async {
     final id = note.id;
-    if (id == null) return;
+    if (id == null) return null;
     final revision = _accountRevision.value;
     FocusManager.instance.primaryFocus?.unfocus();
     try {
       final current = await _db.getNoteById(id);
-      if (!mounted || revision != _accountRevision.value) return;
+      if (!mounted || revision != _accountRevision.value) return null;
       if (current == null || current.isDeleted != 0) {
         _reload();
-        return;
+        return null;
       }
       if (canOpenNoteEditor(current)) {
         final result = await Navigator.of(context, rootNavigator: true)
@@ -152,12 +159,15 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               MaterialPageRoute(
                 builder: (_) => guardPrivateAnnotationContent(
                   revision,
-                  NoteEditorPage(noteId: current.id),
+                  NoteEditorPage(
+                    noteId: current.id,
+                    browserPreferences: _browserPreferences,
+                  ),
                 ),
               ),
             );
-        if (result?.changed == true) _reload();
-        return;
+        if (!mounted || revision != _accountRevision.value) return null;
+        return result?.note?.notebookId ?? current.notebookId;
       }
       final detail = switch (current.type) {
         'photo' => PhotoNoteDetailPage(note: current),
@@ -171,13 +181,16 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           builder: (_) => guardPrivateAnnotationContent(revision, detail),
         ),
       );
-      _reload();
+      return mounted && revision == _accountRevision.value
+          ? current.notebookId
+          : null;
     } catch (_) {
       if (mounted) AppToast.show(context, '笔记暂时无法打开，请重试');
+      return null;
     }
   }
 
-  Future<void> _createNote({int? notebookId, int? taskId, int? bookId}) async {
+  Future<int?> _createNote({int? notebookId, int? taskId, int? bookId}) async {
     final revision = _accountRevision.value;
     FocusManager.instance.primaryFocus?.unfocus();
     try {
@@ -187,6 +200,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               builder: (_) => guardPrivateAnnotationContent(
                 revision,
                 NoteEditorPage(
+                  browserPreferences: _browserPreferences,
                   notebookId: notebookId,
                   taskId: taskId,
                   bookId: bookId,
@@ -195,9 +209,12 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               ),
             ),
           );
-      if (result?.changed == true) _reload();
+      return mounted && revision == _accountRevision.value
+          ? result?.note?.notebookId
+          : null;
     } catch (_) {
       if (mounted) AppToast.show(context, '编辑器暂时无法打开，请重试');
+      return null;
     }
   }
 
@@ -226,7 +243,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
               ('select', '选择'),
               ('pin', note.isPinned ? '取消置顶' : '置顶'),
               ('move', '移动到其他笔记本'),
-              ('sources', '来源与引用'),
               ('delete', '移入回收站'),
             ])
               ListTile(
@@ -279,9 +295,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
             await _db.moveNoteToNotebook(note.id!, target!.id!);
           }
           break;
-        case 'sources':
-          await _showSources(note);
-          break;
         case 'delete':
           if (await confirmNoteRecycle(context)) {
             await _db.softDelete(note.id!);
@@ -290,80 +303,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
       }
     } catch (_) {
       if (mounted) AppToast.show(context, '操作失败，请重试');
-    }
-  }
-
-  Future<void> _showSources(Note note) async {
-    final revision = _accountRevision.value;
-    final notes = await _db.queryAllNotes();
-    if (!mounted || revision != _accountRevision.value) return;
-    await showLearningSheet<void>(
-      context: context,
-      isScrollControlled: true,
-
-      builder: (sheetContext) => guardPrivateAnnotationContent(
-        revision,
-        SizedBox(
-          height: MediaQuery.sizeOf(sheetContext).height * 0.85,
-          child: StatefulBuilder(
-            builder: (context, refresh) => _NoteDetail(
-              key: ValueKey(_reloadToken),
-              note: note,
-              database: _db,
-              onAddRelation: () async {
-                await _addRelation(note, notes);
-                if (sheetContext.mounted) refresh(() => _reloadToken++);
-              },
-              onRemoveRelation: (target) async {
-                try {
-                  await _db.removeNoteRelation(
-                    noteId: note.id!,
-                    relatedNoteId: target.id!,
-                  );
-                  if (sheetContext.mounted) refresh(() => _reloadToken++);
-                } catch (_) {
-                  if (context.mounted) AppToast.show(context, '移除引用失败，请重试');
-                }
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _addRelation(Note note, List<Note> notes) async {
-    final revision = _accountRevision.value;
-    final candidates = notes.where((item) => item.id != note.id).toList();
-    if (candidates.isEmpty) {
-      AppToast.show(context, '暂无可引用的其他笔记');
-      return;
-    }
-    final target = await showLearningSheet<Note>(
-      context: context,
-      builder: (sheetContext) => guardPrivateAnnotationContent(
-        revision,
-        ListView(
-          shrinkWrap: true,
-          children: [
-            for (final item in candidates)
-              ListTile(
-                title: Text(
-                  noteListText(item).title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                onTap: () => Navigator.pop(sheetContext, item),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (target?.id == null || revision != _accountRevision.value) return;
-    try {
-      await _db.addNoteRelation(noteId: note.id!, relatedNoteId: target!.id!);
-    } catch (_) {
-      if (mounted) AppToast.show(context, '添加引用失败，请重试');
     }
   }
 
@@ -379,6 +318,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
             _accountRevision.value,
             widget.taskId,
             widget.initialBookId,
+            widget.initialNotebookId,
           )),
           taskId: widget.taskId,
           initialNotebookId: widget.initialNotebookId,
@@ -388,6 +328,7 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
           expanded: !widget.asPanel || _expanded,
           scrollController: scrollController,
           reloadToken: _reloadToken,
+          onPreferencesLoaded: (prefs) => _browserPreferences = prefs,
           onToggleExpanded: widget.asPanel
               ? () => _setExpanded(!_expanded)
               : null,
@@ -443,179 +384,6 @@ class _NoteManagementPageState extends State<NoteManagementPage> {
             ),
           );
         },
-      ),
-    );
-  }
-}
-
-class _NoteDetail extends StatelessWidget {
-  const _NoteDetail({
-    super.key,
-    required this.note,
-    required this.database,
-    required this.onAddRelation,
-    required this.onRemoveRelation,
-  });
-
-  final Note note;
-  final DatabaseService database;
-  final VoidCallback onAddRelation;
-  final ValueChanged<Note> onRemoveRelation;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 96),
-      children: [
-        Text(
-          note.title.trim().isEmpty ? '未命名笔记' : note.title,
-          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          note.content.trim().isEmpty ? '暂无正文' : note.content.trim(),
-          style: const TextStyle(
-            fontSize: 16,
-            height: 1.7,
-            color: Color(0xFF333333),
-          ),
-        ),
-        const SizedBox(height: 28),
-        _DetailSection(
-          title: '主要来源',
-          child: Text(
-            note.bookName.trim().isEmpty
-                ? '无来源'
-                : '${note.bookName}${note.bookPage.trim().isEmpty ? '' : ' · 第 ${note.bookPage} 页'}',
-            style: const TextStyle(fontSize: 14),
-          ),
-        ),
-        _DetailSection(
-          title: '引用书籍',
-          child: FutureBuilder<List<Map<String, Object?>>>(
-            future: database.queryNoteBookReferences(note.id ?? -1),
-            builder: (context, snapshot) {
-              final rows = snapshot.data ?? const <Map<String, Object?>>[];
-              if (rows.isEmpty) return const Text('暂无引用书籍');
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: rows
-                    .map(
-                      (row) => Chip(
-                        label: Text(row['book_name'] as String? ?? '未知书籍'),
-                      ),
-                    )
-                    .toList(),
-              );
-            },
-          ),
-        ),
-        _DetailSection(
-          title: '引用笔记',
-          trailing: TextButton.icon(
-            onPressed: onAddRelation,
-            icon: const Icon(Icons.add, size: 17),
-            label: const Text('添加'),
-          ),
-          child: FutureBuilder<List<Note>>(
-            future: database.queryLinkedNotes(note.id ?? -1),
-            builder: (context, snapshot) {
-              final notes = snapshot.data ?? const <Note>[];
-              if (notes.isEmpty) return const Text('暂无引用笔记');
-              return Column(
-                children: notes
-                    .map(
-                      (item) => ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text(
-                          noteListText(item).title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: item.isDeleted == 1
-                            ? const Text('笔记已删除')
-                            : null,
-                        trailing: IconButton(
-                          tooltip: '移除引用',
-                          onPressed: () => onRemoveRelation(item),
-                          icon: const Icon(Icons.close, size: 18),
-                        ),
-                      ),
-                    )
-                    .toList(),
-              );
-            },
-          ),
-        ),
-        _DetailSection(
-          title: '反向链接',
-          child: FutureBuilder<List<Note>>(
-            future: database.queryBacklinks(note.id ?? -1),
-            builder: (context, snapshot) {
-              final notes = snapshot.data ?? const <Note>[];
-              if (notes.isEmpty) return const Text('暂无反向链接');
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: notes
-                    .map(
-                      (item) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(
-                          item.isDeleted == 1
-                              ? '笔记已删除'
-                              : noteListText(item).title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    )
-                    .toList(),
-              );
-            },
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _DetailSection extends StatelessWidget {
-  const _DetailSection({
-    required this.title,
-    required this.child,
-    this.trailing,
-  });
-
-  final String title;
-  final Widget child;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 22),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Color(0xFF777777),
-                  ),
-                ),
-              ),
-              ?trailing,
-            ],
-          ),
-          const SizedBox(height: 8),
-          child,
-        ],
       ),
     );
   }

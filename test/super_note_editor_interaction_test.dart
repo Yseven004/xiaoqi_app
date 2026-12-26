@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:xiaoqi_app/features/study_notes/note_figure.dart';
 import 'package:xiaoqi_app/features/study_notes/note_element.dart';
+import 'package:xiaoqi_app/features/study_notes/paper_stroke.dart';
 
 import 'package:xiaoqi_app/features/study_notes/note_print.dart';
 import 'package:xiaoqi_app/services/note_editor_pdf.dart' show studyNotePdfBytes;
@@ -105,6 +106,149 @@ void main() {
     service.useDatabaseForTesting(null);
     await db.close();
   });
+  testWidgets('整页长按选字后点空白，选区和工具栏同时退出', (t) async {
+    await openPage(t, id, phone);
+    await bodyFocus(t, select: true);
+    final editor = canvas(t);
+    final text = editor.controller.document.toPlainText();
+    expect(editor.controller.selection.isCollapsed, isFalse);
+    expect(find.byType(NoteEditorBottomBar), findsOneWidget);
+    await t.tapAt(const Offset(160, 740));
+    await settle(t);
+    expect(editor.focusNode.hasFocus, isFalse);
+    expect(editor.controller.selection.isCollapsed, isTrue);
+    expect(find.byType(NoteEditorBottomBar), findsNothing);
+    expect(find.byTooltip('完成编辑'), findsNothing);
+    expect(find.text('复制'), findsNothing);
+    expect(editor.controller.document.toPlainText(), text);
+    await unmount(t);
+  });
+
+  testWidgets('普通笔记标题与 Aa 一级标题同字号，连续换行没有附加段距', (t) async {
+    final saved = await t.runAsync(() async {
+      final session = await NoteEditorSession.openEditor();
+      final receipt = await session.saveDraft(
+        editSeq: 1,
+        title: '得到的',
+        delta: [
+          {'insert': '得到的'},
+          {'insert': '\n', 'attributes': {'header': 1}},
+          {'insert': '输出应该符合预期。\n选择合适的评估方法。'},
+          {'insert': '\n', 'attributes': {'blockquote': true}},
+          {'insert': '检查输入示例', 'attributes': {'color': '#ae312e', 'background': '#ffed92'}},
+          {'insert': '\n', 'attributes': {'list': 'checked'}},
+          {'insert': '补充测试用例', 'attributes': {'color': '#ae312e', 'background': '#ffed92'}},
+          {'insert': '\n', 'attributes': {'list': 'unchecked'}},
+        ],
+      );
+      await session.close();
+      return receipt.note.id!;
+    });
+    await openPage(t, saved!, const Size(360, 804));
+    final title = t.widget<TextField>(find.byType(TextField).first);
+    final config = t.widget<quill.QuillEditor>(find.byType(quill.QuillEditor).first).config;
+    final h1 = config.customStyles!.h1!;
+    expect(title.style!.fontSize, 26);
+    expect(title.style!.fontSize, h1.style.fontSize);
+    expect(title.decoration!.hintStyle!.fontSize, h1.style.fontSize);
+    expect(h1.verticalSpacing.top, 0);
+    expect(h1.verticalSpacing.bottom, 0);
+    expect(config.customStyles!.paragraph!.verticalSpacing.bottom, 0);
+    final c = canvas(t);
+    c.focusNode.requestFocus();
+    c.controller.updateSelection(
+      const TextSelection(baseOffset: 0, extentOffset: 3),
+      quill.ChangeSource.local,
+    );
+    await settle(t);
+    await press(t, find.text('Aa'));
+    await unmount(t);
+  });
+
+  testWidgets('普通引用与竖条净距 6 dp，引用 14 sp，正文保持 16 sp', (t) async {
+    const body = '哈哈哈哈';
+    const quote = '给vvvv巴巴爸爸';
+    const start = body.length + 2;
+    const end = start + quote.length;
+    final saved = await t.runAsync(() async {
+      final session = await NoteEditorSession.openEditor();
+      final receipt = await session.saveDraft(
+        editSeq: 1,
+        title: '　　　就好不不不',
+        delta: [
+          {'insert': '\n$body\n$quote'},
+          {'insert': '\n', 'attributes': {'blockquote': true}},
+        ],
+      );
+      await session.close();
+      return receipt.note.id!;
+    });
+    await openPage(t, saved!, const Size(360, 468));
+    final c = canvas(t);
+    final render = c.editorKey!.currentState!.editableTextKey.currentState!.renderEditor;
+    Rect caret(int offset) => render.getLocalRectForCaret(TextPosition(offset: offset));
+    final styles = t.widget<quill.QuillEditor>(find.byType(quill.QuillEditor)).config.customStyles!;
+    final bar = styles.quote!.decoration!.border!.dimensions.horizontal;
+    expect(bar, 1.5);
+    expect(caret(start).left - caret(1).left - bar, closeTo(6, .1));
+    final bodyBox = t.getRect(find.text(body, findRichText: true));
+    final quoteBox = t.getRect(find.text(quote, findRichText: true));
+    expect(bodyBox.height, closeTo(16 * 1.55, 1));
+    expect(quoteBox.height, closeTo(14 * 1.35, 1));
+    expect(styles.paragraph!.style.fontSize, 16);
+    expect(styles.quote!.style.fontSize, 14);
+    await t.tapAt(render.localToGlobal(caret(end).center));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(c.controller.selection.isCollapsed, isTrue);
+    expect(c.controller.selection.extentOffset, end);
+    await unmount(t);
+  });
+
+  testWidgets('带历史评论的高亮文字可直接落光标和编辑，重开仍保留原评论', (t) async {
+    const quote = '寻找规律';
+    final saved = await t.runAsync(() async {
+      final session = await NoteEditorSession.openEditor();
+      final receipt = await session.saveDraft(
+        editSeq: 1,
+        title: '评估方法',
+        delta: [
+          {'insert': quote, 'attributes': {'background': '#c5e4ff'}},
+          {'insert': '，识别问题。\n'},
+        ],
+      );
+      final note = receipt.note;
+      await service.addComment(
+        note.id!,
+        baseRevision: note.updatedAt,
+        start: 0,
+        end: quote.length,
+        quote: quote,
+        body: '历史评论内容',
+      );
+      await session.close();
+      return note.id!;
+    });
+    await openPage(t, saved!, const Size(360, 804));
+    final c = canvas(t);
+    final render = c.editorKey!.currentState!.editableTextKey.currentState!.renderEditor;
+    const pos = TextPosition(offset: 2);
+    await t.tapAt(render.localToGlobal(render.getLocalRectForCaret(pos).center));
+    await t.pump(const Duration(milliseconds: 100));
+    expect(c.focusNode.hasPrimaryFocus, isTrue);
+    expect(c.controller.selection, const TextSelection.collapsed(offset: 2));
+    expect(find.text('历史评论内容'), findsNothing);
+    expect(find.text('问 π'), findsNothing);
+    c.controller.replaceText(2, 0, '共同', const TextSelection.collapsed(offset: 4));
+    await settle(t);
+    await press(t, label('完成编辑'));
+    await unmount(t);
+    await openPage(t, saved, const Size(360, 804));
+    expect(canvas(t).controller.document.toPlainText(), contains('寻找共同规律'));
+    final history = await t.runAsync(() => service.listComments(saved));
+    expect(history!.single['body'], '历史评论内容');
+    await unmount(t);
+  });
+
   testWidgets('Aa caret colour survives keyboard, Chinese composition, newline and reset', (
     t,
   ) async {
@@ -349,68 +493,99 @@ void main() {
   });
 
   for (final size in [phone, tablet]) {
-    for (final name in ['便签', '贴纸', '文本框', '公式', '重点框', '分隔线', '录音']) {
-      testWidgets('add, modify and reopen $name @ $size', (t) async {
-        await openPage(t, id, size);
-        await bodyFocus(t);
-        keyboard(t);
-        await settle(t);
-        await press(t, label('添加'));
-        keyboard(t, 0);
-        await settle(t);
-        await press(t, find.text(name));
-        if (name == '录音') {
-          expect(find.text('开始录音'), findsOneWidget);
-          await press(t, find.text('取消'));
-          expect(
-            canvas(t).controller.document.toDelta().toJson().toString(),
-            isNot(contains('note_attachment')),
-          );
-          await unmount(t);
-          return;
-        }
-        const msg = '花药由花丝支撑';
-        if (name == '贴纸') {
-          await press(t, find.text('易错'));
-          await press(t, find.byTooltip('收藏易错'));
-          expect(find.byTooltip('取消收藏易错'), findsOneWidget);
-        } else if (name == '分隔线') {
-          await press(t, find.text('点线'));
-        } else {
-          await t.enterText(find.byType(TextField).last, name == '公式' ? 'x^2+1' : msg);
-          await settle(t);
-          if (name == '便签') {
-            await press(t, find.text('手写'));
-            await t.dragFrom(
-              t.getCenter(find.byType(TextField).last) + const Offset(-50, 30),
-              const Offset(100, 16),
-            );
-            await settle(t);
-            await snapshot(t, 'sticky-ink');
-          }
-        }
-        await press(t, find.text('完成'));
-        final obj = find.byType(NoteElementView).first;
-        expect(obj, findsOneWidget);
-        final first = t.widget<NoteElementView>(obj).data;
-        if (name == '便签') expect(first['ink'], isNotNull);
-        await t.ensureVisible(obj);
-        await settle(t);
-        await press(t, obj);
-        await press(t, find.byTooltip('绿色'));
-        await press(t, find.text('完成'));
-        final updated = t.widget<NoteElementView>(obj).data;
-        expect(updated['tone'], 'green');
-        expect(updated['ink'], first['ink']);
-        await t.pump(const Duration(seconds: 2));
-        await settle(t);
-        await unmount(t);
-        await openPage(t, id, size);
-        expect(t.widget<NoteElementView>(obj).data, updated);
-        await snapshot(t, 'insert-${updated['kind']}');
-        await unmount(t);
+    testWidgets('cancel recording leaves the note unchanged @ $size', (t) async {
+      await openPage(t, id, size);
+      final before = canvas(t).controller.document.toDelta().toJson();
+      await bodyFocus(t);
+      keyboard(t);
+      await settle(t);
+      await press(t, label('添加'));
+      keyboard(t, 0);
+      await settle(t);
+      await press(t, find.text('录音'));
+      expect(find.text('开始录音'), findsOneWidget);
+      await press(t, find.text('取消'));
+      expect(canvas(t).controller.document.toDelta().toJson(), before);
+      await unmount(t);
+    });
+
+    testWidgets('saved elements stay read-only across a body edit and reopen @ $size', (t) async {
+      final ink = await t.runAsync(
+        () => encodePaperInk([
+          PaperStroke(
+            path: const [Offset(12, 64), Offset(183, 64)],
+            color: Colors.red,
+            strokeWidth: 3,
+          ),
+        ]),
+      );
+      final elements = [
+        {'kind': 'sticky', 'text': '花药由花丝支撑', 'tone': 'green', 'ink': ink!},
+        {'kind': 'sticker', 'text': '易错'},
+        {'kind': 'textbox', 'text': '观察花粉'},
+        {'kind': 'formula', 'text': 'x^2+1'},
+        {'kind': 'divider', 'pattern': 'dotted'},
+        {'kind': 'focus', 'text': '区分传粉和受精'},
+      ];
+      final savedId = await t.runAsync(() async {
+        final session = await NoteEditorSession.openEditor();
+        final saved = await session.saveDraft(
+          editSeq: 1,
+          title: '花的结构',
+          delta: [
+            {'insert': '观察记录\n'},
+            for (final data in elements) ...[
+              noteElementOp(data),
+              {'insert': '\n'},
+            ],
+          ],
+        );
+        await session.close();
+        return saved.note.id!;
       });
-    }
+      await openPage(t, savedId!, size);
+      final views = find.byType(NoteElementView);
+      List<Map> displayed() => t.widgetList<NoteElementView>(views).map((v) => v.data).toList();
+      expect(displayed(), elements);
+      expect(find.text('花药由花丝支撑'), findsOneWidget);
+      expect(find.text('易错'), findsOneWidget);
+      expect(find.text('观察花粉'), findsOneWidget);
+      expect(find.text('区分传粉和受精'), findsOneWidget);
+      expect(
+        find.ancestor(of: views, matching: find.byWidgetPredicate((w) => w is LongPressDraggable)),
+        findsNothing,
+      );
+      await t.longPressAt(t.getCenter(views.first));
+      await settle(t);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.byKey(const ValueKey('note-editor-selection-surface')), findsNothing);
+      for (var i = 0; i < elements.length; i++) {
+        final item = views.at(i);
+        await t.ensureVisible(item);
+        await settle(t);
+        expect(t.getSize(item).height, greaterThan(0));
+        await t.tapAt(t.getCenter(item));
+        await settle(t);
+        expect(find.byType(BottomSheet), findsNothing, reason: elements[i]['kind'] as String);
+        expect(label('完成编辑'), findsNothing);
+      }
+      expect(displayed(), elements);
+
+      canvas(t).pageScrollController.jumpTo(0);
+      await settle(t);
+      await bodyFocus(t);
+      canvas(t).controller.replaceText(0, 0, '补充', const TextSelection.collapsed(offset: 2));
+      await settle(t);
+      await press(t, label('完成编辑'));
+      await t.pump(const Duration(seconds: 2));
+      await settle(t);
+      await unmount(t);
+      await openPage(t, savedId, size);
+      expect(canvas(t).controller.document.toPlainText(), startsWith('补充观察记录'));
+      expect(displayed(), elements);
+      await unmount(t);
+    });
+
     testWidgets(
       'title palette, undo and no focus reclaimed after closing an empty input @ $size',
       (t) async {
@@ -786,9 +961,11 @@ void main() {
       await bodyFocus(t, select: true);
       expect(canvas(t).controller.selection.isCollapsed, false);
       await snapshot(t, 'selection');
-      const actions = ['剪切', '复制', '粘贴', '全选', '评论', '链接'];
+      const actions = ['剪切', '复制', '粘贴', '全选', '链接'];
       final bar = find.byKey(const ValueKey('note-editor-selection-surface'));
       expect(bar, findsOneWidget);
+      expect(find.text('评论'), findsNothing);
+      expect(find.bySemanticsLabel('评论'), findsNothing);
       for (final name in actions) {
         expect(find.descendant(of: bar, matching: find.text(name)), findsOneWidget);
       }
@@ -840,28 +1017,22 @@ void main() {
       );
       await press(t, label('关闭格式'));
       await press(t, label('添加'));
-      const names = [
-        '图片',
-        '视频',
-        '表格',
-        '可视化',
-        '便签',
-        '贴纸',
-        '文本框',
-        '公式',
-        '分隔线',
-        '重点框',
-        '录音',
-        '文件',
-      ];
-      for (final name in names) {
-        expect(find.text(name), findsOneWidget);
+      const names = ['图片', '视频', '表格', '可视化', '录音', '文件'];
+      expect(NoteEditorInsertAction.values.map((action) => action.label), names);
+      for (final name in ['便签', '贴纸', '文本框', '公式', '分隔线', '重点框']) {
+        expect(find.descendant(of: bottom, matching: find.text(name)), findsNothing);
       }
-      final cols = size.width >= 600 ? 6 : 4;
+      final cols = size == tablet ? 6 : 3;
+      final positions = <Offset>[];
       for (final (i, name) in names.indexed) {
-        final position = t.getCenter(find.text(name));
-        expect(position.dy, closeTo(t.getCenter(find.text(names[(i ~/ cols) * cols])).dy, 1));
-        expect(position.dx, closeTo(t.getCenter(find.text(names[i % cols])).dx, 1));
+        final text = find.descendant(of: bottom, matching: find.text(name));
+        expect(text.hitTestable(), findsOneWidget);
+        final position = t.getCenter(text);
+        positions.add(position);
+        expect(position.dy, closeTo(positions[(i ~/ cols) * cols].dy, 1));
+        expect(position.dx, closeTo(positions[i % cols].dx, 1));
+        if (i % cols != 0) expect(position.dx, greaterThan(positions[i - 1].dx));
+        if (i >= cols) expect(position.dy, greaterThan(positions[i - cols].dy));
       }
       await snapshot(t, 'add');
       await press(t, label('完成编辑'));
