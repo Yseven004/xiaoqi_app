@@ -289,8 +289,10 @@ notes are in [local-runtime.md](local-runtime.md).
   Idle on this host. Some Windows builds may enter Modern Standby unexpectedly;
   networking can pause while in that state. The watchdog task runs every 2
   minutes and restarts the tunnel wrapper if `cloudflared` and the wrapper are
-  gone, or restarts the tunnel if public health fails twice while the local
-  origin is healthy. After a wake, give it ~2–4 minutes and retry the app; if
+  gone, or restarts only the managed connector if public health fails twice,
+  the local origin is healthy and the tunnel repeatedly reports zero ready
+  connections. See [direct transport and recovery](local-runtime.md#direct-tunnel-transport-2026-12-26).
+  After a wake, give it ~2–4 minutes and retry the app. If
   local health is down too, check Docker Desktop and WSL2 (WSL2 can
   occasionally hang after Modern Standby). Re-check `powercfg /a` and the
   watchdog log after Windows updates. The watchdog logs the expected policy

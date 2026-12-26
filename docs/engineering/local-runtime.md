@@ -6,9 +6,9 @@ release/rollback runbook. Release rules and the deployment entry are described
 in [release.md](release.md); server/sandbox/environment details are in
 [README.docker.md](../../xiaoqi_harness/deploy/README.docker.md).
 
-State below was verified on 2026-12-24 (Windows 11 Home China 26H2, build
-26300.10251). Do not deploy from a host where the local stack or tunnel is not
-healthy.
+The stack was verified on 2026-12-24 (Windows 11 Home China 26H2, build
+26300.10251). Tunnel recovery changed on 2026-12-26. Do not deploy from
+a host where the local stack or tunnel is not healthy.
 
 ## Where things live
 
@@ -105,18 +105,57 @@ commit the manifest records, including after a rollback).
   through). Do not change the task back to launching `powershell.exe` directly:
   on this 26H2 build Windows Terminal is the default console host and a terminal
   window flashes every 2 minutes (observed and fixed 2026-12-24).
-  It starts the wrapper when both
-  `cloudflared` and the wrapper are missing, replaces an unsupervised
-  `cloudflared` when the wrapper is missing, and restarts the tunnel after two
-  consecutive public-health failures **while the local origin is healthy**. If
-  the local origin is unhealthy it logs that and leaves the tunnel alone.
-  Logs: `D:\Cloudflared\logs\watchdog.log`, `D:\Cloudflared\logs\cloudflared.log`;
-  failure counter: `D:\Cloudflared\state\watchdog-failures`.
+  It starts the wrapper if both processes are missing. It leaves a working
+  connector alone if the public probe fails but the local tunnel reports any
+  ready connections. It restarts only the matching connector if public health
+  fails twice, the gateway is healthy, readiness repeatedly reports zero, and
+  the process identity is unchanged. Allow 60 seconds at startup and a
+  five-minute cooldown between forced restarts. The VBS stays running.
+  See `logs\watchdog.log`, `logs\cloudflared.log` and
+  `state\watchdog-last-restart` under `D:\Cloudflared`.
+
+### Direct tunnel transport (2026-12-26)
+
+The host sometimes routes synthetic addresses for both Cloudflare regions
+over Wi-Fi. This drops all connections together. The tunnel uses its own
+`edge-bind-address` and both regions' real IPv4 endpoints on port 7844.
+Windows routes, system DNS and other applications are outside its scope.
+The only FlClash addition is
+`AND,((PROCESS-PATH,D:\Cloudflared\cloudflared.exe),(DST-PORT,7844)),DIRECT`.
+The independently verified path is the connector's physical interface binding.
+The watchdog refreshes that binding when the physical address disappears and
+a new one is available. It takes effect at the next connector start.
+
+If the desktop probe times out while connections are ready, check public
+health and the update site from a phone. Compare the public hostname's
+resolved address with the active routes. A WLAN route to the synthetic
+address range can break the desktop probe even when phone requests succeed.
+On this host, the existing FlClash listener on loopback port 7890 can be
+used for a second check from a single verification process. Leave global
+network settings alone. Still verify the expected commit, gateway, and
+public response before deployment.
+
+Keep `protocol: auto`. Direct HTTP/2 failed locally. QUIC registered four
+connections. A precheck can report failed candidate IPs even when the live
+connector is healthy. Verify `/ready`, registered connections, and phone access.
+`edge` is a version-specific cloudflared option. Review the configured addresses
+against both `region1.v2.argotunnel.com` and `region2.v2.argotunnel.com` using
+the physical adapter's DNS and [Cloudflare's endpoint list](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/)
+if the endpoints or cloudflared version change. Revalidate ingress before
+restarting. Keep certificate checks enabled.
+
+The pre-change files are `config.yml.before-http2-20261226` and
+`watchdog.before-http2-20261226.ps1` in the runtime directory. If reverting,
+retain current ingress and credentials, remove the transport overrides and
+restore the matching watchdog. Disable only the added FlClash rule. No
+Docker data or app account data participates in this change.
 
 Check status:
 
 ```powershell
 Get-Process cloudflared,wscript -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime
+curl.exe --noproxy '*' -sS --max-time 3 http://127.0.0.1:20241/ready
+Get-NetUDPEndpoint -OwningProcess (Get-Process cloudflared).Id | Group-Object LocalAddress
 & 'D:\Cloudflared\cloudflared.exe' tunnel info xiaoqi-local
 Get-Content -LiteralPath 'D:\Cloudflared\logs\watchdog.log' -Tail 20
 Get-Content -LiteralPath 'D:\Cloudflared\logs\cloudflared.log' -Tail 20
@@ -130,18 +169,7 @@ service does not need this):
 # Start the wrapper if it is absent (it restarts cloudflared itself).
 Start-Process -FilePath 'C:\Windows\System32\wscript.exe' -ArgumentList '"D:\Cloudflared\start-tunnel.vbs"' -WorkingDirectory 'D:\Cloudflared' -WindowStyle Hidden
 
-# Restart the tunnel only: cloudflared dies, the wrapper restarts it within ~5 s.
-Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force
-
-# Full supervised restart: stop the tunnel wrapper for this vbs only, then start it.
-Get-CimInstance Win32_Process -Filter "Name='wscript.exe'" |
-  Where-Object { $_.CommandLine -like '*start-tunnel.vbs*' } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Process -FilePath 'C:\Windows\System32\wscript.exe' -ArgumentList '"D:\Cloudflared\start-tunnel.vbs"' -WorkingDirectory 'D:\Cloudflared' -WindowStyle Hidden
-
-# Run the watchdog once by hand (it may restart the tunnel if public health
-# fails while the local origin is healthy).
+# Run the guarded check. Avoid killing processes by name.
 powershell -NoProfile -ExecutionPolicy Bypass -File 'D:\Cloudflared\watchdog.ps1'
 ```
 
@@ -404,7 +432,7 @@ health and data checks after rollback; do not declare recovery from a single
 | `/health` 200 but wrong `deployed_release_id` / contract | Stale image/container or manifest mismatch | `deploy_current.ps1 -Verify -ExpectedCommit <active commit>`; compare active manifest, running image IDs and health; if needed roll back. |
 | `updates.xiaoqiapp.cn` 530/1033 or 404 | Tunnel down or update files missing/unmounted | Check tunnel; check `D:\Pi-Runtime\updates\latest.json`; check the gateway `D:\Pi-Runtime\updates` mount and Caddyfile. |
 | Heavy public 502/503 with `cloudflared` up | Local Caddy/app unhealthy or not yet healthy | `docker compose ... ps`; `curl http://127.0.0.1:18888/health`; gateway/app logs; wait for health or roll back. |
-| `lookup region1.v2.argotunnel.com: i/o timeout` in `cloudflared.log` | Transient DNS/network refresh failure | A single occurrence is a warning (observed 10:03:55 on 2026-12-24 with public health unaffected). If repeated, check internet/DNS/proxy and `tunnel info`; the watchdog restarts after two public failures while local is healthy. |
+| `lookup region1.v2.argotunnel.com: i/o timeout` in `cloudflared.log` | Transient DNS/network refresh failure | Check physical DNS, current tunnel IPs and `/ready` before restarting. |
 | A terminal window flashes every 2 minutes (or every 2 hours) | A scheduled task launches `powershell.exe`/a console program directly; Windows Terminal is the default console host on this build | Inspect actions: `Get-ScheduledTask \| Where-Object { ($_.Actions.Execute -join ' ') -match 'powershell\|pwsh\|cmd' }`. Launch through the hidden wrapper `wscript.exe //B "D:\Cloudflared\run-hidden-powershell.vbs" powershell.exe ...` (the watchdog uses `run-watchdog.vbs`; the two `Xiaoqi ... Cleanup` tasks use `run-hidden-powershell.vbs`). Verified 2026-12-24. |
 | Watchdog log says “public health failed AND local origin is unhealthy; not restarting the tunnel” | Local stack is unhealthy | Fix Docker/app first; restarting the tunnel cannot help. |
 | After reboot the service/tunnel is down | No auto-logon; Startup and watchdog run only after sign-in; Docker Desktop not started | Sign in, wait for Docker Desktop, confirm containers, then the tunnel wrapper; run `deploy_current.ps1 -Verify -ExpectedCommit <active commit>`. |

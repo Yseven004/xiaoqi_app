@@ -61,6 +61,7 @@ import '../widgets/inline_question_panel.dart';
 import '../features/capabilities/data/capability_store.dart';
 import '../features/capabilities/data/capability_models.dart';
 import '../features/capabilities/data/capability_cloud_sync.dart';
+import '../features/capabilities/data/foreground_capability_sync.dart';
 import '../features/capabilities/presentation/ui_extension_slot.dart';
 import '../features/capabilities/presentation/agent_capability_actions.dart';
 import '../features/capabilities/presentation/capability_tag_text_controller.dart';
@@ -698,6 +699,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _dispatchingLateAgentContinuations = false;
   VoidCallback? _abortActiveAgentTurn;
   bool _emailSignedIn = false;
+  late final ForegroundCapabilitySync _foregroundSync;
   bool _openingEmailLogin = false;
   final Set<String> _pendingCapabilityTaskCreationIds = <String>{};
   final Set<String> _cancelCapabilityTaskAfterCreateIds = <String>{};
@@ -729,7 +731,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     unawaited(_refreshEmailSession());
     unawaited(_openScheduledStorage());
-    unawaited(_syncCapabilitiesAtStartup());
+    _foregroundSync = ForegroundCapabilitySync(
+      CapabilityCloudSync.instance,
+      onFailure: (message) {
+        if (mounted) {
+          AppToast.show(context, message, duration: const Duration(seconds: 3));
+        }
+      },
+    );
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _foregroundSync.resume();
+    }
     _lastKeyboardInset = _currentKeyboardInset;
     _composerController.addListener(_cacheCurrentDraft);
     _composerFocusNode.addListener(_onComposerFocusChanged);
@@ -848,30 +860,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return false;
   }
 
-  Future<void> _syncCapabilitiesAtStartup() async {
-    try {
-      if (!await CapabilityCloudSync.instance.hasEmailSession) return;
-      await CapabilityCloudSync.instance.syncNow();
-    } catch (error) {
-      if (!mounted) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          final reason = error.toString().replaceFirst('Bad state: ', '');
-          AppToast.show(context, '云同步失败，本机内容已保留：$reason');
-        }
-      });
-    }
-  }
-
-  Future<void> _retryCapabilitySyncOnResume() async {
-    if (!await CapabilityCloudSync.instance.hasEmailSession) return;
-    try {
-      await CapabilityCloudSync.instance.syncNow();
-    } catch (_) {
-      // Startup already reports the failure; retry quietly when the app resumes.
-    }
-  }
-
   @override
   void didChangeMetrics() {
     _handleKeyboardInsetChanged(_currentKeyboardInset);
@@ -886,6 +874,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _foregroundSync.dispose();
     _scheduledTasks?.dispose();
     _releaseDeferredFollowUps();
     unawaited(_capabilityLinks?.cancel());
@@ -1059,6 +1048,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _scheduledTasks?.foreground(state == AppLifecycleState.resumed);
+    if (state != AppLifecycleState.resumed) _foregroundSync.pause();
     if (state != AppLifecycleState.inactive) {
       final background = state != AppLifecycleState.resumed;
       if (_backgroundTaskLease != background) {
@@ -1080,7 +1070,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         unawaited(_resumePendingCapabilityTask(record));
       }
       _speechService.recheckSystemRecognition();
-      unawaited(_retryCapabilitySyncOnResume());
+      _foregroundSync.resume();
       unawaited(ReadingBookPreparation.instance.resume(_bookLibrary));
       if (mounted) setState(() {});
     }

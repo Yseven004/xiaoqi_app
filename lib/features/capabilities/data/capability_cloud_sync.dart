@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/foundation.dart'
-    show ValueListenable, ValueNotifier, visibleForTesting;
+    show ValueListenable, ValueNotifier, debugPrint, kDebugMode, visibleForTesting;
 import 'package:genkit/experimental_client.dart' as genkit_client;
 import 'package:http/http.dart' as http;
 
@@ -19,10 +19,31 @@ import 'capability_models.dart';
 import 'capability_store.dart';
 
 class CapabilityCloudResponseError extends StateError {
-  CapabilityCloudResponseError(this.status, super.message, {this.code});
+  CapabilityCloudResponseError(
+    this.status,
+    super.message, {
+    this.code,
+    this.retryAfter,
+  });
 
   final int status;
   final String? code;
+  final Duration? retryAfter;
+
+  static Duration? parseRetryAfter(String? value) {
+    if (value == null) return null;
+    final seconds = int.tryParse(value);
+    if (seconds != null && seconds >= 0) {
+      return Duration(seconds: min(seconds, 86400));
+    }
+    try {
+      return HttpDate.parse(value).difference(DateTime.now().toUtc());
+    } on FormatException {
+      return null;
+    } on HttpException {
+      return null;
+    }
+  }
 }
 
 CapabilitySyncFailure? capabilitySyncFailureFor(Object error) =>
@@ -304,8 +325,8 @@ class CapabilityCloudSync {
   final http.Client _client;
   final TaskArtifactImageCache _imageCache;
   genkit_client.AgentApi<Map<String, dynamic>>? _remoteAgent;
-  Future<void>? _syncing;
-  Future<void>? _capabilitySyncing;
+  (int, Future<void>)? _syncing;
+  (int, Future<void>)? _capabilitySyncing;
   final _capabilityRecordSyncs = <(int, String), Future<void>>{};
   final Map<String, Future<void>> _draftUploads = {};
   final Map<String, Object> _marketValues = {};
@@ -1453,20 +1474,23 @@ class CapabilityCloudSync {
   }
 
   Future<void> syncNow() {
+    final revision = _emailSessionRevision.value;
     final active = _syncing;
-    if (active != null) return active;
-    final operation = _sync();
-    _syncing = operation.whenComplete(() => _syncing = null);
-    return _syncing!;
+    if (active != null && active.$1 == revision) return active.$2;
+    final operation = _sync(revision).whenComplete(() {
+      if (_syncing?.$1 == revision) _syncing = null;
+    });
+    _syncing = (revision, operation);
+    return operation;
   }
 
-  Future<void> _sync() async {
+  Future<void> _sync(int revision) async {
     // A draft failure must never block the installed capabilities collection.
     await syncCapabilityRecords();
+    _checkCapabilitySession(revision);
     if (!_betaOnly) {
       await syncDrafts();
     } else {
-      final revision = _emailSessionRevision.value;
       final token = await _requireToken();
       final owner = await signedInAccountId;
       _checkCapabilitySession(revision);
@@ -1590,11 +1614,14 @@ class CapabilityCloudSync {
   }
 
   Future<void> syncCapabilityRecords() {
+    final revision = _emailSessionRevision.value;
     final active = _capabilitySyncing;
-    if (active != null) return active;
-    return _capabilitySyncing = _syncCapabilityRecords().whenComplete(() {
-      _capabilitySyncing = null;
+    if (active != null && active.$1 == revision) return active.$2;
+    final operation = _syncCapabilityRecords().whenComplete(() {
+      if (_capabilitySyncing?.$1 == revision) _capabilitySyncing = null;
     });
+    _capabilitySyncing = (revision, operation);
+    return operation;
   }
 
   Future<void> _syncCapabilityRecords() async {
@@ -1733,14 +1760,16 @@ class CapabilityCloudSync {
     final items = await _marketRead<List<CapabilityRecord>>('capabilities', (
       token,
     ) async {
-      final response = _checked(
-        await _client
-            .get(Uri.parse('$_baseUrl/capabilities'), headers: _headers(token))
-            .timeout(const Duration(seconds: 20)),
-      );
-      return (response['items'] as List? ?? [])
-          .map(CapabilityRecord.fromJson)
-          .toList();
+      final response = await _readInstallations(token);
+      final items = response['items'];
+      if (items is! List) throw const FormatException('安装信息格式无效');
+      return items.map((item) {
+        final record = CapabilityRecord.fromJson(item);
+        if (record.id.trim().isEmpty) {
+          throw const FormatException('安装信息缺少标识');
+        }
+        return record;
+      }).toList();
     }, ttl: const Duration(seconds: 30));
     _checkCapabilitySession(revision);
     await store.mergeRefreshedRecords(items, ownerEmail: owner);
@@ -2786,6 +2815,48 @@ class CapabilityCloudSync {
         .get(Uri.parse(_baseUrl).replace(path: '/health', query: null))
         .timeout(const Duration(seconds: 15)),
   );
+
+  // Keep a progressing installation download alive. Abort stalled sockets
+  // before retrying instead of leaving an old request running in parallel.
+  Future<Map<String, dynamic>> _readInstallations(String token) async {
+    final url = Uri.parse('$_baseUrl/capabilities');
+    const timeout = Duration(seconds: 20);
+    final abort = Completer<void>();
+    final request = http.AbortableRequest('GET', url, abortTrigger: abort.future)
+      ..headers.addAll(_headers(token));
+    final elapsed = kDebugMode ? (Stopwatch()..start()) : null;
+    StreamIterator<List<int>>? body;
+    try {
+      final response = await _client.send(request).timeout(timeout);
+      final chunks = body = StreamIterator(response.stream);
+      Future<Uint8List> readBody() async {
+        final buffer = BytesBuilder(copy: false);
+        while (await chunks.moveNext().timeout(timeout)) {
+          buffer.add(chunks.current);
+        }
+        return buffer.takeBytes();
+      }
+
+      final bytes = await readBody().timeout(const Duration(minutes: 2));
+      if (kDebugMode) {
+        debugPrint(
+          '[PiSync] ${url.path} HTTP ${response.statusCode} '
+          '${bytes.length} bytes ${elapsed!.elapsedMilliseconds}ms',
+        );
+      }
+      return _checked(
+        http.Response.bytes(
+          bytes,
+          response.statusCode,
+          headers: response.headers,
+        ),
+      );
+    } on TimeoutException {
+      abort.complete();
+      await body?.cancel();
+      rethrow;
+    }
+  }
 
   Future<bool> _serverSupportsBetaSessions() async =>
       (await _fetchHealth())['beta_invite_login'] == true;
@@ -4050,6 +4121,9 @@ class CapabilityCloudSync {
             ? '服务更新中，请稍后重试'
             : _errorMessage(decoded, '云端请求失败', statusCode: response.statusCode),
         code: serverError is Map ? serverError['code']?.toString() : null,
+        retryAfter: CapabilityCloudResponseError.parseRetryAfter(
+          response.headers['retry-after'],
+        ),
       );
     }
     return _decode(response);
